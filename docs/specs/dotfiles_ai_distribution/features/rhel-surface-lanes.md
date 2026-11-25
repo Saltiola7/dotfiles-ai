@@ -40,12 +40,21 @@ surface lane, so there is one list to maintain.
 - Given any pull request, it runs the full suite on `ubuntu-24.04-arm` with
   the same shard map and receipt verifier as the x86_64 workflow.
 - It reports its result on the pull request and does not fail it (INT-017),
-  until the owner adds its contexts to the required set in one edit.
+  until the owner adds its contexts to the required set in one edit. A
+  failed shard or coverage check must visibly fail its own check. Current
+  informational status comes from being outside branch protection's
+  required set, not from turning a failed job into a success.
 - It uses GitHub's standard arm64 runner, which is free for public
   repositories. No paid or larger runner is used.
 
 The full-suite workflow and its five required contexts stay exactly as the
 cutover left them (INT-018).
+
+The two new workflow filenames are **outputs** of this slice. Its launch
+receipt instead names the committed full-suite and UBI reference workflows
+and this contract; the missing output files cannot be launch inputs. Match
+the ARM Worktrunk version to the full-suite version at integration. The
+workstation pin and this lane must not introduce different CI versions.
 
 ## Validation and maintenance
 

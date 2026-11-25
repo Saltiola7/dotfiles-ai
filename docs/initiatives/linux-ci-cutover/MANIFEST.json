@@ -192,8 +192,9 @@
       "depends_on": ["linux-matrix-rewrite"],
       "release_group": "cutover",
       "artifacts": [
-        ".github/workflows/rhel-surface.yml",
-        ".github/workflows/arm64-parity.yml",
+        "docs/initiatives/linux-ci-cutover/README.md",
+        ".github/workflows/test.yml",
+        ".github/workflows/rhel-remote-user.yml",
         "pyproject.toml",
         "docs/specs/dotfiles_ai_distribution/PROFILE.md",
         "docs/specs/dotfiles_ai_distribution/features/rhel-surface-lanes.md"
