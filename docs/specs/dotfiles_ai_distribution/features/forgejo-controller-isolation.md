@@ -1,5 +1,10 @@
 # Isolate Forgejo comparison credentials per enrolled teammate
 
+The [installation profile successor](forgejo-installation-profile.md) retains
+this broker boundary and specifies optional shared enrollment across approved
+repositories. The original single-repository rollout below remains readable
+and supported; the successor is not installed by this document.
+
 This Discovery supersedes the same-user deployment in the
 [comparison-unit proposal](forgejo-comparison-unit.md). On the first Linux
 host, a same-UID process outside an inert unit could read its credential file
