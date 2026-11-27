@@ -4,6 +4,11 @@
 
 GitHub users need none of these steps. For Forgejo, use the existing dedicated
 controller and [installation profile contract](../../features/forgejo-installation-profile.md).
+Start from a reviewed commit. Install the pinned client and root-owned broker
+and unit templates as described below; verify the host's runtime credential
+isolation with an inert credential before enrolling a real one. Do not use a
+normal chezmoi apply to perform privileged enrollment.
+
 Prepare a private JSON declaration with `schema_version: 1`, numeric `uid`
 and `controller_uid`, canonical `origin`, `account`, and a `repositories`
 object keyed by exact `OWNER/REPOSITORY`. Each entry defaults to `main` and
@@ -17,6 +22,23 @@ owned by root with mode `0600`. Use the same private native encryption method
 as below with the version-2 envelope (`origin`, `account`, `role`, `expires_at`,
 `token`, `schema_version: 2`, and no `repository` field).
 
+Use one separately revocable repository-read token per host under a dedicated
+non-admin reader account. Verify its server-side grants match the intended
+repositories and that the existing token can read the Git HTTPS endpoint.
+Keep the operator token separate. The operator can enter the reader token
+through a non-echoing local prompt or approve a reviewed encrypted delivery
+to the target. Do not put it in Git, shell history, command arguments, logs,
+chat, or an agent-wide environment; do not copy another host's ciphertext.
+
+For a persistent enrollment, confirm the lifetime with the operator. The
+version-2 envelope requires an integer UTC epoch `expires_at`; the
+set-and-forget rollout uses `253402300799` (9999-12-31 23:59:59 UTC) if
+Forgejo and local policy permit it. This avoids a recurring broker-imposed
+renewal but does not extend a Forgejo expiry or override upstream revocation.
+To migrate an existing version-2 enrollment, change only this field in a
+root-only in-memory decrypt/re-encrypt operation using the rotation sequence
+below; do not issue a new token just to change the local cutoff.
+
 After reviewing the outputs, invoke the installed trusted copy as administrator
 with `forgejo-profile-apply --profile PATH --expected-digest DIGEST`. It owns
 only that profile's bindings. Existing single-repo instances for a matching
@@ -24,9 +46,52 @@ tuple must be retired separately before apply; do not overwrite them.
 Apply does not rotate the ciphertext or change permissions at Forgejo. If
 apply fails after stopping units or writing files, inspect the affected
 profile and units before retrying; do not remove unrelated bindings.
+
+To persist each approved binding across reboots, use the exact instance ID
+from the reviewed preview:
+
+```sh
+sudo systemctl add-wants sockets.target 'dbsctr-forgejo@INSTANCE.socket'
+systemctl is-active 'dbsctr-forgejo@INSTANCE.socket'
+systemctl show sockets.target -p Wants --value
+```
+
+Substitute the real instance ID for `INSTANCE`. Check that the exact socket
+appears in `Wants`; apply starts the socket but does not add this dependency.
+Reconcile this boot dependency when changing the allowlist: remove a retired
+binding's exact boot link as well as stopping its socket and service. Repeat
+the live check after the next operator-approved reboot; a checked dependency
+is not evidence that a reboot was tested.
+
+Run the repository's normal preflight as the enrolled login, using
+`--forge-credential-source systemd-broker` and the pinned
+`/usr/local/libexec/dbsctrctl` if the normal client is older. Keep
+`CREDENTIALS_DIRECTORY` unset in the interactive shell. Verify that an
+approved checkout returns a launch digest without registering a cycle.
+If a Git HTTPS probe redirects an authenticated reader to a password-change
+page, inspect that account's first-login flag on Forgejo. With approval,
+clear it only for the dedicated service reader using the supported
+`forgejo admin user must-change-password --unset READER` command against the
+live instance config, then retry with the existing token. Do not weaken
+redirect checking or change any human account.
+
 Rotate by stopping the profile's sockets and services, atomically replacing
 its one ciphertext, then reapplying the same declaration and checking the
 enrolled repos. Revoke at Forgejo to withdraw upstream token access.
+
+### Copy-paste agent prompt
+
+> Walk me through this runbook for a new Forgejo broker host. Ask for the
+> target, trusted SSH identity, pinned DBSCTR revision, Forgejo origin and
+> reader, exact repositories and refs, and lifetime policy. Check for an
+> existing enrollment first and reuse it if healthy. Show the exact proposed
+> privilege and provider changes before applying; pause for my sudo approval
+> or other interactive step only when needed. Prove inert credential
+> isolation before issuing a token. Use a separate read-only token for this
+> host and never print it or ask me to paste it into chat. Configure boot
+> startup and verify live preflight with `systemd-broker`, without registering
+> a cycle. Report separately whether boot was actually tested. Leave GitHub,
+> other hosts, and unrelated credentials alone.
 
 ## Legacy single-repository enrollment
 
