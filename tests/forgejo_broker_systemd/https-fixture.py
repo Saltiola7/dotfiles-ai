@@ -16,7 +16,11 @@ class GitFixture(http.server.BaseHTTPRequestHandler):
 
     def serve_git(self):
         target = urllib.parse.urlsplit(self.path)
-        if target.path not in ("/example/repo.git/info/refs", "/example/repo.git/git-upload-pack"):
+        if target.path not in {
+            f"/example/{repo}.git/{route}"
+            for repo in ("repo", "second", "unlisted")
+            for route in ("info/refs", "git-upload-pack")
+        }:
             self.send_error(404)
             return
         scheme, _, encoded = self.headers.get("Authorization", "").partition(" ")

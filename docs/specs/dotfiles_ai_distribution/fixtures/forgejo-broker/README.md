@@ -1,5 +1,35 @@
 # Forgejo comparison broker: administrator handoff
 
+## Optional multi-repository profile
+
+GitHub users need none of these steps. For Forgejo, use the existing dedicated
+controller and [installation profile contract](../../features/forgejo-installation-profile.md).
+Prepare a private JSON declaration with `schema_version: 1`, numeric `uid`
+and `controller_uid`, canonical `origin`, `account`, and a `repositories`
+object keyed by exact `OWNER/REPOSITORY`. Each entry defaults to `main` and
+`sha1`; explicitly set `branch` or `object_format` for exceptions.
+
+Use the installed, reviewed `dbsctrctl forgejo-profile-preview --profile PATH`
+to obtain the normalized declaration, instance bindings, `key` and `digest`.
+This prints private metadata, not credential data. Before the first apply,
+enroll one host-bound encrypted credential at `/etc/dbsctr-forgejo/KEY.cred`,
+owned by root with mode `0600`. Use the same private native encryption method
+as below with the version-2 envelope (`origin`, `account`, `role`, `expires_at`,
+`token`, `schema_version: 2`, and no `repository` field).
+
+After reviewing the outputs, invoke the installed trusted copy as administrator
+with `forgejo-profile-apply --profile PATH --expected-digest DIGEST`. It owns
+only that profile's bindings. Existing single-repo instances for a matching
+tuple must be retired separately before apply; do not overwrite them.
+Apply does not rotate the ciphertext or change permissions at Forgejo. If
+apply fails after stopping units or writing files, inspect the affected
+profile and units before retrying; do not remove unrelated bindings.
+Rotate by stopping the profile's sockets and services, atomically replacing
+its one ciphertext, then reapplying the same declaration and checking the
+enrolled repos. Revoke at Forgejo to withdraw upstream token access.
+
+## Legacy single-repository enrollment
+
 These source templates are not installed by chezmoi. Do not enroll a real
 token until the candidate has passed the disposable systemd fixture and
 review required by the [controller isolation contract](../../features/forgejo-controller-isolation.md).

@@ -4262,6 +4262,65 @@ def _forgejo_broker_credential_mode(fd, details, uid):
     return acl == struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *row) for row in expected)
 
 
+def _forgejo_profile_validate(value):
+    try:
+        if (not isinstance(value, dict)
+                or set(value) != {"schema_version", "uid", "controller_uid", "origin",
+                                  "account", "repositories"}
+                or type(value["schema_version"]) is not int or value["schema_version"] != 1
+                or any(type(value[k]) is not int or not 0 < value[k] < 2**32 - 1
+                       for k in ("uid", "controller_uid"))
+                or value["uid"] == value["controller_uid"]
+                or not isinstance(value["account"], str) or not OPAQUE_ID.fullmatch(value["account"])
+                or not isinstance(value["repositories"], dict) or not 1 <= len(value["repositories"]) <= 64):
+            raise ValueError()
+        repositories = {}
+        for repository, entry in value["repositories"].items():
+            identity = _forgejo_identity({"provider": "forgejo", "origin": value["origin"],
+                                          "repository": repository})
+            if identity["origin"] != value["origin"] or identity["repository"] != repository:
+                raise ValueError()
+            if not isinstance(entry, dict) or set(entry) - {"branch", "object_format"}:
+                raise ValueError()
+            branch = entry.get("branch", "main")
+            object_format = entry.get("object_format", "sha1")
+            if (not isinstance(branch, str) or not 0 < len(branch) <= 128
+                    or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", branch)
+                    or ".." in branch
+                    or any(not part or part.startswith(".") or part.endswith(".lock")
+                           for part in branch.split("/"))
+                    or branch.endswith(".") or object_format not in ("sha1", "sha256")):
+                raise ValueError()
+            repositories[repository] = {"branch": branch, "object_format": object_format}
+        return {**value, "repositories": repositories}
+    except (RuntimeError, ValueError, TypeError):
+        raise RuntimeError("Forgejo profile unavailable") from None
+
+
+def _forgejo_profile_admit(profile, instance):
+    repository = profile["repositories"].get(instance["repository"])
+    return (repository is not None
+            and all(profile[k] == instance[k] for k in ("uid", "controller_uid", "origin", "account"))
+            and all(repository[k] == instance[k] for k in ("branch", "object_format")))
+
+
+def _forgejo_envelope_password(envelope, identity, account, *, shared):
+    fields = {"schema_version", "origin", "account", "role", "expires_at", "token"}
+    if not shared:
+        fields.add("repository")
+    if (not isinstance(envelope, dict) or set(envelope) != fields
+            or type(envelope["schema_version"]) is not int
+            or envelope["schema_version"] != (2 if shared else 1)
+            or (envelope["origin"], envelope["account"], envelope["role"]) !=
+               (identity["origin"], account, "read")
+            or (not shared and envelope["repository"] != identity["repository"])
+            or type(envelope["expires_at"]) is not int or envelope["expires_at"] <= time.time()
+            or not _forgejo_valid_password(envelope["token"]) or not envelope["token"].isprintable()):
+        raise ValueError()
+    envelope["token"].encode("utf-8")
+    return envelope["token"]
+
+
 def _forgejo_systemd_password(identity, account, *, broker=False):
     """Read one fixed, scoped credential without exposing file or parser details."""
     maximum = 16 * 1024
@@ -4286,16 +4345,15 @@ def _forgejo_systemd_password(identity, account, *, broker=False):
             if len(raw) != details.st_size:
                 raise ValueError()
         envelope = json.loads(raw, object_pairs_hook=no_duplicate_keys)
-        if (not isinstance(envelope, dict)
-                or set(envelope) != {"schema_version", "origin", "repository", "account", "role", "expires_at", "token"}
-                or type(envelope["schema_version"]) is not int or envelope["schema_version"] != 1
-                or (envelope["origin"], envelope["repository"], envelope["account"], envelope["role"]) !=
-                   (identity["origin"], identity["repository"], account, "read")
-                or type(envelope["expires_at"]) is not int or envelope["expires_at"] <= time.time()
-                or not _forgejo_valid_password(envelope["token"]) or not envelope["token"].isprintable()):
-            raise ValueError()
-        envelope["token"].encode("utf-8")
-        return envelope["token"]
+        shared = False
+        if broker and isinstance(envelope, dict) and envelope.get("schema_version") == 2:
+            enrollment = directory.name.removeprefix("dbsctr-forgejo@").removesuffix(".service")
+            instance = _forgejo_broker_instance(enrollment)
+            if (instance["profile"] is None or instance["origin"] != identity["origin"]
+                    or instance["repository"] != identity["repository"] or instance["account"] != account):
+                raise ValueError()
+            shared = True
+        return _forgejo_envelope_password(envelope, identity, account, shared=shared)
     except (KeyError, OSError, RuntimeError, ValueError):
         raise RuntimeError("Forgejo systemd credential unavailable") from None
 
@@ -4471,17 +4529,7 @@ def _forgejo_broker_request(enrollment: str, bundle: Path, object_format: str, d
         fail("Forgejo broker unavailable")
 
 
-def _serve_forgejo_broker(enrollment: str) -> None:
-    import struct
-
-    if (sys.platform != "linux" or os.getuid() == 0
-            or not re.fullmatch(r"[0-9a-f]{64}", enrollment)
-            or os.environ.pop("LISTEN_PID", None) != str(os.getpid())
-            or os.environ.pop("LISTEN_FDS", None) != "1"):
-        fail("Forgejo broker activation unavailable")
-    os.environ.pop("LISTEN_FDNAMES", None)
-    os.set_inheritable(3, False)
-    config = Path("/etc/dbsctr-forgejo") / (enrollment + ".json")
+def _forgejo_root_json(config, maximum):
     for path in (config.parent.parent, config.parent):
         details = path.lstat()
         if not stat.S_ISDIR(details.st_mode) or details.st_uid != 0 or details.st_mode & 0o022:
@@ -4489,13 +4537,202 @@ def _serve_forgejo_broker(enrollment: str) -> None:
     fd = os.open(config, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         details = os.fstat(stream.fileno())
-        if not stat.S_ISREG(details.st_mode) or details.st_uid != 0 or details.st_mode & 0o022:
+        if (not stat.S_ISREG(details.st_mode) or details.st_uid != 0 or details.st_mode & 0o022
+                or details.st_nlink != 1):
             fail("Forgejo broker enrollment unavailable")
-        raw = stream.read(4097)
-    value = json.loads(raw, object_pairs_hook=no_duplicate_keys) if len(raw) <= 4096 else None
+        raw = stream.read(maximum + 1)
+    return json.loads(raw, object_pairs_hook=no_duplicate_keys) if len(raw) <= maximum else None
+
+
+def _forgejo_profile_key(uid, origin):
+    return hashlib.sha256(json.dumps([uid, origin], separators=(",", ":")).encode("ascii")).hexdigest()
+
+
+def _forgejo_profile_preview(value):
+    profile = _forgejo_profile_validate(value)
+    key = _forgejo_profile_key(profile["uid"], profile["origin"])
+    selection = {k: profile[k] for k in ("uid", "origin", "account")}
+    instances = {}
+    for repository, settings in sorted(profile["repositories"].items()):
+        identity = {"provider": "forgejo", "origin": profile["origin"], "repository": repository}
+        name = _forgejo_broker_enrollment(profile["uid"], identity, profile["account"],
+                                          "refs/heads/" + settings["branch"])
+        instances[name] = {**selection, **settings, "controller_uid": profile["controller_uid"],
+                           "repository": repository, "profile": key}
+    return {"key": key, "profile": profile, "selection": selection, "instances": instances}
+
+
+def _forgejo_profile_input(path):
+    try:
+        with Path(path).open("rb") as stream:
+            raw = stream.read(32769)
+        if len(raw) > 32768:
+            raise ValueError()
+        value = json.loads(raw, object_pairs_hook=no_duplicate_keys)
+        return _forgejo_profile_preview(value)
+    except (OSError, RuntimeError, ValueError, RecursionError):
+        fail("Forgejo profile unavailable")
+
+
+def command_forgejo_profile_preview(args):
+    preview = _forgejo_profile_input(args.profile)
+    print(json.dumps({**preview, "digest": continuation_digest(preview)}, sort_keys=True, indent=2))
+
+
+def _forgejo_profile_artifacts(preview, base, units, caller_gid, controller_gid, controller):
+    key = preview["key"]
+    artifacts = {}
+
+    def add(path, value, group, mode=0o640):
+        content = json.dumps(value, sort_keys=True) + "\n" if isinstance(value, dict) else value
+        artifacts[path] = (content.encode("ascii"), group, mode)
+
+    add(base / (key + ".profile.json"), preview["profile"], controller_gid)
+    add(base / (key + ".account.json"), preview["selection"], caller_gid)
+    for enrollment, binding in preview["instances"].items():
+        add(base / (enrollment + ".json"), binding, controller_gid)
+        prefix = f"dbsctr-forgejo@{enrollment}"
+        add(units / (prefix + ".service.d") / "90-dbsctr-profile.conf",
+            f"[Service]\nUser={controller}\nGroup={controller_gid}\nLoadCredentialEncrypted=\n"
+            f"LoadCredentialEncrypted=dbsctr-forgejo:{base}/{key}.cred\n", 0, 0o644)
+        add(units / (prefix + ".socket.d") / "90-dbsctr-profile.conf",
+            f"[Socket]\nSocketGroup={caller_gid}\n", 0, 0o644)
+    return artifacts
+
+
+def _forgejo_profile_apply(preview, base, units, caller_gid, controller_gid, controller, control):
+    def trusted_dir(path):
+        details = path.lstat()
+        if not stat.S_ISDIR(details.st_mode) or details.st_uid != 0 or details.st_mode & 0o022:
+            fail("Forgejo profile directory unavailable")
+
+    def info(path):
+        if not os.path.lexists(path):
+            return None
+        details = path.lstat()
+        if (not stat.S_ISREG(details.st_mode) or details.st_uid != 0 or details.st_nlink != 1
+                or details.st_mode & 0o022):
+            fail("Forgejo profile conflicting file")
+        return details
+
+    for path in (base.parent, base, units.parent.parent, units.parent, units):
+        trusted_dir(path)
+    key = preview["key"]
+    profile_path = base / (key + ".profile.json")
+    desired = _forgejo_profile_artifacts(preview, base, units, caller_gid, controller_gid, controller)
+    previous = {"instances": {}}
+    if info(profile_path):
+        previous = _forgejo_profile_preview(_forgejo_root_json(profile_path, 32768))
+        if (previous["key"] != key
+                or previous["profile"]["controller_uid"] != preview["profile"]["controller_uid"]
+                or previous["profile"]["account"] != preview["profile"]["account"]):
+            fail("Forgejo profile identity changed; retire prior enrollment first")
+    old = (_forgejo_profile_artifacts(previous, base, units, caller_gid, controller_gid, controller)
+           if previous["instances"] else {})
+    credential = info(base / (key + ".cred"))
+    if credential is None or stat.S_IMODE(credential.st_mode) != 0o600:
+        fail("Forgejo profile encrypted credential unavailable")
+    all_bindings = previous["instances"].keys() | preview["instances"].keys()
+    for name in all_bindings:
+        for unit in ("service", "socket"):
+            directory = units / f"dbsctr-forgejo@{name}.{unit}.d"
+            if os.path.lexists(directory):
+                trusted_dir(directory)
+                if any(path not in old for path in directory.iterdir()):
+                    fail("Forgejo profile conflicts with an unmanaged systemd drop-in")
+            if os.path.lexists(units / f"dbsctr-forgejo@{name}.{unit}"):
+                fail("Forgejo profile conflicts with an unmanaged systemd instance")
+    for path in old.keys() | desired.keys():
+        details = info(path)
+        if details is None:
+            if path in old:
+                fail("Forgejo profile applied files unavailable")
+            continue
+        if path not in old:
+            fail("Forgejo profile conflicts with an existing enrollment")
+        content, group, mode = old[path]
+        if (details.st_size != len(content) or details.st_gid != group
+                or stat.S_IMODE(details.st_mode) != mode or path.read_bytes() != content):
+            fail("Forgejo profile applied files changed outside its owner")
+    names = sorted(preview["instances"])
+    if old == desired:
+        control("start", *(f"dbsctr-forgejo@{name}.socket" for name in names))
+        return
+    for kind in ("socket", "service"):
+        if previous["instances"]:
+            control("stop", *(f"dbsctr-forgejo@{name}.{kind}" for name in sorted(previous["instances"])))
+    for path, (content, group, mode) in desired.items():
+        if old.get(path) == desired[path]:
+            continue
+        if path.parent != base:
+            path.parent.mkdir(mode=0o755, exist_ok=True)
+            trusted_dir(path.parent)
+        fd, temporary = tempfile.mkstemp(prefix=".profile-", dir=path.parent)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(content)
+                stream.flush()
+                os.fchown(stream.fileno(), 0, group)
+                os.fchmod(stream.fileno(), mode)
+                os.fsync(stream.fileno())
+            os.replace(temporary, path)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+    for path in old.keys() - desired.keys():
+        path.unlink()
+    control("daemon-reload")
+    control("start", *(f"dbsctr-forgejo@{name}.socket" for name in names))
+
+
+def command_forgejo_profile_apply(args):
+    import pwd
+
+    if sys.platform != "linux" or os.getuid() != 0:
+        fail("Forgejo profile apply requires a Linux administrator")
+    preview = _forgejo_profile_input(args.profile)
+    if args.expected_digest != continuation_digest(preview):
+        fail("Forgejo profile preview changed")
+    profile = preview["profile"]
+    try:
+        caller = pwd.getpwuid(profile["uid"])
+        controller = pwd.getpwuid(profile["controller_uid"])
+        if (controller.pw_shell not in {"/usr/bin/nologin", "/sbin/nologin", "/usr/sbin/nologin"}
+                or not OPAQUE_ID.fullmatch(controller.pw_name) or caller.pw_gid == controller.pw_gid):
+            fail("Forgejo profile controller unavailable")
+        base = Path("/etc/dbsctr-forgejo")
+        for directory in (base.parent, base):
+            details = directory.lstat()
+            if not stat.S_ISDIR(details.st_mode) or details.st_uid != 0 or details.st_mode & 0o022:
+                fail("Forgejo profile directory unavailable")
+        lock = os.open(base / ".profile.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(lock, "rb") as stream:
+            details = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(details.st_mode) or details.st_uid != 0 or details.st_nlink != 1
+                    or stat.S_IMODE(details.st_mode) != 0o600):
+                fail("Forgejo profile lock unavailable")
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+            def control(*arguments):
+                subprocess.run(["/usr/bin/systemctl", *arguments], check=True, timeout=60,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+            _forgejo_profile_apply(preview, base, Path("/etc/systemd/system"), caller.pw_gid,
+                                   controller.pw_gid, controller.pw_name, control)
+    except (KeyError, OSError, ValueError, subprocess.SubprocessError):
+        fail("Forgejo profile apply unavailable; inspect local state before retrying")
+    print("Forgejo profile applied.")
+
+
+def _forgejo_broker_instance(enrollment):
+    if not re.fullmatch(r"[0-9a-f]{64}", enrollment):
+        fail("Forgejo broker enrollment unavailable")
+    directory = Path("/etc/dbsctr-forgejo")
+    value = _forgejo_root_json(directory / (enrollment + ".json"), 4096)
+    if isinstance(value, dict) and "profile" not in value:
+        value = {**value, "profile": None}
     if (not isinstance(value, dict)
             or set(value) != {"uid", "controller_uid", "origin", "repository", "account",
-                              "branch", "object_format"}
+                              "branch", "object_format", "profile"}
             or type(value["uid"]) is not int or not 0 < value["uid"] < 2**32 - 1
             or type(value["controller_uid"]) is not int or value["controller_uid"] != os.getuid()
             or value["uid"] == value["controller_uid"] or not isinstance(value["account"], str)
@@ -4508,6 +4745,30 @@ def _serve_forgejo_broker(enrollment: str) -> None:
     ref = "refs/heads/" + value["branch"]
     if _forgejo_broker_enrollment(value["uid"], identity, value["account"], ref) != enrollment:
         fail("Forgejo broker enrollment unavailable")
+    if value["profile"] is not None:
+        key = _forgejo_profile_key(value["uid"], identity["origin"])
+        if value["profile"] != key:
+            fail("Forgejo profile unavailable")
+        profile = _forgejo_profile_validate(_forgejo_root_json(directory / (key + ".profile.json"), 32768))
+        if not _forgejo_profile_admit(profile, value):
+            fail("Forgejo profile unavailable")
+    return value
+
+
+def _serve_forgejo_broker(enrollment: str) -> None:
+    import struct
+
+    if (sys.platform != "linux" or os.getuid() == 0
+            or not re.fullmatch(r"[0-9a-f]{64}", enrollment)
+            or os.environ.pop("LISTEN_PID", None) != str(os.getpid())
+            or os.environ.pop("LISTEN_FDS", None) != "1"):
+        fail("Forgejo broker activation unavailable")
+    os.environ.pop("LISTEN_FDNAMES", None)
+    os.set_inheritable(3, False)
+    value = _forgejo_broker_instance(enrollment)
+    identity = _forgejo_identity({"provider": "forgejo", "origin": value["origin"],
+                                  "repository": value["repository"]})
+    ref = "refs/heads/" + value["branch"]
     with socket.socket(fileno=3) as listener:
         if (listener.family != socket.AF_UNIX or listener.type != socket.SOCK_STREAM
                 or not listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)
@@ -4842,7 +5103,8 @@ def forgejo_selection(args):
     credential_source = getattr(args, "forge_credential_source", None)
     if not any(value is not None for value in selected) and credential_source is None:
         return None
-    if (not all(isinstance(value, str) and value for value in selected)
+    if (not all(isinstance(value, str) and value for value in selected[:3])
+            or (selected[3] is None and credential_source != "systemd-broker")
             or selected[0] != "forgejo"
             or getattr(args, "github_account", None) is not None
             or getattr(args, "github_repository", None) is not None):
@@ -4851,7 +5113,19 @@ def forgejo_selection(args):
         fail("Forgejo supports local-only registration; remote delivery is unavailable")
     identity = typed_repository_identity(dict(zip(("provider", "origin", "repository"), selected[:3])),
                                          "Forgejo selection")
-    if not OPAQUE_ID.fullmatch(selected[3]):
+    if selected[3] is None:
+        try:
+            uid = os.getuid()
+            key = _forgejo_profile_key(uid, identity["origin"])
+            selection = _forgejo_root_json(Path("/etc/dbsctr-forgejo") / (key + ".account.json"), 4096)
+            if (not isinstance(selection, dict) or set(selection) != {"uid", "origin", "account"}
+                    or type(selection["uid"]) is not int or selection["uid"] != uid
+                    or selection["origin"] != identity["origin"]):
+                raise ValueError()
+            selected[3] = selection["account"]
+        except (OSError, RuntimeError, ValueError, RecursionError):
+            fail("Forgejo profile account unavailable")
+    if not isinstance(selected[3], str) or not OPAQUE_ID.fullmatch(selected[3]):
         fail("Forgejo account selection is invalid")
     if credential_source is not None and credential_source not in FORGEJO_CREDENTIAL_SOURCES:
         fail("Forgejo credential source is invalid")
@@ -29080,6 +29354,14 @@ def parser():
             gateway.add_argument("--handle", required=True)
             gateway.add_argument("--expected-generation", type=int, required=True)
         gateway.set_defaults(func=command_integration_gateway)
+    forgejo_profile = commands.add_parser(
+        "forgejo-profile-preview", help="render an optional local Forgejo profile without applying it")
+    forgejo_profile.add_argument("--profile", required=True)
+    forgejo_profile.set_defaults(func=command_forgejo_profile_preview)
+    forgejo_apply = commands.add_parser("forgejo-profile-apply", help="apply a reviewed local Forgejo profile")
+    forgejo_apply.add_argument("--profile", required=True)
+    forgejo_apply.add_argument("--expected-digest", required=True)
+    forgejo_apply.set_defaults(func=command_forgejo_profile_apply)
     begin = commands.add_parser("begin")
     begin.add_argument("--cycle-id", required=True)
     begin.add_argument("--context", required=True)
@@ -29812,7 +30094,7 @@ def main():
         if (args.command == "initiative-auto" and args.initiative_action != "status") or (
                 args.command == "begin" and getattr(args, "forge_credential_source", None) == "systemd"):
             credential_scope.enter_context(_forgejo_systemd_scope())
-        if args.command == "validate":
+        if args.command in {"validate", "forgejo-profile-preview", "forgejo-profile-apply"}:
             args.func(args)
             return 0
         if args.command in {"validation-checkpoint", "validation-opt-out"}:

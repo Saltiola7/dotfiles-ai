@@ -1,5 +1,15 @@
 # dotfiles-ai Distribution Changelog
 
+## Optional Forgejo installation profile
+
+- Enroll one encrypted read-only credential for an explicit repository list.
+  Preview and apply the profile locally; GitHub and legacy single-repo
+  Forgejo setup remain unchanged.
+- Verify full broker-backed preflight with SHA-1 and SHA-256 fixtures,
+  including refusal of unlisted repositories without ref or cycle changes.
+- Local source delivery only; host installation and credential enrollment
+  use the separate administrator workflow.
+
 ## Forgejo comparison broker
 
 - Add an opt-in, read-only Linux broker for Forgejo comparisons. A separate
