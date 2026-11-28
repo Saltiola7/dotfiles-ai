@@ -124,12 +124,12 @@ class Native:
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                     or info.st_nlink != 1 or info.st_size > limit or info.st_mode & 0o022):
                 raise NativeError('private file unsafe or oversized')
-            data = b''
+            data = bytearray()
             while len(data) <= limit:
                 part = os.read(fd, min(65536, limit + 1 - len(data)))
                 if not part:
-                    return data
-                data += part
+                    return bytes(data)
+                data.extend(part)
             raise NativeError('private file oversized')
         finally:
             os.close(fd)
