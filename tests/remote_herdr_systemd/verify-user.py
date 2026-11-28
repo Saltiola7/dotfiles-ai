@@ -10,6 +10,7 @@ Runtime OpenAPI is checked before the first mutation. Unsupported schemas fail;
 the fixture never fabricates or migrates SQLite rows to satisfy the adapter.
 """
 import ast
+import copy
 import importlib.util
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,6 +18,7 @@ import json
 import os
 import re
 from pathlib import Path
+import selectors
 import signal
 import socket
 import sqlite3
@@ -38,6 +40,7 @@ NATIVE = HOME / '.opencode/bin/opencode'
 ROOT = HOME / '.local/state/dotfiles-ai/herdr-runtime'
 EXPECTED = HOME / 'qualification.json'
 R8_PRIOR_BOOT = HOME / 'qualification-r8-prior-boot.json'
+K_EXPECTED = HOME / 'qualification-k-edits.json'
 STEP = 'initialization'
 
 
@@ -60,15 +63,39 @@ def run(*argv, timeout=90, env=None):
         # registration, provider messages and command arguments remain withheld.
         reason = 'command-exit-' + str(result.returncode)
         hooks = {'install-00-remote-herdr.sh', 'install-00z-remote-herdr-core.sh',
+                 'install-herdr-skill.sh',
                  'install-01-remote-opencode.sh', 'install-04-remote-opencode-service.sh',
                  'install-05-remote-herdr-runtime.sh'}
         match = re.search(r'chezmoi: ([a-z0-9.-]+\.sh): exit status ([0-9]{1,3})', result.stderr)
         if match and match[1] in hooks:
             reason = match[1] + '-exit-' + match[2]
+        if argv[:3] == (BIN / 'herdr', 'agent', 'start'):
+            reason = agent_start_refusal(result.stderr) or reason
         raise CommandFailure(reason)
     if len(result.stdout) + len(result.stderr) > 2 * 1024 * 1024:
         raise CommandFailure('output-bound')
     return result.stdout.strip()
+
+
+def agent_start_refusal(stderr):
+    """Only publish known native codes, not the response message or data."""
+    known = {
+        'agent_pane_not_found', 'agent_pane_busy', 'agent_pane_unavailable',
+        'agent_start_input_failed', 'agent_name_taken', 'agent_start_failed',
+        'agent_kind_mismatch', 'agent_not_ready', 'agent_name_not_found',
+        'agent_start_transport_failed', 'timeout', 'agent_wait_timeout',
+        'invalid_agent_name', 'invalid_agent_argument', 'invalid_agent_timeout',
+        'unsupported_agent_kind',
+    }
+    if len(stderr) > 65536:
+        return None
+    try:
+        response = json.loads(stderr)
+    except (ValueError, RecursionError):
+        return None
+    error = response.get('error') if isinstance(response, dict) else None
+    code = error.get('code') if isinstance(error, dict) else None
+    return 'herdr-' + code.replace('_', '-') if isinstance(code, str) and code in known else None
 
 
 def load(name, path):
@@ -361,6 +388,44 @@ def cli(*args):
         raise CommandFailure('controller-' + label) from None
 
 
+def tui_refusal_labels():
+    """Fixed source labels of the TUI stop, recovery and boot paths."""
+    return {
+        'TUI source changed after capture': 'tui-source-changed-after-capture',
+        'TUI source process inventory changed after capture': 'tui-source-inventory-changed',
+        'TUI source run changed before stop': 'tui-source-run-changed-before-stop',
+        'TUI final file not bound to observed stop': 'tui-final-file-unbound',
+        'native readiness or stop proof unavailable': 'readiness-or-stop-proof-unavailable',
+        'TUI changed during owner observation': 'tui-changed-during-owner-observation',
+        'TUI snapshot changed during observation': 'tui-snapshot-changed-during-observation',
+        'TUI recovery snapshot has unexplained edits': 'tui-recovery-snapshot-unexplained-edits',
+        'TUI start file changed': 'tui-start-file-changed',
+        'TUI recovery identity mismatch': 'tui-recovery-identity-mismatch',
+        'TUI process exit not proven': 'tui-process-exit-unproven',
+        'TUI boot snapshot has unexplained edits': 'tui-boot-snapshot-unexplained-edits',
+        'TUI API snapshot schema incompatible': 'tui-api-schema-incompatible',
+        'TUI idle shell proof unavailable': 'tui-idle-shell-proof-unavailable',
+        'TUI wrapper client proof unavailable': 'tui-wrapper-client-proof-unavailable',
+        'TUI process or shared service changed during observation': 'tui-process-or-service-changed',
+        'private file unsafe or oversized': 'private-file-unsafe',
+        'TUI recovery unit state changed before start': 'tui-unit-changed-before-start',
+        'TUI boot snapshot differs from owned layout without live proof': 'tui-boot-edit-without-live-proof',
+        'TUI shutdown save does not match latest live proof': 'tui-shutdown-save-unproven',
+        'TUI shutdown not yet proven': 'tui-shutdown-not-proven',
+        'TUI shutdown save not newer than prior launch': 'tui-shutdown-save-not-newer',
+        'TUI boot observation changed': 'tui-boot-boundary-changed',
+        'TUI boot startup uncertain; use recover': 'tui-boot-startup-uncertain',
+        'TUI recovery awaits a matching native save': 'tui-recovery-awaits-native-save',
+        'TUI live endpoint not bound to retained start': 'tui-live-endpoint-unbound',
+        'TUI boot lost its live endpoint': 'tui-boot-lost-endpoint',
+        'TUI boot lost its verified layout': 'tui-boot-lost-layout',
+        'TUI shutdown public binding unavailable': 'tui-shutdown-public-binding-unavailable',
+        'TUI shutdown session binding unavailable': 'tui-shutdown-session-binding-unavailable',
+        'TUI owned records disagree without live proof': 'tui-owned-records-disagree',
+        'unfinished boot startup requires explicit recovery': 'unfinished-boot-needs-recover',
+    }
+
+
 def r1_refusal_labels():
     """Exact source refusals only; never interpolate native error payloads."""
     return {
@@ -379,7 +444,7 @@ def r1_refusal_labels():
     }
 
 
-def wait(check, seconds=120):
+def wait(check, seconds=120, *, interval=1):
     global STEP
     deadline = time.monotonic() + seconds
     failure = None
@@ -392,7 +457,7 @@ def wait(check, seconds=120):
             failure = (STEP, error.reason)
         except Exception:
             pass  # Observations only; never retry native mutations.
-        time.sleep(1)
+        time.sleep(interval)
     if failure is not None:
         STEP, reason = failure
         raise CommandFailure(reason) from None
@@ -839,7 +904,8 @@ def observe(target, plan):
         backend = Native(HOME, store)
         manifest = store.read('manifest.json')
         require(manifest is not None and manifest['runtime'] == target)
-        difference = semantic_difference(backend._semantic(manifest['plan']), backend._semantic(plan))
+        compare = native_semantic(backend) if target == 'tui' else backend._semantic
+        difference = semantic_difference(compare(manifest['plan']), compare(plan))
         if difference:
             raise CommandFailure('manifest-' + difference)
         STEP = 'observe-' + target + '-verify'
@@ -916,12 +982,14 @@ def observe(target, plan):
                     STEP = 'observe-' + target + '-session-api-identity'
                     require(data['id'] == pane['session_id'])
                     STEP = 'observe-' + target + '-session-api-directory'
-                    require(data['location']['directory'] == pane['cwd'])
+                    if data['location']['directory'] != pane['cwd']:
+                        raise CommandFailure('directory-mismatch')
         if target == 'herdr-core':
             STEP = 'observe-herdr-core-tui-inactive'
             require(unit('show', 'remote-herdr-tui.service', '-p', 'ActiveState', '--value') == 'inactive')
             transient_owners(backend, clients)
         else:
+            STEP = 'observe-tui-unit-active'
             require(unit('is-active', 'remote-herdr-tui.service') == 'active')
         return capture
 
@@ -2670,6 +2738,17 @@ def prepare():
         prepare_fixture(provider)
 
 
+def installed_v2_tui_plugin(config):
+    """Fresh fixture only: check Herdr's native V2 registration, not just V1 assets."""
+    registration = config / 'cli.json'
+    if not registration.is_file():
+        return False
+    value = json.loads(registration.read_text())
+    return (isinstance(value, dict) and isinstance(value.get('plugins'), list)
+            and './herdr-opencode' in value['plugins']
+            and (config / 'herdr-opencode/tui.js').is_file())
+
+
 def prepare_fixture(provider):
     global STEP
     STEP = 'install-bootstrap-config'
@@ -2683,6 +2762,13 @@ def prepare_fixture(provider):
     write(opencode_config / 'opencode.json', provider.config())
     STEP = 'install-apply'
     run(BIN / 'chezmoi', '-c', CONFIG, '-S', SOURCE, 'apply', timeout=600)
+    STEP = 'verify-installed-opencode-tui-integration'
+    require((opencode_config / 'herdr-tui-session.js').is_file())
+    require((opencode_config / 'tui.jsonc').is_file())
+    # Missing registration can be a deliberate migration deferral. Do not
+    # write preferences or claim the integration works based on asset files.
+    if not installed_v2_tui_plugin(opencode_config):
+        raise CommandFailure('v2-registration-missing')
     # Pause only the disposable timer during serial fixture manipulation.
     STEP = 'pause-restore-timer'
     unit('stop', 'remote-herdr-restore.timer', 'remote-herdr-restore.service')
@@ -2983,8 +3069,11 @@ def arm_r8():
     from controller import Controller, ControllerError
     with Store(ROOT) as store:
         backend = Native(HOME, store)
+        STEP = 'r8-capture-owned-tui'
         captured = backend.capture('tui')
+        STEP = 'r8-stop-owned-tui'
         backend.stop('tui', captured)
+        STEP = 'r8-confirm-owned-tui-stopped'
         require(not backend.endpoint_present('tui') and not backend.endpoint_present('herdr-core'))
     STEP = 'r8-create-fixture-sessions'
     cwd = str(HOME / 'project alpha')
@@ -3092,6 +3181,7 @@ def verify_r8(*, recover):
                                      native_semantic(backend))
 
         wait(ready, seconds=760)
+        stop_restore_ticks()
     observe('tui', plan)
     with Store(ROOT) as store:
         backend = Native(HOME, store)
@@ -3109,6 +3199,433 @@ def verify_r8(*, recover):
     print('F07: r8-exact-50-shared-service-clients', 'recovered' if recover else 'second-boot')
 
 
+def k_edited_plan(original, session, ratio):
+    """Independent expected plan; never derive the expected layout from a save."""
+    plan = copy.deepcopy(original)
+    space = plan['spaces'][0]
+    tabs = space['tabs']
+    require(len(tabs) == 24 and len(tabs[1]['panes']) == 2)
+    tabs[1]['panes'].pop()
+    tabs[1]['root'] = {'pane': tabs[1]['panes'][0]['key']}
+    tabs[2]['root']['ratio'] = ratio
+    key = f's0-t{len(tabs)}-p0'
+    tabs.append({'name': 'Later tab', 'root': {'pane': key},
+                 'panes': [{'key': key, 'session_id': session, 'cwd': space['directory']}]})
+    return plan
+
+
+def k_resize(backend, pane, tab, previous):
+    """Use the advertised 0.9.5 pane-targeted cell adjustment."""
+    from layout import _f32
+    tool = BIN / 'herdr'
+    help_text = run(tool, 'pane', 'resize', '--help')
+    require(all(option in help_text for option in ('--pane', '--direction', '--amount')))
+    before = backend.tui('layout.export', {'tab_id': tab})['layout']['root']
+    require(before['direction'] == 'right' and _f32(before['ratio']) == _f32(previous))
+    run(tool, 'pane', 'resize', '--pane', pane, '--direction', 'right', '--amount', '8')
+    root = backend.tui('layout.export', {'tab_id': tab})['layout']['root']
+    require(root['type'] == 'split' and root['direction'] == 'right')
+    ratio = root['ratio']
+    require(0 < ratio < 1 and _f32(ratio) != _f32(previous))
+    return ratio
+
+
+def k_service_only_restart(plan):
+    """F01 owns this effect in the disposable fixture. No TUI quit/start."""
+    global STEP
+    STEP = 'k-service-only-restart'
+    Store, Native = adapter()
+    f01 = load('f01', '/opt/f01/verify-user.py')
+    pid = backend_pid()
+    # This observation uses only native endpoints and /proc. Do not contend
+    # for the controller's journal lock while the timer owns reconciliation.
+    backend = Native(HOME, None)
+    run_proof = backend.tui_run()
+    old_service = backend._pid_proofs([pid])
+    STEP = 'k-service-only-restart-command'
+    unit('start', 'remote-herdr-restore.timer')
+    unit('restart', 'opencode-shared.service')
+    STEP = 'k-service-only-restart-ready'
+    new_pid, server = f01.ready(previous=pid)
+    STEP = 'k-service-only-reconnect'
+    state, clients_seen, connected = 'not-observed', 0, 0
+
+    def reconnected():
+        nonlocal state, clients_seen, connected
+        state, clients_seen, connected = 'tui-run-changed-or-unavailable', 0, 0
+        require(backend.tui_run() == run_proof)
+        state = 'prior-service-exit-unproven'
+        require(backend._pids_absent(old_service))
+        state = 'exact-client-coverage-unproven'
+        clients = backend._coverage(plan)
+        clients_seen = len(clients)
+        require(clients_seen == 50)
+        state = 'new-service-connections-unproven'
+        connected = sum(bool(f01.connected(c['pid'], urlsplit(server).port)) for c in clients)
+        if connected != 50:
+            return False
+        state = 'runtime-changed-during-observation'
+        return (backend.tui_run() == run_proof and backend.shared_main_pid() == new_pid
+                and backend._coverage(plan) == clients)
+
+    try:
+        # The managed controller relaunches one pane at a time through the
+        # paced wrapper, with a 620-second recovery budget.
+        wait(reconnected, seconds=700)
+    except RuntimeError:
+        raise CommandFailure(f'{state}-exact-{clients_seen}-connected-{connected}') from None
+    STEP = 'k-service-only-restart-final'
+    stop_restore_ticks()
+    require(backend_pid() == new_pid)
+    require(backend.tui_run() == run_proof)
+    with Store(ROOT) as store:
+        require(not store.read('tui-reconnect.json'))
+        witness = store.read('tui-observation.json')
+        require(not witness['hold'] and witness['run'] == run_proof)
+        require(len(witness['clients']) == 50
+                and all(client['service']['pid'] == new_pid for client in witness['clients'].values()))
+    print('F07: service-only-restart-exact-clients-50', flush=True)
+    return new_pid
+
+
+def later_witness_diagnostic(Store, Native):
+    """Read-only follow-up; never clear the hold or substitute for the timer."""
+    labels = tui_refusal_labels() | {
+        'TUI unknown foreground process': 'unknown-foreground',
+        'TUI session process coverage incomplete': 'process-coverage',
+        'TUI per-pane session process coverage incomplete': 'pane-process-coverage',
+        'TUI agent identity not live': 'agent-not-live',
+        'TUI unsupported or unknown agent': 'agent-identity',
+        'unsupported agent identity': 'saved-agent-identity',
+        'contradictory OpenCode session identities': 'contradictory-session',
+        'session client coverage incomplete or duplicate': 'client-coverage',
+        'session client directory mismatch': 'client-directory',
+        'session client executable or identity unsupported': 'client-argv',
+        'OpenCode session identity or directory unavailable': 'database-session-directory',
+        'shared service attachment unavailable': 'shared-attachment',
+        'shared service owner unavailable': 'shared-owner',
+        'native observation or mutation uncertain': 'native-uncertain',
+    }
+    try:
+        with Store(ROOT) as store:
+            manifest = store.read('manifest.json')
+            witness = store.read('tui-observation.json')
+            view, disk, _ = Native(HOME, store).tui_owner_view(manifest['plan'], witness)
+            from layout import tui_save_matches_view
+            return ('readback-matching-save' if tui_save_matches_view(disk, view['view'])
+                    else 'readback-unmatched-save')
+    except Exception as error:
+        return labels.get(str(error), 'unclassified')
+
+
+def k_observe_later(new):
+    """Wait for the regular timer to prove the new pane, before the final edits."""
+    global STEP
+    STEP = 'k-observe-later-start-timer'
+    Store, Native = adapter()
+    unit('start', 'remote-herdr-restore.timer')
+    STEP = 'k-observe-later-timer-witness'
+    counts = (0, 0, 0, 0)
+
+    def seen():
+        nonlocal counts
+        with Store(ROOT) as store:
+            record = store.read('tui-observation.json')
+            if not record:
+                return False
+            bindings = record['clients'].values()
+            matches = sum(c['session_id'] == new and c['run'] == record['run'] for c in bindings)
+            same_run = record['run'] == Native(HOME, store).tui_run()
+            counts = (len(bindings), matches, int(bool(record['hold'])), int(same_run))
+            return not record['hold'] and same_run and len(bindings) == 51 and matches == 1
+    try:
+        wait(seen, seconds=360)
+    except CommandFailure:
+        raise
+    except RuntimeError:
+        diagnostic = later_witness_diagnostic(Store, Native)
+        raise CommandFailure(('clients-%d-later-%d-hold-%d-current-run-%d' % counts)
+                             + '-probe-' + diagnostic) from None
+    STEP = 'k-observe-later-drain-timer'
+    stop_restore_ticks()
+
+
+def stop_restore_ticks():
+    """Drain the oneshot; a prior refusal is not a running lock owner."""
+    unit('stop', 'remote-herdr-restore.timer')
+
+    def idle():
+        properties = dict(line.split('=', 1) for line in unit(
+            'show', 'remote-herdr-restore.service', '-p', 'ActiveState', '-p', 'MainPID',
+            '-p', 'Result', '-p', 'ExecMainStatus').splitlines())
+        if properties.get('MainPID') != '0':
+            return False
+        if properties.get('ActiveState') == 'inactive':
+            return 'inactive'
+        if (properties.get('ActiveState') == 'failed' and properties.get('Result') == 'exit-code'
+                and properties.get('ExecMainStatus') == '75'):
+            return 'prior-refusal'
+        return False
+
+    if wait(idle) == 'prior-refusal':
+        # Do not clear the failure or run restore. The caller must still prove
+        # its boot, client coverage or live observation independently.
+        print('F07: restore-service-quiescent-after-refusal')
+
+
+def manifest_digest(manifest):
+    return hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
+
+
+def k_arm():
+    """Exercise the owner CLI and native shutdown writer on the 50-client TUI."""
+    global STEP
+    Store, Native = adapter()
+    from layout import from_tui_snapshot
+    STEP = 'k-edit-preconditions'
+    # Stop future ticks; let any current owner finish normally.
+    stop_restore_ticks()
+    original = json.loads(EXPECTED.read_text())
+    pid = backend_pid()
+    space = original['spaces'][0]
+    closed = space['tabs'][1]['panes'][1]['session_id']
+    resize_target = space['tabs'][2]['panes'][0]['session_id']
+    cwd = space['directory']
+    new = api('post', '/api/session', {'location': {'directory': cwd}, 'title': 'Later fixture',
+              'model': {'id': 'held', 'providerID': 'rrw007f'}})['data']['id']
+    tool = BIN / 'herdr'
+    with Store(ROOT) as store:
+        backend = Native(HOME, store)
+        semantic = native_semantic(backend)
+        require(semantic(store.read('manifest.json')['plan']) == semantic(original))
+        require(len(backend._coverage(original)) == 50 and not backend.scan({new}))
+        prior_boot = store.read('boot.json')['receipt']['txid']
+        journal = hashlib.sha256((ROOT / 'transaction.json').read_bytes()).hexdigest()
+        snapshot = backend.tui('session.snapshot', {})['snapshot']
+        wid = snapshot['workspaces'][0]['workspace_id']
+        def find(session):
+            rows = [p for p in snapshot['panes'] if (p.get('agent_session') or {}).get('value') == session]
+            require(len(rows) == 1 and rows[0]['workspace_id'] == wid)
+            return rows[0]
+        closed_pane = find(closed)['pane_id']
+        resized = find(resize_target)
+        STEP = 'k-create-native-tab'
+        result = json.loads(run(tool, 'tab', 'create', '--workspace', wid, '--cwd', cwd,
+                                '--label', 'Later tab', '--no-focus'))
+        created = result.get('result', result)
+        tid, pane = created['tab']['tab_id'], created['root_pane']['pane_id']
+        STEP = 'k-start-native-agent-in-tab'
+        # Agent names are unique across the TUI; kind selects the executable.
+        run(tool, 'agent', 'start', 'rrw-k-later', '--kind', 'opencode', '--pane', pane,
+            '--', '--session', new)
+        STEP = 'k-observe-native-agent-session'
+        counts = (0, 0, 0)
+
+        def new_agent_ready():
+            nonlocal counts
+            latest = backend.tui('session.snapshot', {})['snapshot']
+            panes = [p for p in latest['panes'] if p['tab_id'] == tid]
+            target = [p for p in panes if p['pane_id'] == pane]
+            counts = (len(panes), len(target), sum(bool(p.get('agent_session')) for p in target))
+            return (len(panes) == 1 and panes[0]['pane_id'] == pane
+                    and (panes[0].get('agent_session') or {}).get('value') == new)
+        try:
+            wait(new_agent_ready)
+        except RuntimeError:
+            # Keep the measurements on the terminal failure line, so the
+            # container's stdout/stderr forwarding cannot separate them.
+            raise CommandFailure('tab-panes-%d-target-panes-%d-reported-%d' % counts) from None
+    k_observe_later(new)
+    STEP = 'k-validate-later-witness-after-drain'
+    with Store(ROOT) as store:
+        backend = Native(HOME, store)
+        witness = store.read('tui-observation.json')
+        require(not witness['hold'] and len(witness['clients']) == 51)
+        # The timer may already have adopted the added tab before the final
+        # resize/close. Offline adoption must back up the actual prior owner.
+        prior_manifest = manifest_digest(store.read('manifest.json'))
+        run_proof = witness['run']
+        proofs = [binding['process'] for binding in witness['clients'].values()]
+        STEP = 'k-resize-native-split-after-last-tick'
+        ratio = k_resize(backend, resized['pane_id'], resized['tab_id'], space['tabs'][2]['root']['ratio'])
+        STEP = 'k-close-native-owned-pane'
+        run(tool, 'pane', 'close', closed_pane)
+        plan = k_edited_plan(original, new, ratio)
+        wait(lambda: not backend.scan({closed}) and len(backend._coverage(plan)) == 50)
+    STEP = 'k-native-shutdown-save'
+    run(tool, 'session', 'stop', 'default', '--json')
+    wait(lambda: not backend.endpoint_present('tui') and backend.tui_unit_stopped()
+         and backend._pids_absent([run_proof]) and backend._pids_absent(proofs))
+    saved, final_file = backend.snapshot_evidence()
+    require(backend.final_tui_file(run_proof, final_file))
+    require(semantic(from_tui_snapshot(saved)) == semantic(plan))
+    require(not backend.endpoint_present('herdr-core'))
+    # Fixture expectations only; no write to any controller/native state.
+    write(K_EXPECTED, {'plan': plan, 'closed': closed, 'new': new, 'prior_boot': prior_boot,
+                       'exited': proofs, 'journal': journal, 'boots': 0,
+                       'prior_manifest': prior_manifest})
+    require(backend_pid() == pid)
+
+
+def k_boot(*, second):
+    global STEP
+    STEP = 'k-second-boot' if second else 'k-first-boot'
+    evidence = json.loads(K_EXPECTED.read_text())
+    require(evidence['boots'] == int(second))
+    plan = evidence['plan']
+    pid = backend_pid()
+    Store, Native = adapter()
+    def completed():
+        with Store(ROOT) as store:
+            return r8_boot_ready(store.read('boot.json'), evidence['prior_boot'], plan,
+                                 native_semantic(Native(HOME, store)))
+    wait(completed, seconds=760)
+    # Give the following observations an uncontended window, after the boot
+    # journal proves the real timer completed its start under its own lock.
+    stop_restore_ticks()
+    captured = observe('tui', plan)
+    STEP = 'k-second-boot-client-exit' if second else 'k-first-boot-client-exit'
+    with Store(ROOT) as store:
+        backend = Native(HOME, store)
+        require(len(captured['clients']) == 50 and backend._pids_absent(evidence['exited']))
+        STEP = 'k-boot-closed-and-later-client-coverage'
+        require(not backend.scan({evidence['closed']}) and len(backend.scan({evidence['new']})) == 1)
+        STEP = 'k-boot-switch-journal-unchanged'
+        require(hashlib.sha256((ROOT / 'transaction.json').read_bytes()).hexdigest() == evidence['journal'])
+        STEP = 'k-boot-exact-prior-manifest-backup'
+        manifest = store.read('manifest.json')
+        require(manifest_digest(store.read(manifest['receipt']['adoption_backup'])['manifest'])
+                == evidence['prior_manifest'])
+        evidence.update(prior_boot=store.read('boot.json')['receipt']['txid'], boots=evidence['boots'] + 1,
+                        exited=fixture_captured_client_proofs(backend, captured))
+    write(K_EXPECTED, evidence)
+    STEP = 'k-boot-shared-backend-unchanged'
+    require(backend_pid() == pid)
+    print('F07: edited-layout-exact-clients-50', 'second-boot' if second else 'first-boot', flush=True)
+    if second:
+        k_collision()
+        k_same_os_restarts(plan, pid, evidence['closed'])
+        k_service_only_restart(plan)
+
+
+def k_same_os_restarts(plan, service_pid, closed):
+    """Two real clean exits on one Linux boot; interrupt one authorized start."""
+    global STEP
+    from controller import Controller
+    Store, Native = adapter()
+    for interrupted in (False, True):
+        STEP = 'k-interrupted-same-os-start' if interrupted else 'k-first-same-os-start'
+        with Store(ROOT) as store:
+            backend = Native(HOME, store)
+            prior = store.read('boot.json')
+            live = backend.tui_run()
+            witness = store.read('tui-observation.json')
+            require(witness['run'] == live and not witness['hold'] and len(witness['clients']) == 50)
+        run(BIN / 'herdr', 'session', 'stop', 'default', '--json')
+        wait(lambda: backend.tui_unit_stopped() and not backend.endpoint_present('tui')
+             and backend._pids_absent([live]) and backend._pids_absent(witness['pids']))
+        if interrupted:
+            with Store(ROOT) as store:
+                backend = Native(HOME, store)
+                original = backend.command
+                def checkpoint(argv, timeout=30):
+                    if argv == ['/usr/bin/systemctl', '--user', 'start', 'remote-herdr-tui.service']:
+                        raise CommandFailure('k-start-checkpoint')
+                    return original(argv, timeout=timeout)
+                backend.command = checkpoint
+                try:
+                    Controller(store, backend).restore()
+                except CommandFailure as error:
+                    require(error.reason == 'k-start-checkpoint')
+                else:
+                    raise CommandFailure('k-start-checkpoint-missed')
+                require(store.read('boot.json')['status'] == 'start_pending')
+            cli('recover')
+        else:
+            run(BIN / 'remote-herdr', 'restore', timeout=855)
+        capture = observe('tui', plan)
+        with Store(ROOT) as store:
+            backend = Native(HOME, store)
+            new = backend.tui_run()
+            require(live != new and live['boot_id'] == new['boot_id'] and backend._pids_absent([live]))
+            require(r8_boot_ready(store.read('boot.json'), prior['receipt']['txid'], plan, native_semantic(backend)))
+            witness = store.read('tui-observation.json')
+            require(witness['run'] == new and len(witness['clients']) == 50)
+            require(witness['pids'] == capture['pids'] and not backend.scan({closed}))
+        require(backend_pid() == service_pid)
+
+
+def k_collision():
+    global STEP
+    STEP = 'k-prove-background-restore-lock'
+    Store, Native = adapter()
+    from controller import ControllerBusy
+    def held():
+        try:
+            with Store(ROOT):
+                return False
+        except ControllerBusy as busy:
+            backend = Native(HOME, Store(ROOT))
+            pid = int(unit('show', 'remote-herdr-restore.service', '-p', 'MainPID', '--value'))
+            if pid <= 1:
+                return False
+            fd = os.pidfd_open(pid)
+            try:
+                if (backend.process_argv(pid)[-2:] != [str(BIN / 'remote-herdr'), 'restore']
+                        or not backend.background_restore_holds(busy.identity, timeout=3)
+                        or pid != int(unit('show', 'remote-herdr-restore.service', '-p', 'MainPID', '--value'))):
+                    return False
+                return os.dup(fd), busy.identity
+            finally:
+                os.close(fd)
+    before = [(ROOT / file).read_bytes() for file in ('transaction.json', 'boot.json', 'manifest.json')]
+    STEP = 'k-start-background-restore-for-contention'
+    unit('start', '--no-block', 'remote-herdr-restore.service')
+    STEP = 'k-observe-background-restore-lock'
+    fd, identity = wait(held, seconds=30, interval=0.025)
+    # Pause only the proved disposable unit's PID (never a TUI, client, or
+    # shared service). Resume even if the waiter's handshake fails.
+    waiter = None
+    paused = False
+    try:
+        STEP = 'k-pause-proven-background-owner'
+        signal.pidfd_send_signal(fd, signal.SIGSTOP)
+        paused = True
+        STEP = 'k-recheck-paused-background-lock'
+        require(Native(HOME, Store(ROOT)).background_restore_holds(identity, timeout=3))
+        STEP = 'k-manual-recover-reports-background-wait'
+        waiter = subprocess.Popen([BIN / 'remote-herdr', 'recover'], cwd=HOME,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        require(waiter.stderr is not None)
+        with selectors.DefaultSelector() as selector:
+            selector.register(waiter.stderr, selectors.EVENT_READ)
+            require(selector.select(12))
+            require(os.read(waiter.stderr.fileno(), 256) == (
+                    b'Herdr recover: waiting for the background restore to release the runtime state\n'))
+    finally:
+        try:
+            if paused:
+                signal.pidfd_send_signal(fd, signal.SIGCONT)
+        finally:
+            os.close(fd)
+            if waiter is not None:
+                try:
+                    output = waiter.communicate(timeout=200)
+                finally:
+                    if waiter.poll() is None:
+                        waiter.kill()
+                        waiter.communicate()
+    STEP = 'k-manual-recover-finishes-after-release'
+    require(waiter is not None and waiter.returncode == 0 and output == (b'', b''))
+    STEP = 'k-manual-recover-refuses-unrelated-owner'
+    with Store(ROOT):
+        result = subprocess.run([BIN / 'remote-herdr', 'recover'], capture_output=True, cwd=HOME, timeout=10)
+        require(result.returncode == 75 and not result.stdout and result.stderr == (
+                b'Herdr recover did not run: state held; background restore ownership not proven\n'))
+    STEP = 'k-contention-preserves-owned-records'
+    require(before == [(ROOT / file).read_bytes() for file in ('transaction.json', 'boot.json', 'manifest.json')])
+
+
 if __name__ == '__main__':
     try:
         os.umask(0o077)
@@ -3117,7 +3634,9 @@ if __name__ == '__main__':
         stages = {'prepare': prepare, 'verify-core': lambda: boot('herdr-core'),
                   'verify-tui': lambda: (boot('tui'), arm_r8()),
                   'verify-r8-recover': lambda: verify_r8(recover=True),
-                  'verify-r8-boot': lambda: verify_r8(recover=False)}
+                  'verify-r8-boot': lambda: (verify_r8(recover=False), k_arm()),
+                  'verify-k-boot': lambda: k_boot(second=False),
+                  'verify-k-second-boot': lambda: k_boot(second=True)}
         stages[sys.argv[1]]()
         print('F07: stage-complete')
     except Exception as error:
@@ -3142,7 +3661,9 @@ if __name__ == '__main__':
             'session client coverage incomplete or duplicate': 'session-client-coverage',
         }
         protocol_labels.update(r1_refusal_labels())
-        if type(error).__name__ == 'NativeError' and str(error) in protocol_labels:
+        protocol_labels.update(tui_refusal_labels())
+        # Both classes carry fixed source labels only.
+        if type(error).__name__ in ('NativeError', 'ControllerError') and str(error) in protocol_labels:
             suffix = '-' + protocol_labels[str(error)]
         if type(error).__name__ == 'NativeError' and str(error) == 'native observation or mutation uncertain':
             suffix = '-native-uncertain-origin-' + recovery_origin(
