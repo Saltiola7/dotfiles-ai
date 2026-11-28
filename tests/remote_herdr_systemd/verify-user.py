@@ -3700,6 +3700,10 @@ def reconnect_smoke(sample):
             require(all(c['service'] == old_service[0] for c in old['clients'].values()))
         mark('baseline-exact-50')
 
+        STEP = 'smoke-install-profile'
+        adapter_file = HOME / '.local/share/dotfiles-ai/remote-herdr/native.py'
+        with adapter_file.open('ab') as stream:
+            stream.write(b'\n\n' + Path('/opt/f07/reconnect-profile.py').read_bytes())
         replaced = time.monotonic()
         STEP = 'smoke-replace-backend'
         unit('restart', 'opencode-shared.service')
@@ -3732,6 +3736,11 @@ def reconnect_smoke(sample):
         result = unit('show', 'remote-herdr-restore.service', '--property=Result', '--value')
         outcome = result if result in {'success', 'exit-code', 'timeout', 'signal', 'resources'} else 'other'
         mark(f'unit-{outcome}', replaced)
+        profile_file = HOME / 'reconnect-profile.txt'
+        if profile_file.exists():
+            for line in profile_file.read_text().splitlines():
+                if re.fullmatch(r'profile-[a-z0-9-]+ seconds=[0-9]+\.[0-9]+', line):
+                    print(f'F07-SMOKE: {line}', flush=True)
         with Store(ROOT) as store:
             backend = Native(HOME, store)
             intent = store.read('tui-reconnect.json')
