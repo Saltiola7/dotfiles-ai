@@ -46,11 +46,34 @@ verify that the installed grant covers the exact plan and draft delivery.
 If batch authorization is unavailable, report that limitation before launch.
 An approved planning document alone cannot register cycles.
 
-On an enrolled host, carry the exact claims, approved-at and expiry from
-`draft-worker-batch preview` into `accept --approval agent-confirmed` only
-after the operator approves that digest. Resume with `build --grant` rather
-than creating another session. Inside a registered worker use `dbsctrctl
-draft-worker-batch scope` to read its reviewed inputs. Outside Herdr, report
+### Draft-only batch
+
+A draft-only batch needs no Auto enrollment and owns no protected delivery.
+Discovery declares one claims document: per slice the prepared `cycle_id`,
+`risk`, `write_set`, `shared_resources`, and the worker `agent`, `model`
+and `variant`. Commit it beside the manifest. Build prepares one clean
+Worktrunk checkout per slice on `dbsctr/<context>/<cycle_id>` at the base,
+then runs
+
+    dbsctrctl draft-worker-batch preview --source <discovery-checkout> \
+      --manifest docs/initiatives/<slug>/MANIFEST.json --claims <claims.json> \
+      --base-branch main --github-account <account> --writer-agent <agent>
+
+A relative claims path resolves inside the source checkout; `--claims -`
+reads stdin where Plan cannot write files. Preview derives each slice's
+committed plan, checks that the running OpenCode service serves every worker
+route, and returns one `approval_digest` with the expiry. Only after the
+operator approves that exact digest, Build repeats the arguments with the
+`--approved-at` and `--expires-at` from the preview and adds
+`accept --approval agent-confirmed --approval-digest <digest>`. Resume with
+`build --grant GRANT`: a later process or a restarted OpenCode service
+reattaches the same workers. Upgraded helper code, another OpenCode version
+or an advanced Discovery checkout needs a new review. An enrolled owner
+recipe may omit the five draft-only arguments.
+
+A worker session opens with `Continue the approved DBSCTR Initiative
+activation <id>.` It runs `dbsctrctl status`, then `dbsctrctl
+draft-worker-batch scope`, and stays inside that write set. Outside Herdr, report
 the native session ID and checkout for each slice. Inside Herdr, attach a
 named Herdr tab to each reported top-level Build session. Announce the slice, tab and branch
 even when opening tabs without focus. Confirm Build mode, native session ID,

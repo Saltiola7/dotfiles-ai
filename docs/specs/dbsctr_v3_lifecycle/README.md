@@ -4,6 +4,15 @@ For a prepared GitHub Initiative, `draft-worker-batch preview` binds the selecte
 slices and worker routes to one expiring draft-only approval. Build may accept
 the operator-reviewed digest and resume its durable grant. See the
 [batch contract](../../initiatives/native-slice-builders/DRAFT-WORKER-BATCH.md).
+With `--source`, `--manifest`, `--base-branch`, `--github-account` and
+`--writer-agent`, the batch is draft-only: its recipe is derived from committed
+Discovery material, the native service is qualified live, and no owner recipe,
+qualification file or protected-delivery enrollment exists. The grant binds
+the qualified OpenCode version and installed helper code; worker routes must
+be served by the running service at approval and launch. The host needs an
+OpenCode release listed in the writer's `QUALIFIED_VERSIONS` and a state
+directory that is a real private directory; run the opt-in
+`test_initiative_opencode_live.py` check before admitting another release.
 
 [Completion at verified merge](features/draft-merge-completion.md) specifies
 the plan-bound `draft_pr` contract, implemented in source: publication freezes

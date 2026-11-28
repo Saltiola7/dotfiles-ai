@@ -79,7 +79,12 @@ def _identifier(value: object) -> str:
 def read_recipe(custody: l.Custody) -> RuntimeRecipe:
     """Read only the repository's fixed owner-only runtime recipe."""
     raw = custody._read(custody.directory / "initiative-runtime.json")
-    value = l.object_value(json.loads(raw, object_pairs_hook=l.no_duplicates))
+    return parse_recipe(json.loads(raw, object_pairs_hook=l.no_duplicates))
+
+
+def parse_recipe(document: object) -> RuntimeRecipe:
+    """Validate one decoded owner recipe or a draft-only recipe derived by the helper."""
+    value = l.object_value(document)
     version = value.get("schema_version")
     common = {"schema_version", "authority_checkout", "manifest_path", "writer_agent", "slices"}
     provider_fields = {1: {"github_account"}, 2: {"forgejo"}, 3: {"forgejo", "credential_source"}}

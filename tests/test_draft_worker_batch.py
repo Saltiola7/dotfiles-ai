@@ -43,6 +43,18 @@ class Fixture:
     def operator_identity(self):
         return "fixture"
 
+    def draft_only(self):
+        return False
+
+    def adopt(self, graph):
+        return None
+
+    def require_routes(self, workers):
+        return None
+
+    def qualify(self):
+        return None
+
     def binding(self, _recipe):
         return binding()
 
@@ -160,7 +172,7 @@ def test_overlap_retained_until_terminal_delivery(tmp_path):
 def test_cli_chat_confirmation_binds_exact_preview_without_reading_stdin(launch, tmp_path, monkeypatch, capsys):
     helper, _, _ = launch
     fixture = Fixture(tmp_path)
-    monkeypatch.setattr(helper, "DraftWorkerRuntime", lambda root: fixture)
+    monkeypatch.setattr(helper, "DraftWorkerRuntime", lambda root, request=None: fixture)
     monkeypatch.setattr(helper, "now", lambda: NOW)
     monkeypatch.setattr(helper.sys, "stdin", None)
     spec = tmp_path / "claims.json"
@@ -178,7 +190,8 @@ def test_cli_chat_confirmation_binds_exact_preview_without_reading_stdin(launch,
     changed = selection()
     changed["second"]["model"] = "fixture/another"
     spec.write_text(json.dumps(changed))
-    with pytest.raises(ValueError, match="approval changed"):
+    # The CLI reports a bounded refusal; the orchestrating session never sees a traceback.
+    with pytest.raises(RuntimeError, match="draft batch refused: draft batch approval changed"):
         helper.command_draft_worker_batch(accept)
 
 

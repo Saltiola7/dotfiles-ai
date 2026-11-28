@@ -86,7 +86,8 @@ def test_runtime_units_preserve_native_core_and_shared_backend_ownership():
     assert 'ExecStop=' not in service and 'ExecStop=' not in tui
     assert 'herdr-core serve' not in service + timer + tui
     pins = json.loads(render('private_dot_config/dotfiles-ai/herdr-runtime.json.tmpl'))
-    assert pins['tui_version'] == '0.9.5' and len(pins['tui_sha256']) == 64
+    assert pins['tui_version'] == '0.9.5+rrw.007k.1'
+    assert pins['tui_sha256'] == '6d7e395e204a54cea5257a9b397caf34aac7cd53e47a8778861c852252996cd9'
     assert pins['core_version'] == '0.1.18' and len(pins['core_sha256']) == 64
 
 
@@ -116,3 +117,18 @@ def test_effective_managed_files_include_pins_only_for_remote(remote):
                  '.local/share/dotfiles-ai/remote-herdr/controller.py',
                  '.config/systemd/user/remote-herdr-restore.timer'):
         assert (path in managed) is remote
+
+
+def test_tui_installer_digest_skip_is_confined_to_the_managed_remote():
+    path = 'run_onchange_after_install-00-remote-herdr.sh.tmpl'
+    renders = {remote: render(path, remote=remote, options={'linux_workstation': {'enabled': not remote}})
+               for remote in (True, False)}
+    for script in renders.values():
+        subprocess.run(['bash', '-n'], input=script, text=True, check=True)
+    verified = 'printf \'%s  %s\\n\' "$sha256" "$target" | sha256sum --check --status'
+    legacy = 'if [[ -z ${managed_remote:-} && -x $target && ! -L $target && $($target --version 2>/dev/null) == "herdr $version" ]]; then'
+    assert 'managed_remote=1' in renders[True] and verified in renders[True]
+    assert '0.9.5+rrw.007k.1' in renders[True]
+    # Stock workstation installs never set the flag: version-only skip, upstream pin.
+    assert 'managed_remote=1' not in renders[False] and legacy in renders[False]
+    assert 'rrw.007k' not in renders[False] and 'herdrdev/herdr/releases/download/v0.9.5' in renders[False]

@@ -23,6 +23,9 @@ _MESSAGE_ID = r"msg_[A-Za-z0-9]{1,80}"
 _SESSION_ROUTE = rf"/api/session/{_SESSION_ID}"
 _LOG_ROUTE = rf"/api/experimental/session/{_SESSION_ID}/log\?follow=false"
 _ACTIVE_ROUTE = "/api/session/active"
+_MODEL_ROUTE = "/api/model"
+# OpenCode releases whose session, inbox and log routes passed the live managed-writer check.
+QUALIFIED_VERSIONS = ("2.3.2",)
 _INBOX_ROUTE = _SESSION_ROUTE + "/inbox"
 
 
@@ -122,7 +125,7 @@ class LoopbackTransport:
     def request(self, method: str, path: str, payload: dict[str, object] | None = None) -> Response:
         is_log = re.fullmatch(_LOG_ROUTE, path) is not None
         if method == "GET":
-            core._require(payload is None and (path in {"/api/info", _ACTIVE_ROUTE} or is_log
+            core._require(payload is None and (path in {"/api/info", _MODEL_ROUTE, _ACTIVE_ROUTE} or is_log
                           or re.fullmatch(_SESSION_ROUTE, path) is not None
                           or re.fullmatch(_INBOX_ROUTE, path) is not None), "opencode_writer_route")
         elif method == "PATCH":
@@ -268,7 +271,7 @@ class OpenCodeWriter:
 
     def __init__(self, approved: Qualification, transport: Transport, *, managed: bool = False) -> None:
         core._require(type(approved) is Qualification and type(managed) is bool
-                      and (not managed or approved.version == "2.3.2"), "opencode_writer_version_unqualified")
+                      and (not managed or approved.version in QUALIFIED_VERSIONS), "opencode_writer_version_unqualified")
         self._approved = approved
         self._transport = transport
         self._managed = managed
