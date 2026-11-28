@@ -864,7 +864,7 @@ def test_remote_user_bootstrap_rejects_abbreviated_revision(tmp_path: Path) -> N
     assert result.stderr == "bootstrap revision must be a full commit identity\n"
 
 
-def _refreshable_foundation(tmp_path: Path) -> tuple[Path, Path]:
+def _refreshable_foundation(tmp_path: Path, extra_config: str = "") -> tuple[Path, Path]:
     home = tmp_path / "home"
     home.mkdir()
     source = home / ".local/share/chezmoi-dotfiles-ai"
@@ -876,6 +876,7 @@ def _refreshable_foundation(tmp_path: Path) -> tuple[Path, Path]:
         '[dotfiles_ai.codex]\nchannel = "stable"\n'
         '[dotfiles_ai.opencode]\nversion = "1.18.25"\n'
         '[dotfiles_ai.herdr]\nversion = "0.8.2"\n'
+        + extra_config
     )
     subprocess.run(["git", "add", ".chezmoidata.toml"], cwd=source, check=True)
     revision = _commit(source, "first")
@@ -885,6 +886,31 @@ def _refreshable_foundation(tmp_path: Path) -> tuple[Path, Path]:
     config.chmod(0o600)
     assert _foundation(tmp_path, "apply", revision).returncode == 0
     return home, home / ".local/state/dotfiles-ai/remote-user-foundation.json"
+
+
+@pytest.mark.parametrize(("managed", "has_managed_pin", "version", "accepted"), [
+    (True, True, "0.9.5+rrw.007k.1", True),
+    (True, True, "0.8.2", False),
+    (False, True, "0.8.2", True),
+    (True, False, "0.8.2", True),
+])
+def test_foundation_refresh_auth_checks_selected_herdr_version(
+    tmp_path: Path, managed: bool, has_managed_pin: bool, version: str, accepted: bool,
+) -> None:
+    pin = 'remote_linux_amd64_version = "0.9.5+rrw.007k.1"\n' if has_managed_pin else ""
+    home, _ = _refreshable_foundation(
+        tmp_path,
+        pin + '[dotfiles_ai.remote_user_environment]\n' + f'enabled = {str(managed).lower()}\n',
+    )
+    marker = _install_foundation_targets(tmp_path, state="ready")
+    (home / ".local/bin/herdr").write_text(f'#!/bin/sh\nprintf "%s\\n" "herdr {version}"\n')
+
+    result = _foundation(tmp_path, "refresh-auth")
+
+    assert result.returncode == (0 if accepted else 1)
+    assert marker.exists() is accepted
+    if not accepted:
+        assert result.stderr == "foundation integrity check failed\n"
 
 
 def test_foundation_refresh_auth_distinguishes_integrity_and_login_state(tmp_path: Path) -> None:
