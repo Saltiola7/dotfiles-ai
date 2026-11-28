@@ -8296,7 +8296,7 @@ def begin_registration(args, *, auto_launch=None):
         confirmation = f"BEGIN {args.cycle_id} {launch_digest}"
         if auto_launch is not None:
             print(json.dumps(approval_view, sort_keys=True)
-                  + "\nAuthorization: Initiative Auto grant", file=sys.stderr)
+                  + "\nAuthorization: " + getattr(auto_launch, "label", "Initiative Auto grant"), file=sys.stderr)
         elif inherited_approval is not None:
             print(json.dumps(approval_view, sort_keys=True)
                   + "\nAuthorization: integration grant (derived; not fresh human confirmation)", file=sys.stderr)
@@ -24414,8 +24414,12 @@ class ManagedInitiativeRuntime:
             fail("managed Initiative ordinary operator enrollment is unavailable")
         return selected
 
+    def _github_target(self, recipe):
+        nested = self._selected()["coordinator"]
+        return nested["target_ref"].removeprefix("refs/heads/"), nested["remote_repository"]
+
     def _witness(self):
-        from integration_coordinator.initiative_opencode import Qualification
+        from integration_coordinator.initiative_opencode import QUALIFIED_VERSIONS, Qualification
 
         raw = self.custody._read(self.custody.directory / "initiative-native-qualification.json")
         value = json.loads(raw, object_pairs_hook=no_duplicate_keys)
@@ -24423,7 +24427,7 @@ class ManagedInitiativeRuntime:
                 or set(value) != {"schema_version", "origin", "pid", "version", "writer_digest",
                                   "controller_digest", "evidence_digest"}
                 or type(value["schema_version"]) is not int or value["schema_version"] != 1
-                or value["version"] != "2.3.2"):
+                or value["version"] not in QUALIFIED_VERSIONS):
             fail("managed Initiative native qualification is unavailable")
         self.owner.hex_value(value["controller_digest"])
         self.owner.hex_value(value["evidence_digest"])
@@ -24571,9 +24575,7 @@ class ManagedInitiativeRuntime:
         receipt = initiative_receipt(authority / recipe.manifest_path, slice_id, authority, auto_waiting=True)
         fixture = recipe.forgejo
         if fixture is None:
-            nested = self._selected()["coordinator"]
-            target = nested["target_ref"].removeprefix("refs/heads/")
-            repository = nested["remote_repository"]
+            target, repository = self._github_target(recipe)
             delivery = ["--delivery-intent", "draft_pr", "--github-account", recipe.github_account,
                         "--github-repository", repository, "--expected-repository", repository]
         else:
@@ -24878,6 +24880,202 @@ class ManagedInitiativeRuntime:
 
 
 class DraftWorkerRuntime(ManagedInitiativeRuntime):
+    """Launch-only batches: an enrolled owner recipe, or one derived from Discovery.
+
+    A draft-only batch never enrolls ordinary Auto and owns no protected
+    delivery. Its recipe and target come from committed Discovery material and
+    the reviewed graph; the native service is qualified live on every use.
+    """
+
+    def __init__(self, root, request=None):
+        super().__init__(root)
+        self.request = request
+        self.claimed = None
+        self._service = None
+
+    def draft_only(self):
+        return self.request is not None or self.claimed is not None
+
+    @property
+    def base_branch(self):
+        return (self.claimed or (None, self.request["base_branch"]))[1]
+
+    @property
+    def root_oid(self):
+        if self.claimed is None:
+            fail("draft batch has no reviewed base")
+        return self.claimed[2]
+
+    def recipe(self):
+        if self.claimed is not None:
+            return self.claimed[0]
+        if self.request is not None:
+            return self._derived_recipe()
+        return super().recipe()
+
+    def _derived_recipe(self):
+        """Read the recipe from committed Discovery material; nothing is enrolled or written."""
+        from integration_coordinator.initiative_service import RuntimeRecipe, SliceRecipe
+
+        request = self.request
+        authority = Path(request["source"])
+        if (not authority.is_absolute() or authority.resolve(strict=True) != authority
+                or repo_root(authority) != authority or common_git_dir(authority).resolve() != self.custody.common):
+            fail("draft batch source must be a checkout of this repository")
+        revision = git(authority, "--no-replace-objects", "rev-parse", "HEAD").stdout.strip()
+        committed = git(authority, "--no-replace-objects", "show", revision + ":" + request["manifest"]).stdout
+        manifest, *_ = read_initiative_manifest(request["manifest"], raw=committed.encode(), auto_waiting=True)
+        rows = {row["id"]: row for row in manifest["slices"]}
+        slices = []
+        for key, item in sorted(request["claims"].items()):
+            row = rows.get(key)
+            plans = [path for path in (row or {}).get("artifacts", []) if path.endswith(".plan.json")]
+            entry = (git(authority, "--no-replace-objects", "--literal-pathspecs", "ls-tree", "-z", revision, "--",
+                         plans[0]).stdout if len(plans) == 1 else "")
+            match = re.fullmatch(r"100644 blob ([0-9a-f]{40,64})\t" + re.escape(plans[0] if plans else "") + "\x00", entry)
+            if match is None:
+                fail(f"draft batch slice {key} requires exactly one committed applicability plan")
+            plan = subprocess.check_output(["git", "--no-replace-objects", "cat-file", "blob", match[1]],
+                                           cwd=authority, env=git_environment(GIT_REPOSITORY_ENV), timeout=15)
+            context = row["context"]
+            slices.append(SliceRecipe(key, f"dbsctr/{context}/{item['cycle_id']}", item["cycle_id"], context,
+                                      item["risk"], plans[0], hashlib.sha256(plan).hexdigest()))
+        return RuntimeRecipe(authority, request["manifest"], request["github_account"], request["writer_agent"],
+                             tuple(slices))
+
+    def adopt(self, graph):
+        """Rebuild the reviewed draft-only recipe and target from a retained graph."""
+        if graph.get("enrollment") != "draft_only":
+            return None
+        from integration_coordinator.initiative_service import parse_recipe
+
+        recipe = parse_recipe(graph["recipe"])
+        for key, item in graph["workers"].items():
+            selected, plan = recipe.slice(key), item["plan"]
+            if (graph["root_oid"] != plan["base_head"] or graph["base_branch"] != plan["base_branch"]
+                    or (selected.branch, selected.cycle_id, selected.context, selected.risk, selected.plan_digest)
+                    != (plan["checkout"]["branch"], plan["cycle_id"], plan["context"], plan["risk"],
+                        plan["plan_digest"])):
+                raise ValueError("draft batch retained recipe changed")
+        self.claimed = (recipe, graph["base_branch"], graph["root_oid"])
+        return recipe
+
+    def _draft_repository(self, recipe):
+        return typed_repository_identity({"provider": "github", "origin": "https://github.com",
+            "repository": git_repository_slug(self._authority_checkout(recipe))})
+
+    def _draft_actor(self, recipe):
+        login = github_json(self.root, github_environment(recipe.github_account),
+                            "api", "--hostname", "github.com", "user", "--jq", ".login")
+        if not isinstance(login, str) or login.lower() != recipe.github_account.lower():
+            fail("draft batch requires the authenticated GitHub actor to be the approved account")
+        if self.approving_actor is None:
+            self.approving_actor = login
+        elif self.approving_actor != login:
+            fail("draft batch approving actor changed")
+        return login
+
+    def _native_service(self):
+        """Discover the live loopback service once per process; each effect still proves it."""
+        if self._service is None:
+            self._service = self._discover_service()
+        return self._service
+
+    def _discover_service(self):
+        """Return the version and connection of the first qualified release this service runs."""
+        import runpy
+        from integration_coordinator.initiative_opencode import QUALIFIED_VERSIONS
+
+        source = Path(self.owner.__file__).resolve().parents[1] / "continuous_validation" / "feedback.py"
+        if source.resolve(strict=True) != source or not stat.S_ISREG(source.lstat().st_mode):
+            fail("draft batch native credential owner is unavailable")
+        try:
+            discover = runpy.run_path(str(source))["_opencode_connection"]
+            for version in QUALIFIED_VERSIONS:
+                try:
+                    return version, discover(self.root, version)
+                except ValueError:
+                    continue
+        except (OSError, KeyError, TypeError, subprocess.SubprocessError):
+            pass
+        fail("draft batch native service qualification is unavailable; OpenCode "
+             + " or ".join(QUALIFIED_VERSIONS) + " is required")
+
+    def _witness(self):
+        """Bind the writer version and installed code, never a hand-written qualification file."""
+        if not self.draft_only():
+            return super()._witness()
+        from integration_coordinator.initiative_opencode import Qualification
+
+        controller, writer = self.running_identities()
+        version, connection = self._native_service()
+        qualified = Qualification(origin=connection["endpoint"], pid=connection["pid"],
+                                  version=version, writer_digest=writer)
+        return {"schema_version": 1, "version": version,
+                "controller_digest": controller, "writer_digest": writer}, qualified
+
+    def _transport(self, qualified):
+        if not self.draft_only():
+            return super()._transport(qualified)
+        from integration_coordinator.initiative_opencode import LoopbackTransport
+
+        version, connection = self._native_service()
+        transport = LoopbackTransport(qualified, connection["environment"]["OPENCODE_PASSWORD"])
+        if ((connection["endpoint"], connection["pid"], version) != (qualified.origin, qualified.pid, qualified.version)
+                or transport.qualification() != qualified):
+            fail("draft batch native service identity changed")
+        return transport
+
+    def live_binding(self, recipe):
+        # Fixed draft-only refusals name their cause; nothing here carries private values.
+        return self._live_binding(recipe) if self.draft_only() else super().live_binding(recipe)
+
+    def operator_identity(self):
+        if not self.draft_only():
+            return super().operator_identity()
+        return "github-actor-" + self._draft_actor(self.recipe())
+
+    def _live_binding(self, recipe):
+        if not self.draft_only():
+            return super()._live_binding(recipe)
+        repository, target_ref = self._draft_repository(recipe), "refs/heads/" + self.base_branch
+        actor = self._draft_actor(recipe)
+        witness, qualified = self._witness()
+        self._transport(qualified)
+        policy = self.owner.digest({"kind": "draft-worker-batch", "operations": ["launch"], "delivery": "draft_pr",
+                                    "repository": repository, "target_ref": target_ref})
+        return {"repository": repository, "root_oid": self.root_oid, "target_ref": target_ref,
+                "policy_digest": policy, "enrollment_digest": policy,
+                "controller_digest": witness["controller_digest"], "writer_digest": witness["writer_digest"],
+                "qualification_digest": self.owner.digest({"witness": witness, "native_actor": actor,
+                                                            "native_policy": policy})}
+
+    def _github_target(self, recipe):
+        if not self.draft_only():
+            return super()._github_target(recipe)
+        return self.base_branch, self._draft_repository(recipe)["repository"]
+
+    def qualify(self):
+        """Prove this host's writer and service before any remote read."""
+        self._transport(self._witness()[1])
+        return None
+
+    def require_routes(self, workers):
+        """Refuse approval or launch when this service cannot serve an approved worker route."""
+        if not self.draft_only() or not workers:
+            return None
+        response = self._transport(self._witness()[1]).request("GET", "/api/model")
+        data = response.value.get("data") if response.status == 200 and isinstance(response.value, dict) else None
+        if not isinstance(data, list):
+            fail("draft batch cannot read the native model catalog")
+        served = {(item.get("providerID"), item.get("modelID"), variant) for item in data if isinstance(item, dict)
+                  for variant in [None, *(part.get("id") for part in item.get("variants") or [] if isinstance(part, dict))]}
+        for key, item in workers.items():
+            provider, identifier = item["model"].split("/", 1)
+            if (provider, identifier, item["variant"]) not in served and (provider, identifier, None) not in served:
+                fail(f"draft batch worker route is unavailable on this service: {key} {item['model']} {item['variant']}")
+        return None
+
     def arguments(self, recipe, key):
         checkout, argv = self._begin_args(recipe, key)
         args = parser().parse_args(argv)
@@ -24970,6 +25168,7 @@ class DraftWorkerRuntime(ManagedInitiativeRuntime):
             launch = ManagedInitiativeLaunch(grant, lambda: batch.binding(self, self.recipe(), graph), controller,
                 activation_id=activation.activation_id, session_id=activation.session_id)
             launch.verify_scope = check
+            launch.label = "draft worker batch grant"
             checkout, _, args = self.arguments(self.recipe(), key)
             args.expected_launch_digest = activation.launch.launch_digest
             with contextlib.chdir(checkout), contextlib.redirect_stdout(io.StringIO()):
@@ -25020,41 +25219,88 @@ class DraftWorkerRuntime(ManagedInitiativeRuntime):
         return receipt
 
 
+def draft_batch_request(args):
+    """Draft-only enrollment is explicit and complete, or absent for an enrolled owner recipe."""
+    draft = [args.source, args.manifest, args.base_branch, args.github_account, args.writer_agent]
+    if not any(value is not None for value in draft):
+        return None
+    if not all(draft):
+        fail("draft batch source, manifest, base branch, GitHub account and writer agent are required together")
+    if args.claims != "-" and not Path(args.claims).is_absolute():
+        args.claims = str(Path(args.source) / args.claims)
+    return {"source": str(Path(args.source).resolve()), "manifest": args.manifest, "base_branch": args.base_branch,
+            "github_account": args.github_account, "writer_agent": args.writer_agent}
+
+
 def command_draft_worker_batch(args):
-    runtime = DraftWorkerRuntime(root_dir())
-    from integration_coordinator import draft_worker_batch as batch
-    if args.action == "build":
-        result = batch.build(runtime, args.grant, now)
-    elif args.action == "scope":
-        _, record = load(root_dir())
-        auth = runtime.custody.read("initiative_begin", record["initiative_approval"]["authorization_digest"])
-        key, grant = effective_initiative(record)["slice_id"], auth["grant_digest"]
-        graph = batch.read_graph(runtime, grant)
-        activation = batch.journal(runtime.custody, grant, key).activation(auth["activation_digest"]).activation
-        runtime.require_operation(activation, "launch")
-        if root_dir().resolve() != Path(activation.launch.checkout):
-            fail("draft scope requires registered worker checkout")
-        result = graph["workers"][key]
-    else:
-        with Path(args.claims).open("rb") as stream:
-            raw = stream.read(256 * 1024 + 1)
+    request, selection = None, None
+    if args.action in {"preview", "accept"}:
+        request = draft_batch_request(args)
+        if args.claims == "-":
+            raw = sys.stdin.buffer.read(256 * 1024 + 1)
+        else:
+            with Path(args.claims).open("rb") as stream:
+                raw = stream.read(256 * 1024 + 1)
         if len(raw) > 256 * 1024:
             fail("draft batch claims too large")
         selection = json.loads(raw, object_pairs_hook=no_duplicate_keys)
-        approved_at = args.approved_at or now()
-        if args.action == "preview":
-            result = batch.prepare(runtime, selection, approved_at, args.expires_at)
+        if request is not None:
+            request["claims"] = selection
+    runtime = DraftWorkerRuntime(root_dir(), request=request)
+    # The runtime first selects this helper generation's installed owner package.
+    from integration_coordinator import draft_worker_batch as batch
+
+    try:
+        if args.action == "build":
+            result = batch.build(runtime, args.grant, now)
+        elif args.action == "scope":
+            _, record = load(root_dir())
+            auth = runtime.custody.read("initiative_begin", record["initiative_approval"]["authorization_digest"])
+            key, grant = effective_initiative(record)["slice_id"], auth["grant_digest"]
+            graph = batch.read_graph(runtime, grant)
+            activation = batch.journal(runtime.custody, grant, key).activation(auth["activation_digest"]).activation
+            runtime.require_operation(activation, "launch")
+            if root_dir().resolve() != Path(activation.launch.checkout):
+                fail("draft scope requires registered worker checkout")
+            result = graph["workers"][key]
         else:
-            if args.approval == "interactive":
-                if not sys.stdin.isatty():
-                    fail("draft batch acceptance requires interactive exact approval")
-                print(f"Type ACCEPT {args.approval_digest}", file=sys.stderr, flush=True)
-                if sys.stdin.readline(512).rstrip("\n") != "ACCEPT " + args.approval_digest:
-                    fail("draft batch confirmation declined")
-            result = {"grant_digest": batch.accept(runtime, selection, approved_at, args.expires_at,
-                                                   args.approval_digest, now, approval=args.approval),
-                      "approval_method": args.approval}
+            approved_at = args.approved_at or now()
+            expires_at = args.expires_at or default_batch_expiry(approved_at)
+            if args.action == "preview":
+                result = batch.prepare(runtime, selection, approved_at, expires_at)
+                result = {**result, "review": {
+                    "enrollment": "draft_only" if request else "enrolled", "approved_at": approved_at,
+                    "expires_at": expires_at, "approval_digest": result["approval_digest"],
+                    "base_branch": result["graph"].get("base_branch"), "workers": [
+                        {"slice": key, **{name: item[name] for name in (
+                            "agent", "model", "variant", "write_set", "shared_resources", "depends_on", "checkout")},
+                         **{name: item["plan"].get(name) for name in ("cycle_id", "risk")},
+                         "branch": item["plan"]["checkout"]["branch"]}
+                        for key, item in sorted(result["graph"]["workers"].items())]}}
+            else:
+                if args.approval == "interactive":
+                    if not sys.stdin.isatty():
+                        fail("draft batch acceptance requires interactive exact approval")
+                    print(f"Type ACCEPT {args.approval_digest}", file=sys.stderr, flush=True)
+                    if sys.stdin.readline(512).rstrip("\n") != "ACCEPT " + args.approval_digest:
+                        fail("draft batch confirmation declined")
+                result = {"grant_digest": batch.accept(runtime, selection, approved_at, expires_at,
+                                                       args.approval_digest, now, approval=args.approval),
+                          "approval_method": args.approval}
+    except ValueError as error:
+        fail("draft batch refused: " + str(error))
     print(json.dumps(result, sort_keys=True))
+
+
+def default_batch_expiry(approved_at):
+    """Workers publish under their grant; allow a week unless the operator reviews another limit."""
+    try:
+        approved = datetime.fromisoformat(approved_at.replace("Z", "+00:00"))
+    except ValueError:
+        fail("draft batch approval time is invalid")
+    if approved.utcoffset() != timedelta(0):
+        fail("draft batch approval time is invalid")
+    return (approved + timedelta(days=7)).isoformat().replace("+00:00", "Z")
 
 
 def initiative_managed_service(root):
@@ -29218,9 +29464,16 @@ def parser():
     draft_actions = draft.add_subparsers(dest="action", required=True)
     for action in ("preview", "accept"):
         cmd = draft_actions.add_parser(action)
-        cmd.add_argument("--claims", required=True, help="JSON mapping slice IDs to write_set, shared_resources, agent, model, variant")
+        cmd.add_argument("--claims", required=True,
+                         help="claims JSON: slice IDs mapped to write_set, shared_resources, agent, model, variant "
+                              "and, for a draft-only batch, cycle_id and risk; '-' reads stdin")
         cmd.add_argument("--approved-at", required=action == "accept")
-        cmd.add_argument("--expires-at", required=True)
+        cmd.add_argument("--expires-at", help="grant validity; default seven days after approval")
+        cmd.add_argument("--source", help="committed Discovery checkout; selects a draft-only batch without Auto enrollment")
+        cmd.add_argument("--manifest", help="Initiative manifest path inside the Discovery checkout")
+        cmd.add_argument("--base-branch", help="protected draft base branch")
+        cmd.add_argument("--github-account", help="authenticated GitHub account publishing the drafts")
+        cmd.add_argument("--writer-agent", choices=("build", "build-gpt", "build-claude"))
         if action == "accept":
             cmd.add_argument("--approval", choices=("interactive", "agent-confirmed"), default="interactive",
                              help="agent-confirmed asserts explicit operator chat approval of this exact preview")
