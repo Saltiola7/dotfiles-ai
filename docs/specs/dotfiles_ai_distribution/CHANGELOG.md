@@ -11,6 +11,8 @@
   unknown lock holder. Keep the existing pacing and process-exit proof.
 - Extend the disposable Linux native qualification to two edited boots
   and 50 unique clients. Fork A owns live host verification.
+- Align foundation readiness with the managed Herdr pin. The disposable
+  RHEL smoke passed apply, readiness, retry, and rollback.
 
 ## 2026-11-26 — Refresh Herdr build proof after CI recovery changes
 
