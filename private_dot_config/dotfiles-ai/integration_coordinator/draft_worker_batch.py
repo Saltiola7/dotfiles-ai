@@ -42,8 +42,13 @@ def claims(value):
     resources = set()
     for identifier, item in value.items():
         l.initiative_slice_id(identifier)
-        if not isinstance(item, dict) or set(item) != {"write_set", "shared_resources", "agent", "model", "variant"}:
+        reviewed = {"write_set", "shared_resources", "agent", "model", "variant"}
+        if not isinstance(item, dict) or set(item) not in (reviewed, reviewed | {"cycle_id", "risk"}):
             raise ValueError("invalid draft slice claims")
+        if set(item) != reviewed and (
+                re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", l.text(item["cycle_id"], 64)) is None
+                or item["risk"] not in ("routine", "elevated", "critical")):
+            raise ValueError("a prepared cycle and risk are claimed together for every slice")
         if item["agent"] not in ("build", "build-gpt", "build-claude") or item["variant"] != "medium":
             raise ValueError("expected an exact approved Build agent and medium variant")
         if not re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9.@_-]+", l.text(item["model"])):
@@ -74,20 +79,43 @@ def binding(runtime, recipe, graph):
     return result
 
 
+def recipe_document(recipe):
+    """Portable draft-only recipe retained inside the approved batch graph."""
+    return {"schema_version": 1, "authority_checkout": str(recipe.authority_checkout),
+            "manifest_path": recipe.manifest_path, "github_account": recipe.github_account,
+            "writer_agent": recipe.writer_agent,
+            "slices": {item.slice_id: {key: value for key, value in asdict(item).items() if key != "slice_id"}
+                       for item in recipe.slices}}
+
+
 def prepare(runtime, selection, approved_at, expires_at):
+    chosen = tuple(sorted(claims(selection)))
     recipe = runtime.recipe()
     if recipe.forgejo is not None:
         raise ValueError("draft batch requires GitHub draft delivery")
-    chosen = tuple(sorted(claims(selection)))
+    draft_only = runtime.draft_only()
+    if draft_only != all({"cycle_id", "risk"} <= set(item) for item in selection.values()):
+        raise ValueError("a draft-only batch claims a cycle and risk for every slice; an enrolled one claims neither")
+    if draft_only:
+        runtime.qualify()
     scope = runtime.committed_scope(recipe, chosen)
-    graph = {"schema_version": 2, "intent": "draft_pr", "integration_mode": "draft_pr",
+    graph = {"schema_version": 3 if draft_only else 2, "intent": "draft_pr", "integration_mode": "draft_pr",
              "source": str(recipe.authority_checkout), "workers": {}}
+    if draft_only:
+        graph.update(enrollment="draft_only", base_branch=runtime.base_branch, recipe=recipe_document(recipe))
     for key in chosen:
         checkout, plan = runtime.preview_slice(recipe, key)
         if selection[key]["agent"] != recipe.writer_agent:
             raise ValueError("draft worker agent differs from enrolled recipe")
         graph["workers"][key] = {**selection[key], "checkout": str(checkout), "plan": plan,
                                  "depends_on": scope["slices"][key]["depends_on"]}
+    if draft_only:
+        heads = {item["plan"]["base_head"] for item in graph["workers"].values()}
+        if len(heads) != 1:
+            raise ValueError("draft batch workers must share one approved base")
+        graph["root_oid"] = heads.pop()
+        runtime.adopt(graph)
+        runtime.require_routes(graph["workers"])
     proposal = authority.grant_proposal(scope, binding=binding(runtime, recipe, graph),
                                         operator_id=runtime.operator_identity(), approved_at=approved_at,
                                         expires_at=expires_at, allowed_operations=("launch",), repair_limit=0)
@@ -167,9 +195,12 @@ def read_graph(runtime, grant):
     proposal, scope = authority.read_grant(runtime.custody, grant)
     graph = json.loads(runtime.custody._read(_directory(runtime.custody, grant) / "graph.json"),
                        object_pairs_hook=l.no_duplicates)
-    if (graph["schema_version"] != 2 or proposal["allowed_operations"] != ["launch"] or graph["intent"] != "draft_pr"
-            or set(scope["selected"]) != set(graph["workers"])
-            or proposal["binding"] != binding(runtime, runtime.recipe(), graph)):
+    draft_only = graph.get("enrollment") == "draft_only"
+    if (graph["schema_version"] != (3 if draft_only else 2) or proposal["allowed_operations"] != ["launch"]
+            or graph["intent"] != "draft_pr" or set(scope["selected"]) != set(graph["workers"])):
+        raise ValueError("draft batch binding changed")
+    runtime.adopt(graph)
+    if proposal["binding"] != binding(runtime, runtime.recipe(), graph):
         raise ValueError("draft batch binding changed")
     return graph
 
@@ -200,6 +231,9 @@ def build(runtime, grant, now):
     recipe = runtime.recipe()
     workers = graph["workers"]
     reports = {}
+    # A route may disappear after approval; only workers not yet launched depend on it.
+    runtime.require_routes({key: item for key, item in workers.items()
+                            if journal(runtime.custody, grant, key).execution(grant, key) is None})
     for key in workers:
         authorize(runtime, grant, graph, key, now)
     for _ in range(8):
