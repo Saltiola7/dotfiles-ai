@@ -1,0 +1,16 @@
+{
+  "profile": "docs/specs/dotfiles_ai_distribution/PROFILE.md",
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {"applicability": "not_applicable", "reason": "Local source work only; the distribution produces no separately versioned artifact."},
+    "deploy": {"applicability": "not_applicable", "reason": "No managed host change in this source cycle. The distribution requires a separate reviewed preview for installation."},
+    "operate": {"applicability": "not_applicable", "reason": "Disposable fixture checks are source evidence; live Forgejo enrollment and operation require separate approval."},
+    "maintain_retire": {"applicability": "required"}
+  }
+}

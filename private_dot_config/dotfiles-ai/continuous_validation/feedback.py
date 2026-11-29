@@ -266,7 +266,7 @@ def _opencode_connection(worktree, version):
     if (info.returncode or not isinstance(identity, dict) or identity.get("version") != version
             or identity.get("pid") != registration["pid"]):
         raise ValueError("native_service_unavailable")
-    return {"endpoint": endpoint, "environment": environment,
+    return {"endpoint": endpoint, "pid": registration["pid"], "environment": environment,
             "identity": hashlib.sha256(_canonical(registration)).hexdigest()}
 
 

@@ -20,6 +20,22 @@
 - Gate commits: `7347dc3b` and `513dddf0`. No release, installation or gate
   exceptions. Intended Final Push: feature branch and draft PR into `main`.
   Managed installation and first-consumer retry remain separate.
+## DRAFT-ENROLL-001 — Draft-only batch enrollment
+
+Derive a draft-only batch recipe from committed Discovery material and
+prepared checkouts without an owner recipe, a qualification file or Auto
+enrollment. Qualify the native service live on each use, bind the writer
+version and installed code, and refuse approval or launch when the service
+cannot serve a worker route. Claims carry each slice's prepared cycle and
+risk; the CLI reads them from stdin, defaults the grant to seven days and
+reports refusals without a traceback. Fixture coverage includes real
+registration, resume across a service restart and unqualified refusals.
+Add an opt-in live check for the managed writer against an installed service.
+OpenCode 2.4.2 is not admitted: on the Omarchy candidate it passed session
+creation and model/variant readback, but the session log reported only
+`log.synced`, so the parked dispatch could not be proved. Its OpenCode state
+directory was also an alias, which the credential owner refuses. Installed
+Linux acceptance remains open.
 
 ## FORGEJO-FIRST-AUTO-QUALIFICATION — Connect verified Forgejo CI retries
 
