@@ -4,20 +4,20 @@
   "columns": 100,
   "runtime_help": {
     "3.12": {
-      "version": "3.12.15",
-      "stdout_sha256": "3dfb1dc9357e1b9846ff784d0147ea57557210ecce406bbca887545671ef04a7"
+      "version": "3.12.16",
+      "stdout_sha256": "473dc04584eb79985538a4a7c4498447fd6fa220217d26eab6d79f43103082c3"
     },
     "3.13": {
-      "version": "3.13.1",
-      "stdout_sha256": "7d7db80602b8a1dbcd3723dc985ee2c4cece851c06977e04d73ca0ce5dffa10b"
+      "version": "3.13.18",
+      "stdout_sha256": "ad0132876a26479a64e28de4781986e3d66350afa593d8b7a0a78ba557b60189"
     },
     "3.14": {
       "version": "3.14.10",
-      "stdout_sha256": "7d7db80602b8a1dbcd3723dc985ee2c4cece851c06977e04d73ca0ce5dffa10b"
+      "stdout_sha256": "ad0132876a26479a64e28de4781986e3d66350afa593d8b7a0a78ba557b60189"
     },
     "3.15": {
-      "version": "3.15.0",
-      "stdout_sha256": "7d7db80602b8a1dbcd3723dc985ee2c4cece851c06977e04d73ca0ce5dffa10b"
+      "version": "3.15.2",
+      "stdout_sha256": "ad0132876a26479a64e28de4781986e3d66350afa593d8b7a0a78ba557b60189"
     }
   },
   "histories": [
