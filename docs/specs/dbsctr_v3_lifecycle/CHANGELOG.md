@@ -1,5 +1,21 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## FORGEJO-CONSUMER-AUTO-DISCOVERY-001 — Scope Forgejo consumer Auto
+
+- Record the approved Initiative `dbsctr-forgejo-consumer-auto`: the
+  exact-base guard, the local CI producer and the owner-side provider become
+  maintained programs; one consumer repository is then enrolled and qualified
+  before the personal preference selects Auto. Unattended publication and
+  merge act as the operator's own account where protection binds
+  administrators, and a separate CI account produces the status.
+- Bring the parity Initiative up to date: `auto-qualification` is delivered on
+  its private acceptance tally, and `github-auto-qualification` is approved to
+  run in parallel.
+- Validation: both manifests pass `initiative-check`; a contract test covers
+  slice readiness, artifact and link resolution, and accessible visual
+  evidence. Gate commit `2178afba`. No installation, remote action or gate
+  exception. Intended Final Push: draft pull request into `main`.
+
 ## EVIDENCE-SYMLINKS-CI-REPAIR-001 — Refresh the benchmark helper pin
 
 - Match the benchmark fixture checksum to the committed helper without
