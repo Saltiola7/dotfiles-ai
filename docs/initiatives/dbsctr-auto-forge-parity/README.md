@@ -60,7 +60,9 @@ its native Git runtime. The live fixture passed eight cases, including a stale
 competing merge and lost-response reconciliation.
 [Forgejo merge source PR](https://github.com/Saltiola7/dotfiles-ai/pull/352)
 
-Six of seven Forgejo-first delivery slices have met their acceptance criteria.
+All seven Forgejo-first delivery slices have met their acceptance criteria. The private
+acceptance tally recorded the installed qualification, `auto-qualification`, as
+acceptance-complete on 2026-11-27.
 In the protected Forgejo continuation test on native Linux, slice A landed through independent
 required CI and the ordinary guarded merge. The originating OpenCode session
 closed before the controller restarted. The same grant and journal authorized
@@ -74,8 +76,9 @@ CI recovery and tally has landed. Its approved contract covers one shared
 repair for an in-scope source fix or a verified infrastructure retry on a
 qualified target. It also covers a private read-only tally for progress,
 evidence age, next action and budget. Installed Forgejo qualification comes
-first. GitHub qualification remains a separate follow-up with its own
-protected test repository and authorization.
+first. The operator has since approved GitHub qualification to run in parallel
+with the Forgejo consumer work, under the operator-identity reading in the
+[consumer Initiative](../dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md#operator-identity).
 [CI recovery and tally PR](https://github.com/Saltiola7/dotfiles-ai/pull/386)
 
 | Slice | Depends on | Acceptance evidence |
@@ -87,7 +90,7 @@ protected test repository and authorization.
 | `initiative-continuation` | `delivery-preference`, `forgejo-merge` | One exact grant and two dependent slices delivered through protected private Forgejo. Close the originating session and restart the controller before the second launch. Verify durable dispatch and material drift handling. |
 | `ci-recovery-and-tally` | `initiative-continuation`, `forgejo-ci` | One shared repair for qualified source or infrastructure failures, fenced rechecks and actionable stall evidence, and one read-only text and JSON tally. |
 | `auto-qualification` | `forgejo-merge`, `ci-recovery-and-tally` | Qualify the current installed release on private Forgejo and native Linux. Verify protected continuation, one shared attempt for a qualified repair class, fresh CI, and private status readback. |
-| `github-auto-qualification` | `auto-qualification` | Deferred. Verify installed Auto on a separately enrolled protected GitHub target. |
+| `github-auto-qualification` | `auto-qualification` | Approved to run in parallel with the [Forgejo consumer Initiative](../dbsctr-forgejo-consumer-auto/README.md). Verify installed Auto on separately enrolled protected GitHub targets under the operator-identity reading. |
 
 Work on the preference and Forgejo adapter is independent at the contract level.
 Build must serialize edits to shared lifecycle entry points and tests. A
