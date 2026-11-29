@@ -112,6 +112,39 @@ def _private_directory(path, *, create=True):
         raise ValueError("private state must be an owned private directory")
 
 
+def _service_directory(path):
+    """Resolve OpenCode's own state directory after checking every component.
+
+    An alias is admitted only when root or the user owns the link and every
+    component of its resolved target has the same ownership and replaceability
+    rules as private state. The directory must be private itself or lie below
+    a private ancestor that keeps other users out.
+    """
+    if not path.is_absolute():
+        raise ValueError("private state requires an absolute path")
+    for parent in (path, *path.parents):
+        if parent.is_symlink() and parent.lstat().st_uid not in {0, os.getuid()}:
+            raise ValueError("private state must not follow aliases")
+    resolved = Path(os.path.realpath(path))
+    shielded = False
+    for parent in reversed((resolved, *resolved.parents)):
+        if parent.is_symlink():
+            raise ValueError("private state must not follow aliases")
+        if parent.exists():
+            item = parent.stat()
+            if item.st_uid not in {0, os.getuid()}:
+                raise ValueError("private state ownership is unavailable")
+            if item.st_mode & 0o022 and not item.st_mode & stat.S_ISVTX:
+                raise ValueError("private state ancestors are replaceable")
+            shielded = shielded or not item.st_mode & 0o077
+        if (parent / ".git").exists():
+            raise ValueError("feedback state must be outside repositories")
+    item = resolved.stat()
+    if not stat.S_ISDIR(item.st_mode) or item.st_uid != os.getuid() or item.st_mode & 0o077 and not shielded:
+        raise ValueError("private state must be an owned private directory")
+    return resolved
+
+
 def _read(path):
     descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK)
     with os.fdopen(descriptor, "rb") as file:
@@ -238,7 +271,8 @@ def _codex_server_identity(worktree, version):
         return unavailable
 
 
-def _opencode_connection(worktree, version):
+def _opencode_service(worktree):
+    """Connect to the live loopback service and report whichever release it runs."""
     status = _command(["opencode", "service", "status"], worktree)
     endpoint = status.stdout.strip()
     url = urlsplit(endpoint)
@@ -250,8 +284,7 @@ def _opencode_connection(worktree, version):
     paths = _command(["opencode", "debug", "paths", "state"], worktree)
     if paths.returncode:
         raise ValueError("native_service_unavailable")
-    directory = Path(paths.stdout.strip())
-    _private_directory(directory, create=False)
+    directory = _service_directory(Path(paths.stdout.strip()))
     registration = _read(directory / "service.json")
     if (not isinstance(registration, dict) or registration.get("url") != endpoint
             or type(registration.get("pid")) is not int or registration["pid"] <= 0
@@ -263,11 +296,18 @@ def _opencode_connection(worktree, version):
     environment["OPENCODE_PASSWORD"] = registration["password"]
     info = _command(["opencode", "api", "--server", endpoint, "get", "/api/info"], worktree, environment)
     identity = _json(info.stdout)
-    if (info.returncode or not isinstance(identity, dict) or identity.get("version") != version
+    if (info.returncode or not isinstance(identity, dict) or not isinstance(identity.get("version"), str)
             or identity.get("pid") != registration["pid"]):
         raise ValueError("native_service_unavailable")
-    return {"endpoint": endpoint, "pid": registration["pid"], "environment": environment,
-            "identity": hashlib.sha256(_canonical(registration)).hexdigest()}
+    return {"endpoint": endpoint, "pid": registration["pid"], "version": identity["version"],
+            "environment": environment, "identity": hashlib.sha256(_canonical(registration)).hexdigest()}
+
+
+def _opencode_connection(worktree, version):
+    connection = _opencode_service(worktree)
+    if connection["version"] != version:
+        raise ValueError("native_service_unavailable")
+    return connection
 
 
 def _opencode_target(connection, target, worktree):

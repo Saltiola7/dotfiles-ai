@@ -25056,15 +25056,14 @@ class ManagedInitiativeRuntime:
         return nested["target_ref"].removeprefix("refs/heads/"), nested["remote_repository"]
 
     def _witness(self):
-        from integration_coordinator.initiative_opencode import QUALIFIED_VERSIONS, Qualification
+        from integration_coordinator.initiative_opencode import Qualification
 
         raw = self.custody._read(self.custody.directory / "initiative-native-qualification.json")
         value = json.loads(raw, object_pairs_hook=no_duplicate_keys)
         if (not isinstance(value, dict)
                 or set(value) != {"schema_version", "origin", "pid", "version", "writer_digest",
                                   "controller_digest", "evidence_digest"}
-                or type(value["schema_version"]) is not int or value["schema_version"] != 1
-                or value["version"] not in QUALIFIED_VERSIONS):
+                or type(value["schema_version"]) is not int or value["schema_version"] != 1):
             fail("managed Initiative native qualification is unavailable")
         self.owner.hex_value(value["controller_digest"])
         self.owner.hex_value(value["evidence_digest"])
@@ -25619,24 +25618,21 @@ class DraftWorkerRuntime(ManagedInitiativeRuntime):
         return self._service
 
     def _discover_service(self):
-        """Return the version and connection of the first qualified release this service runs."""
+        """Return the release and connection of the live loopback service."""
         import runpy
-        from integration_coordinator.initiative_opencode import QUALIFIED_VERSIONS
+        from integration_coordinator.initiative_opencode import Qualification
 
         source = Path(self.owner.__file__).resolve().parents[1] / "continuous_validation" / "feedback.py"
         if source.resolve(strict=True) != source or not stat.S_ISREG(source.lstat().st_mode):
             fail("draft batch native credential owner is unavailable")
         try:
-            discover = runpy.run_path(str(source))["_opencode_connection"]
-            for version in QUALIFIED_VERSIONS:
-                try:
-                    return version, discover(self.root, version)
-                except ValueError:
-                    continue
-        except (OSError, KeyError, TypeError, subprocess.SubprocessError):
-            pass
-        fail("draft batch native service qualification is unavailable; OpenCode "
-             + " or ".join(QUALIFIED_VERSIONS) + " is required")
+            connection = runpy.run_path(str(source))["_opencode_service"](self.root)
+            version = connection["version"]
+            Qualification(connection["endpoint"], connection["pid"], version, "0" * 64)
+            return version, connection
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+            fail("draft batch native service qualification is unavailable: the installed OpenCode service "
+                 f"did not answer as an owned loopback service ({type(error).__name__})")
 
     def _witness(self):
         """Bind the writer version and installed code, never a hand-written qualification file."""

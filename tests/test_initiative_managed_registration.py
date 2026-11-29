@@ -161,38 +161,24 @@ def test_premature_execution_or_revocation_prevents_next_managed_mutation(manage
     assert len(registration.calls) == int(revoke)
 
 
-def _native_case(*, early=False, released=False):
+def _native_case():
     activation = ic.Activation.from_launch(APPROVAL, "fixture", LAUNCH, managed=True)
     sid, mid, aid = activation.session_id, activation.message_id, activation.activation_id
-    session_path = f"/api/session/{sid}"
-    log_path = f"/api/experimental/session/{sid}/log?follow=false"
     session = native.Response(200, {"data": {"id": sid, "agent": LAUNCH.agent,
                                             "location": {"directory": LAUNCH.checkout}}})
-    body = {"type": "user", "delivery": "queue", "payload": {
+    prompt = {"id": mid, "sessionID": sid, "type": "user", "delivery": "queue", "payload": {
         "text": f"Continue the approved DBSCTR Initiative activation {aid}. "
                 "Resolve its exact launch and scope from the private coordinator.",
         "metadata": {"dbsctrInitiativeActivation": aid},
     }}
-    prompt = {"id": mid, "sessionID": sid, **body}
-
-    def event(kind, seq, **fields):
-        return {"type": kind, "durable": {"aggregateID": sid, "seq": seq, "version": 1},
-                "data": {"sessionID": sid, "inboxID": mid, **fields}}
-
-    events = [event("session.inbox.enqueued", 1, item=body)]
-    if released:
-        events.append(event("session.inbox.delivery.changed", 2, delivery="steer"))
-    if early or released:
-        events.append(event("session.inbox.delivered", len(events) + 1))
-    events.append({"type": "log.synced", "aggregateID": sid, "seq": len(events)})
-    log = native.Response(200, events)
-    return activation, session_path, log_path, session, prompt, log
+    return activation, f"/api/session/{sid}", session, prompt
 
 
 def test_managed_opencode_queues_without_resume_and_refuses_delivery_before_registration():
-    activation, path, log_path, session, prompt, log = _native_case(early=True)
+    activation, path, session, prompt = _native_case()
+    # The prompt left the inbox before registration, so it is no longer parked.
     transport = ScriptedTransport(("GET", path, session), ("POST", path + "/prompt", native.Response(200, {"data": prompt})),
-                                  ("GET", path, session), ("GET", log_path, log))
+                                  ("GET", path, session), ("GET", path + "/inbox", native.Response(200, {"data": []})))
     writer = native.OpenCodeWriter(transport.witness, transport, managed=True)
     with pytest.raises(core.Ambiguous):
         writer.dispatch(activation)
@@ -201,8 +187,10 @@ def test_managed_opencode_queues_without_resume_and_refuses_delivery_before_regi
 
 
 def test_managed_writer_reconciles_native_release_and_delivery_read_only():
-    activation, path, log_path, session, _, log = _native_case(released=True)
-    transport = ScriptedTransport(("GET", path, session), ("GET", log_path, log))
+    activation, path, session, _ = _native_case()
+    transport = ScriptedTransport(("GET", path, session), ("GET", path + "/inbox", native.Response(200, {"data": []})),
+                                  ("GET", path + "/message?limit=1",
+                                   native.Response(200, {"data": [{"id": activation.message_id}]})))
     writer = native.OpenCodeWriter(transport.witness, transport, managed=True)
     assert writer.observe_release(activation) == ic.NativeRelease(
         activation.session_id, activation.message_id, activation.activation_id, True)
@@ -210,18 +198,17 @@ def test_managed_writer_reconciles_native_release_and_delivery_read_only():
 
 
 def test_managed_writer_uses_exact_native_queue_transition_once():
-    activation, path, log_path, session, prompt, parked_log = _native_case()
-    *_, released_log = _native_case(released=True)
+    activation, path, session, prompt = _native_case()
     inbox_path = path + "/inbox"
     release_path = inbox_path + "/" + activation.message_id
     transport = ScriptedTransport(
         ("GET", path, session),
-        ("GET", log_path, parked_log),
         ("GET", inbox_path, native.Response(200, {"data": [prompt]})),
         ("GET", "/api/session/active", native.Response(200, {"data": {}})),
         ("PATCH", release_path, native.Response(204, None)),
         ("GET", path, session),
-        ("GET", log_path, released_log),
+        ("GET", inbox_path, native.Response(200, {"data": []})),
+        ("GET", path + "/message?limit=1", native.Response(200, {"data": [{"id": activation.message_id}]})),
     )
     writer = native.OpenCodeWriter(transport.witness, transport, managed=True)
     assert writer.release(activation) == ic.NativeRelease(

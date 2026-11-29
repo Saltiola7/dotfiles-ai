@@ -16,17 +16,16 @@ from .initiative_controller import Activation, NativeDispatch, NativeRelease, Na
 
 
 _MAX_RESPONSE = 2 * 1024 * 1024
-_MAX_RECORDS = 4096
 _SECONDS = 5.0
+_DELIVERY_SECONDS = 15.0
 _SESSION_ID = r"ses_[A-Za-z0-9]{1,80}"
 _MESSAGE_ID = r"msg_[A-Za-z0-9]{1,80}"
 _SESSION_ROUTE = rf"/api/session/{_SESSION_ID}"
-_LOG_ROUTE = rf"/api/experimental/session/{_SESSION_ID}/log\?follow=false"
 _ACTIVE_ROUTE = "/api/session/active"
-_MODEL_ROUTE = "/api/model"
-# OpenCode releases whose session, inbox and log routes passed the live managed-writer check.
-QUALIFIED_VERSIONS = ("2.3.2",)
 _INBOX_ROUTE = _SESSION_ROUTE + "/inbox"
+_MODEL_ROUTE = "/api/model"
+# The session's first message only: a bounded read that proves the session has taken work.
+_MESSAGES_ROUTE = _SESSION_ROUTE + r"/message\?limit=1"
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,23 +85,6 @@ def _json(raw: bytes | str) -> object:
     return json.loads(raw, object_pairs_hook=unique, parse_constant=invalid_constant)
 
 
-def _event_stream(raw: bytes) -> list[object]:
-    body = raw.decode("utf-8").replace("\r\n", "\n")
-    if not body.endswith("\n\n") or "\r" in body:
-        raise ValueError("incomplete event stream")
-    records = []
-    for frame in body.removesuffix("\n\n").split("\n\n"):
-        fields = frame.splitlines()
-        data = [line.removeprefix("data:").removeprefix(" ") for line in fields if line.startswith("data:")]
-        if any(not line.startswith(("data:", "event:", "id:", "retry:", ":")) for line in fields):
-            raise ValueError("malformed event stream")
-        if data:
-            records.append(_json("\n".join(data)))
-            if len(records) > _MAX_RECORDS:
-                raise ValueError("event stream too large")
-    return records
-
-
 class LoopbackTransport:
     """Authenticated, bounded HTTP to one already-qualified local service."""
 
@@ -123,11 +105,10 @@ class LoopbackTransport:
         return self._approved
 
     def request(self, method: str, path: str, payload: dict[str, object] | None = None) -> Response:
-        is_log = re.fullmatch(_LOG_ROUTE, path) is not None
         if method == "GET":
-            core._require(payload is None and (path in {"/api/info", _MODEL_ROUTE, _ACTIVE_ROUTE} or is_log
-                          or re.fullmatch(_SESSION_ROUTE, path) is not None
-                          or re.fullmatch(_INBOX_ROUTE, path) is not None), "opencode_writer_route")
+            core._require(payload is None and (path in {"/api/info", _MODEL_ROUTE, _ACTIVE_ROUTE}
+                          or any(re.fullmatch(route, path) is not None
+                                 for route in (_SESSION_ROUTE, _INBOX_ROUTE, _MESSAGES_ROUTE))), "opencode_writer_route")
         elif method == "PATCH":
             core._require(payload == {"delivery": "steer"}
                           and re.fullmatch(_INBOX_ROUTE + "/" + _MESSAGE_ID, path) is not None,
@@ -135,7 +116,7 @@ class LoopbackTransport:
         else:
             core._require(method == "POST" and isinstance(payload, dict) and (path == "/api/session"
                           or re.fullmatch(_SESSION_ROUTE + "/prompt", path) is not None), "opencode_writer_route")
-        headers = {"Authorization": self._credential, "Accept": "text/event-stream" if is_log else "application/json"}
+        headers = {"Authorization": self._credential, "Accept": "application/json"}
         body = None
         if payload is not None:
             body = json.dumps(payload, ensure_ascii=True, allow_nan=False).encode("utf-8")
@@ -159,10 +140,6 @@ class LoopbackTransport:
             if not data:
                 return Response(response.status, None)
             media_type = response.getheader("Content-Type", "").split(";", 1)[0].strip().lower()
-            if is_log and response.status == 200:
-                if media_type != "text/event-stream":
-                    raise ValueError("unexpected native stream type")
-                return Response(response.status, _event_stream(bytes(data)))
             if media_type != "application/json":
                 raise ValueError("unexpected native response type")
             return Response(response.status, _json(bytes(data)))
@@ -201,8 +178,8 @@ def _prompt(activation: Activation) -> tuple[str, dict[str, str]]:
     return text, {"dbsctrInitiativeActivation": activation.activation_id}
 
 
-def _matches_prompt(item: object, activation: Activation) -> bool:
-    if not isinstance(item, dict) or item.get("type") != "user" or item.get("delivery") != "queue":
+def _matches_prompt(item: object, activation: Activation, delivery: tuple[str, ...] = ("queue",)) -> bool:
+    if not isinstance(item, dict) or item.get("type") != "user" or item.get("delivery") not in delivery:
         return False
     payload = item.get("payload")
     text, metadata = _prompt(activation)
@@ -210,68 +187,17 @@ def _matches_prompt(item: object, activation: Activation) -> bool:
             and all(payload.get(key) in (None, []) for key in ("files", "agents", "skills")))
 
 
-@dataclass(frozen=True, slots=True)
-class _PromptTrace:
-    enqueued: bool
-    released: bool
-    delivered: bool
-
-
-def _log_trace(response: Response, activation: Activation) -> _PromptTrace:
-    records = response.value
-    if response.status != 200 or not isinstance(records, list) or not 1 <= len(records) <= _MAX_RECORDS:
-        raise core.Unavailable("opencode_dispatch_log_unavailable")
-    last_seq = None
-    enqueued = released = delivered = False
-    for record in records[:-1]:
-        if not isinstance(record, dict) or not isinstance(record.get("type"), str):
-            raise core.Ambiguous("opencode_dispatch_log_unconfirmed")
-        kind, durable, data = record["type"], record.get("durable"), record.get("data")
-        if (not kind.startswith("session.") or not isinstance(durable, dict)
-                or durable.get("aggregateID") != activation.session_id
-                or type(durable.get("version")) is not int or durable["version"] < 1
-                or type(durable.get("seq")) is not int or durable["seq"] < 0
-                or (last_seq is not None and durable["seq"] <= last_seq)
-                or not isinstance(data, dict) or data.get("sessionID") != activation.session_id):
-            raise core.Ambiguous("opencode_dispatch_log_unconfirmed")
-        last_seq = durable["seq"]
-        if activation.managed and not released and kind == "session.execution.started":
-            raise core.Ambiguous("opencode_dispatch_executed_before_release")
-        if not kind.startswith("session.inbox."):
-            continue
-        if durable["version"] != 1 or not isinstance(data.get("inboxID"), str):
-            raise core.Ambiguous("opencode_dispatch_log_unconfirmed")
-        if data["inboxID"] != activation.message_id:
-            if activation.managed and not released:
-                raise core.Ambiguous("opencode_dispatch_session_not_exclusive")
-            continue
-        if kind == "session.inbox.enqueued" and not enqueued and _matches_prompt(data.get("item"), activation):
-            enqueued = True
-        elif (activation.managed and kind == "session.inbox.delivery.changed"
-                and enqueued and not released and not delivered and data.get("delivery") == "steer"):
-            released = True
-        elif kind == "session.inbox.delivered" and enqueued and not delivered and (released or not activation.managed):
-            delivered = True
-        else:
-            raise core.Ambiguous("opencode_dispatch_log_unconfirmed")
-    watermark = records[-1]
-    if (not isinstance(watermark, dict) or watermark.get("type") != "log.synced"
-            or watermark.get("aggregateID") != activation.session_id):
-        raise core.Ambiguous("opencode_dispatch_log_unconfirmed")
-    # Other durable buses share sequence positions with the session log.
-    limit = watermark.get("seq")
-    if ("seq" in watermark and (type(limit) is not int or limit < 0)
-            or last_seq is not None and (limit is None or limit < last_seq)):
-        raise core.Ambiguous("opencode_dispatch_log_unconfirmed")
-    return _PromptTrace(enqueued, released, delivered)
-
-
 class OpenCodeWriter:
-    """Verify native identity and queue evidence for the controller's exact activation."""
+    """Verify native identity and queue evidence for the controller's exact activation.
+
+    Parked, released and delivered are proven from the session inbox and its
+    first message, never from an event log. The proof therefore does not depend
+    on the installed OpenCode release: a release that behaves differently fails
+    closed at that step with a fixed reason.
+    """
 
     def __init__(self, approved: Qualification, transport: Transport, *, managed: bool = False) -> None:
-        core._require(type(approved) is Qualification and type(managed) is bool
-                      and (not managed or approved.version in QUALIFIED_VERSIONS), "opencode_writer_version_unqualified")
+        core._require(type(approved) is Qualification and type(managed) is bool, "opencode_writer_unqualified")
         self._approved = approved
         self._transport = transport
         self._managed = managed
@@ -321,32 +247,34 @@ class OpenCodeWriter:
         except (core.Ambiguous, core.Conflict, core.Invalid, core.Unavailable):
             raise core.Ambiguous("opencode_session_create_unconfirmed") from None
 
-    def _observe_log(self, activation: Activation) -> _PromptTrace:
-        if self.observe_session(activation) is None:
-            raise core.Unavailable("opencode_dispatch_session_unavailable")
-        path = f"/api/experimental/session/{activation.session_id}/log?follow=false"
-        return _log_trace(self._request("GET", path), activation)
+    def _inbox(self, activation: Activation) -> list[dict[str, object]]:
+        response = self._request("GET", f"/api/session/{activation.session_id}/inbox")
+        data = response.value.get("data") if response.status == 200 and isinstance(response.value, dict) else None
+        if not isinstance(data, list) or len(data) > 256 or not all(isinstance(item, dict) for item in data):
+            raise core.Ambiguous("opencode_dispatch_inbox_unproved")
+        return data
 
     def _require_parked(self, activation: Activation) -> None:
-        queue = self._request("GET", f"/api/session/{activation.session_id}/inbox")
-        data = queue.value.get("data") if queue.status == 200 and isinstance(queue.value, dict) else None
-        if not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], dict):
-            raise core.Ambiguous("opencode_dispatch_inbox_unproved")
-        item = data[0]
-        if (item.get("id") != activation.message_id or item.get("sessionID") != activation.session_id
-                or not _matches_prompt(item, activation)):
+        """The exact prompt is the only waiting item and the session has not started."""
+        waiting = self._inbox(activation)
+        if (len(waiting) != 1 or waiting[0].get("sessionID") != activation.session_id
+                or not _matches_prompt(waiting[0], activation)):
             raise core.Ambiguous("opencode_dispatch_inbox_unproved")
         active = _data(self._request("GET", _ACTIVE_ROUTE))
         if activation.session_id in active:
             raise core.Ambiguous("opencode_dispatch_executed_before_release")
 
+    def _started(self, activation: Activation) -> bool:
+        response = self._request("GET", f"/api/session/{activation.session_id}/message?limit=1")
+        data = response.value.get("data") if response.status == 200 and isinstance(response.value, dict) else None
+        if not isinstance(data, list):
+            raise core.Ambiguous("opencode_release_unconfirmed")
+        return bool(data)
+
     def observe_dispatch(self, activation: Activation) -> NativeDispatch | None:
-        trace = self._observe_log(activation)
-        if not trace.enqueued:
-            return None
+        if self.observe_session(activation) is None:
+            raise core.Unavailable("opencode_dispatch_session_unavailable")
         if self._managed:
-            if trace.released or trace.delivered:
-                raise core.Ambiguous("opencode_dispatch_executed_before_release")
             self._require_parked(activation)
         return NativeDispatch(activation.session_id, activation.message_id, activation.activation_id)
 
@@ -367,22 +295,25 @@ class OpenCodeWriter:
             if (admission.get("id") != activation.message_id or admission.get("sessionID") != activation.session_id
                     or not _matches_prompt(admission, activation)):
                 raise core.Ambiguous("opencode_dispatch_identity_unconfirmed")
-            if self._managed:
-                parked = self.observe_dispatch(activation)
-                if parked is None:
-                    raise core.Ambiguous("opencode_dispatch_inbox_unproved")
-                return parked
-            return NativeDispatch(activation.session_id, activation.message_id, activation.activation_id)
+            return self.observe_dispatch(activation)
         except (core.Ambiguous, core.Conflict, core.Invalid, core.Unavailable):
             raise core.Ambiguous("opencode_dispatch_unconfirmed") from None
 
     def observe_release(self, activation: Activation) -> NativeRelease | None:
+        """None until the release takes effect; then whether the session has taken the prompt."""
         if not self._managed:
             raise core.Unavailable("opencode_managed_release_unavailable")
-        trace = self._observe_log(activation)
-        if not trace.released:
-            return None
-        return NativeRelease(activation.session_id, activation.message_id, activation.activation_id, trace.delivered)
+        if self.observe_session(activation) is None:
+            raise core.Unavailable("opencode_dispatch_session_unavailable")
+        entry = next((item for item in self._inbox(activation) if item.get("id") == activation.message_id), None)
+        if entry is not None:
+            if (entry.get("sessionID") != activation.session_id
+                    or not _matches_prompt(entry, activation, delivery=("queue", "steer"))):
+                raise core.Ambiguous("opencode_release_unconfirmed")
+            if entry.get("delivery") == "queue":
+                return None
+        return NativeRelease(activation.session_id, activation.message_id, activation.activation_id,
+                             entry is None and self._started(activation))
 
     def release(self, activation: Activation) -> NativeRelease:
         if not self._managed or self.observe_dispatch(activation) is None:
@@ -393,6 +324,11 @@ class OpenCodeWriter:
             if response.status != 204 or response.value is not None:
                 raise core.Ambiguous("opencode_release_response_unconfirmed")
             observed = self.observe_release(activation)
+            deadline = time.monotonic() + _DELIVERY_SECONDS
+            # Delivery usually follows at once; wait briefly so one call reports the settled state.
+            while observed is not None and not observed.delivered and time.monotonic() < deadline:
+                time.sleep(0.5)
+                observed = self.observe_release(activation)
             if observed is None:
                 raise core.Ambiguous("opencode_release_response_unconfirmed")
             return observed

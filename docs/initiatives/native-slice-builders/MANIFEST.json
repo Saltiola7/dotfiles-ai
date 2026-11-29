@@ -5,6 +5,7 @@
   "state": "discovering",
   "coordinator_repository": "Saltiola7/dotfiles-ai",
   "statements": [
+    {"id":"INT-013","kind":"requirement","text":"Managed worker dispatch works on the installed OpenCode release without a version pin: parked, released and delivered states are proven from session resources, grants survive OpenCode upgrades, and the credential owner admits user-owned state aliases that resolve into protected directories.","disposition":"ready","artifacts":["docs/initiatives/native-slice-builders/WRITER-QUALIFICATION.md"]},
     {"id":"INT-012","kind":"requirement","text":"Prepare a draft-only batch directly from reviewed Initiative authority without Auto enrollment or manual owner-file construction.","disposition":"ready","artifacts":["docs/initiatives/native-slice-builders/DRAFT-ENROLL.md"]},
     {"id":"INT-011","kind":"requirement","text":"One reviewed Discovery approval authorizes independent top-level draft workers and bounded continuation through Build.","disposition":"ready","artifacts":["docs/initiatives/native-slice-builders/DRAFT-WORKER-BATCH.md"]},
     {"id":"INT-010","kind":"requirement","text":"Ship common model routes: native Plan uses GPT-6.2 Astra Max, native Build and its workers use GPT-6.2 Sol Medium, and Build-Claude uses Vertex Opus 5.5 High with Vertex Sonnet 5.5 Medium workers. Verify rendered defaults and explicit worker selection on managed hosts.","disposition":"ready","artifacts":["docs/initiatives/native-slice-builders/MODEL-ROUTES.plan.json"]},
@@ -26,7 +27,8 @@
     {"id":"continuous_validation","repository":"Saltiola7/dotfiles-ai","status":"approved","depends_on":[]}
   ],
   "slices": [
-    {"id":"draft-only-enrollment","context":"dbsctr_v3_lifecycle","state":"ready","execution_owner":"build","requirements":["INT-012"],"depends_on":["draft-worker-batch"],"artifacts":["docs/initiatives/native-slice-builders/DRAFT-ENROLL.md","docs/initiatives/native-slice-builders/DRAFT-ENROLL.plan.json","docs/specs/dbsctr_v3_lifecycle/PROFILE.md"],"release_group":"draft-enrollment"},
+    {"id":"writer-behavior-qualification","context":"dbsctr_v3_lifecycle","state":"ready","execution_owner":"build","requirements":["INT-013"],"depends_on":["draft-only-enrollment"],"artifacts":["docs/initiatives/native-slice-builders/WRITER-QUALIFICATION.md","docs/initiatives/native-slice-builders/WRITER-QUALIFICATION.plan.json","docs/specs/dbsctr_v3_lifecycle/PROFILE.md"],"release_group":"writer-qualification"},
+    {"id":"draft-only-enrollment","context":"dbsctr_v3_lifecycle","state":"delivered","execution_owner":"build","requirements":["INT-012"],"depends_on":["draft-worker-batch"],"artifacts":["docs/initiatives/native-slice-builders/DRAFT-ENROLL.md","docs/initiatives/native-slice-builders/DRAFT-ENROLL.plan.json","docs/specs/dbsctr_v3_lifecycle/PROFILE.md"],"release_group":"draft-enrollment"},
     {"id":"draft-worker-batch","context":"dbsctr_v3_lifecycle","state":"delivered","execution_owner":"build","requirements":["INT-011"],"depends_on":[],"artifacts":["docs/initiatives/native-slice-builders/DRAFT-WORKER-BATCH.md","docs/initiatives/native-slice-builders/DRAFT-WORKER-BATCH.plan.json","docs/specs/dbsctr_v3_lifecycle/PROFILE.md"],"release_group":"draft-batch"},
     {"id":"managed-model-routes","context":"opencode_control_plane","state":"ready","execution_owner":"build","requirements":["INT-006","INT-010"],"depends_on":[],"artifacts":["docs/initiatives/native-slice-builders/MODEL-ROUTES.plan.json","docs/specs/opencode_control_plane/PROFILE.md"],"release_group":"model-routes"},
     {"id":"discovery-delegation-plan","context":"dbsctr_v3_lifecycle","state":"ready","execution_owner":"build","requirements":["INT-001","INT-005","INT-007"],"depends_on":[],"artifacts":["docs/initiatives/native-slice-builders/README.md","docs/initiatives/native-slice-builders/BUILDER-HANDOFF.md","docs/initiatives/native-slice-builders/PLANNING.plan.json","docs/specs/dbsctr_v3_lifecycle/PROFILE.md"],"release_group":"native-writers"},
@@ -39,6 +41,7 @@
     {"id":"herdr-quad-opencode","context":"opencode_control_plane","state":"ready","execution_owner":"build","requirements":["INT-005","INT-007","INT-009"],"depends_on":[],"artifacts":["docs/initiatives/native-slice-builders/HERDR-QUAD-OPENCODE.plan.json","docs/specs/opencode_control_plane/PROFILE.md"],"release_group":"four-worker-proof"}
   ],
   "release_groups": [
+    {"id":"writer-qualification","members":["writer-behavior-qualification"],"state":"ready"},
     {"id":"draft-enrollment","members":["draft-only-enrollment"],"state":"ready"},
     {"id":"draft-batch","members":["draft-worker-batch"],"state":"ready"},
     {"id":"model-routes","members":["managed-model-routes"],"state":"ready"},
