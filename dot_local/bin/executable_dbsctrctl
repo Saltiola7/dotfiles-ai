@@ -5286,8 +5286,11 @@ def validate_follow_up(root, record):
     if "follow_up" not in delivery:
         return None
     if (record.get("schema_version") != 5 or record.get("delivery_intent") != "draft_pr"
-            or not native_workspace_execution(record) or not record.get("initiative")
-            or not record.get("initiative_approval") or not isinstance(binding, dict)
+            or not native_workspace_execution(record)
+            # An Initiative follow-up keeps its receipt and approval together; a plain
+            # follow-up has neither and never gains either by inference.
+            or bool(record.get("initiative")) != bool(record.get("initiative_approval"))
+            or not isinstance(binding, dict)
             or set(binding) != {"schema_version", "number", "published_head", "observed_base"}
             or type(binding.get("schema_version")) is not int or binding["schema_version"] != 1
             or type(binding.get("number")) is not int or not 0 < binding["number"] <= 2**53 - 1
@@ -8496,6 +8499,18 @@ def initiative_launch_plan(source, authority, receipt, plan, target, args, follo
     return result
 
 
+def plain_follow_up_report(source, args, branch_name, follow_up):
+    """Preflight for a plan-approved plain follow-up; it confers no launch digest."""
+    return {
+        "schema_version": 1, "base_head": follow_up["published_head"],
+        "plan_digest": args.expected_plan_digest, "repository": args.github_repository,
+        "base_branch": args.base_branch, "cycle_id": args.cycle_id, "context": args.context,
+        "risk": args.risk, "delivery_intent": args.delivery_intent,
+        "checkout": {"branch": branch_name, "head": git(source, "rev-parse", "HEAD").stdout.strip()},
+        "follow_up": follow_up,
+    }
+
+
 def initiative_committed_snapshot(root, manifest_path, selected):
     """Read private approval material from immutable raw Git objects."""
     integration_lifecycle_owner()
@@ -8643,6 +8658,11 @@ def begin_registration(args, *, auto_launch=None):
         fail("context must be a simple bounded-context name")
     initiative_values = (args.initiative_manifest, args.initiative_slice, args.initiative_digest)
     follow_up_number = getattr(args, "follow_up_pr", None)
+    # A plain follow-up carries no Initiative argument at all; the applicability
+    # plan digest is its approved authority. Every other mix stays Initiative-only.
+    plain_follow_up = (follow_up_number is not None
+                       and not any(value is not None for value in initiative_values)
+                       and args.initiative_source is None)
     if auto_launch is not None and (not all(initiative_values) or follow_up_number is not None
             or args.resume_existing or getattr(args, "integration_authorization", None) is not None
             or getattr(args, "approval", "interactive") != "interactive"):
@@ -8661,8 +8681,15 @@ def begin_registration(args, *, auto_launch=None):
         fail("integration authorization requires an Initiative GitHub follow-up")
     if follow_up_number is not None and (
             type(follow_up_number) is not int or not 0 < follow_up_number <= 2**53 - 1
-            or not all(initiative_values) or forge is not None or args.delivery_intent != "draft_pr"):
+            or (not all(initiative_values) and not plain_follow_up)
+            or forge is not None or args.delivery_intent != "draft_pr"
+            or (plain_follow_up and (getattr(args, "expected_launch_digest", None) is not None
+                                     or args.resume_existing))):
         fail("follow-up requires an explicit GitHub Initiative draft_pr launch")
+    if plain_follow_up and (not re.fullmatch(r"[0-9a-f]{64}", args.expected_plan_digest or "")
+                            or args.expected_repository is None
+                            or getattr(args, "expected_repository_json", None) is not None):
+        fail("plain follow-up requires an approved applicability plan digest and expected repository")
     if getattr(args, "approval", "interactive") == "agent-confirmed" and not all(initiative_values):
         fail("agent-confirmed approval requires Initiative registration")
     if any(value is not None for value in initiative_values) and not all(
@@ -8741,6 +8768,9 @@ def begin_registration(args, *, auto_launch=None):
         profile_source = (initiative_source if common_git_dir(source).resolve() == common_git_dir(initiative_source).resolve()
                           else source)
         validate_plan(profile_source, args.context, args.delivery_intent, plan)
+    elif plain_follow_up and args.preflight:
+        # Preflight reports honestly; registration validates this plan again before writing.
+        validate_plan(source, args.context, args.delivery_intent, plan)
     if "evidence_policy" in plan:
         if initiative is None:
             fail("evidence policy requires exact approved Initiative registration")
@@ -8753,6 +8783,8 @@ def begin_registration(args, *, auto_launch=None):
         comparison_remote = "origin"
     target, remote, remote_branch = begin_upstream(source, args, comparison_remote=comparison_remote)
     normalize_begin_delivery(source, args, remote_branch)
+    if plain_follow_up and not repository_equal(args.github_repository, args.expected_repository):
+        fail("follow-up expected repository does not match the configured GitHub repository")
     if forge is not None:
         remote_url, delivery_env = None, None
     elif args.delivery_intent == "draft_pr":
@@ -8794,10 +8826,13 @@ def begin_registration(args, *, auto_launch=None):
             inherited_approval = integration_authorized_begin(source, args, launch_plan, launch_digest)
         if auto_launch is not None:
             auto_proof = auto_launch.verify_registration(source, launch_plan, launch_digest)
-    elif getattr(args, "preflight", False):
+    elif getattr(args, "preflight", False) and follow_up is None:
         fail("launch preflight requires an Initiative")
     elif ahead(source, target):
         fail("unknown commits are ahead of upstream; reconcile them before begin")
+    elif getattr(args, "preflight", False):
+        print(json.dumps(plain_follow_up_report(source, args, remote_branch, follow_up), sort_keys=True))
+        return
     branch_name = branch(source)
     if (cycle_dir(source) / "cycles" / f"{args.cycle_id}.json").exists():
         if not args.resume_existing:
