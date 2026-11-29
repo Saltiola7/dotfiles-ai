@@ -1,5 +1,25 @@
 # dotfiles-ai Distribution Changelog
 
+## Optional Forgejo installation profile
+
+- Enroll one encrypted read-only credential for an explicit repository list.
+  Preview and apply the profile locally; GitHub and legacy single-repo
+  Forgejo setup remain unchanged.
+- Verify full broker-backed preflight with SHA-1 and SHA-256 fixtures,
+  including refusal of unlisted repositories without ref or cycle changes.
+- Local source delivery only; host installation and credential enrollment
+  use the separate administrator workflow.
+
+## Forgejo comparison broker
+
+- Add an opt-in, read-only Linux broker for Forgejo comparisons. A separate
+  controller UID holds the token; DBSCTR approval and registration remain in
+  the teammate's checkout.
+- Validate socket activation, encrypted dummy credentials, HTTPS fetch,
+  wrong-UID refusal, and credential replacement in a disposable systemd
+  fixture with SHA-1 and SHA-256 repositories.
+- Source delivery is a draft PR. Live installation and token enrollment are
+  separate administrator operations.
 ## TUI restore after daily layout edits (RRW-007K)
 
 - Adopt proven live edits and the TUI's own shutdown save. Restore later
