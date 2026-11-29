@@ -172,6 +172,13 @@
       "text": "Qualify installed Auto on a protected private Forgejo target first. Retain the shared-repair and explicit zero-repair contracts. Qualify GitHub separately on an eligible protected target.",
       "disposition": "ready",
       "artifacts": ["docs/initiatives/dbsctr-auto-forge-parity/INITIATIVE-AUTO.md", "docs/initiatives/dbsctr-auto-forge-parity/README.md"]
+    },
+    {
+      "id": "INT-025",
+      "kind": "decision",
+      "text": "Unattended publication and merge act as the operator's own account through a dedicated narrowly scoped credential, only where native protection binds administrators. GitHub qualification runs in parallel with the Forgejo consumer work and shares that reading.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md"]
     }
   ],
   "contexts": [
@@ -252,7 +259,7 @@
     {
       "id": "auto-qualification",
       "context": "dbsctr_v3_lifecycle",
-      "state": "ready",
+      "state": "delivered",
       "execution_owner": "build",
       "requirements": ["INT-001", "INT-002", "INT-003", "INT-004", "INT-005", "INT-006", "INT-007", "INT-008", "INT-009", "INT-010", "INT-011", "INT-012", "INT-013", "INT-014", "INT-015", "INT-016", "INT-017", "INT-018", "INT-019", "INT-020", "INT-021", "INT-023", "INT-024"],
       "depends_on": ["forgejo-merge", "ci-recovery-and-tally"],
@@ -262,9 +269,9 @@
     {
       "id": "github-auto-qualification",
       "context": "dbsctr_v3_lifecycle",
-      "state": "deferred",
+      "state": "ready",
       "execution_owner": "build",
-      "requirements": ["INT-001", "INT-021", "INT-023", "INT-024"],
+      "requirements": ["INT-001", "INT-021", "INT-023", "INT-024", "INT-025"],
       "depends_on": ["auto-qualification"],
       "artifacts": ["docs/initiatives/dbsctr-auto-forge-parity/README.md", "docs/initiatives/dbsctr-auto-forge-parity/INITIATIVE-AUTO.md", "docs/specs/dbsctr_v3_lifecycle/PROFILE.md"],
       "release_group": "github-qualification"
@@ -274,12 +281,12 @@
     {
       "id": "auto-delivery",
       "members": ["delivery-preference", "forgejo-pr", "forgejo-ci", "forgejo-merge", "initiative-continuation", "ci-recovery-and-tally", "auto-qualification"],
-      "state": "planning"
+      "state": "delivered"
     },
     {
       "id": "github-qualification",
       "members": ["github-auto-qualification"],
-      "state": "deferred"
+      "state": "ready"
     }
   ]
 }

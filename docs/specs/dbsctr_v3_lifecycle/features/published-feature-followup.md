@@ -51,9 +51,11 @@ branches, forks, non-GitHub registration and bulk follow-up admission are non-go
 ## CLI and private binding
 
 Extend existing GitHub Initiative `begin` with `--follow-up-pr NUMBER`, valid only
-with `--delivery-intent draft_pr`, explicit account/repository/base, and the normal
-Initiative receipt/preflight/approval arguments. Low-level `start`, legacy adoption,
-local-only and Forgejo paths do not gain this selector or relaxed semantics.
+with `--delivery-intent draft_pr`, explicit account/repository/base, and either the
+normal Initiative receipt/preflight/approval arguments or, for a plain cycle, the
+applicability plan and its expected digest as specified below. Low-level `start`,
+legacy adoption, local-only and Forgejo paths do not gain this selector or relaxed
+semantics.
 
 Launch preflight binds the selected PR number, canonical repository, current
 published head, feature branch, target/default and independently observed default
@@ -96,6 +98,32 @@ the checkout beyond its observed native feature head.
 This selector grants no branch-authored authority override.
 Later normative changes still use the existing separately approved amendment
 operation; no automatic amendment or evidence reuse is introduced.
+
+## Plain draft follow-up
+
+A cycle registered without Initiative arguments is a **plain cycle**. Once its
+Final Push has published a draft or ready PR, a correction needs a new cycle at
+the published head. The follow-up selector accepts that case under the same
+guards, with the applicability plan as the approved authority.
+
+1. Given a clean linked checkout exactly at its published feature upstream, and
+   `--follow-up-pr NUMBER` with `--delivery-intent draft_pr`, an applicability
+   plan, its `--expected-plan-digest`, explicit account, repository and base
+   branch, and no Initiative arguments, preflight reports the existing PR,
+   published head, feature branch, target and observed default with the plan
+   digest, without registering or editing Git.
+2. Given the same selection without `--preflight`, `begin` registers a new plain
+   cycle bound by `delivery.follow_up`. Items 2 to 8 of the behavior above apply
+   unchanged.
+3. Given a missing or malformed plan digest, any Initiative argument supplied
+   together with the plain form, a non-draft intent, a non-GitHub forge or the
+   low-level `start` path, registration refuses.
+4. Given no follow-up selection, ordinary registration still requires the
+   approved comparison-base head, and unknown ahead commits remain refused.
+
+The plan digest is the operator's approval of that exact corrective scope. It
+does not stand in for the Initiative receipt, launch digest or Auto authority,
+which the plain form never confers.
 
 ## Reconciliation, delivery and retry
 
@@ -145,6 +173,13 @@ approval, destination changes and denied/unavailable native evidence. Exercise b
 draft and ready PRs without changing their state. Verify prior completed records
 and failures are byte-identical and no original execution acquires new credit.
 
+Plain follow-up tests cover a corrective cycle on a PR published by a plain cycle:
+preflight without registration, registration bound by `delivery.follow_up`, refusal
+of a missing or malformed plan digest, of any Initiative argument mixed into the
+plain form and of a non-draft intent, and unchanged refusal of unknown ahead
+commits without a selection. The Initiative-only refusal is retained for every
+other combination.
+
 Composed tests cover a nonempty approved documentation import followed immediately
 by default reconciliation with no prior Gate Commit, and a separate successful
 already-contained-default route without a fabricated merge. Also cover first-commit
@@ -178,12 +213,13 @@ admission, custody, delivery or activation. Tables below are their Text Equivale
 | State | required: transition table below |
 | Data/trust | required: custody table below |
 | Schema | required: versioned binding description above |
+| Plain draft follow-up | required: rules under that heading; it adds no state, binding or handoff |
 | Dependency/deployment | required: ordered handoff table below |
 | Quantitative | not_applicable: no performance benefit or numeric comparison claimed |
 
 | Owner | Authority and limit |
 |---|---|
-| Discovery/operator | Exact normative receipt and launch approval; no authenticated actor claim |
+| Discovery/operator | Exact normative receipt and launch approval, or the approved applicability plan for a plain follow-up; no authenticated actor claim |
 | GitHub/native Git | PR/ref/object identity and permissions; supplied JSON cannot replace them |
 | Existing lifecycle writer | New record, locks and evidence; no reopening or inherited gate passes |
 | Managed deployment owner | Separately approved merged activation; no self-installation |
@@ -192,7 +228,7 @@ admission, custody, delivery or activation. Tables below are their Text Equivale
 |---|---|
 | 1 | Existing writer delivers prerequisite from fresh main with tests and native CI |
 | 2 | Exact approved merge verified, then separately scoped managed activation qualified |
-| 3 | Fresh existing-feature receipt/preflight approved; new follow-up record registered |
+| 3 | Fresh existing-feature receipt/preflight approved, or the plan digest approved for a plain follow-up; new follow-up record registered |
 | 4 | Accepted default reconciled, union gates passed, existing feature PR updated |
 | 5 | Fresh exact-head/base CI and separate merge approval permit ordinary native merge |
 

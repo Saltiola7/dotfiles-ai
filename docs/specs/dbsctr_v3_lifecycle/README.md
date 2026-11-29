@@ -259,7 +259,8 @@ intact; no checker runtime, skill, module or shared wrapper was added.
 
 The [published-feature follow-up prerequisite](features/published-feature-followup.md)
 specifies explicit new-cycle admission on one existing published GitHub PR head,
-with digest-bound Initiative approval and accepted-default reconciliation. It
+with digest-bound Initiative approval, or the approved applicability plan of a
+plain cycle, and accepted-default reconciliation. It
 preserves prior completed cycles and does not claim installed qualification or
 waive native CI, exact-head merge approval, managed activation or data safeguards.
 

@@ -307,6 +307,27 @@ def test_followup_rejects_invalid_selector_without_native_access(followup, monke
     assert not case.core.resolved_active_path(case.root).exists()
 
 
+@pytest.mark.parametrize("dropped", [["--initiative-manifest"], ["--initiative-slice"], ["--initiative-digest"],
+                                     ["--initiative-manifest", "--initiative-slice", "--initiative-digest"]])
+def test_followup_keeps_the_initiative_only_refusal_for_partial_initiative_arguments(
+        followup, monkeypatch, dropped):
+    """Only a cycle free of every Initiative argument may use the plain follow-up form."""
+    case = followup
+    argv = case.fixture.launch_argv + ["--follow-up-pr", "17", "--preflight"]
+    removed = set()
+    for option in dropped:
+        removed.update({argv.index(option), argv.index(option) + 1})
+    argv = [item for index, item in enumerate(argv) if index not in removed]
+
+    def forbidden(*_args):
+        raise AssertionError("Refused mix reached native access")
+
+    monkeypatch.setattr(case.core, "external_github", forbidden)
+    with pytest.raises(RuntimeError, match="follow-up requires an explicit GitHub Initiative draft_pr launch"):
+        case.core.command_begin(case.core.parser().parse_args(argv))
+    assert not case.core.resolved_active_path(case.root).exists()
+
+
 def test_followup_rejects_unknown_ahead_commit(followup):
     case = followup
     (case.root / "tracked.txt").write_text("Unpublished change.\n")

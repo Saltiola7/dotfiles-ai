@@ -1,5 +1,27 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## DRAFT-FOLLOWUP-ROUTE-001 — Plain draft follow-up on a published PR
+
+`begin --follow-up-pr NUMBER` now also serves a plain cycle: with
+`--delivery-intent draft_pr`, the applicability plan, its
+`--expected-plan-digest` and explicit account, repository and base branch,
+and no Initiative argument. Preflight reports the selected PR, its published
+head, feature branch, target, observed default and plan digest without
+registering; registration writes a new plain cycle bound by the existing
+version-1 `delivery.follow_up`, after which reconciliation and Final Push
+update the same PR, keep its draft state and leave prior records untouched.
+The Initiative-only refusal is retained for every other mix, and the
+non-draft, Forgejo, `start`, drift and occupancy refusals and selector-less
+registration are unchanged. The benchmark helper pin follows the changed
+bytes; `--help` fingerprints are unchanged. Validation: red-first
+`tests/test_plain_draft_followup.py` (16 failed before the change, 39 passed
+after), then the affected follow-up, completion, integration, Forgejo and
+benchmark modules pass. The project defines no typing command for this helper;
+the changed file parses and its affected modules run. This change also carries
+the amended parity Initiative manifest: `auto-qualification` is delivered,
+`github-auto-qualification` is ready, and INT-025 records the operator identity
+decision. Installation of the helper remains separate.
+
 ## WRITER-QUAL-REFRESH-001 — Refresh the writer draft
 
 Reconcile draft #393 with the protected base that merged the Worktrunk
