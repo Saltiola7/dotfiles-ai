@@ -57,6 +57,7 @@ class GitFixture(http.server.BaseHTTPRequestHandler):
 
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 18443), GitFixture)
 tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+tls.minimum_version = ssl.TLSVersion.TLSv1_2  # The broker reader refuses anything older.
 tls.load_cert_chain("/opt/git-fixture/cert.pem", "/opt/git-fixture/key.pem")
 server.socket = tls.wrap_socket(server.socket, server_side=True)
 Path("/opt/git-fixture/ready").touch()
