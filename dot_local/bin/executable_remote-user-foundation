@@ -361,7 +361,11 @@ def validate_integrity(state: dict) -> Path:
         raise RuntimeError("foundation configuration is invalid")
     validate_tool_integrity(data)
     binaries = HOME / ".local/bin"
-    required = {"herdr": f"herdr {data['herdr']['version']}", "wt": "wt v0.80.0"}
+    herdr = data["herdr"]
+    herdr_version = herdr["version"]
+    if data.get("remote_user_environment", {}).get("enabled"):
+        herdr_version = herdr.get("remote_linux_amd64_version", herdr_version)
+    required = {"herdr": f"herdr {herdr_version}", "wt": "wt v0.80.0"}
     for name in ("codex", "gcloud", "op", "opencode", "remote-agent-readiness", *required):
         safe_path(binaries / name, "executable")
     codex = command(str(binaries / "codex"), "--version", capture=True).stdout.strip()

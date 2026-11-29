@@ -22,6 +22,151 @@ FIXTURE = ROOT / 'tests/remote_herdr_systemd'
 WORKFLOW = ROOT / '.github/workflows/remote-herdr-runtime.yml'
 
 
+class RestoreTimerDrainTests(unittest.TestCase):
+    def test_service_restart_observes_without_taking_controller_lock(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+
+        restart = runpy.run_path(str(FIXTURE / 'verify-user.py'))['k_service_only_restart']
+        clients = [{'pid': pid} for pid in range(100, 150)]
+        backend = SimpleNamespace(
+            tui_run=lambda: {'pid': 42}, _pid_proofs=lambda pids: pids,
+            _pids_absent=lambda pids: pids == [50], _coverage=lambda _: clients,
+            shared_main_pid=lambda: 51,
+        )
+        calls = []
+        pids = iter((50, 51))
+        drained = []
+
+        def locked_store(*_):
+            self.assertTrue(drained, 'reconnect observer must not contend for the store')
+            witness = {'hold': False, 'run': {'pid': 42},
+                       'clients': {pid: {'service': {'pid': 51}} for pid in range(100, 150)}}
+            return nullcontext(SimpleNamespace(read=lambda name: witness
+                                               if name == 'tui-observation.json' else {}))
+
+        def native(_home, store):
+            self.assertIsNone(store)
+            return backend
+
+        def wait(check, seconds):
+            self.assertEqual(seconds, 700)
+            self.assertFalse(check())
+            backend.shared_main_pid = lambda: 51
+            self.assertTrue(check())
+
+        backend.shared_main_pid = lambda: 52
+        f01 = SimpleNamespace(ready=lambda previous: (previous + 1, 'http://127.0.0.1:4312'),
+                              connected=lambda pid, port: 100 <= pid < 150 and port == 4312)
+        with patch.dict(restart.__globals__, adapter=lambda: (locked_store, native),
+                        load=lambda *_: f01, backend_pid=lambda: next(pids), wait=wait,
+                        unit=lambda *args: calls.append(args),
+                        stop_restore_ticks=lambda: drained.append(True), print=lambda *_, **__: None):
+            self.assertEqual(restart({}), 51)
+        self.assertEqual(calls, [('start', 'remote-herdr-restore.timer'),
+                                 ('restart', 'opencode-shared.service')])
+
+    def test_later_agent_timer_failure_reports_held_witness_counts(self):
+        import contextlib
+        from types import SimpleNamespace
+
+        fixture = runpy.run_path(str(FIXTURE / 'verify-user.py'))
+        observe = fixture['k_observe_later']
+        run = {'pid': 100}
+        record = {'run': run, 'hold': True, 'clients': {
+            'fixture-pane': {'run': run, 'session_id': 'fixture-session'}}}
+        store = SimpleNamespace(read=lambda _: record)
+
+        def expire(check, *, seconds):
+            self.assertEqual(seconds, 360)
+            self.assertFalse(check())
+            raise RuntimeError()
+
+        with patch.dict(observe.__globals__,
+                        adapter=lambda: (lambda _: contextlib.nullcontext(store),
+                                         lambda *_: SimpleNamespace(tui_run=lambda: run)),
+                        unit=lambda *_: None, wait=expire,
+                        later_witness_diagnostic=lambda *_: 'client-directory'):
+            with self.assertRaises(fixture['CommandFailure']) as error:
+                observe('fixture-session')
+            self.assertEqual(observe.__globals__['STEP'], 'k-observe-later-timer-witness')
+        self.assertEqual(error.exception.reason, 'clients-1-later-1-hold-1-current-run-1-probe-client-directory')
+
+    def test_later_witness_diagnostic_does_not_publish_unknown_errors(self):
+        import contextlib
+        from types import SimpleNamespace
+
+        probe = runpy.run_path(str(FIXTURE / 'verify-user.py'))['later_witness_diagnostic']
+        store = SimpleNamespace(read=lambda _: {'plan': {}})
+        for message, expected in [
+            ('TUI unknown foreground process', 'unknown-foreground'),
+            ('private diagnostic', 'unclassified'),
+        ]:
+            with self.subTest(expected=expected):
+                def refuse(*_):
+                    raise ValueError(message)
+
+                self.assertEqual(probe(lambda _: contextlib.nullcontext(store),
+                                       lambda *_: SimpleNamespace(tui_owner_view=refuse)), expected)
+
+    def test_v2_registration_is_required_even_when_legacy_assets_exist(self):
+        import tempfile
+
+        registered = runpy.run_path(str(FIXTURE / 'verify-user.py'))['installed_v2_tui_plugin']
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory)
+            (config / 'tui.jsonc').write_text('{}')
+            (config / 'herdr-tui-session.js').touch()
+            plugin = config / 'herdr-opencode'
+            plugin.mkdir()
+            (plugin / 'tui.js').touch()
+            self.assertFalse(registered(config))
+            (config / 'cli.json').write_text('{"plugins":["./herdr-opencode"]}')
+            self.assertTrue(registered(config))
+
+    def test_agent_start_failure_reports_only_a_known_native_code(self):
+        fixture = runpy.run_path(str(FIXTURE / 'verify-user.py'))
+        for code, expected in [('agent_pane_busy', 'herdr-agent-pane-busy'),
+                               ('private-native-text', 'command-exit-1')]:
+            with self.subTest(code=code), patch.object(subprocess, 'run') as invoke:
+                invoke.return_value = subprocess.CompletedProcess(
+                    [], 1, 'private-stdout',
+                    json.dumps({'error': {'code': code, 'message': 'private-stderr'}}))
+                with self.assertRaises(fixture['CommandFailure']) as failure:
+                    fixture['run'](fixture['BIN'] / 'herdr', 'agent', 'start')
+                self.assertEqual(failure.exception.reason, expected)
+
+    def test_fixture_drains_restore_ticks_without_clearing_or_replaying_them(self):
+        drain = runpy.run_path(str(FIXTURE / 'verify-user.py'))['stop_restore_ticks']
+        for state, pid, result, status, outcome in (
+            ('inactive', '0', 'success', '0', 'inactive'),
+            ('failed', '0', 'exit-code', '75', 'prior-refusal'),
+            ('failed', '99', 'exit-code', '75', False),
+            ('failed', '0', 'timeout', '75', False),
+            ('failed', '0', 'exit-code', '1', False),
+            ('activating', '0', 'success', '0', False),
+        ):
+            with self.subTest(state=state, pid=pid, result=result, status=status):
+                calls, messages = [], []
+
+                def unit(*args):
+                    calls.append(args[:2])
+                    if args[0] == 'show':
+                        return (f'ActiveState={state}\nMainPID={pid}\n'
+                                f'Result={result}\nExecMainStatus={status}')
+
+                def wait(check):
+                    self.assertEqual(check(), outcome)
+                    return outcome
+
+                with patch.dict(drain.__globals__, unit=unit, wait=wait, print=messages.append):
+                    drain()
+                self.assertEqual(calls, [
+                    ('stop', 'remote-herdr-restore.timer'), ('show', 'remote-herdr-restore.service')])
+                self.assertEqual(messages, ['F07: restore-service-quiescent-after-refusal']
+                                 if outcome == 'prior-refusal' else [])
+
+
 def test_r8_second_boot_requires_fresh_completed_expected_receipt():
     fixture = runpy.run_path(str(FIXTURE / 'verify-user.py'))
     ready = fixture['r8_boot_ready']
@@ -52,6 +197,64 @@ def test_r10_fixture_plan_is_canonical_with_fifty_unique_sessions():
     identities = [p['session_id'] for p in panes if p['session_id'] is not None]
     assert len(panes) == 51 and len(identities) == 50 and len(set(identities)) == 50
     assert identities == sessions[1:]
+
+
+def test_k_native_fixture_expected_edit_and_double_boot_boundaries():
+    sys.path.insert(0, str(ROOT / 'dot_local/share/dotfiles-ai/remote-herdr'))
+    import layout
+    fixture = runpy.run_path(str(FIXTURE / 'verify-user.py'))
+    sessions = [None] + [f'ses_fixture{i}' for i in range(50)]
+    original = fixture['r8_fixture_plan']('/work', sessions)
+    edited = layout.validate_plan(fixture['k_edited_plan'](original, 'ses_later', .4375))
+    tabs = edited['spaces'][0]['tabs']
+    assert len(tabs) == 25 and len(tabs[-1]['panes']) == 1
+    assert tabs[-1]['panes'][0]['session_id'] == 'ses_later'
+    assert len(tabs[1]['panes']) == 1 and tabs[2]['root']['ratio'] == .4375
+    assert tabs[2]['root']['ratio'] != original['spaces'][0]['tabs'][2]['root']['ratio']
+    clients = [p['session_id'] for t in tabs for p in t['panes'] if p['session_id']]
+    closed = original['spaces'][0]['tabs'][1]['panes'][1]['session_id']
+    assert len(clients) == 50 and set(clients) == set(sessions[1:]) - {closed} | {'ses_later'}
+    assert original == fixture['r8_fixture_plan']('/work', sessions)
+    shell = (FIXTURE / 'boot-smoke.sh').read_text()
+    assert shell.index('verify-k-boot)') < shell.index('verify-k-second-boot)') < shell.index('touch /var/lib/f07/qualified')
+    assert '! -e /run/f07-k-boot' in shell and '! -e /run/f07-k-second-boot' in shell
+
+
+def test_k_native_fixture_must_edit_through_herdr_and_prove_saved_file_and_clients():
+    source = (FIXTURE / 'verify-user.py').read_text()
+    functions = {n.name: ast.get_source_segment(source, n) for n in ast.parse(source).body
+                 if isinstance(n, ast.FunctionDef) and n.name.startswith('k_')}
+    arm = functions['k_arm']
+    assert all(witness in arm for witness in ("'tab', 'create'", "'agent', 'start'", "'pane', 'close'",
+                                               'k_resize(', "'session', 'stop'", 'backend.snapshot_evidence()',
+                                               'backend.final_tui_file(run_proof, final_file)'))
+    assert "cli('restore')" not in arm
+    assert "'agent', 'start', 'rrw-k-later', '--kind', 'opencode', '--pane', pane" in arm
+    assert "'--', '--session', new" in arm
+    assert arm.index('k_observe_later(') < arm.index("'pane', 'close', closed_pane") < arm.index("'session', 'stop'")
+    assert (arm.index('k_observe_later(')
+            < arm.index("prior_manifest = manifest_digest(store.read('manifest.json'))")
+            < arm.index("'pane', 'close', closed_pane"))
+    resize = functions['k_resize']
+    assert all(flag in resize for flag in ("'--pane'", "'--direction'", "'--amount'"))
+    assert "'--ratio'" not in resize
+    verify = functions['k_boot']
+    assert all(witness in verify for witness in ('r8_boot_ready(', "observe('tui', plan)",
+                                                  'backend.scan(', 'backend_pid() == pid', "['adoption_backup']"))
+    assert "manifest_digest(store.read(manifest['receipt']['adoption_backup'])['manifest'])" in verify
+    assert "== evidence['prior_manifest']" in verify
+    collision = functions['k_collision']
+    assert 'background_restore_holds' in collision and "'recover'" in collision and 'stderr' in collision
+    assert 'SIGSTOP' in collision and 'SIGCONT' in collision
+    assert 'wait(held, seconds=30, interval=0.025)' in collision
+    assert collision.index('paused = True') < collision.index("STEP = 'k-recheck-paused-background-lock'")
+    assert 'if paused:' in collision
+    assert 'k_service_only_restart(' not in arm and 'k_same_os_restarts(' in verify
+    assert verify.index("'F07: edited-layout-exact-clients-50'") < verify.index('k_service_only_restart(plan)')
+    assert "'restart', 'opencode-shared.service'" in functions['k_service_only_restart']
+    for body in functions.values():
+        assert not any(call in body for call in ('store.write(', 'write(backend.snapshot_path',
+                                                 '.write_text(', '._atomic(', 'to_tui_snapshot('))
 
 
 def test_fixture_failure_diagnostics_never_include_native_output(monkeypatch):
@@ -936,6 +1139,8 @@ def test_observation_diagnostics_separate_coverage_and_native_ownership():
                    'client-cgroup', 'no-persistent-units', 'exclusive-endpoint'):
         assert "STEP = 'observe-herdr-core-" + suffix + "'" in owners
     assert "wait(lambda: f01.connected(client['pid'], port), seconds=30)" in observe
+    assert "raise CommandFailure('directory-mismatch')" in observe
+    assert "STEP = 'observe-tui-unit-active'" in observe
 
 
 class CapturedClientProofTests(unittest.TestCase):
@@ -1573,6 +1778,7 @@ class QualificationSourceTests(unittest.TestCase):
             'tests/remote_herdr_systemd/boot-smoke.sh',
             'tests/remote_herdr_systemd/verify-user.py',
             'run_onchange_after_install-00-remote-herdr.sh.tmpl',
+            'run_onchange_after_install-herdr-skill.sh.tmpl',
             'run_onchange_after_install-00z-remote-herdr-core.sh.tmpl',
             'run_onchange_after_install-01-remote-opencode.sh.tmpl',
             'run_after_install-04-remote-opencode-service.sh.tmpl',
@@ -1638,10 +1844,11 @@ class QualificationSourceTests(unittest.TestCase):
         docker_run = workflow.split('docker run -d', 1)[1].split('docker exec', 1)[0]
         self.assertNotRegex(docker_run, r'--(?:volume|mount|network)|(?:^|\s)-[vp]\s')
         self.assertNotRegex(workflow, r'git push|gh pr|upload-artifact|secrets\.')
-        stages = re.findall(r'boot-smoke.sh (prepare|verify-core|verify-tui|verify-r8-recover|verify-r8-boot)|docker (restart)', workflow)
+        stages = re.findall(r'boot-smoke.sh (prepare|verify-core|verify-tui|verify-r8-recover|verify-r8-boot|verify-k-boot|verify-k-second-boot)|docker (restart)', workflow)
         self.assertEqual([a or b for a, b in stages],
                          ['prepare', 'restart', 'verify-core', 'restart', 'verify-tui',
-                          'restart', 'verify-r8-recover', 'restart', 'verify-r8-boot'])
+                          'restart', 'verify-r8-recover', 'restart', 'verify-r8-boot',
+                          'restart', 'verify-k-boot', 'restart', 'verify-k-second-boot'])
         self.assertIn('test -f /var/lib/f07/qualified', workflow)
         self.assertIn('docker exec "$probe" bash /opt/f07/kept-probe.sh approved-disposable-container', workflow)
         self.assertLess(workflow.index('bash /opt/f07/kept-probe.sh'),

@@ -202,6 +202,11 @@ install-dbsctr-quality-services.sh
 .local/bin/pm-psql
 .local/bin/pm-jira
 .config/dotfiles-ai/*
+!.config/dotfiles-ai/integration_coordinator
+!.config/dotfiles-ai/integration_coordinator/*.py
+!.config/dotfiles-ai/continuous_validation
+.config/dotfiles-ai/continuous_validation/*
+!.config/dotfiles-ai/continuous_validation/feedback.py
 {{ if or .dotfiles_ai.remote_user_environment.enabled $workstation }}
 !.config/dotfiles-ai/workflow-policy.json
 {{ end }}

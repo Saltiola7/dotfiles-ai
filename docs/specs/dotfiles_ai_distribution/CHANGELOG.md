@@ -1,5 +1,118 @@
 # dotfiles-ai Distribution Changelog
 
+## Optional Forgejo installation profile
+
+- Enroll one encrypted read-only credential for an explicit repository list.
+  Preview and apply the profile locally; GitHub and legacy single-repo
+  Forgejo setup remain unchanged.
+- Verify full broker-backed preflight with SHA-1 and SHA-256 fixtures,
+  including refusal of unlisted repositories without ref or cycle changes.
+- Local source delivery only; host installation and credential enrollment
+  use the separate administrator workflow.
+
+## Forgejo comparison broker
+
+- Add an opt-in, read-only Linux broker for Forgejo comparisons. A separate
+  controller UID holds the token; DBSCTR approval and registration remain in
+  the teammate's checkout.
+- Validate socket activation, encrypted dummy credentials, HTTPS fetch,
+  wrong-UID refusal, and credential replacement in a disposable systemd
+  fixture with SHA-1 and SHA-256 repositories.
+- Source delivery is a draft PR. Live installation and token enrollment are
+  separate administrator operations.
+## TUI restore after daily layout edits (RRW-007K)
+
+- Adopt proven live edits and the TUI's own shutdown save. Restore later
+  exact clients and retain intentional pane closures across boots.
+- Pin the verified Herdr build for managed-remote Linux x86_64 only.
+  Require the native final-save receipt for edited offline adoption and
+  verify the exact snapshot digest at native cold start.
+- Distinguish bounded contention with the background restore from an
+  unknown lock holder. Keep the existing pacing and process-exit proof.
+- Extend the disposable Linux native qualification to two edited boots
+  and 50 unique clients. Fork A owns live host verification.
+- Align foundation readiness with the managed Herdr pin. The disposable
+  RHEL smoke passed apply, readiness, retry, and rollback.
+
+## 2026-11-26 — Refresh Herdr build proof after CI recovery changes
+
+- Requalify against current main without changing the producer recipe,
+  pinned inputs, or native restore smoke test.
+
+## 2026-11-26 — Refresh Herdr build qualification
+
+- Reconcile the build-only draft with the published-draft finalization
+  baseline without changing the producer recipe, pins, or smoke test.
+
+## 2026-11-26 — Requalify the Herdr build proof on current main
+
+- Reconcile the build-only draft with the draft-worker batch baseline.
+  Preserve the producer source, pinned inputs and native smoke.
+
+## 2026-11-26 — Refresh the Herdr build proof against main
+
+- Reconcile the build-only draft with the Forgejo lifecycle baseline.
+  Keep the pinned build inputs, binary comparison and smoke unchanged.
+
+## 2026-11-26 — Check stable musl linkage before the Herdr build
+
+- Invoke the pinned linker through a stable Rust option. Link and run a
+  minimal static musl executable before either full build.
+
+## 2026-11-26 — Resume pinned Zig downloads in Herdr proof CI
+
+- Resume interrupted downloads within a fixed budget. Require exact size
+  and SHA-256 before extracting the pinned toolchain.
+
+## 2026-11-25 — Stage the RRW-007K Herdr build proof
+
+- Add an isolated draft CI lane for two clean, pinned Linux x86_64 builds.
+  Compare binary checksums and smoke-test the matched bytes. CI artifacts
+  are temporary test evidence; no runtime pin, installer, or deployment
+  changes.
+
+## 2026-11-25 — Reconcile historical shadow source
+
+- Reconcile PR #371 with the protected base, including the Initiative section
+  authority update. Preserve the qualified checkout
+  proof, partial-result reporting, and unchanged required CI.
+
+## 2026-11-25 — Verify historical shadow source
+
+- Recover the tested merge revision from the exact required run's qualified
+  checkout steps and verify it against GitHub's Git objects and protected
+  base. Match partial shadow artifacts on the tested revision and base.
+- Keep missing or conflicting evidence unavailable. Required CI and Git-note
+  publication are unchanged.
+
+## 2026-11-25 — Retain partial shadow validation
+
+- Keep the 15-minute shadow job limit. Reserve time for artifact upload and
+  retain completed checks when the selected native checks exceed the execution
+  budget. Report remaining native checks as `budget_exhausted`, not as passes.
+- Required CI, selection, and Git-note publication are unchanged.
+
+## 2026-11-25 — Provision shadow render tools
+
+- Add the existing pinned Bun and checksum-verified chezmoi to the non-gating
+  `affected` job so it can run the render and instruction checks. Required CI
+  and comparison behavior are unchanged. Full hosted lane equivalence is not
+  claimed.
+
+## 2026-11-25 — Repair hosted shadow CI setup
+
+- Keep the oversized-note fixture but give it a short pytest ID so required
+  CI can collect it. Create the affected adapter's log directory before
+  execution. No changes to required CI or note publication.
+
+## 2026-11-25 — Hosted validation shadow (CVS-SHIFT-LEFT-003)
+
+- Add a [report-only workflow](features/hosted-validation-shadow.md) for early
+  affected validation and comparison of hypothetical reuse, timing and repeated
+  execution. Required CI and merge rules are unchanged.
+- Publishing an optional, untrusted validation note is an explicit owner-only
+  action. Automatic comparison via `workflow_run` requires the workflow on the
+  default branch. Source only; no live qualification or hosted savings claimed.
 ## 2026-11-24 — Worktrunk v0.83.0 on the workstation (`workstation-upgrade`)
 
 - Initiative `worktrunk-upgrade`, slice `workstation-upgrade`, statements
