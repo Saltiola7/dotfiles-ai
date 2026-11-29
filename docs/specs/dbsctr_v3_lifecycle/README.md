@@ -9,10 +9,14 @@ With `--source`, `--manifest`, `--base-branch`, `--github-account` and
 Discovery material, the native service is qualified live, and no owner recipe,
 qualification file or protected-delivery enrollment exists. The grant binds
 the qualified OpenCode version and installed helper code; worker routes must
-be served by the running service at approval and launch. The host needs an
-OpenCode release listed in the writer's `QUALIFIED_VERSIONS` and a state
-directory that is a real private directory; run the opt-in
-`test_initiative_opencode_live.py` check before admitting another release.
+be served by the running service at approval and launch. The writer is not
+pinned to an OpenCode release: a parked, released or delivered prompt is
+proven from the session inbox and first message, never from an event log,
+so an upgraded or restarted service resumes a batch and an incompatible
+release fails closed at the step it changes. OpenCode's state directory may
+be an alias owned by root or the user when its target is owned the same way
+and private itself or below a private ancestor. Run the opt-in
+`test_initiative_opencode_live.py` check to qualify a new host.
 
 [Completion at verified merge](features/draft-merge-completion.md) specifies
 the plan-bound `draft_pr` contract, implemented in source: publication freezes

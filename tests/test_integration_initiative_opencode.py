@@ -1,4 +1,8 @@
-"""Fixture-only checks for the qualified OpenCode v2 writer adapter."""
+"""Fixture-only checks for the OpenCode v2 writer adapter.
+
+Parked, released and delivered are proven from the session inbox and first
+message, so these checks script native resources rather than an event log.
+"""
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -22,7 +26,7 @@ LAUNCH = controller.Launch("d" * 64, "e" * 40, CHECKOUT, "fixture-cycle", AGENT)
 ACTIVATION = controller.Activation.from_launch(APPROVAL, "fixture", LAUNCH)
 SID, MID, AID = ACTIVATION.session_id, ACTIVATION.message_id, ACTIVATION.activation_id
 SESSION = f"/api/session/{SID}"
-LOG = f"/api/experimental/session/{SID}/log?follow=false"
+MANAGED = controller.Activation.from_launch(APPROVAL, "fixture", LAUNCH, managed=True)
 TEXT = f"Continue the approved DBSCTR Initiative activation {AID}. Resolve its exact launch and scope from the private coordinator."
 META = {"dbsctrInitiativeActivation": AID}
 
@@ -39,16 +43,6 @@ def session(**changes):
 
 def inbox(**changes):
     return {"type": "user", "delivery": "queue", "payload": {"text": TEXT, "metadata": META}, **changes}
-
-
-def event(kind, seq, **fields):
-    return {"id": f"evt_fixture{seq}", "type": kind, "created": 100 + seq,
-            "durable": {"aggregateID": SID, "seq": seq, "version": 1},
-            "data": {"sessionID": SID, "inboxID": MID, **fields}}
-
-
-def synced(seq=None):
-    return {"type": "log.synced", "aggregateID": SID, **({} if seq is None else {"seq": seq})}
 
 
 class ScriptedTransport:
@@ -72,6 +66,37 @@ class ScriptedTransport:
 
 def writer(transport):
     return native.OpenCodeWriter(native.Qualification(SERVICE, 4100, VERSION, DIGEST), transport)
+
+
+def managed(transport):
+    return native.OpenCodeWriter(transport.witness, transport, managed=True)
+
+
+def session_for(activation, **changes):
+    return native.Response(200, {"data": {"id": activation.session_id, "agent": AGENT,
+        "location": {"directory": CHECKOUT}, **changes}})
+
+
+def item_for(activation, **changes):
+    text, metadata = native._prompt(activation)
+    return {"id": activation.message_id, "sessionID": activation.session_id, "type": "user", "delivery": "queue",
+            "payload": {"text": text, "metadata": metadata}, **changes}
+
+
+def parked(activation, waiting=None):
+    """Session readback, the only waiting item, and an inactive session."""
+    waiting = [item_for(activation)] if waiting is None else waiting
+    return [("GET", f"/api/session/{activation.session_id}", session_for(activation)),
+            ("GET", f"/api/session/{activation.session_id}/inbox", native.Response(200, {"data": waiting})),
+            ("GET", "/api/session/active", native.Response(200, {"data": {}}))]
+
+
+def released(activation, started):
+    """The item has left the inbox; the first message shows whether work began."""
+    return [("GET", f"/api/session/{activation.session_id}", session_for(activation)),
+            ("GET", f"/api/session/{activation.session_id}/inbox", native.Response(200, {"data": []})),
+            ("GET", f"/api/session/{activation.session_id}/message?limit=1", native.Response(200, {"data": [
+                {"id": activation.message_id}] if started else []}))]
 
 
 def test_writer_qualification_binds_native_service_process():
@@ -162,10 +187,10 @@ def test_only_exact_tagged_native_session_absence_is_observed(activation):
 
 def test_dispatch_admits_one_fixed_native_queue_prompt(activation):
     transport = ScriptedTransport(("GET", SESSION, session()), ("POST", SESSION + "/prompt",
-        native.Response(200, {"data": {"id": MID, "sessionID": SID, **inbox()}})))
+        native.Response(200, {"data": {"id": MID, "sessionID": SID, **inbox()}})), ("GET", SESSION, session()))
     result = writer(transport).dispatch(activation)
     assert (result.session_id, result.message_id, result.activation_id) == (SID, MID, AID)
-    assert transport.calls[-1] == ("POST", SESSION + "/prompt", {
+    assert transport.calls[-2] == ("POST", SESSION + "/prompt", {
         "id": MID, "text": TEXT, "metadata": META, "delivery": "queue", "resume": True,
     })
 
@@ -181,53 +206,115 @@ def test_dispatch_ack_mismatch_remains_ambiguous_without_second_post(activation,
     assert [method for method, _, _ in transport.calls] == ["GET", "POST"]
 
 
-def test_lost_dispatch_response_can_be_reconciled_from_exact_durable_events(activation):
-    created = event("session.created", 0)
-    tool = event("session.tool.success", 7)
-    tool["durable"]["version"] = 2
-    events = [created, event("session.inbox.enqueued", 2, item=inbox()),
-              event("session.inbox.delivered", 3), tool, synced(10)]
-    transport = ScriptedTransport(("GET", SESSION, session()),
-        ("POST", SESSION + "/prompt", TimeoutError()), ("GET", SESSION, session()),
-        ("GET", LOG, native.Response(200, events)))
+def test_lost_dispatch_response_is_reconciled_from_the_session(activation):
+    transport = ScriptedTransport(("GET", SESSION, session()), ("POST", SESSION + "/prompt", TimeoutError()),
+                                  ("GET", SESSION, session()))
     adapter = writer(transport)
     with pytest.raises(core.Ambiguous):
         adapter.dispatch(activation)
     result = adapter.observe_dispatch(activation)
     assert (result.session_id, result.message_id, result.activation_id) == (SID, MID, AID)
-    assert [method for method, _, _ in transport.calls] == ["GET", "POST", "GET", "GET"]
+    assert [method for method, _, _ in transport.calls] == ["GET", "POST", "GET"]
 
 
-@pytest.mark.parametrize("case", ["truncated", "duplicate", "cancelled", "delivery", "scope", "wrong_body",
-                                  "stale_watermark", "unknown_inbox_version"])
-def test_non_authoritative_durable_log_cannot_confirm_or_clear_dispatch(activation, case):
-    initial = event("session.inbox.enqueued", 1, item=inbox())
-    events = [initial, synced(1)]
-    if case == "truncated":
-        events.pop()
-    elif case == "duplicate":
-        events = [initial, event("session.inbox.enqueued", 2, item=inbox()), synced(2)]
-    elif case == "cancelled":
-        events = [initial, event("session.inbox.cancelled", 2), synced(2)]
-    elif case == "delivery":
-        events = [initial, event("session.inbox.delivery.changed", 2, delivery="steer"), synced(2)]
-    elif case == "scope":
-        initial["durable"]["aggregateID"] = "ses_foreign"
-    elif case == "stale_watermark":
-        events[-1]["seq"] = 0
-    elif case == "unknown_inbox_version":
-        initial["durable"]["version"] = 2
-    else:
-        initial["data"]["item"] = inbox(payload={"text": TEXT + " extra", "metadata": META})
-    transport = ScriptedTransport(("GET", SESSION, session()), ("GET", LOG, native.Response(200, events)))
-    with pytest.raises((core.Ambiguous, core.Unavailable)):
-        writer(transport).observe_dispatch(activation)
+def test_managed_dispatch_observation_requires_only_the_parked_prompt():
+    transport = ScriptedTransport(*parked(MANAGED))
+    assert managed(transport).observe_dispatch(MANAGED) == controller.NativeDispatch(
+        MANAGED.session_id, MANAGED.message_id, MANAGED.activation_id)
     assert all(method == "GET" for method, _, _ in transport.calls)
 
 
-def test_synced_empty_log_is_only_an_absence_observation(activation):
-    transport = ScriptedTransport(("GET", SESSION, session()), ("GET", LOG, native.Response(200, [synced()])))
-    assert writer(transport).observe_dispatch(activation) is None
+@pytest.mark.parametrize("case", ["second_item", "altered", "steered", "foreign_session", "malformed", "active"])
+def test_managed_dispatch_observation_refuses_anything_but_parked(case):
+    waiting = [item_for(MANAGED)]
+    steps = parked(MANAGED, waiting)
+    if case == "second_item":
+        waiting.append({"id": "msg_other", "type": "user", "delivery": "queue"})
+    elif case == "altered":
+        waiting[0]["payload"]["text"] += " extra"
+    elif case == "steered":
+        waiting[0]["delivery"] = "steer"
+    elif case == "foreign_session":
+        waiting[0]["sessionID"] = "ses_foreign"
+    elif case == "malformed":
+        steps[1] = (steps[1][0], steps[1][1], native.Response(200, {"data": {"unexpected": True}}))
+    else:
+        steps[2] = ("GET", "/api/session/active", native.Response(200, {"data": {MANAGED.session_id: {}}}))
+    transport = ScriptedTransport(*steps[:3 if case == "active" else 2])
+    with pytest.raises(core.Ambiguous):
+        managed(transport).observe_dispatch(MANAGED)
+    assert all(method == "GET" for method, _, _ in transport.calls)
+
+
+def test_release_observation_reports_queued_steering_left_and_taken():
+    path = f"/api/session/{MANAGED.session_id}"
+    queued = [("GET", path, session_for(MANAGED)),
+              ("GET", path + "/inbox", native.Response(200, {"data": [item_for(MANAGED)]}))]
+    assert managed(ScriptedTransport(*queued)).observe_release(MANAGED) is None
+    steering = [("GET", path, session_for(MANAGED)),
+                ("GET", path + "/inbox", native.Response(200, {"data": [item_for(MANAGED, delivery="steer")]}))]
+    left = controller.NativeRelease(MANAGED.session_id, MANAGED.message_id, MANAGED.activation_id, False)
+    assert managed(ScriptedTransport(*steering)).observe_release(MANAGED) == left
+    # An item that merely left, cancelled or still in flight, is never delivery.
+    assert managed(ScriptedTransport(*released(MANAGED, started=False))).observe_release(MANAGED) == left
+    assert managed(ScriptedTransport(*released(MANAGED, started=True))).observe_release(MANAGED) == replace(
+        left, delivered=True)
+
+
+def test_release_observation_refuses_an_altered_item():
+    path = f"/api/session/{MANAGED.session_id}"
+    altered = item_for(MANAGED)
+    altered["payload"]["text"] += " extra"
+    transport = ScriptedTransport(("GET", path, session_for(MANAGED)),
+                                  ("GET", path + "/inbox", native.Response(200, {"data": [altered]})))
+    with pytest.raises(core.Ambiguous):
+        managed(transport).observe_release(MANAGED)
+    assert all(method == "GET" for method, _, _ in transport.calls)
+
+
+def test_release_switches_the_exact_item_once_and_reports_delivery(monkeypatch):
+    path = f"/api/session/{MANAGED.session_id}/inbox/{MANAGED.message_id}"
+    monkeypatch.setattr(native.time, "sleep", lambda seconds: None)
+    transport = ScriptedTransport(*parked(MANAGED), ("PATCH", path, native.Response(204, None)),
+                                  *released(MANAGED, started=False), *released(MANAGED, started=True))
+    assert managed(transport).release(MANAGED) == controller.NativeRelease(
+        MANAGED.session_id, MANAGED.message_id, MANAGED.activation_id, True)
+    assert [call for call in transport.calls if call[0] != "GET"] == [("PATCH", path, {"delivery": "steer"})]
+
+
+def test_release_stops_waiting_and_reports_not_delivered(monkeypatch):
+    path = f"/api/session/{MANAGED.session_id}/inbox/{MANAGED.message_id}"
+    monkeypatch.setattr(native.time, "sleep", lambda seconds: None)
+    clock = iter([0.0, 1.0, 100.0, 100.0, 100.0])
+    monkeypatch.setattr(native.time, "monotonic", lambda: next(clock))
+    transport = ScriptedTransport(*parked(MANAGED), ("PATCH", path, native.Response(204, None)),
+                                  *released(MANAGED, started=False), *released(MANAGED, started=False))
+    assert managed(transport).release(MANAGED) == controller.NativeRelease(
+        MANAGED.session_id, MANAGED.message_id, MANAGED.activation_id, False)
+    assert [call[0] for call in transport.calls].count("PATCH") == 1
+
+
+@pytest.mark.parametrize("answered", [204, 200])
+def test_release_needs_the_native_acknowledgement_and_a_leaving_item(monkeypatch, answered):
+    path = f"/api/session/{MANAGED.session_id}/inbox/{MANAGED.message_id}"
+    monkeypatch.setattr(native.time, "sleep", lambda seconds: None)
+    answer = native.Response(answered, None if answered == 204 else {"data": {}})
+    transport = ScriptedTransport(*parked(MANAGED), ("PATCH", path, answer),
+                                  ("GET", f"/api/session/{MANAGED.session_id}", session_for(MANAGED)),
+                                  ("GET", f"/api/session/{MANAGED.session_id}/inbox",
+                                   native.Response(200, {"data": [item_for(MANAGED)]})))
+    with pytest.raises(core.Ambiguous):
+        managed(transport).release(MANAGED)
+    assert [call for call in transport.calls if call[0] != "GET"] == [("PATCH", path, {"delivery": "steer"})]
+
+
+def test_managed_writer_is_not_pinned_to_an_opencode_release():
+    for version in ("2.3.2", "2.4.2", "2.99.0"):
+        transport = ScriptedTransport()
+        transport.witness = native.Qualification(SERVICE, 4100, version, DIGEST)
+        native.OpenCodeWriter(transport.witness, transport, managed=True)
+    with pytest.raises(core.Invalid):
+        native.Qualification(SERVICE, 4100, "latest", DIGEST)
 
 
 def test_loopback_transport_checks_real_metadata_and_does_not_follow_redirects(monkeypatch):
@@ -273,29 +360,31 @@ def test_loopback_live_metadata_drift_fails_before_session_route(monkeypatch, wr
         writer(transport).create_session(ACTIVATION)
 
 
-@pytest.mark.parametrize("complete", [True, False])
-def test_loopback_reads_bounded_finite_native_sse(complete, monkeypatch):
-    records = [event("session.inbox.enqueued", 2, item=inbox()), synced(3)]
-    frames = "".join(f"event: message\r\ndata: {json.dumps(record)}\r\n\r\n" for record in records)
-    if not complete:
-        frames = frames.removesuffix("\r\n")
+def test_loopback_reads_only_the_first_message_and_never_an_event_log(monkeypatch):
+    paths = []
 
     class FakeConnection:
         def __init__(self, host, port, *, timeout):
             pass
+
         def request(self, method, path, *, body=None, headers):
-            assert (method, path, headers["Accept"]) == ("GET", LOG, "text/event-stream")
+            assert (method, headers["Accept"]) == ("GET", "application/json")
+            paths.append(path)
+
         def getresponse(self):
-            return FakeHTTP(200, frames.encode(), "text/event-stream; charset=utf-8")
+            return FakeHTTP(200, b'{"data":[]}', "application/json")
+
         def close(self):
             pass
+
     monkeypatch.setattr(native.http.client, "HTTPConnection", FakeConnection)
     transport = native.LoopbackTransport(native.Qualification(SERVICE, 4100, VERSION, DIGEST), "fixture")
-    if not complete:
-        with pytest.raises(core.Unavailable):
-            transport.request("GET", LOG)
-    else:
-        assert transport.request("GET", LOG) == native.Response(200, records)
+    assert transport.request("GET", f"{SESSION}/message?limit=1") == native.Response(200, {"data": []})
+    for refused in (f"{SESSION}/message", f"{SESSION}/message?limit=5",
+                    f"/api/experimental/session/{SID}/log?follow=false"):
+        with pytest.raises(core.Invalid):
+            transport.request("GET", refused)
+    assert paths == [f"{SESSION}/message?limit=1"]
 
 
 class FakeHTTP:

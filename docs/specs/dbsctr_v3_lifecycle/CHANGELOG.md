@@ -1,5 +1,18 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## WRITER-QUAL-001 — Worker dispatch on the installed OpenCode
+
+Remove the OpenCode version pin from the managed writer. Parked, released
+and delivered prompts are proven from the session inbox and its first
+message instead of the session event log, whose format changed in 2.4.2.
+A grant no longer binds the OpenCode release, so an upgraded or restarted
+service resumes the same batch. The credential owner connects to whichever
+release is installed and admits a state alias owned by root or the user
+when its resolved target is protected the same way. Fixture coverage
+scripts inbox and message resources; the opt-in live check passed on the
+Omarchy candidate with OpenCode 2.4.2 and an aliased state directory,
+without a service restart.
+
 ## EVIDENCE-SYMLINKS-CI-REPAIR-001 — Refresh the benchmark helper pin
 
 - Match the benchmark fixture checksum to the committed helper without

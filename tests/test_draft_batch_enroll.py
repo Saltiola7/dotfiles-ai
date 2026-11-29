@@ -117,7 +117,7 @@ def test_unqualified_preview_refuses_before_any_private_write(enrolled, monkeypa
             raise ValueError("native_service_unavailable")
         import runpy
         monkeypatch.setattr(helper.DraftWorkerRuntime, "_discover_service", service.real_discover)
-        monkeypatch.setattr(runpy, "run_path", lambda path: {"_opencode_connection": unavailable})
+        monkeypatch.setattr(runpy, "run_path", lambda path: {"_opencode_service": unavailable})
     elif missing == "actor":
         monkeypatch.setattr(helper, "github_json", lambda *args: "someone-else")
     elif missing == "route":
@@ -195,17 +195,6 @@ def test_cli_passes_draft_only_request_and_reads_claims_from_stdin(launch, tmp_p
     assert len(seen) == 1
 
 
-def test_only_a_live_qualified_writer_version_is_admitted():
-    assert native.QUALIFIED_VERSIONS == ("2.3.2",)
-    for version, admitted in (("2.3.2", True), ("2.4.2", False), ("2.3.0", False)):
-        approved = native.Qualification("http://127.0.0.1:8400", 4321, version, "a" * 64)
-        if admitted:
-            assert native.OpenCodeWriter(approved, native.LoopbackTransport(approved, "fixture"), managed=True)
-        else:
-            with pytest.raises(native.core.Invalid, match="opencode_writer_version_unqualified"):
-                native.OpenCodeWriter(approved, native.LoopbackTransport(approved, "fixture"), managed=True)
-
-
 def test_feedback_connection_exposes_the_registered_service_pid():
     source = (fixtures.SCRIPT.parents[2] / "private_dot_config/dotfiles-ai/continuous_validation/feedback.py").read_text()
     assert '"pid": registration["pid"]' in source
@@ -242,7 +231,7 @@ def test_instructions_describe_draft_only_enrollment_and_worker_activation():
     handoff = (root / "dot_agents/skills/dbsctr/references/delegation-handoff.md").read_text()
     for required in ("--source", "--claims -", "accept --approval agent-confirmed", "build --grant GRANT",
                      "dbsctr/<context>/<cycle_id>", "draft-worker-batch scope",
-                     "Continue the approved DBSCTR Initiative\nactivation <id>.", "restarted OpenCode service"):
+                     "Continue the approved DBSCTR Initiative\nactivation <id>.", "not pinned to an OpenCode release"):
         assert required in handoff, required
     build = (root / "dot_agents/skills/dbsctr/SKILL.md").read_text()
     discovery = (root / "dot_agents/skills/discovery/SKILL.md").read_text()

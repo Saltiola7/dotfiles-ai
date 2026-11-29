@@ -66,10 +66,11 @@ route, and returns one `approval_digest` with the expiry. Only after the
 operator approves that exact digest, Build repeats the arguments with the
 `--approved-at` and `--expires-at` from the preview and adds
 `accept --approval agent-confirmed --approval-digest <digest>`. Resume with
-`build --grant GRANT`: a later process or a restarted OpenCode service
-reattaches the same workers. Upgraded helper code, another OpenCode version
-or an advanced Discovery checkout needs a new review. An enrolled owner
-recipe may omit the five draft-only arguments.
+`build --grant GRANT`: a later process, or an OpenCode service that was
+restarted or upgraded, reattaches the same workers. The writer proves each
+step from the session inbox, so it is not pinned to an OpenCode release.
+Upgraded helper code or an advanced Discovery checkout needs a new review.
+An enrolled owner recipe may omit the five draft-only arguments.
 
 A worker session opens with `Continue the approved DBSCTR Initiative
 activation <id>.` It runs `dbsctrctl status`, then `dbsctrctl
