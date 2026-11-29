@@ -140,3 +140,19 @@ fresh preflight before retiring the old token. If a token is suspected exposed,
 revoke it immediately instead. To withdraw enrollment, stop the socket and
 service, revoke the token, and remove only that instance's configuration and
 credential. Do not remove the teammate's checkout or DBSCTR records.
+
+## Visual Evidence
+
+| Concern | Decision |
+|---|---|
+| Boundary | Required: the trust table in the [controller isolation contract](../../features/forgejo-controller-isolation.md). This runbook installs that boundary and adds none. |
+| Interaction | Not applicable: the numbered administrator steps above are the authoritative order, and the agent prompt restates it. |
+| State | Not applicable: enrollment state lives in the root-owned declaration and ciphertext and is verified by each preflight. |
+| Data/trust | Required: the same trust table. The controller returns Git data to the teammate and never the token. |
+| Schema | Required: the profile, account and enrollment JSON shapes listed under the multi-repository profile steps. |
+| Dependency/deployment | Required: the ordered steps name every privileged dependency, and the rotation and withdrawal paragraphs close the lifecycle. |
+| Quantitative | Not applicable: no measured comparison supports this runbook. |
+
+The distribution maintainer owns this table and its source links; update it
+when the isolation contract, the installed file shapes or the step order
+change.
