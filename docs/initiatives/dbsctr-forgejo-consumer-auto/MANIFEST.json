@@ -1,0 +1,224 @@
+{
+  "schema_version": 1,
+  "id": "dbsctr-forgejo-consumer-auto",
+  "title": "DBSCTR Initiative Forgejo consumer Auto and operator identity",
+  "state": "discovering",
+  "coordinator_repository": "Saltiola7/dotfiles-ai",
+  "statements": [
+    {
+      "id": "INT-001",
+      "kind": "requirement",
+      "text": "Promote the qualified exact-base receive guard from a private fixture script to maintained source in the Git-hosting context. Preserve its rejection contract and the 31 local bare-repository cases.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md", "docs/specs/dbsctr_v3_lifecycle/features/forgejo-support.md"]
+    },
+    {
+      "id": "INT-002",
+      "kind": "requirement",
+      "text": "Install the guard for one exact repository through a preview that shows the hook, its byte digest, mode, owner and target before any write. Installation is owner-only over the existing SSH trust and never edits generated hooks, global configuration, the service or another repository. The same installation provides the fixed server-side grant writer; no program is transferred at grant time. The guard's source reaches the server only through the dotfiles manager, and a removal command restores the recorded original state.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md"]
+    },
+    {
+      "id": "INT-003",
+      "kind": "risk",
+      "text": "The fixture install record left dispatch-loaded verification false. The fixture never computed it. A separate step proves that Forgejo executes the guard on the native merge path: one merge requested without a grant must draw the guard's own denial. Enrollment refuses without that record.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md"]
+    },
+    {
+      "id": "INT-004",
+      "kind": "decision",
+      "text": "Local checks supply required CI for the Forgejo consumer. A managed producer runs the consumer's project-selected validation on the operator's workstation and publishes the result as the native required status with an execution receipt bound to the exact candidate. Hosted runners and a required Dagger check stay outside this Initiative.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md"]
+    },
+    {
+      "id": "INT-005",
+      "kind": "constraint",
+      "text": "The CI producer is a separate account from the operator. A required check created by the merge actor or the operator is refused as not independent.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md"]
+    },
+    {
+      "id": "INT-006",
+      "kind": "decision",
+      "text": "Unattended publication and merge act as the operator's own account through a dedicated narrowly scoped credential, and only where native branch protection also binds administrators. Preflight verifies the enforced path and refuses an administrator bypass.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md"]
+    },
+    {
+      "id": "INT-007",
+      "kind": "risk",
+      "text": "The controller holds an administrator's credential. Containment against a compromised controller rests on that credential's scope and on protection that binds administrators, not on a separate principal. The operator accepts this risk; review it on any protection or credential change.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md"]
+    },
+    {
+      "id": "INT-008",
+      "kind": "requirement",
+      "text": "Enroll exactly one consumer repository on the operator's private Forgejo instance: default-branch protection applied to administrators, the required status, the write credential, the owner-side provider, the guard identity and the repository policy delivery table. No global consent.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md"]
+    },
+    {
+      "id": "INT-009",
+      "kind": "requirement",
+      "text": "Promote the owner-side provider and the CI producer from private fixture scripts to managed programs that run on the controller's host. They keep bounded JSON and private custody, take every identity from the private recipe, and refuse the fixture's run-time credential mechanisms. A production grant carries the activation identity in place of the fixture marker.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md"]
+    },
+    {
+      "id": "INT-010",
+      "kind": "requirement",
+      "text": "Qualify installed Auto on the enrolled consumer with one bounded grant and a read-only tally before the personal preference selects Auto. The preference is set last.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md"]
+    },
+    {
+      "id": "INT-011",
+      "kind": "requirement",
+      "text": "Qualify GitHub Auto on the coordinator repository and the public dotfiles repository under the same operator identity reading, with a fine-grained credential limited to those repositories and without administration. It runs in parallel with the Forgejo work.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md"]
+    },
+    {
+      "id": "INT-012",
+      "kind": "constraint",
+      "text": "Preserve the completed fixture qualification, Forgejo local-only completion, the Draft PR default, and historical grants, receipts and explicit CLI modes.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dbsctr-auto-forge-parity/README.md", "docs/specs/dbsctr_v3_lifecycle/features/forgejo-local-registration.md"]
+    },
+    {
+      "id": "INT-013",
+      "kind": "constraint",
+      "text": "Private deployment names, account names, repository identities, tokens and machine paths stay out of public artifacts. Public text names the generic consumer.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/README.md"]
+    },
+    {
+      "id": "INT-014",
+      "kind": "non-goal",
+      "text": "Enabling Forgejo Actions, a Forgejo upgrade, and migrating repositories other than the consumer and the work-organization repository stay outside this Initiative.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/README.md"]
+    },
+    {
+      "id": "INT-015",
+      "kind": "requirement",
+      "text": "Bring the parity Initiative record up to date: its installed Forgejo qualification is delivered, and its GitHub qualification slice is no longer deferred.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dbsctr-auto-forge-parity/README.md", "docs/initiatives/dbsctr-auto-forge-parity/MANIFEST.json"]
+    },
+    {
+      "id": "INT-016",
+      "kind": "constraint",
+      "text": "The provider and the producer are plain processes that the controller starts with an expiry. No new daemon, policy file, credential owner or result ledger is added.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md"]
+    },
+    {
+      "id": "INT-017",
+      "kind": "requirement",
+      "text": "Offer the work-organization repository the same Auto delivery under the operator's work identity. The operator authors that repository and decides its enrollment. Preflight verifies its protection and CI as for any GitHub target, and it waits for GitHub Auto qualification.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md"]
+    },
+    {
+      "id": "INT-018",
+      "kind": "requirement",
+      "text": "Let a plain draft PR cycle register a corrective follow-up after Final Push. The existing follow-up selector accepts a plan-bound cycle without Initiative arguments, keeps the published head, feature upstream, draft state and all prior evidence, and refuses any other intent.",
+      "disposition": "ready",
+      "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/published-feature-followup.md"]
+    },
+    {
+      "id": "INT-019",
+      "kind": "constraint",
+      "text": "The plain follow-up form confers no Initiative receipt, launch digest or Auto authority. Without a follow-up selection, ordinary registration still requires the approved comparison-base head.",
+      "disposition": "ready",
+      "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/published-feature-followup.md"]
+    }
+  ],
+  "contexts": [
+    {"id": "dbsctr_v3_lifecycle", "repository": "Saltiola7/dotfiles-ai", "status": "approved", "depends_on": []},
+    {"id": "dotfiles_ai_distribution", "repository": "Saltiola7/dotfiles-ai", "status": "approved", "depends_on": []},
+    {"id": "homelab_git_hosting", "repository": "Saltiola7/dotfiles", "status": "approved", "depends_on": []}
+  ],
+  "slices": [
+    {
+      "id": "forgejo-guard",
+      "context": "homelab_git_hosting",
+      "state": "delivered",
+      "execution_owner": "build",
+      "requirements": ["INT-001", "INT-002", "INT-003", "INT-013"],
+      "depends_on": [],
+      "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md", "docs/specs/dbsctr_v3_lifecycle/features/forgejo-support.md"],
+      "release_group": "forgejo-consumer"
+    },
+    {
+      "id": "forgejo-ci-producer",
+      "context": "dbsctr_v3_lifecycle",
+      "state": "ready",
+      "execution_owner": "build",
+      "requirements": ["INT-004", "INT-005", "INT-009", "INT-012", "INT-013", "INT-016"],
+      "depends_on": [],
+      "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md", "docs/initiatives/dbsctr-auto-forge-parity/FORGEJO-PARITY.md"],
+      "release_group": "forgejo-consumer"
+    },
+    {
+      "id": "forgejo-owner-provider",
+      "context": "dbsctr_v3_lifecycle",
+      "state": "ready",
+      "execution_owner": "build",
+      "requirements": ["INT-006", "INT-009", "INT-012", "INT-013", "INT-016"],
+      "depends_on": [],
+      "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md", "docs/initiatives/dbsctr-auto-forge-parity/INITIATIVE-AUTO.md"],
+      "release_group": "forgejo-consumer"
+    },
+    {
+      "id": "forgejo-consumer-enrollment",
+      "context": "dotfiles_ai_distribution",
+      "state": "discovering",
+      "execution_owner": "build",
+      "requirements": ["INT-005", "INT-006", "INT-007", "INT-008", "INT-012", "INT-013"],
+      "depends_on": ["forgejo-guard", "forgejo-ci-producer", "forgejo-owner-provider"],
+      "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md", "docs/specs/dotfiles_ai_distribution/features/workflow-storage-policy.md"],
+      "release_group": "forgejo-consumer"
+    },
+    {
+      "id": "forgejo-consumer-qualification",
+      "context": "dbsctr_v3_lifecycle",
+      "state": "discovering",
+      "execution_owner": "build",
+      "requirements": ["INT-003", "INT-006", "INT-010", "INT-012"],
+      "depends_on": ["forgejo-consumer-enrollment"],
+      "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md", "docs/initiatives/dbsctr-auto-forge-parity/INITIATIVE-AUTO.md"],
+      "release_group": "forgejo-consumer"
+    },
+    {
+      "id": "draft-followup-route",
+      "context": "dbsctr_v3_lifecycle",
+      "state": "ready",
+      "execution_owner": "build",
+      "requirements": ["INT-018", "INT-019", "INT-012"],
+      "depends_on": [],
+      "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/published-feature-followup.md"],
+      "release_group": "lifecycle-followup"
+    },
+    {
+      "id": "work-repository-auto",
+      "context": "dbsctr_v3_lifecycle",
+      "state": "discovering",
+      "execution_owner": "build",
+      "requirements": ["INT-011", "INT-012", "INT-013", "INT-017"],
+      "depends_on": [],
+      "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md"],
+      "release_group": "github-auto"
+    }
+  ],
+  "release_groups": [
+    {"id": "forgejo-consumer", "members": ["forgejo-guard", "forgejo-ci-producer", "forgejo-owner-provider", "forgejo-consumer-enrollment", "forgejo-consumer-qualification"], "state": "planning"},
+    {"id": "lifecycle-followup", "members": ["draft-followup-route"], "state": "ready"},
+    {"id": "github-auto", "members": ["work-repository-auto"], "state": "planning"}
+  ]
+}
