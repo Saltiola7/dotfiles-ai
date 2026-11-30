@@ -137,6 +137,34 @@
       "text": "The plain follow-up form confers no Initiative receipt, launch digest or Auto authority. Without a follow-up selection, ordinary registration still requires the approved comparison-base head.",
       "disposition": "ready",
       "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/published-feature-followup.md"]
+    },
+    {
+      "id": "INT-020",
+      "kind": "requirement",
+      "text": "Adapt the maintained controller to a real repository while fixture recipes keep working: grants carry the activation identity and refuse the fixture marker, the standard HTTPS port is allowed, the provider is a managed program named in the recipe with a pinned digest, the child environment uses a Linux search path, the pull request title comes from the recipe, and the review precondition follows the observed protection.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md"]
+    },
+    {
+      "id": "INT-021",
+      "kind": "decision",
+      "text": "The controller holds the write token and the status token as systemd user credentials. The operator enrolls each token once from a terminal, encrypted for the user scope into an owner-only file. The controller runs as a transient user service and receives them only in its private credential directory; Build processes never do. The read-only broker gains no write role, operation or second principal.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md"]
+    },
+    {
+      "id": "INT-022",
+      "kind": "decision",
+      "text": "On the consumer, branch protection requires the CI status, an up-to-date branch, applies to administrators and forbids direct push, but requires no separate pull-request approval. The operator's explicit approval of the exact Auto run is the review.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md"]
+    },
+    {
+      "id": "INT-023",
+      "kind": "risk",
+      "text": "The Auto controller requires the activated preference to be Auto, while that preference refuses launches in repositories that are not enrolled. Qualification must sequence the two and restore Draft PR for other work.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md"]
     }
   ],
   "contexts": [
@@ -156,6 +184,16 @@
       "release_group": "forgejo-consumer"
     },
     {
+      "id": "forgejo-controller-consumer",
+      "context": "dbsctr_v3_lifecycle",
+      "state": "ready",
+      "execution_owner": "build",
+      "requirements": ["INT-020", "INT-021", "INT-022", "INT-012", "INT-013"],
+      "depends_on": [],
+      "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md", "docs/initiatives/dbsctr-auto-forge-parity/INITIATIVE-AUTO.md"],
+      "release_group": "forgejo-consumer"
+    },
+    {
       "id": "forgejo-ci-producer",
       "context": "dbsctr_v3_lifecycle",
       "state": "ready",
@@ -168,10 +206,10 @@
     {
       "id": "forgejo-owner-provider",
       "context": "dbsctr_v3_lifecycle",
-      "state": "ready",
+      "state": "discovering",
       "execution_owner": "build",
       "requirements": ["INT-006", "INT-009", "INT-012", "INT-013", "INT-016"],
-      "depends_on": [],
+      "depends_on": ["forgejo-controller-consumer"],
       "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md", "docs/initiatives/dbsctr-auto-forge-parity/INITIATIVE-AUTO.md"],
       "release_group": "forgejo-consumer"
     },
@@ -180,8 +218,8 @@
       "context": "dotfiles_ai_distribution",
       "state": "discovering",
       "execution_owner": "build",
-      "requirements": ["INT-005", "INT-006", "INT-007", "INT-008", "INT-012", "INT-013"],
-      "depends_on": ["forgejo-guard", "forgejo-ci-producer", "forgejo-owner-provider"],
+      "requirements": ["INT-005", "INT-006", "INT-007", "INT-008", "INT-012", "INT-013", "INT-021", "INT-022"],
+      "depends_on": ["forgejo-controller-consumer", "forgejo-ci-producer", "forgejo-owner-provider"],
       "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md", "docs/specs/dotfiles_ai_distribution/features/workflow-storage-policy.md"],
       "release_group": "forgejo-consumer"
     },
@@ -190,7 +228,7 @@
       "context": "dbsctr_v3_lifecycle",
       "state": "discovering",
       "execution_owner": "build",
-      "requirements": ["INT-003", "INT-006", "INT-010", "INT-012"],
+      "requirements": ["INT-003", "INT-006", "INT-010", "INT-012", "INT-023"],
       "depends_on": ["forgejo-consumer-enrollment"],
       "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md", "docs/initiatives/dbsctr-auto-forge-parity/INITIATIVE-AUTO.md"],
       "release_group": "forgejo-consumer"
@@ -198,7 +236,7 @@
     {
       "id": "draft-followup-route",
       "context": "dbsctr_v3_lifecycle",
-      "state": "ready",
+      "state": "delivered",
       "execution_owner": "build",
       "requirements": ["INT-018", "INT-019", "INT-012"],
       "depends_on": [],
@@ -217,7 +255,7 @@
     }
   ],
   "release_groups": [
-    {"id": "forgejo-consumer", "members": ["forgejo-guard", "forgejo-ci-producer", "forgejo-owner-provider", "forgejo-consumer-enrollment", "forgejo-consumer-qualification"], "state": "planning"},
+    {"id": "forgejo-consumer", "members": ["forgejo-guard", "forgejo-controller-consumer", "forgejo-ci-producer", "forgejo-owner-provider", "forgejo-consumer-enrollment", "forgejo-consumer-qualification"], "state": "planning"},
     {"id": "lifecycle-followup", "members": ["draft-followup-route"], "state": "ready"},
     {"id": "github-auto", "members": ["work-repository-auto"], "state": "planning"}
   ]
