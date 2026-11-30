@@ -1,4 +1,4 @@
-"""Committed Discovery records for the plain draft follow-up route.
+"""Committed Discovery records for the Forgejo consumer Auto Initiative.
 
 Reads committed documents and the helper's offline `initiative-check` only. It
 asserts nothing about other slices' artifacts: later slices import them.
@@ -14,6 +14,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = ROOT / "dot_local/bin/executable_dbsctrctl"
 CONSUMER = "docs/initiatives/dbsctr-forgejo-consumer-auto/MANIFEST.json"
+CONSUMER_SPEC = "docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md"
 PARITY = "docs/initiatives/dbsctr-auto-forge-parity/MANIFEST.json"
 FOLLOWUP = "docs/specs/dbsctr_v3_lifecycle/features/published-feature-followup.md"
 SLICE = "draft-followup-route"
@@ -35,13 +36,21 @@ def checked(relative):
     return json.loads(report.stdout)
 
 
-def test_consumer_initiative_delivers_the_guard_and_readies_the_follow_up_route():
+def test_consumer_initiative_delivers_the_guard_and_follow_up_and_readies_controller_and_producer():
     value = manifest(CONSUMER)
     report = checked(CONSUMER)
     assert report["initiative_id"] == "dbsctr-forgejo-consumer-auto"
-    assert slices(value, "delivered") == ["forgejo-guard"]
+    assert slices(value, "delivered") == ["draft-followup-route", "forgejo-guard"]
     assert report["ready_slices"] == slices(value, "ready") == [
-        SLICE, "forgejo-ci-producer", "forgejo-owner-provider"]
+        "forgejo-ci-producer", "forgejo-controller-consumer"]
+
+
+def test_consumer_specification_states_the_controller_for_a_real_repository():
+    spec = (ROOT / CONSUMER_SPEC).read_text(encoding="utf-8")
+    assert "## Controller for a real repository\n" in spec
+    section = spec.split("## Controller for a real repository\n", 1)[1].split("\n## ", 1)[0]
+    rows = [line.split("|")[1].strip() for line in section.splitlines() if line.startswith("|")]
+    assert {"Merge grant", "Review before merge"} <= set(rows)
 
 
 def test_parity_initiative_record_is_brought_up_to_date():
