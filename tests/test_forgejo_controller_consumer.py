@@ -306,7 +306,8 @@ def test_credential_file_owned_by_another_user_is_refused(credentials, monkeypat
             foreign = str(candidate)
             break
     if foreign is None:  # Not root and no foreign 0600 file: move the running identity instead.
-        monkeypatch.setattr(auto.os, "getuid", lambda: os.getuid() + 1)
+        running_uid = os.getuid()  # captured first: the patch replaces the function the lambda would call
+        monkeypatch.setattr(auto.os, "getuid", lambda: running_uid + 1)
         foreign = credentials["ci"]
 
     code(consumer_block(Fixture(), credentials, credentials={**credentials, "ci": foreign}),

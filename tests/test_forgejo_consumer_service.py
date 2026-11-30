@@ -744,8 +744,11 @@ def encrypted_credentials(directory):
     paths = {}
     for role, name in (("operator", "forgejo-operator"), ("ci", "forgejo-ci")):
         path = directory / (name + ".credential")
-        subprocess.run(["systemd-creds", "encrypt", "--user", "--name=" + name, "-", str(path)],
-                       input=b"not-a-token-" + name.encode(), check=True, capture_output=True, timeout=30)
+        try:
+            subprocess.run(["systemd-creds", "encrypt", "--user", "--name=" + name, "-", str(path)],
+                           input=b"not-a-token-" + name.encode(), check=True, capture_output=True, timeout=30)
+        except (subprocess.CalledProcessError, OSError) as error:  # A reachable manager is not enough:
+            pytest.skip("user-scoped credential encryption is unavailable on this host (exit %s)" % (getattr(error, "returncode", None),))
         path.chmod(0o600)
         paths[role] = str(path)
     return paths
