@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Protocol
 
@@ -30,8 +30,18 @@ class MergeIntent:
     pull_request_id: int
 
 
+GRANT_FIELDS = ("repository_id", "ref", "base", "head", "tested_tree", "actor_id", "pull_request_id", "expires_at")
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class GuardGrant:
+    """The immutable grant of one protected update.
+
+    The fixture form carries the marker and no activation identity. The consumer
+    form, schema version 1, carries the controller's activation identity and no
+    marker (`synthetic` is None). Each form refuses the other.
+    """
+
     repository_id: int
     ref: str
     base: str
@@ -40,17 +50,34 @@ class GuardGrant:
     actor_id: int
     pull_request_id: int
     expires_at: int
-    synthetic: bool = True
+    synthetic: bool | None = True
     schema_version: int = 1
+    activation_id: str | None = None
+
+
+def parse_grant(raw: object, *, consumer: bool = False) -> GuardGrant:
+    """Read one provider grant row in the form its recipe admits; anything else is invalid."""
+    fields = forgejo._object(raw)
+    if not consumer:
+        if "activation_id" in fields:
+            raise c.Invalid("forgejo_grant_form_invalid")
+        return GuardGrant(**fields)
+    if (set(fields) != set(GRANT_FIELDS) | {"activation_id", "schema_version"}
+            or type(fields["schema_version"]) is not int or fields["schema_version"] != 1):
+        raise c.Invalid("forgejo_grant_form_invalid")
+    c._hex(fields["activation_id"], (64,))
+    return GuardGrant(*(fields[name] for name in GRANT_FIELDS), synthetic=None, schema_version=1,
+                       activation_id=fields["activation_id"])
 
 
 @dataclass(frozen=True, slots=True, repr=False)
 class MergePreconditions:
     target: MergeTarget
     policy_digest: str
-    reviewer_id: int
-    reviewed_head: str
+    reviewer_id: int | None
+    reviewed_head: str | None
     grant: GuardGrant
+    required_approvals: int | None = None  # Only a consumer recipe reports the observed protection.
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -216,20 +243,41 @@ def _ready(intent: MergeIntent, transport: forgejo.Transport, objects: Objects) 
 
 
 def _approve(intent: MergeIntent, candidate: r.Candidate, native: _Pull,
-             preconditions: MergePreconditions | None, producer_ids: set[int], now: datetime) -> None:
+             preconditions: MergePreconditions | None, producer_ids: set[int], now: datetime,
+             activation_id: str | None = None) -> None:
+    """Admit one merge only under the grant form of its recipe.
+
+    Without an activation identity the fixture form applies: the marker is
+    mandatory and an independent reviewer is always required. With one, the
+    consumer form applies: the grant carries that exact identity and no marker,
+    and review follows the observed protection.
+    """
     if type(preconditions) is not MergePreconditions or type(preconditions.grant) is not GuardGrant:
         raise c.Unavailable("forgejo_guarded_merge_preconditions_unavailable")
     target, grant = intent.target, preconditions.grant
-    c._integer(preconditions.reviewer_id)
+    if activation_id is None:
+        c._integer(preconditions.reviewer_id)
     c._integer(grant.expires_at)
     expected = GuardGrant(target.binding.repository_id, target.target_ref, candidate.base, candidate.head,
                           candidate.tree, target.actor_id, intent.pull_request_id, grant.expires_at)
     if (preconditions.target != target or preconditions.policy_digest != candidate.policy_digest
-            or preconditions.reviewed_head != candidate.head
-            or preconditions.reviewer_id in {native.author_id, target.actor_id, *producer_ids}
-            or type(grant.schema_version) is not int or grant.synthetic is not True
+            or type(grant.schema_version) is not int
             or any(type(value) is not int for value in (grant.repository_id, grant.actor_id, grant.pull_request_id))
-            or grant != expected or grant.expires_at <= int(now.timestamp())):
+            or grant.expires_at <= int(now.timestamp())):
+        raise c.Conflict("forgejo_guarded_merge_preconditions_changed")
+    reviewed = (preconditions.reviewed_head == candidate.head and type(preconditions.reviewer_id) is int
+                and preconditions.reviewer_id not in {native.author_id, target.actor_id, *producer_ids})
+    required = preconditions.required_approvals
+    if activation_id is None:
+        accepted = (grant.synthetic is True and grant.activation_id is None and grant == expected and reviewed
+                    and required is None)
+    else:
+        accepted = (grant.synthetic is None and grant.activation_id == activation_id
+                    and grant == replace(expected, synthetic=None, activation_id=activation_id)
+                    and type(required) is int and required >= 0
+                    and (reviewed if required else
+                         preconditions.reviewer_id is None and preconditions.reviewed_head is None))
+    if not accepted:
         raise c.Conflict("forgejo_guarded_merge_preconditions_changed")
 
 
@@ -266,8 +314,13 @@ def _prove(intent: MergeIntent, reservation: r.NativeReservation, transport: for
 
 
 def merge(intent: MergeIntent, reservation: r.NativeReservation, plan: ci.CheckPlan, transport: forgejo.Transport,
-          objects: Objects, authority: Authority, reader: ci.ReceiptReader) -> VerifiedMerge:
-    """Submit once, with independently verified authority and observed native readiness."""
+          objects: Objects, authority: Authority, reader: ci.ReceiptReader, *,
+          activation_id: str | None = None) -> VerifiedMerge:
+    """Submit once, with independently verified authority and observed native readiness.
+
+    `activation_id` is the controller's current activation identity under a
+    consumer recipe. Omit it for the fixture grant form.
+    """
     _validate(intent, reservation, transport)
     c._require(type(plan) is ci.CheckPlan, "forgejo_check_plan_invalid")
     if reservation.uncertain:
@@ -283,7 +336,8 @@ def merge(intent: MergeIntent, reservation: r.NativeReservation, plan: ci.CheckP
         producer_ids = {check.creator_id for check in plan.checks}
         if assessment.state != "passed" or intent.target.actor_id in producer_ids:
             raise c.Unavailable("forgejo_merge_ci_unqualified")
-        _approve(intent, intent.subject.candidate, native, preconditions, producer_ids, datetime.now(timezone.utc))
+        _approve(intent, intent.subject.candidate, native, preconditions, producer_ids,
+                 datetime.now(timezone.utc), activation_id)
     except OSError:
         raise c.Unavailable("forgejo_merge_preflight_unavailable") from None
     try:

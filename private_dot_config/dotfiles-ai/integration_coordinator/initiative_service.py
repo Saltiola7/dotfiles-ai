@@ -45,6 +45,11 @@ class RuntimeRecipe:
         raise ValueError("initiative_recipe_slice_unavailable")
 
     @property
+    def consumer(self) -> forgejo_fixture.Consumer | None:
+        """The schema 5 adaptation for one real repository; fixture and GitHub recipes have none."""
+        return self.forgejo.consumer if self.forgejo is not None else None
+
+    @property
     def digest(self) -> str:
         if self.forgejo is None:
             provider = {"schema_version": 1, "github_account": self.github_account}
@@ -55,6 +60,8 @@ class RuntimeRecipe:
         if self.ci_policy is not None:
             provider = {**provider, "schema_version": 4, "ci_policy": asdict(self.ci_policy),
                         "repair_policy": self.repair_policy}
+        if self.consumer is not None:
+            provider = {**provider, "schema_version": 5}
         return l.digest({**provider, "authority_checkout": str(self.authority_checkout),
                          "manifest_path": self.manifest_path, "writer_agent": self.writer_agent,
                          "slices": [asdict(item) for item in self.slices]})
@@ -90,11 +97,16 @@ def parse_recipe(document: object) -> RuntimeRecipe:
     provider_fields = {1: {"github_account"}, 2: {"forgejo"}, 3: {"forgejo", "credential_source"}}
     telemetry = None
     repair_policy = None
-    if type(version) is int and version == 4:
+    consumer = False
+    if type(version) is int and version in (4, 5):
         recovery_fields = {"ci_policy", "repair_policy"}
         legacy_version = 1 if "github_account" in value else (3 if "credential_source" in value else 2)
         if set(value) != common | provider_fields[legacy_version] | recovery_fields:
             raise ValueError("initiative_recipe_invalid")
+        # Schema 5 is schema 4 for a real Forgejo repository; it has no GitHub form.
+        if version == 5 and legacy_version == 1:
+            raise ValueError("initiative_recipe_invalid")
+        consumer = version == 5
         telemetry = l.initiative_ci_policy(value["ci_policy"])
         if value["repair_policy"] is not None:
             repair_policy = l.initiative_repair_policy(value["repair_policy"])
@@ -120,7 +132,7 @@ def parse_recipe(document: object) -> RuntimeRecipe:
             raise ValueError("initiative_recipe_account_invalid")
     else:
         try:
-            fixture = forgejo_fixture.parse_fixture(value["forgejo"])
+            fixture = forgejo_fixture.parse_fixture(value["forgejo"], consumer=consumer)
         except (TypeError, ValueError, core.Invalid, core.Conflict):
             raise ValueError("initiative_recipe_forgejo_invalid") from None
     agent = l.text(value["writer_agent"], 64)
