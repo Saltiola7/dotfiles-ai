@@ -1,5 +1,19 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## FORGEJO-CONTROLLER-CONSUMER-002 — Host-independent consumer tests
+
+Continuous integration failed both new consumer modules for reasons in the
+tests. The ownership test replaced `getuid` on the shared module with a
+lambda that called the patched function, which recursed on a host without a
+foreign 0600 file. The transient unit test probed the tools and the user
+manager but not user-scoped encryption, which the runner cannot perform, so
+it failed instead of skipping. The running uid is now captured before the
+patch, and the encryption step skips with a reason when it cannot run. The
+recursion was reproduced locally with the runner path forced; the fix passes
+it. Both modules pass (271). Source, grants and the service start are
+unchanged; the helper is unchanged and its benchmark pin stands. No gate
+exception. Intended Final Push: update draft PR #396 into `main`.
+
 ## FORGEJO-CONTROLLER-CONSUMER-001 — Consumer recipe and service start for a real Forgejo repository
 
 Recipe schema 5 adapts the maintained Forgejo controller to one real Forgejo
