@@ -424,7 +424,8 @@ in the coordinator package, pinned by `bridge_digest`), an optional
 title is the default) and `credentials` (the absolute paths of two owner-only
 0600 regular files of at most 64 KiB, validated and never read). The bridge
 copies and runs the managed program with `PATH=/usr/local/bin:/usr/bin:/bin`,
-`LC_ALL=C` and `PYTHONIOENCODING=utf-8` and nothing else in a fixture, under
+`LC_ALL=C` and `PYTHONIOENCODING=utf-8`; a fixture provider gets nothing else and a
+consumer provider additionally gets `DBSCTR_CREDENTIALS_DIRECTORY`, under
 the same budgets and reply validation. The standard HTTPS port is accepted in either
 spelling and bound in its canonical form; the version pin stays. The merge
 grant carries `schema_version: 1` and the controller's `activation_id`; the
