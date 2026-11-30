@@ -1,4 +1,9 @@
-"""Managed delivery to one separately qualified, private Forgejo fixture."""
+"""Managed delivery to one separately qualified, private Forgejo fixture.
+
+Recipe schema 5 enrolls one real repository with the same controller. Its
+consumer block adapts the provider program, the child environment, the pull
+request title, the merge grant and the review rule; everything else stays.
+"""
 
 from __future__ import annotations
 
@@ -6,6 +11,10 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 import json
+import os
+from pathlib import Path
+import re
+import stat
 from typing import Protocol
 
 from . import core, forgejo, forgejo_ci as ci, forgejo_merge as merge
@@ -13,8 +22,45 @@ from . import initiative_ci, initiative_controller as controller, lifecycle as l
 from .initiative_authority import initiative_effect_lock
 
 
+_FIXTURE_PROGRAM = "forgejo-fixture-provider.py"
+_CONSUMER_KIND = "consumer"
+_CONSUMER_FIELDS = frozenset({"kind", "provider_program", "pull_request_title", "credentials"})
+_PROVIDER_PROGRAM = re.compile(r"[a-z][a-z0-9_]*\.py")
+_STANDARD_PORT_ORIGIN = re.compile(r"(https://[a-z0-9.-]+):443")
+_CREDENTIAL_BYTES = 64 * 1024
+# The exact child environment of the provider program: no home, no credentials, nothing inherited.
+# A consumer's bridge adds one variable, CREDENTIAL_VARIABLE: its service credential directory path.
+_FIXTURE_ENVIRONMENT = {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin", "LC_ALL": "C",
+                        "PYTHONIOENCODING": "utf-8"}
+_CONSUMER_ENVIRONMENT = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LC_ALL": "C", "PYTHONIOENCODING": "utf-8"}
+
+
+def package_directory() -> Path:
+    """The coordinator package directory, where managed provider programs are maintained."""
+    return Path(__file__).resolve().parent
+
+
+def package_program(name: str) -> bytes:
+    """Read one managed package program as a bounded regular file; a link is not a program."""
+    try:
+        descriptor = os.open(package_directory() / name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(descriptor)
+            with os.fdopen(descriptor, "rb", closefd=False) as stream:
+                program = stream.read(l.MAX_PRIVATE_BYTES + 1)
+        finally:
+            os.close(descriptor)
+    except OSError:
+        raise ValueError("initiative_forgejo_provider_unavailable") from None
+    if not stat.S_ISREG(info.st_mode) or len(program) > l.MAX_PRIVATE_BYTES:
+        raise ValueError("initiative_forgejo_provider_unavailable")
+    return program
+
+
 @dataclass(frozen=True, slots=True)
 class Fixture:
+    """One enrolled Forgejo target as the fixture recipes record it."""
+
     target: merge.MergeTarget
     operator_id: int
     root_oid: str
@@ -38,16 +84,172 @@ class Fixture:
     def digest(self) -> str:
         return core.identity(self)
 
+    @property
+    def consumer(self) -> Consumer | None:
+        """The real-repository adaptation; a fixture recipe has none."""
+        return None
 
-def parse_fixture(raw: object) -> Fixture:
+    @property
+    def environment(self) -> dict[str, str]:
+        """The exact child environment of the provider program."""
+        return dict(_FIXTURE_ENVIRONMENT)
+
+    def title(self, source: Source) -> str:
+        return publication_title(source)
+
+    def program(self, custody: l.Custody) -> bytes:
+        """The byte-pinned provider program: the fixture owner's script in private custody."""
+        return custody._read(custody.directory / _FIXTURE_PROGRAM)
+
+
+@dataclass(frozen=True, slots=True)
+class Credentials:
+    """Paths of the two operator-created credential files. A recipe never reads their bytes."""
+
+    operator: str
+    ci: str
+
+
+# The two credential IDs of a consumer's transient user service, and the one variable its
+# provider program receives about them: the directory path, never a token value.
+OPERATOR_CREDENTIAL = "forgejo-operator"
+CI_CREDENTIAL = "forgejo-ci"
+CREDENTIAL_NAMES = frozenset({OPERATOR_CREDENTIAL, CI_CREDENTIAL})
+CREDENTIAL_VARIABLE = "DBSCTR_CREDENTIALS_DIRECTORY"
+_TOKEN_BYTES = 4096
+_DIRECTORY_INVALID = "initiative_forgejo_credential_directory_invalid"
+_TOKEN_UNAVAILABLE = "initiative_forgejo_credential_unavailable"
+
+
+def credential_root() -> Path:
+    """The service manager's per-user credential root; one user unit's directory lies directly below it."""
+    return Path("/run/user") / str(os.getuid()) / "credentials"
+
+
+def credential_directory(variable: str = CREDENTIAL_VARIABLE) -> "CredentialDirectory":
+    """Bind the service credential directory a process was given by path through `variable`."""
+    try:
+        return CredentialDirectory(os.environ[variable])
+    except KeyError:
+        raise ValueError(_DIRECTORY_INVALID) from None
+
+
+class CredentialDirectory:
+    """The in-memory directory a service manager fills from the two encrypted credentials.
+
+    Binding checks the directory and lists its names; it reads no token. Each of the two
+    names is opened once, when a caller first needs it, and the token then stays in this
+    process's memory. Nothing here decrypts: the service manager already did, and only this
+    user can read the result. No error or representation carries a path or a token.
+    """
+
+    __slots__ = ("path", "names", "_tokens")
+
+    def __init__(self, location: str) -> None:
+        self._tokens: dict[str, str] = {}
+        self.path, self.names = self._bind(location)
+
+    @staticmethod
+    def _bind(location: object) -> tuple[Path, tuple[str, ...]]:
+        try:
+            if not isinstance(location, str) or not 0 < len(location) <= 4096:
+                raise ValueError()
+            path, root = Path(location), credential_root()
+            # Absolute, canonical, no parent reference or link, and exactly one unit below the root.
+            if (not path.is_absolute() or path.as_posix() != location or ".." in path.parts
+                    or path.parent != root or not path.name.endswith(".service")
+                    or any(ord(character) < 33 for character in path.name)
+                    or path.resolve(strict=True) != path):
+                raise ValueError()
+            for ancestor in (root.parent, root, path):
+                info = ancestor.lstat()
+                if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+                    raise ValueError()
+            if stat.S_IMODE(path.lstat().st_mode) != 0o500:
+                raise ValueError()
+            descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY | os.O_CLOEXEC)
+            try:
+                names = tuple(sorted(os.listdir(descriptor)))
+            finally:
+                os.close(descriptor)
+        except (OSError, RuntimeError, ValueError, TypeError):
+            raise ValueError(_DIRECTORY_INVALID) from None
+        if set(names) != CREDENTIAL_NAMES:
+            raise ValueError(_DIRECTORY_INVALID)
+        return path, names
+
+    def token(self, name: str) -> str:
+        """One token of this directory: read when first needed and then kept for this process."""
+        if name not in CREDENTIAL_NAMES:
+            raise ValueError("initiative_forgejo_credential_name_invalid")
+        if name not in self._tokens:
+            self._tokens[name] = self._read(name)
+        return self._tokens[name]
+
+    def _read(self, name: str) -> str:
+        try:
+            parent = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY | os.O_CLOEXEC)
+            try:
+                descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=parent)
+            finally:
+                os.close(parent)
+            with os.fdopen(descriptor, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid()
+                        or stat.S_IMODE(info.st_mode) != 0o400 or not 0 < info.st_size <= _TOKEN_BYTES + 2):
+                    raise ValueError()
+                raw = stream.read(_TOKEN_BYTES + 3)
+                if len(raw) != info.st_size:
+                    raise ValueError()
+            # One terminal line end from enrollment is not part of the token.
+            token = raw.removesuffix(b"\r\n").removesuffix(b"\n").decode("utf-8")
+        except (OSError, UnicodeDecodeError, ValueError):
+            raise ValueError(_TOKEN_UNAVAILABLE) from None
+        if not 0 < len(token) <= _TOKEN_BYTES or not all(33 <= ord(character) < 127 for character in token):
+            raise ValueError(_TOKEN_UNAVAILABLE)
+        return token
+
+
+@dataclass(frozen=True, slots=True)
+class Consumer(Fixture):
+    """The schema 5 block of one real repository: the same enrollment, adapted."""
+
+    provider_program: str
+    credentials: Credentials
+    pull_request_title: str | None = None
+
+    @property
+    def consumer(self) -> Consumer:
+        return self
+
+    @property
+    def environment(self) -> dict[str, str]:
+        return dict(_CONSUMER_ENVIRONMENT)
+
+    def title(self, source: Source) -> str:
+        return self.pull_request_title or publication_title(source)
+
+    def program(self, custody: l.Custody) -> bytes:
+        return package_program(self.provider_program)
+
+
+def parse_fixture(raw: object, *, consumer: bool = False) -> Fixture:
+    """Validate one enrolled Forgejo block; only a schema 5 recipe admits the consumer fields."""
     value = l.object_value(raw)
     fields = {"binding", "target_ref", "root_oid", "actor_id", "operator_id", "guard_digest",
               "dispatcher_digest", "policy_digest", "checks", "bridge_digest", "draft_prefixes"}
-    if set(value) != fields:
+    if consumer:  # The pull request title is optional: the fixed candidate title is its default.
+        required, admitted = fields | _CONSUMER_FIELDS - {"pull_request_title"}, fields | _CONSUMER_FIELDS
+    else:
+        required = admitted = fields
+    if not required <= set(value) <= admitted:
+        raise ValueError("initiative_forgejo_fixture_invalid")
         raise ValueError("initiative_forgejo_fixture_invalid")
     binding_doc = l.object_value(value["binding"])
     if set(binding_doc) != {"origin", "repository", "repository_id", "git_account", "api_account", "version"}:
         raise ValueError("initiative_forgejo_binding_invalid")
+    if consumer:
+        binding_doc = {**binding_doc, "origin": _standard_origin(binding_doc["origin"])}
     binding = forgejo.Binding(**binding_doc)
     # The same native adapter validates the approved origin, repository, IDs and version.
     forgejo._validate_binding(binding)
@@ -71,8 +273,69 @@ def parse_fixture(raw: object) -> Fixture:
         raise ValueError("initiative_forgejo_draft_prefixes_invalid")
     for prefix in prefixes:
         forgejo._title(prefix, 64)
-    return Fixture(target, value["operator_id"], value["root_oid"], plan, value["bridge_digest"], prefixes)
+    enrolled = (target, value["operator_id"], value["root_oid"], plan, value["bridge_digest"], prefixes)
+    if not consumer:
+        return Fixture(*enrolled)
+    if value["kind"] != _CONSUMER_KIND:
+        raise ValueError("initiative_forgejo_consumer_invalid")
+    return Consumer(*enrolled, _provider_program(value["provider_program"]), _credentials(value["credentials"]),
+                    _pull_request_title(value["pull_request_title"], prefixes) if "pull_request_title" in value
+                    else None)
 
+
+def _standard_origin(origin: object) -> object:
+    """A consumer may spell the standard HTTPS port; its canonical spelling is bound, as typed identities are."""
+    match = _STANDARD_PORT_ORIGIN.fullmatch(origin) if isinstance(origin, str) else None
+    return match[1] if match is not None else origin
+
+
+def _provider_program(value: object) -> str:
+    """A managed module that exists as a regular file in the coordinator package."""
+    try:
+        name = l.text(value, 256)
+    except ValueError:
+        raise ValueError("initiative_forgejo_provider_invalid") from None
+    if _PROVIDER_PROGRAM.fullmatch(name) is None:
+        raise ValueError("initiative_forgejo_provider_invalid")
+    package_program(name)
+    return name
+
+
+def _pull_request_title(value: object, prefixes: tuple[str, ...]) -> str:
+    """A printable native title of 1 to 120 characters that no draft prefix would mark."""
+    try:
+        title = forgejo._title(value, 120)
+    except ValueError:
+        raise ValueError("initiative_forgejo_title_invalid") from None
+    if not title.isprintable() or forgejo._draft_prefix(title, prefixes):
+        raise ValueError("initiative_forgejo_title_invalid")
+    return title
+
+
+def _credentials(value: object) -> Credentials:
+    try:
+        fields = l.object_value(value)
+        if set(fields) != {"operator", "ci"}:
+            raise ValueError("initiative_forgejo_credential_invalid")
+        return Credentials(_credential(fields["operator"]), _credential(fields["ci"]))
+    except (TypeError, ValueError, OSError):
+        raise ValueError("initiative_forgejo_credential_invalid") from None
+
+
+def _credential(value: object) -> str:
+    """The path of one operator-created credential: owner-only, regular, at most 64 KiB, no link in the path."""
+    name = l.text(value, 4096)
+    path = Path(name)
+    if not path.is_absolute() or path.as_posix() != name or ".." in path.parts:
+        raise ValueError("initiative_forgejo_credential_invalid")
+    for component in (*reversed(path.parents), path):
+        info = component.lstat()
+        if stat.S_ISLNK(info.st_mode):
+            raise ValueError("initiative_forgejo_credential_invalid")
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > _CREDENTIAL_BYTES):
+        raise ValueError("initiative_forgejo_credential_invalid")
+    return name
 
 
 @dataclass(frozen=True, slots=True)
@@ -312,7 +575,7 @@ class FixtureDelivery:
 
     def _publication(self, source: Source) -> forgejo.Publication:
         return forgejo.Publication(self.fixture.binding, source.ref, self.fixture.target_ref, source.head,
-                                   source.base, publication_title(source), False, self.fixture.draft_prefixes)
+                                   source.base, self.fixture.title(source), False, self.fixture.draft_prefixes)
 
     def _publish(self, activation: controller.Activation, source: Source) -> None:
         binding = self.fixture.binding
@@ -396,7 +659,9 @@ class FixtureDelivery:
             self._write(activation, "reservation", asdict(reservation))
             authority = _MergeAuthority(self, activation, intent, reservation, source)
             transport = _FencedTransport(self.ports, source, lambda: authority.submission_deadline)
-            merge.merge(intent, reservation, self.fixture.plan, transport, self.ports, authority, self.ports)
+            # A consumer grant carries this controller's activation identity; the fixture grant keeps its marker.
+            merge.merge(intent, reservation, self.fixture.plan, transport, self.ports, authority, self.ports,
+                        activation_id=activation.activation_id if self.fixture.consumer else None)
 
     def observe_delivery(self, activation: controller.Activation,
                          admission: controller.Admission) -> controller.Delivery | None:

@@ -1,5 +1,68 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## FORGEJO-CONTROLLER-CONSUMER-002 — Host-independent consumer tests
+
+Continuous integration failed both new consumer modules for reasons in the
+tests. The ownership test replaced `getuid` on the shared module with a
+lambda that called the patched function, which recursed on a host without a
+foreign 0600 file. The transient unit test probed the tools and the user
+manager but not user-scoped encryption, which the runner cannot perform, so
+it failed instead of skipping. The running uid is now captured before the
+patch, and the encryption step skips with a reason when it cannot run. The
+recursion was reproduced locally with the runner path forced; the fix passes
+it. Both modules pass (271). Source, grants and the service start are
+unchanged; the helper is unchanged and its benchmark pin stands. No gate
+exception. Intended Final Push: update draft PR #396 into `main`.
+
+## FORGEJO-CONTROLLER-CONSUMER-001 — Consumer recipe and service start for a real Forgejo repository
+
+Recipe schema 5 adapts the maintained Forgejo controller to one real Forgejo
+repository. It is schema 4 plus a consumer block inside `forgejo`: an exact
+`kind`, a `provider_program` that must be a regular module of the coordinator
+package and stays pinned by `bridge_digest`, an optional `pull_request_title`
+of 1 to 120 printable characters (the fixed candidate title remains the
+default) and the paths of two owner-only 0600 credential files, which the
+recipe validates and never reads. Under it the bridge copies and runs the
+managed package program with a Linux search path and no other variable, the
+standard HTTPS port is accepted in either spelling and bound in its canonical
+form with the version pin kept, the merge grant carries schema version 1 and
+the controller's activation identity in place of the fixture marker, and
+review follows the observed protection. Schemas 2 to 4 keep their exact field
+sets and behavior, and the fixture block digest is unchanged.
+
+`initiative-auto start` and `initiative-auto resume` now run the controller of
+a consumer recipe as one transient systemd user service instead of composing
+it in the operator's process. That process reads the recipe and the grant,
+asks the user service manager a read-only question first, and starts one unit
+with `systemd-run --user --quiet --collect --wait --pipe`, a `RuntimeMaxSec`
+equal to the whole seconds until the grant expires, and
+`LoadCredentialEncrypted=forgejo-operator:<path>` and `forgejo-ci:<path>` from
+the validated recipe paths. The same action then runs inside the unit on the
+operator's terminal, so its output is unchanged and its exit status becomes
+the command's. Nothing is decrypted by the controller. Inside the unit it
+binds `$CREDENTIALS_DIRECTORY`, which must hold exactly the two names, and
+reads a token only when one is needed, keeping it in process memory. The
+provider program receives that directory's path in
+`DBSCTR_CREDENTIALS_DIRECTORY`, as the fourth variable of its consumer
+environment, and never a token; fixture recipes keep their three-variable
+environment and their in-process launch. The managed entrypoint removes both
+locators from the process environment and from every child environment the
+controller builds, so Build and writer processes receive neither the
+directory nor a token. A user manager that cannot run the unit, a grant that
+has expired and an expiry that is not in the future are refused with one
+bounded reason before anything happens. The helper changed, so its benchmark
+pin follows; `--help` fingerprints are unchanged. Installation is separate.
+Validation: red-first `tests/test_forgejo_controller_consumer.py` (125 failed
+and 33 errors before the recipe change, 190 passed after) and, for the service
+start, red-first `tests/test_forgejo_consumer_service.py` (37 failed and 40
+errors on the unchanged implementation, 79 passed after, with 192 passed in
+the consumer module). Two real transient user units on this Linux host hold
+exactly the two decrypted names, and a child started with a scrubbed
+environment sees neither; then the affected Forgejo, Initiative, controller,
+draft-batch, managed CLI, benchmark and document modules pass, and the
+consumer Initiative document test records both delivered slices and both
+ready slices.
+
 ## DRAFT-FOLLOWUP-ROUTE-001 — Plain draft follow-up on a published PR
 
 `begin --follow-up-pr NUMBER` now also serves a plain cycle: with

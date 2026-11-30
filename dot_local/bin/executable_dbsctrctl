@@ -129,6 +129,9 @@ BACKLOG_ACTIVE_STATUSES = {"pending", "in_progress", "blocked", "cancelled"}
 BACKLOG_COMMIT = re.compile(r"(?<![0-9a-f])[0-9a-f]{7,64}(?![0-9a-f])")
 FORGEJO_DIRECT_CREDENTIAL_SOURCES = ("osxkeychain", "systemd")
 FORGEJO_CREDENTIAL_SOURCES = (*FORGEJO_DIRECT_CREDENTIAL_SOURCES, "systemd-broker")
+# Where a service gives the controller its credential directory, and where the controller gives
+# a consumer's provider the same directory. Neither ever reaches an ordinary child by inheritance.
+FORGEJO_CREDENTIAL_LOCATORS = ("CREDENTIALS_DIRECTORY", "DBSCTR_CREDENTIALS_DIRECTORY")
 
 
 def fail(message):
@@ -4188,15 +4191,20 @@ def _forgejo_valid_password(password):
 
 @contextlib.contextmanager
 def _forgejo_systemd_scope():
-    """Keep the service locator private to the controller's explicitly selected fetch."""
-    key = "CREDENTIALS_DIRECTORY"
+    """Keep the service locators private to the controller and its explicitly selected fetch.
+
+    Every child the controller starts inherits this process environment or a copy of it. Both
+    locators leave the process environment and its two snapshots before the command runs, and
+    return when it ends; only the provider of a consumer recipe is given one back, explicitly.
+    """
     with contextlib.ExitStack() as restore:
-        locator = os.environ.get(key)
+        locator = os.environ.get("CREDENTIALS_DIRECTORY")
         token = FORGEJO_SYSTEMD_LOCATOR.set(locator)
         restore.callback(FORGEJO_SYSTEMD_LOCATOR.reset, token)
         for environment in (os.environ, GIT_REPOSITORY_ENV, INSPECT_ENV):
-            if key in environment:
-                restore.callback(environment.__setitem__, key, environment.pop(key))
+            for key in FORGEJO_CREDENTIAL_LOCATORS:
+                if key in environment:
+                    restore.callback(environment.__setitem__, key, environment.pop(key))
         yield
 
 
@@ -4226,6 +4234,22 @@ def _forgejo_systemd_directory():
         return directory
     except (KeyError, OSError, RuntimeError, ValueError):
         raise RuntimeError("Forgejo systemd credential unavailable") from None
+
+
+def _consumer_credential_directory():
+    """The bound service credential directory of a consumer controller, or None outside its service.
+
+    A process that was given a credential directory is the controller inside its transient
+    user service, or a shell inside some other unit: either way it is bound like a service,
+    and refuses unless the directory holds exactly the two names. Nothing is decrypted here.
+    """
+    if FORGEJO_SYSTEMD_LOCATOR.get() is None and "CREDENTIALS_DIRECTORY" not in os.environ:
+        return None
+    from integration_coordinator.initiative_forgejo import CredentialDirectory
+    try:
+        return CredentialDirectory(str(_forgejo_systemd_directory()))
+    except (RuntimeError, ValueError):
+        fail("managed Initiative consumer credentials are unavailable")
 
 
 def _forgejo_broker_credentials():
@@ -25055,6 +25079,8 @@ class ManagedInitiativeRuntime:
         self.custody = self.owner.Custody(common_git_dir(root).resolve())
         self.provider = GitHubInitiativeEvidence()
         self.approving_actor = None
+        # A consumer recipe's service credential directory: None for a fixture, and outside the service.
+        self.credentials = None
 
     def recipe(self):
         from integration_coordinator.initiative_service import read_recipe
@@ -25168,7 +25194,7 @@ class ManagedInitiativeRuntime:
         if initiative_delivery_preference(self.root) != "auto":
             fail("managed Initiative delivery preference is unavailable")
         require_repository_home(self.root, fixture.repository)
-        Bridge(self.custody, fixture).attest()
+        Bridge(self.custody, fixture, credentials_directory=self.credentials).attest()
 
     def operator_identity(self):
         recipe = self.recipe()
@@ -25971,6 +25997,128 @@ def default_batch_expiry(approved_at):
     return (approved + timedelta(days=7)).isoformat().replace("+00:00", "Z")
 
 
+SYSTEMCTL = "/usr/bin/systemctl"
+SYSTEMD_RUN = "/usr/bin/systemd-run"
+# What the controller's unit inherits from the operator's shell: where to find tools and where
+# this operator keeps state, configuration and worktrees. Never the whole environment, never a locator.
+CONSUMER_SERVICE_VARIABLES = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR", "XDG_CONFIG_HOME",
+                              "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "DBSCTR_STATE_ROOT",
+                              "DOTFILES_AI_STATE_ROOT", "DBSCTR_WORKTREE_ROOT")
+
+
+class ConsumerServiceLaunch:
+    """A consumer recipe's controller runs only as its transient user service; this process starts it."""
+
+    def __init__(self, runtime, recipe):
+        self.runtime, self.recipe = runtime, recipe
+
+
+def consumer_service_arguments(unit, seconds, credentials, command, *, environment, working_directory):
+    """One transient user unit: collected, waited for, piped to this terminal, bounded by the grant.
+
+    The two encrypted credential files are named by their validated paths and decrypted by the
+    service manager into the unit's own credential directory. No argument carries a token.
+    """
+    return [SYSTEMD_RUN, "--user", "--quiet", "--collect", "--wait", "--pipe",
+            "--unit=" + unit, "--working-directory=" + working_directory,
+            "--property=RuntimeMaxSec=" + str(seconds),
+            "--property=LoadCredentialEncrypted=forgejo-operator:" + credentials.operator,
+            "--property=LoadCredentialEncrypted=forgejo-ci:" + credentials.ci,
+            *("--setenv=" + name + "=" + environment[name] for name in CONSUMER_SERVICE_VARIABLES if name in environment),
+            *command]
+
+
+def user_service_manager_available():
+    """Ask the user service manager a read-only question; nothing is started or changed."""
+    try:
+        return subprocess.run([SYSTEMCTL, "--user", "--no-pager", "--no-ask-password", "show",
+                               "--property=Version", "--value"],
+                              capture_output=True, timeout=10, check=False).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def run_transient_service(arguments):
+    """Start one transient user unit on this terminal and return its status.
+
+    The unit's standard streams are this process's own, so the controller's output reaches
+    the operator unchanged and its exit status becomes this command's. A manager that cannot
+    run the unit is refused first, before anything has happened.
+    """
+    if not user_service_manager_available():
+        fail("managed Initiative consumer service manager is unavailable")
+    try:
+        status = subprocess.run(arguments, check=False).returncode
+    except (OSError, subprocess.SubprocessError):
+        status = 1
+    if status:
+        print("dbsctrctl: managed Initiative consumer service did not complete", file=sys.stderr)
+    return status if 0 <= status <= 255 else 1
+
+
+def _consumer_replay(args):
+    """The same action for the unit, rebuilt from the parsed arguments and checked against them."""
+    if args.initiative_action == "start":
+        replay = ["initiative-auto", "start", *(item for identifier in args.slice for item in ("--slice", identifier)),
+                  "--expires-at", args.expires_at, *(item for kind in args.repair or () for item in ("--repair", kind)),
+                  *(["--preview"] if args.preview else [])]
+    else:
+        replay = ["initiative-auto", "resume", args.grant, *(["--wakeup"] if args.wakeup else []),
+                  *(["--watch"] if args.watch else [])]
+    if vars(parser().parse_args(replay)) != vars(args):
+        fail("managed Initiative consumer service command is unavailable")
+    return replay
+
+
+def _consumer_service_seconds(runtime, args):
+    """The whole seconds until the grant expires: no unit outlives its grant or is cut before it."""
+    if args.initiative_action == "start":
+        expires = args.expires_at
+    else:
+        from integration_coordinator.initiative_authority import read_grant
+        try:
+            expires = read_grant(runtime.custody, args.grant)[0]["expires_at"]
+        except (OSError, ValueError, RuntimeError):
+            fail("managed Initiative consumer grant is unavailable")
+    try:
+        remaining = runtime.owner.initiative_time(expires).timestamp() - time.time()
+    except (ValueError, TypeError):
+        fail("managed Initiative consumer approval expiry is invalid")
+    if remaining <= 0:
+        fail("managed Initiative consumer grant is inactive" if args.initiative_action == "resume"
+             else "managed Initiative consumer approval expiry is invalid")
+    return math.ceil(remaining)
+
+
+def consumer_service_launch(launch, args):
+    """Start a consumer controller as one transient user service and return its status.
+
+    Nothing is composed or authorized here. The recipe and the grant are read, the unit is
+    named once per grant or per reviewed scope, and the same action runs inside the unit with
+    this terminal as its own. A grant that has expired, or an expiry that is not in the future,
+    has no whole seconds left and is refused before the manager is asked for anything.
+    """
+    if sys.platform != "linux":
+        fail("managed Initiative consumer service requires a Linux user service manager")
+    recipe = launch.recipe
+    seconds = _consumer_service_seconds(launch.runtime, args)
+    if args.initiative_action == "resume":
+        unit = "dbsctr-initiative-" + args.grant
+    else:
+        scope = {"recipe": recipe.digest, "selected": list(args.slice), "expires_at": args.expires_at,
+                 "repair": list(args.repair or ())}
+        unit = "dbsctr-initiative-start-" + hashlib.sha256(json.dumps(
+            scope, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")).hexdigest()[:16]
+    try:
+        interpreter, working_directory = _forgejo_trusted_file(sys.executable), os.getcwd()
+    except (OSError, RuntimeError, ValueError):
+        fail("managed Initiative consumer service command is unavailable")
+    return run_transient_service(consumer_service_arguments(
+        unit + ".service", seconds, recipe.consumer.credentials,
+        [interpreter, "-I", "-B", str(Path(__file__).resolve()), *_consumer_replay(args)],
+        environment=os.environ, working_directory=working_directory))
+
+
 def initiative_managed_service(root):
     runtime = ManagedInitiativeRuntime(root)
     from integration_coordinator.initiative_service import InitiativeService
@@ -25980,12 +26128,16 @@ def initiative_managed_service(root):
     repair_route = None
     fixture = recipe.forgejo
     if fixture is not None:
+        runtime.credentials = None if fixture.consumer is None else _consumer_credential_directory()
+        if fixture.consumer is not None and runtime.credentials is None:
+            # Outside its transient user service a consumer controller is started, never composed here.
+            return ConsumerServiceLaunch(runtime, recipe), runtime.operator_identity
         from integration_coordinator.initiative_forgejo import FixtureDelivery
         from integration_coordinator.initiative_forgejo_bridge import Bridge
         from integration_coordinator.initiative_forgejo_repair import ForgejoRetry
         from integration_coordinator.initiative_repair import INFRASTRUCTURE
 
-        bridge = Bridge(runtime.custody, fixture)
+        bridge = Bridge(runtime.custody, fixture, credentials_directory=runtime.credentials)
         delivery = FixtureDelivery(runtime.custody, fixture, bridge,
                                    lambda activation: runtime._forgejo_source(activation, fixture),
                                    runtime._forgejo_authorize)
@@ -26020,6 +26172,10 @@ def command_initiative_auto(args):
         print(json.dumps(report, sort_keys=True) if args.json else render_text(report))
         return
     service, operator_identity = initiative_managed_service(root_dir())
+    if isinstance(service, ConsumerServiceLaunch):
+        # A consumer controller runs only inside its transient user service. This process reads,
+        # starts and relays; the unit's own exit status becomes this command's.
+        raise SystemExit(consumer_service_launch(service, args))
     if args.initiative_action == "start":
         preview = service.preview(tuple(args.slice), operator_id=operator_identity(), expires_at=args.expires_at,
                                   **({"repair_classes": tuple(args.repair)} if args.repair else {}))

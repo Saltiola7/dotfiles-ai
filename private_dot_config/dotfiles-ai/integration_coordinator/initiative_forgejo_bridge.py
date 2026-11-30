@@ -15,7 +15,7 @@ from typing import cast
 
 from . import core, forgejo, forgejo_ci as ci, forgejo_merge as merge, lifecycle as l, runtime as r
 from .initiative_controller import Activation
-from .initiative_forgejo import Fixture
+from .initiative_forgejo import CREDENTIAL_VARIABLE, CredentialDirectory, Fixture
 from .initiative_repair import Failure, INFRASTRUCTURE, Request
 
 
@@ -26,13 +26,24 @@ _MERGE_PRECONDITIONS_TIMEOUT = 180 + 2  # Owner broker budget plus relay overhea
 class Bridge:
     """Use an enrolled local fixture owner; repository bytes cannot select its program."""
 
-    def __init__(self, custody: l.Custody, fixture: Fixture) -> None:
+    def __init__(self, custody: l.Custody, fixture: Fixture, credentials_directory: CredentialDirectory | None = None) -> None:
         self.custody, self.fixture = custody, fixture
         self.binding = fixture.binding
+        environment = fixture.environment
+        if fixture.consumer is not None:
+            # The provider reads its two tokens itself, when it needs them. It is given the path of
+            # the service credential directory and never a token value.
+            if type(credentials_directory) is not CredentialDirectory:
+                raise core.Unavailable("initiative_forgejo_credentials_unavailable")
+            environment[CREDENTIAL_VARIABLE] = str(credentials_directory.path)
+        elif credentials_directory is not None:
+            raise core.Invalid("initiative_forgejo_credentials_unexpected")
+        self.credentials_directory = credentials_directory
+        self.environment = environment
 
     def _call(self, operation: str, **request: object) -> object:
         try:
-            program = self.custody._read(self.custody.directory / "forgejo-fixture-provider.py")
+            program = self.fixture.program(self.custody)
             if sha256(program).hexdigest() != self.fixture.bridge_digest:
                 raise core.Conflict("initiative_forgejo_bridge_changed")
             invocation = l.canonical({"schema_version": 1, "fixture_digest": self.fixture.digest,
@@ -52,8 +63,7 @@ class Bridge:
                     expires_at = int(l.initiative_time(request.get("expires_at")).timestamp())
                     timeout = min(_PROVIDER_TIMEOUT, expires_at - _active_expiry(expires_at))
                 result = subprocess.run([sys.executable, "-I", "-B", str(executable)], input=invocation,
-                    cwd=self.custody.directory, env={"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
-                                                     "LC_ALL": "C", "PYTHONIOENCODING": "utf-8"},
+                    cwd=self.custody.directory, env=dict(self.environment),  # each child gets its own copy
                     stdout=output, stderr=subprocess.DEVNULL, timeout=timeout, check=False)
                 output.seek(0)
                 data = output.read(l.MAX_PRIVATE_BYTES + 1)
@@ -255,15 +265,30 @@ class Bridge:
         if value is None:
             return None
         row = l.object_value(value)
-        if (set(row) != {"target", "policy_digest", "reviewer_id", "reviewed_head", "grant"}
-                or l.canonical(row["target"]) != l.canonical(asdict(self.fixture.target))):
+        consumer = self.fixture.consumer is not None
+        fields = {"target", "policy_digest", "reviewer_id", "reviewed_head", "grant"}
+        if consumer:
+            fields.add("required_approvals")
+        if (set(row) != fields or l.canonical(row["target"]) != l.canonical(asdict(self.fixture.target))):
             raise core.Conflict("initiative_forgejo_bridge_guard_unbound")
         try:
-            grant = merge.GuardGrant(**l.object_value(row["grant"]))
+            grant = merge.parse_grant(row["grant"], consumer=consumer)
         except (TypeError, ValueError):
             raise core.Invalid("initiative_forgejo_bridge_guard_invalid") from None
+        required = row["required_approvals"] if consumer else None
+        if consumer and not _review_form(required, row["reviewer_id"], row["reviewed_head"]):
+            raise core.Invalid("initiative_forgejo_bridge_guard_invalid")
         return merge.MergePreconditions(self.fixture.target, row["policy_digest"], row["reviewer_id"],
-                                        row["reviewed_head"], grant)
+                                        row["reviewed_head"], grant, required)
+
+
+def _review_form(required: object, reviewer: object, head: object) -> bool:
+    """A consumer reply names its review one way: null fields when none is required, a reviewer otherwise."""
+    if type(required) is not int or required < 0:
+        return False
+    if required == 0:
+        return reviewer is None and head is None
+    return type(reviewer) is int and type(head) is str
 
 
 def _time(value: object) -> datetime | None:

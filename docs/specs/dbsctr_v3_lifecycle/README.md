@@ -414,6 +414,37 @@ private provider owner and retain approvals and native submission claims in
 repository custody. The installed two-slice restart demonstration is the next
 acceptance step. [Provider contract](features/forgejo-support.md#managed-initiative-fixture-owner)
 
+### Consumer recipe for a real Forgejo repository
+
+Recipe schema 5 enrolls one real Forgejo repository with the same maintained
+controller. It is schema 4 plus a consumer block inside `forgejo`: `kind`
+(exactly `consumer`), `provider_program` (a module that must be a regular file
+in the coordinator package, pinned by `bridge_digest`), an optional
+`pull_request_title` of 1 to 120 printable characters (the fixed candidate
+title is the default) and `credentials` (the absolute paths of two owner-only
+0600 regular files of at most 64 KiB, validated and never read). The bridge
+copies and runs the managed program with `PATH=/usr/local/bin:/usr/bin:/bin`,
+`LC_ALL=C` and `PYTHONIOENCODING=utf-8`; a fixture provider gets nothing else and a
+consumer provider additionally gets `DBSCTR_CREDENTIALS_DIRECTORY`, under
+the same budgets and reply validation. The standard HTTPS port is accepted in either
+spelling and bound in its canonical form; the version pin stays. The merge
+grant carries `schema_version: 1` and the controller's `activation_id`; the
+fixture marker is refused. Review follows the observed protection: with zero
+required approvals the matching activation identity is the review, otherwise
+the independent reviewer rule applies unchanged. Schemas 2 to 4 keep their
+exact field sets and their fixture behavior.
+`initiative-auto start` and `initiative-auto resume` run the controller of a
+consumer recipe as one transient systemd user service, created with the two
+encrypted credential files by path and ended when the grant expires; the
+service manager decrypts them into a credential directory that holds exactly
+`forgejo-operator` and `forgejo-ci`, which the controller binds and from which
+it reads a token only when one is needed. The provider receives that
+directory's path in `DBSCTR_CREDENTIALS_DIRECTORY` and never a token, and every
+Build and writer process the controller starts receives neither the path nor a
+token. Fixture recipes keep their in-process launch. Installation is a
+separate step.
+[Consumer contract](../../initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md#controller-for-a-real-repository)
+
 ## Workflow regression source interface
 
 `WORKFLOW-REGRESSION-TELEMETRY` extends the existing CLI/evidence/phase owners;
