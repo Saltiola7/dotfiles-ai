@@ -1,5 +1,23 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## EVIDENCE-PRIVATE-PATH-004 — Keep path safety unconditional in capture
+
+The previous follow-up dropped a safety check while removing the content
+heuristics: an index entry with an empty, `.`, `..` or `.git` path component
+was no longer refused before capture. Automated code-scanning review caught it
+before merge. Plain Git refuses to store such entries, so reaching the loop
+required a hand-crafted index, but the check exists on `main` and the
+completion contract says path safety is unchanged. This follow-up restores it
+as an unconditional guard ahead of the private-path logic, so the
+tracked-removal exemption can never reach an unsafe component, and documents
+it in the isolation contract. No gate exception. Evidence: eight crafted
+index-entry fixtures fail on the regressed published helper and pass on the
+candidate; the recorded compatibility check now feeds the same entries to the
+capture in every run; unrelated refusals keep their exact text and the helper
+diff stays in eight regions. The end-to-end sandbox fixtures run in required
+CI. Source-only draft PR update: no installation follows. Intended Final
+Push: update draft pull request #397 into `main`.
+
 ## EVIDENCE-PRIVATE-PATH-003 — Keep present key-suffix files refused
 
 A second automated code-scanning review showed that the content rule of the
