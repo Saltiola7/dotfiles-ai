@@ -1,5 +1,25 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## EVIDENCE-PRIVATE-PATH-002 — Refuse key-shaped key-suffix files
+
+Automated code-scanning review of the first slice found that marker detection
+alone admitted raw private keys that carry no PEM, PGP, SSH, OpenSSH or PuTTY
+header: WireGuard keys, a Rails master key, age and minisign secret keys, and
+hex or base64 DER material. The content rule for `.key` and `.pem` files now
+also refuses the age secret-key prefix, a match for the helper's existing
+secret patterns, and a key shape: a bare token of 32 or more characters on a
+line, or no line with several words. Certificate and public-key PEM bodies are
+refused for the same shape. Statement INT-003 of the linux-lifecycle-consumers
+Initiative is amended to match. Tracked removals stay admitted regardless of
+content, and every other refusal is unchanged. Measured with the committed
+rule on a corpus of 494 research answer files with the suffix: 489 admitted
+and 5 refused as key-shaped; six raw-key shapes refused. No gate exception.
+Evidence: 35 in-process fixtures pass on the candidate and 28 of them fail on
+the previous helper; unrelated refusals keep their exact text; the helper
+diff stays in eight regions. The end-to-end sandbox fixtures run in required
+CI. Source-only draft PR update: no installation follows. Intended Final
+Push: update draft pull request #397 into `main`.
+
 ## EVIDENCE-PRIVATE-PATH-001 — Admit tracked removals of private-looking paths
 
 A Linux consumer could not commit the removal of tracked files whose names
