@@ -80,29 +80,26 @@ or change to the consumer repository's service link belongs to this slice.
 `EVIDENCE-PRIVATE-PATH-001` is a critical-risk Python and Security source
 slice of the [Linux lifecycle consumer Initiative](../../../initiatives/linux-lifecycle-consumers/README.md)
 under the [Engineering Profile](../PROFILE.md). Refusing a path by name also
-refused a commit that only removes it, and a key suffix refused ordinary text
-answer files. Only the removal is newly admitted; a key suffix is judged by
-content and refused when key-shaped. `EVIDENCE-PRIVATE-PATH-002` added the key
-shape after review showed that marker detection alone admitted raw keys.
+refused a commit that only removes it. Only the removal is newly admitted.
+`EVIDENCE-PRIVATE-PATH-002` tried judging key suffixes by content; review found
+real keys that passed in two rounds, so `EVIDENCE-PRIVATE-PATH-003` restored
+the suffix-based refusal for anything present. Content-based admission of
+key-suffixed files needs its own slice with a positive proof.
 
 | Given | When | Required outcome |
 |---|---|---|
 | HEAD tracks a regular blob at a private-looking path and the working tree has no entry there, staged or not | The path is selected for evidence or Gate Commit | Admit it with the existing tracked-absence binding. The candidate holds no bytes of the path. |
 | The entry appears while the candidate is captured | The helper captures | Refuse; admit no evidence for the candidate. |
-| A present `.key` or `.pem` file is UTF-8 text whose lines have several words, with no NUL byte, private-key marker or secret pattern | The path is selected, or the file is a checkout input | Admit it as ordinary text. |
-| Such a file is binary, holds a NUL byte, carries a private-key marker (a PEM or PGP private-key block, an SSH private-key file header, a PuTTY user key header, an age secret key prefix or a JSON Web Key with private members), matches the helper's secret patterns, or is key-shaped: a bare token of 32 or more characters on a line, or no line with several words | The path is selected, or the file is a checkout input | Refuse with the existing secret-path or isolation category. |
-| Any other private-looking path is present, or is absent without a tracked blob at HEAD | The path is selected, or the file is a checkout input | Keep the existing refusal. Secret names and `.env` names are never judged by content. |
+| Any private-looking path is present, whatever its content, or is absent without a tracked blob at HEAD | The path is selected, or the file is a checkout input | Keep the existing secret-path or isolation refusal. Nothing present is judged by content. |
 | `.env.template` is present and is not an unchanged regular file from the recorded target | The path is selected, or the file is a checkout input | Keep the refusal and name a bounded provenance category, such as a branch upstream that differs from the recorded one. |
 
 Private-looking means a secret name, a name starting with `.env`, or the
 suffix `.key` or `.pem`. A tracked removal is admitted only when nothing
-remains in the working tree to expose. Raw private keys carry no marker, so a
-key-suffixed file of bare tokens is unproven and refused; a certificate or
-public-key PEM body is refused for the same shape. Directory paths,
-evidence-policy path selection and the admission rules for present secret
-names are unchanged. A
-provenance category never includes file content, remote addresses or
-credentials. One Build owner changes the helper, this contract and focused
+remains in the working tree to expose; a present entry keeps its refusal, so a
+repository that still tracks a key-suffixed file moves or removes it before
+running evidence. Directory paths and evidence-policy path selection are
+unchanged. A provenance category never includes file content, remote addresses
+or credentials. One Build owner changes the helper, this contract and focused
 regression tests, and keeps the helper digest pin exact. No new command, flag,
 record field or CI workflow follows.
 
@@ -125,9 +122,8 @@ the canonical capture-state view for this extension: admit a tracked relative
 link to a captured regular file without flattening it; refuse unsupported
 targets before launch and reject passing evidence on link or target drift.
 Of private-looking paths, only a tracked removal enters evidence and it brings
-no bytes; a key suffix is judged by content and a bare-token file is refused
-as unproven; an unverified template names its
-provenance category without changing admission.
+no bytes; anything present keeps its name-based or suffix-based refusal; an
+unverified template names its provenance category without changing admission.
 Separate source delivery, installation and consumer retry in that order. The
 lifecycle maintainer updates these views when execution, capture, write
 guarantees or rollout ordering changes.

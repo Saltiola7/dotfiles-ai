@@ -119,13 +119,8 @@ EVIDENCE_SIDECAR_CAP = 256 * 1024
 SECRET_OPTION = re.compile(r"(?:pass(?:word)?|secret|token|key|credential|auth(?:orization)?|cookie)", re.I)
 SECRET_VALUE = re.compile(r"(?:op://\S+|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:gh[pousr]_|AKIA)[A-Za-z0-9_=-]{16,}|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|\bBearer\s+\S+|\b(?:authorization|password|secret|token|api[_-]?key)\s*[:=]\s*\S+|\w+://[^\s/@:]+:[^\s/@]+@)", re.I)
 HIGH_ENTROPY = re.compile(r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{32,}(?![A-Za-z0-9_-])")
-# A key suffix alone is not a secret: markers, secret patterns and key shape decide.
+# Key suffixes stay name-based: only a tracked removal of such a path is admitted.
 KEY_SUFFIXES = (".key", ".pem")
-PRIVATE_KEY_CONTENT = re.compile(
-    r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|SSH PRIVATE KEY FILE FORMAT"
-    r"|PuTTY-User-Key-File-|AGE-SECRET-KEY-")
-JWK_KEY_TYPE = re.compile(r"\"kty\"\s*:\s*\"(?:EC|RSA|oct|OKP)\"")
-JWK_PRIVATE_MEMBER = re.compile(r"\"(?:d|k|oth|p|q|dp|dq)\"\s*:")
 SAFE_EVIDENCE_LINE = re.compile(r"(?:ok|pass(?:ed)?|success|succeeded|\d+ (?:passed|failed)(?:, \d+ skipped)?)", re.I)
 BACKLOG_COLUMNS = {
     "active": ("id", "title", "priority", "status", "depends_on", "owns", "reads",
@@ -20623,40 +20618,6 @@ def tracked_deletion(root, name):
         return False
 
 
-def private_key_content(data):
-    """Binary cannot be proven harmless; text is refused on key material or a key-only shape."""
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError:
-        return True
-    if ("\0" in text or PRIVATE_KEY_CONTENT.search(text) or SECRET_VALUE.search(text)
-            or HIGH_ENTROPY.search(text)):
-        return True
-    lines = [line.split() for line in text.splitlines() if line.strip()]
-    if not lines:
-        return False
-    if text.lstrip().startswith("{") and JWK_KEY_TYPE.search(text) and JWK_PRIVATE_MEMBER.search(text):
-        return True
-    # Raw private keys carry no marker: a key file is one or a few bare tokens,
-    # while data files have lines with several words.
-    return (not any(len(words) >= 2 for words in lines)
-            or any(len(words) == 1 and len(words[0]) >= 32 for words in lines))
-
-
-def private_key_file(root, name):
-    """True unless a bounded regular file is proven to hold text without private-key material."""
-    try:
-        with evidence_input_descriptor(root, name) as descriptor:
-            info = os.fstat(descriptor)
-            if not stat.S_ISREG(info.st_mode) or info.st_size > 32 * 1024 * 1024:
-                return True
-            with os.fdopen(os.dup(descriptor), "rb") as stream:
-                data = stream.read(32 * 1024 * 1024 + 1)
-    except OSError:
-        return True
-    return private_key_content(data)
-
-
 def evidence_link_target(name: str, target: bytes, directories: set[bytes]) -> str:
     parts = os.fsencode(name).split(b"/")[:-1]
     segments = target.split(b"/")
@@ -20713,7 +20674,7 @@ def evidence_checkout_snapshot(root, destination=None, *, verified_template=Fals
     directories: set[bytes] = set()
     total = 0
 
-    def capture(directory, name, target, key_named=False):
+    def capture(directory, name, target):
         nonlocal total
         try:
             with evidence_input_descriptor(directory, name) as descriptor:
@@ -20734,8 +20695,6 @@ def evidence_checkout_snapshot(root, destination=None, *, verified_template=Fals
         mode = stat.S_IMODE(before.st_mode)
         if mode & 0o7000:
             fail("evidence checkout does not support privileged file modes")
-        if key_named and private_key_content(data):
-            fail("evidence checkout contains an unsupported or private path")
         if target is not None:
             target.parent.mkdir(parents=True, exist_ok=True)
             with target.open("xb") as output:
@@ -20773,14 +20732,11 @@ def evidence_checkout_snapshot(root, destination=None, *, verified_template=Fals
     for raw in sorted(names):
         name = raw.decode("utf-8")
         parts = name.split("/")
-        key_named = PurePosixPath(name).suffix.lower() in KEY_SUFFIXES
-        if any(part in {"", ".", ".."} or part.lower() == ".git" for part in parts):
-            fail("evidence checkout contains an unsupported or private path")
         private = any(part.lower() in (*SECRET_NAMES, ".env")
                       or part.lower().startswith(".env.") and not (verified_template and name == ".env.template")
                       for part in parts)
         deletion = False
-        if private or key_named and not os.path.lexists(root / name):
+        if private or PurePosixPath(name).suffix.lower() in KEY_SUFFIXES:
             # Only a tracked removal may enter evidence: an absent entry has no bytes to expose.
             if os.path.lexists(root / name) or not tracked_deletion(root, name):
                 if name == ".env.template" and not verified_template:
@@ -20788,7 +20744,7 @@ def evidence_checkout_snapshot(root, destination=None, *, verified_template=Fals
                 fail("evidence checkout contains an unsupported or private path")
             deletion = True
         try:
-            state[name] = capture(root, name, destination / name if destination else None, key_named=key_named)
+            state[name] = capture(root, name, destination / name if destination else None)
         except OSError as exc:
             if exc.errno != errno.ELOOP:
                 raise
@@ -21846,8 +21802,8 @@ def path_is_ignored(root: Path, name: str) -> bool:
 def private_path_refusal(root, name):
     """None when evidence may select this private-looking path, else its refusal message.
 
-    A tracked removal exposes no bytes. A key-suffixed file is judged by content;
-    secret names and .env names keep their name-based refusal.
+    Only a tracked removal is admitted. Secret names, .env names and key suffixes
+    keep their name-based refusal for anything present.
     """
     removal = not os.path.lexists(root / name) and tracked_deletion(root, name)
     if name == ".env.template":
@@ -21856,10 +21812,9 @@ def private_path_refusal(root, name):
         cause = template_provenance(root, name)
         return None if cause is None else f"refusing possible secret path: {name} (template provenance: {cause})"
     basename = PurePosixPath(name).name.lower()
-    if basename == ".env" or basename.startswith(".env.") or basename in SECRET_NAMES:
+    if (basename == ".env" or basename.startswith(".env.") or basename in SECRET_NAMES
+            or PurePosixPath(name).suffix.lower() in KEY_SUFFIXES):
         return None if removal else f"refusing possible secret path: {name}"
-    if PurePosixPath(name).suffix.lower() in KEY_SUFFIXES:
-        return None if removal or not private_key_file(root, name) else f"refusing possible secret path: {name}"
     return None
 
 

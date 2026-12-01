@@ -1,6 +1,5 @@
 """Completion reconciliation contracts using disposable repositories only."""
 
-import hashlib
 import importlib.machinery
 import json
 import os
@@ -87,38 +86,17 @@ def test_tracked_absence_predecessor_tamper_cannot_be_committed(deletion, tamper
     assert not (root / "tracked.txt").exists()
 
 
-# Private-looking paths: only a tracked removal is admitted; key suffixes are judged by content.
-
+# Private-looking paths: only a tracked removal is admitted; anything present keeps its refusal.
 PRIVATE_NAMES = ("keys/answer-0.key", "certs/public.pem", ".env", "credentials.json", "id_rsa")
-KEY_TEXT = {
+# A present .key or .pem file is refused by suffix whatever its content.
+KEY_FILE_SHAPES = {
     "plain.key": "keyphrase one\nkeyphrase two\n",
-    "notes.pem": "# provisioning notes\n# several words per line\n",
-    "answers.key": ("complexified configuration space\nCL\ndistribution\n"
-                    "improved understanding, relying on the combination of analytical and numerical insight\n"),
-}
-# Raw private keys carry no PEM, SSH or PuTTY marker, so a bare-token file is unproven.
-# Certificate and public-key bodies are bare tokens as well and are refused for that reason.
-KEY_MATERIAL = {
-    "rsa.key": b"-----BEGIN RSA PRIVATE KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOC\n-----END RSA PRIVATE KEY-----\n",
-    "pkcs8.key": b"-----BEGIN PRIVATE KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOC\n-----END PRIVATE KEY-----\n",
-    "openssh.key": b"-----BEGIN OPENSSH PRIVATE KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOC\n-----END OPENSSH PRIVATE KEY-----\n",
-    "ec.pem": b"-----BEGIN EC PRIVATE KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOC\n-----END EC PRIVATE KEY-----\n",
-    "encrypted.pem": b"-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOC\n-----END ENCRYPTED PRIVATE KEY-----\n",
-    "pgp.key": b"-----BEGIN PGP PRIVATE KEY BLOCK-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOC\n-----END PGP PRIVATE KEY BLOCK-----\n",
-    "ssh1.key": b"SSH PRIVATE KEY FILE FORMAT 1.1\nMIIBIjANBgkqhkiG9w0BAQEFAAOC\n",
-    "ppk.key": b"PuTTY-User-Key-File-2: ssh-rsa\nMIIBIjANBgkqhkiG9w0BAQEFAAOC\n",
-    "age.key": b"AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQSSSSSSS\n",
-    "wireguard.key": b"bmXOCk1N9c0YFOq6JqluGPDWtLhQ0BljT7F0YtPQlU=\n",
-    "rails.key": b"0f1c2d3e4a5b6c7d8e9f0a1b2c3d4e5f\n",
-    "hex.key": b"6b7f9d2e4a1c8f03d5e7b9a2c4d6e8f0\n",
-    "minisign.key": (b"untrusted comment: minisign secret key\n"
-                     b"RWRTY0Iy72hbgzX4efFGp2FsXMWmSL9Ud4FJCkVhWFlGHQhZr57FrFrFUGb\n"),
-    "der.key": b"\x30\x82\x04\xbc\x02\x01\x00\x02\x82\x01\x00",
-    "jwk.key": b'{"kty":"EC","crv":"P-256","x":"x","y":"y","d":"s"}\n',
-    "nul.key": b"keyphrase\x00one\n",
-    "utf16.key": "keyphrase\n".encode("utf-16"),
-    "public.pem": b"-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----END PUBLIC KEY-----\n",
-    "cert.pem": b"-----BEGIN CERTIFICATE-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----END CERTIFICATE-----\n",
+    "answers.key": "complexified configuration space\nCL\ndistribution\n",
+    "wireguard.key": "[Interface]\nPrivateKey = yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=\n",
+    "rails.key": "0f1c2d3e4a5b6c7d8e9f0a1b2c3d4e5f\n",
+    "rsa.pem": "-----BEGIN RSA PRIVATE KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOC\n-----END RSA PRIVATE KEY-----\n",
+    "cert.pem": "-----BEGIN CERTIFICATE-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOC\n-----END CERTIFICATE-----\n",
+    "binary.key": b"\x30\x82\x04\xbc\x02\x01\x00",
 }
 
 
@@ -145,7 +123,10 @@ def private_checkout(request):
     for name in PRIVATE_NAMES:
         path = fixture.repo / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("keyphrase answer\n")
+        # Key-suffixed fixtures hold key material in config form: a removal is admitted
+        # whatever the removed content was.
+        path.write_text("[Interface]\nPrivateKey = yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=\n"
+                        if name.endswith((".key", ".pem")) else "keyphrase answer\n")
     git(fixture.repo, "add", ".")
     subprocess.run(["git", "commit", "-m", "private-looking fixtures"], cwd=fixture.repo,
                    check=True, capture_output=True)
@@ -187,59 +168,25 @@ def test_private_named_absence_without_tracked_predecessor_stays_refused(private
 def test_private_named_present_entry_stays_refused(private_checkout, name):
     root = private_checkout.repo
     for other in PRIVATE_NAMES:
-        # A present secret name refuses the whole checkout; remove the unrelated ones.
-        if not other.endswith((".key", ".pem")) and other != name:
+        if other != name:
             (root / other).unlink()
-    (root / name).write_text("changed\n")
-    if name.endswith((".key", ".pem")):
-        # A key suffix is judged by content: a one-word file is key-shaped and refused,
-        # while text with several words per line is admitted.
-        assert "refusing possible secret path" in evidence(root, "domain", name, authority="key text", ok=False).stderr
-        (root / name).write_text("changed keyphrase text\n")
-        evidence(root, "domain", name, authority="key text")
-        return
     result = evidence(root, "domain", name, ok=False)
     assert f"refusing possible secret path: {name}" in result.stderr
     assert "provenance" not in result.stderr
 
 
-@pytest.mark.parametrize("name", sorted(KEY_MATERIAL))
-def test_private_key_material_is_refused_by_content(name):
-    assert helper().private_key_content(KEY_MATERIAL[name])
-
-
-@pytest.mark.parametrize("name", sorted(KEY_TEXT))
-def test_key_suffixed_text_is_not_private_key_material(name):
-    assert not helper().private_key_content(KEY_TEXT[name].encode())
-
-
-def test_bare_token_files_are_unproven_and_multi_word_key_files_are_data():
-    module = helper()
-    # One or a few bare tokens: the shape of raw keys, with or without a marker.
-    for text in ("programming\n", "a" * 24 + "\n", "short1\nshort2\n", "x" * 33 + "\n", "  padded   \n"):
-        assert module.private_key_content(text.encode()), text
-    # Lines with several words: answer files, notes, configuration comments.
-    for text in ("", "\n\n", "one keyphrase\nanother keyphrase here\n", "CL\nLangevin process\ndistribution\n",
-                 "# several words per line\n"):
-        assert not module.private_key_content(text.encode()), text
-
-
-def test_key_suffixed_checkout_inputs_follow_content(deletion):
+def test_present_key_suffixed_files_stay_refused_by_name(deletion):
     root = deletion.repo
-    for name, text in KEY_TEXT.items():
-        (root / name).write_text(text)
-    evidence(root, "domain", *KEY_TEXT, authority="key text")
-    git(root, "add", "--", *KEY_TEXT)
-    harness.run(root, "gate-commit", "--message", "add key-suffixed text", "--gates", "domain", "--paths", *KEY_TEXT)
-    for name, data in KEY_MATERIAL.items():
-        (root / name).write_bytes(data)
-        refused = evidence(root, "behavior", name, ok=False)
+    for name, content in KEY_FILE_SHAPES.items():
+        (root / name).write_bytes(content.encode() if isinstance(content, str) else content)
+        refused = evidence(root, "domain", name, ok=False)
         assert f"refusing possible secret path: {name}" in refused.stderr
-        # Present anywhere in the checkout, unselected key material still blocks isolation.
-        bystander = evidence(root, "behavior", ok=False)
-        assert "evidence isolation: checkout_isolation_unavailable" in bystander.stderr
+    # Present anywhere in the checkout, unselected key-suffixed files block isolation.
+    bystander = evidence(root, "domain", ok=False)
+    assert "evidence isolation: checkout_isolation_unavailable" in bystander.stderr
+    for name in KEY_FILE_SHAPES:
         (root / name).unlink()
-    evidence(root, "behavior", authority="clean")
+    evidence(root, "domain")
 
 
 def test_tracked_removal_judged_only_by_working_absence(private_checkout):
@@ -346,10 +293,12 @@ def test_removed_private_paths_leave_no_bytes_in_the_candidate(private_checkout,
         (root / name).unlink()
     if staged:
         git(root, "add", "--", *PRIVATE_NAMES)
-    (root / "notes.key").write_text("keyphrase one\nkeyphrase two here\n")
     module = helper()
-    selected = [*PRIVATE_NAMES, "notes.key", "tracked.txt"]
-    assert module.safe_paths(root, selected) == selected
+    assert module.safe_paths(root, [*PRIVATE_NAMES, "tracked.txt"]) == [*PRIVATE_NAMES, "tracked.txt"]
+    (root / "notes.key").write_text("keyphrase one\nkeyphrase two here\n")
+    with pytest.raises(RuntimeError, match="unsupported or private path"):
+        module.evidence_checkout_snapshot(root)
+    (root / "notes.key").unlink()
     with tempfile.TemporaryDirectory() as scratch:
         destination = Path(scratch) / "checkout"
         _, _, state, _ = module.evidence_checkout_snapshot(root, destination)
@@ -357,8 +306,3 @@ def test_removed_private_paths_leave_no_bytes_in_the_candidate(private_checkout,
         # otherwise present in name only.
         assert all(name not in state or state[name] is None for name in PRIVATE_NAMES)
         assert not any((destination / name).exists() for name in PRIVATE_NAMES)
-        assert state["notes.key"][1] == hashlib.sha256(b"keyphrase one\nkeyphrase two here\n").hexdigest()
-    (root / "notes.key").write_text("-----BEGIN PRIVATE KEY-----\nx\n-----END PRIVATE KEY-----\n")
-    assert module.private_path_refusal(root, "notes.key") == "refusing possible secret path: notes.key"
-    with pytest.raises(RuntimeError, match="unsupported or private path"):
-        module.evidence_checkout_snapshot(root)
