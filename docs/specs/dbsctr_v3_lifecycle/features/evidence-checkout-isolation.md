@@ -90,6 +90,7 @@ key-suffixed files needs its own slice with a positive proof.
 |---|---|---|
 | HEAD tracks a regular blob at a private-looking path and the working tree has no entry there, staged or not | The path is selected for evidence or Gate Commit | Admit it with the existing tracked-absence binding. The candidate holds no bytes of the path. |
 | The entry appears while the candidate is captured | The helper captures | Refuse; admit no evidence for the candidate. |
+| An index entry has an empty, `.`, `..` or `.git` path component, which only a hand-crafted index can hold | The helper captures | Refuse before capturing anything. Path safety is unconditional and never takes part in the tracked-removal exemption. |
 | Any private-looking path is present, whatever its content, or is absent without a tracked blob at HEAD | The path is selected, or the file is a checkout input | Keep the existing secret-path or isolation refusal. Nothing present is judged by content. |
 | `.env.template` is present and is not an unchanged regular file from the recorded target | The path is selected, or the file is a checkout input | Keep the refusal and name a bounded provenance category, such as a branch upstream that differs from the recorded one. |
 

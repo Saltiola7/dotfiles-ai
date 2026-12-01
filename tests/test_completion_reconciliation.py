@@ -306,3 +306,53 @@ def test_removed_private_paths_leave_no_bytes_in_the_candidate(private_checkout,
         # otherwise present in name only.
         assert all(name not in state or state[name] is None for name in PRIVATE_NAMES)
         assert not any((destination / name).exists() for name in PRIVATE_NAMES)
+
+
+# Path safety is unconditional: Git refuses to store such entries, so they are fed to the
+# snapshot directly, the way a hand-crafted index would present them.
+UNSAFE_INDEX_ENTRIES = ("../escape.txt", ".git/hooks/pre-commit", "a//b", "./g", "x/../y", "x/.GiT/config")
+
+
+def crafted_index(module, monkeypatch, entry):
+    real = module.inspect_git_bytes
+
+    def read(root, *arguments):
+        output = real(root, *arguments)
+        if arguments[-3:-1] == ("ls-files", "--stage"):
+            blob = real(root, "rev-parse", "HEAD:tracked.txt").strip()
+            output += b"100644 " + blob + b" 0\t" + entry.encode() + b"\0"
+        return output
+
+    monkeypatch.setattr(module, "inspect_git_bytes", read)
+
+
+@pytest.mark.parametrize("entry", UNSAFE_INDEX_ENTRIES)
+def test_unsafe_index_entries_are_refused_by_every_component(deletion, monkeypatch, entry):
+    module = helper()
+    crafted_index(module, monkeypatch, entry)
+    with pytest.raises(RuntimeError, match=r"^evidence checkout contains an unsupported or private path$"):
+        module.evidence_checkout_snapshot(deletion.repo)
+
+
+def test_unsafe_index_entry_is_refused_before_the_candidate_is_written(deletion, monkeypatch, tmp_path):
+    module = helper()
+    crafted_index(module, monkeypatch, "../escape.txt")
+    destination = tmp_path / "checkout"
+    with pytest.raises(RuntimeError, match=r"^evidence checkout contains an unsupported or private path$"):
+        module.evidence_checkout_snapshot(deletion.repo, destination)
+    assert [path.name for path in destination.iterdir() if path.name != ".git"] == []
+    assert not (tmp_path / "escape.txt").exists()
+
+
+def test_tracked_removal_exemption_never_covers_unsafe_components(deletion, monkeypatch):
+    # A removed private-looking path is admitted; an unsafe component still is not.
+    module = helper()
+    (deletion.repo / "id_rsa").write_text("ssh-ed25519 public\n")
+    git(deletion.repo, "add", "id_rsa")
+    git(deletion.repo, "commit", "-m", "secret-named fixture")
+    (deletion.repo / "id_rsa").unlink()
+    assert module.safe_paths(deletion.repo, ["id_rsa"]) == ["id_rsa"]
+    # A neutral tracked name, so only the unsafe components can cause the refusal.
+    crafted_index(module, monkeypatch, "nested/../../tracked.txt")
+    with pytest.raises(RuntimeError, match=r"^evidence checkout contains an unsupported or private path$"):
+        module.evidence_checkout_snapshot(deletion.repo)

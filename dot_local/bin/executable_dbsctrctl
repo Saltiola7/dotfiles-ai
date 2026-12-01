@@ -20732,6 +20732,9 @@ def evidence_checkout_snapshot(root, destination=None, *, verified_template=Fals
     for raw in sorted(names):
         name = raw.decode("utf-8")
         parts = name.split("/")
+        # Path safety is unconditional: it never takes part in the tracked-removal exemption.
+        if any(part in {"", ".", ".."} or part.lower() == ".git" for part in parts):
+            fail("evidence checkout contains an unsupported or private path")
         private = any(part.lower() in (*SECRET_NAMES, ".env")
                       or part.lower().startswith(".env.") and not (verified_template and name == ".env.template")
                       for part in parts)
