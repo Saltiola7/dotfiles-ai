@@ -1,5 +1,30 @@
 # dotfiles-ai Distribution Changelog
 
+## REMOTE-LIFECYCLE-PREREQ-001 — Own the managed DVC runtime on the remote profile
+
+Lifecycle registration on the managed remote Linux profile requires the
+managed DVC runtime, but its installer and lock rendered on macOS only, and
+the installer stops without uv, which the remote tools hook installed only
+with the optional Prefect feature. The managed remote profile now renders the
+lock and installer, installs the pinned user-local uv regardless of the
+Prefect option, and validates the uv pin in foundation integrity. The
+installer allows Linux, names a missing system Python 3.12 to 3.14 interpreter
+with a fixed diagnostic before any runtime write, and still refuses unsupported
+platforms. Other platforms and the Linux workstation profile are unchanged;
+lock contents, versions and every installer guard are preserved. The runbook
+and README list the host prerequisites of lifecycle registration: bubblewrap
+at `/usr/bin/bwrap`, a system Python 3.12 to 3.14 interpreter and package-index
+reachability during foundation apply. Evidence: the disposable RHEL foundation
+smoke on the exact Gate Commit tree installs the runtime natively with pinned
+uv 0.13.6 and the system interpreter, proves `managed-dvc --check-runtime`,
+repairs a tampered uv through retry, and shows that later applies with the
+Prefect option on and off leave the lock and runtime generation unchanged
+(hosted run 46566307026). Red-then-green fixtures cover the installer, hooks,
+foundation and managed closure; the wider local selection passes. Deploy,
+Operate and Maintain/Retire evidence is disposable-hosted, not live. No gate
+exception. Source-only draft PR: rollout follows the existing foundation pin
+route. Intended Final Push: draft pull request into `main`.
+
 ## Optional Forgejo installation profile
 
 - Enroll one encrypted read-only credential for an explicit repository list.
