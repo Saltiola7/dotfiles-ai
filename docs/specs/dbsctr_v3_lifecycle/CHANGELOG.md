@@ -1,5 +1,29 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## EVIDENCE-PRIVATE-PATH-003 — Keep present key-suffix files refused
+
+A second automated code-scanning review showed that the content rule of the
+previous slice still admitted real keys, for example a WireGuard-style file
+whose `PrivateKey = <base64>` line has several words and whose key the
+entropy pattern splits at `+`, `/` and `=`. Rather than add a third layer of
+heuristics to a privacy control, this follow-up removes content judgment
+altogether. A present private-looking path keeps the name-based or
+suffix-based refusal it always had, whatever its content; only a tracked
+removal is admitted, as before. Statement INT-003 of the
+linux-lifecycle-consumers Initiative now records this decision and INT-011
+lists content-based admission of present key-suffixed files as a non-goal
+that needs its own slice with a positive proof. The urgent outcome is
+unchanged: a repository can commit the removal of tracked private-looking
+files, and an unverified `.env.template` names its provenance category. No
+gate exception. Evidence: nine in-process fixtures pass on the candidate and
+five of them fail on the previous helper; present paths are refused by exact
+message for secret names, `.env` names and key suffixes in plain, marker,
+config-form and binary shapes; removals are admitted by name alone; unrelated
+refusals keep their exact text; the helper diff stays in eight regions and
+holds no content heuristic. The end-to-end sandbox fixtures run in required
+CI. Source-only draft PR update: no installation follows. Intended Final
+Push: update draft pull request #397 into `main`.
+
 ## EVIDENCE-PRIVATE-PATH-002 — Refuse key-shaped key-suffix files
 
 Automated code-scanning review of the first slice found that marker detection
