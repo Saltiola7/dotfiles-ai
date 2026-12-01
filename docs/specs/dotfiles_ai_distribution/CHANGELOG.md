@@ -1,5 +1,24 @@
 # dotfiles-ai Distribution Changelog
 
+## REMOTE-LIFECYCLE-PREREQ-002 — Base update after the lifecycle slice merged
+
+The published head of this slice was prepared against `aafef267`. After the
+lifecycle slice (#397) merged, `main` advanced to `497aa51b`. This follow-up
+merges that `main` into the published branch through the helper's target
+reconciliation. The two Initiative record files had changed on both sides;
+they take the amended statements from `main`: present key-suffixed files stay
+refused by suffix (INT-003) and content-based admission of present
+key-suffixed files is a non-goal (INT-011). No file of this slice changes:
+its eleven files are byte-identical to the published head, and the eight
+paths the merge brings are byte-identical to `main`. Evidence: both slices'
+sandbox-safe suites pass on the merged tree (346 tests); the merged tree is
+red then green against the pre-slice helper for the lifecycle admission
+fixtures. The hosted RHEL smoke of run 46566307026 still applies, because
+every runtime file of this slice is unchanged. Deploy, Operate and
+Maintain/Retire evidence remains disposable-hosted, not live. No gate
+exception. Source-only draft PR update: no installation follows. Intended
+Final Push: update draft pull request #398 into `main`.
+
 ## REMOTE-LIFECYCLE-PREREQ-001 — Own the managed DVC runtime on the remote profile
 
 Lifecycle registration on the managed remote Linux profile requires the
