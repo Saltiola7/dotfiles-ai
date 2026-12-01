@@ -121,7 +121,7 @@ def test_remote_installer_checksums_and_no_download_reapply(tmp_path, fault):
         'gh_binary_sha256': hashlib.sha256(tools['gh']).hexdigest(),
         'uv_archive_sha256': hashlib.sha256(uv_archive.read_bytes()).hexdigest(),
         'uv_binary_sha256': hashlib.sha256(tools['uv']).hexdigest(),
-    }, 'prefect_mcp': {'enabled': True}}
+    }}
     script = tmp_path / 'install.sh'
     script.write_text(render('run_after_install-02-remote-tools.sh.tmpl', options=options))
     fake = tmp_path / 'fake'
@@ -230,8 +230,8 @@ def test_prefect_dependency_keeps_existing_runtime_owner():
     assert 'install --locked' in render('run_after_install-03-remote-mise.sh.tmpl',
                                       options={'prefect_mcp': {'enabled': True}})
     assert 'uv sync' not in script
-    disabled = render('run_after_install-02-remote-tools.sh.tmpl')
-    assert 'uv_version=' not in disabled
+    # The managed DVC runtime needs uv with or without the Prefect option.
+    assert 'uv_version="0.13.6"' in render('run_after_install-02-remote-tools.sh.tmpl')
 
 
 def test_supported_flag_handoff_is_machine_readable():
@@ -295,7 +295,7 @@ def test_apply_records_failure_until_tool_bytes_are_verified(tmp_path, monkeypat
     binaries = core.HOME / '.local/bin'
     binaries.mkdir(parents=True)
     content = b'#!/bin/sh\nexit 0\n'
-    for key in ('mise_sha256', 'gh_binary_sha256'):
+    for key in ('mise_sha256', 'gh_binary_sha256', 'uv_binary_sha256'):
         data['remote_user_environment'][key] = hashlib.sha256(content).hexdigest()
     data['herdr_core']['binary_sha256'] = hashlib.sha256(content).hexdigest()
     monkeypatch.setattr(core, 'configuration', lambda: data)
@@ -307,7 +307,7 @@ def test_apply_records_failure_until_tool_bytes_are_verified(tmp_path, monkeypat
     with pytest.raises(SystemExit, match='foundation apply failed'):
         core.apply(revision)
     assert core.read_state()['state'] == 'failed_retryable'
-    for name in ('mise', 'gh', 'herdr-core'):
+    for name in ('mise', 'gh', 'uv', 'herdr-core'):
         (binaries / name).write_bytes(content)
         (binaries / name).chmod(0o755)
     core.apply(revision)
@@ -335,21 +335,25 @@ def test_prefect_remote_managed_closure_contains_runtime_and_config():
     assert '.config/dotfiles-ai/runtime/prefect-mcp/uv.lock' in managed
     assert '.config/dotfiles-ai/runtime/prefect-mcp/server.py' in managed
     assert '.config/dotfiles-ai/knowledge/embedding-space.json' not in managed
-    assert not any(path.startswith('.config/dotfiles-ai/runtime/dvc/') for path in managed)
+    assert '.config/dotfiles-ai/runtime/dvc/requirements.txt' in managed
+    assert 'install-managed-dvc.sh' in managed
+    assert not any(path.startswith('.config/dotfiles-ai/runtime/dvc/')
+                   and path != '.config/dotfiles-ai/runtime/dvc/requirements.txt' for path in managed)
 
 
-@pytest.mark.parametrize('tool', ['mise', 'gh', 'herdr-core'])
+@pytest.mark.parametrize('tool', ['mise', 'gh', 'uv', 'herdr-core'])
 def test_integrity_detects_remote_tool_tampering(tmp_path, monkeypatch, tool):
     core = foundation(tmp_path, monkeypatch)
     data = core.configuration()
     binaries = core.HOME / '.local/bin'
     binaries.mkdir(parents=True)
-    for name in ('codex', 'gcloud', 'op', 'opencode', 'remote-agent-readiness', 'herdr', 'wt', 'mise', 'gh', 'herdr-core'):
+    for name in ('codex', 'gcloud', 'op', 'opencode', 'remote-agent-readiness', 'herdr', 'wt', 'mise', 'gh', 'uv', 'herdr-core'):
         path = binaries / name
         path.write_text('#!/bin/sh\nexit 0\n')
         path.chmod(0o755)
     data['remote_user_environment']['mise_sha256'] = hashlib.sha256((binaries / 'mise').read_bytes()).hexdigest()
     data['remote_user_environment']['gh_binary_sha256'] = hashlib.sha256((binaries / 'gh').read_bytes()).hexdigest()
+    data['remote_user_environment']['uv_binary_sha256'] = hashlib.sha256((binaries / 'uv').read_bytes()).hexdigest()
     data['herdr_core']['binary_sha256'] = hashlib.sha256((binaries / 'herdr-core').read_bytes()).hexdigest()
     monkeypatch.setattr(core, 'configuration', lambda: data)
     revision = 'a' * 40

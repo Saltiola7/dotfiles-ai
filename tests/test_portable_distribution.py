@@ -30,20 +30,73 @@ def test_managed_dvc_installer_renders_hash_lock_and_valid_shell():
         assert ".config/dotfiles-ai/runtime/dvc/requirements.in" not in installed
 
 
-def test_managed_dvc_installer_does_not_activate_unqualified_linux():
-    configured = data()
-    configured["chezmoi"] = {"os": "linux", "arch": "amd64"}
+def _managed_remote(os_name, prefect=False):
+    configured = tomllib.loads((ROOT / ".chezmoidata.toml").read_text())
+    configured["chezmoi"] = {"os": os_name, "arch": "amd64"}
+    configured["dotfiles_ai"]["remote_user_environment"]["enabled"] = True
+    configured["dotfiles_ai"]["prefect_mcp"]["enabled"] = prefect
     command = ["chezmoi", "-S", str(ROOT), "--config", "/dev/null", "--config-format", "toml",
-               "--override-data", json.dumps(configured), "execute-template"]
-    def render(path):
-        return subprocess.run(command, input=(ROOT / path).read_text(), text=True,
+               "--override-data", json.dumps(configured)]
+    def run(*arguments, stdin=None):
+        return subprocess.run([*command, *arguments], input=stdin, text=True,
                               capture_output=True, check=True).stdout
-    assert "install-managed-dvc.sh" in render(".chezmoiignore").splitlines()
-    script = render("run_onchange_after_install-managed-dvc.sh.tmpl")
-    result = subprocess.run(["/bin/bash"], input=script, text=True, capture_output=True,
+    return run
+
+
+def _installer(run):
+    return run("execute-template", stdin=(ROOT / "run_onchange_after_install-managed-dvc.sh.tmpl").read_text())
+
+
+def test_managed_dvc_installer_refuses_unsupported_platform():
+    run = _managed_remote("windows")
+    assert "install-managed-dvc.sh" in run("execute-template", stdin=(ROOT / ".chezmoiignore").read_text()).splitlines()
+    result = subprocess.run(["/bin/bash"], input=_installer(run), text=True, capture_output=True,
                             env={"PATH": "/unavailable", "HOME": "/unavailable"}, timeout=5)
     assert result.returncode == 1
     assert result.stderr.strip() == "managed-dvc: installer unavailable on this platform"
+
+
+@pytest.mark.parametrize("prefect", [False, True])
+def test_managed_remote_profile_owns_the_managed_dvc_runtime(prefect):
+    run = _managed_remote("linux", prefect=prefect)
+    managed = set(run("managed").splitlines())
+    assert {".config/dotfiles-ai/runtime/dvc/requirements.txt", "install-managed-dvc.sh",
+            ".local/bin/managed-dvc"} <= managed
+    assert not any(path.startswith(".config/dotfiles-ai/runtime/dvc/")
+                   and path != ".config/dotfiles-ai/runtime/dvc/requirements.txt" for path in managed)
+    script = _installer(run)
+    assert "installer unavailable on this platform" not in script
+    subprocess.run(["bash", "-n"], input=script, text=True, check=True)
+
+
+def test_linux_workstation_keeps_the_managed_dvc_installer_unqualified():
+    configured = tomllib.loads((ROOT / ".chezmoidata.toml").read_text())
+    configured["chezmoi"] = {"os": "linux", "arch": "arm64"}
+    configured["dotfiles_ai"]["linux_workstation"]["enabled"] = True
+    command = ["chezmoi", "-S", str(ROOT), "--config", "/dev/null", "--config-format", "toml",
+               "--override-data", json.dumps(configured), "execute-template"]
+    ignored = subprocess.run(command, input=(ROOT / ".chezmoiignore").read_text(), text=True,
+                             capture_output=True, check=True).stdout
+    assert "install-managed-dvc.sh" in ignored.splitlines()
+
+
+@pytest.mark.parametrize(("uv", "message"), [
+    (None, "managed-dvc: uv prerequisite unavailable"),
+    ("#!/bin/sh\nexit 1\n", "managed-dvc: system python prerequisite unavailable"),
+    ("#!/bin/sh\nexit 0\n", "managed-dvc: system python prerequisite unavailable"),
+])
+def test_managed_dvc_installer_names_missing_prerequisites_without_writing(tmp_path, uv, message):
+    home = tmp_path / "home"
+    binary = tmp_path / "bin"
+    binary.mkdir()
+    if uv is not None:
+        (binary / "uv").write_text(uv)
+        (binary / "uv").chmod(0o755)
+    result = subprocess.run(["/bin/bash"], input=_installer(_managed_remote("linux")), text=True,
+                            capture_output=True, env={"PATH": str(binary), "HOME": str(home)}, timeout=5)
+    assert result.returncode == 1
+    assert result.stderr.strip() == message
+    assert not home.exists()
 
 
 def data(

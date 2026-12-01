@@ -60,6 +60,18 @@ alongside native Worktrunk config. Apply does not activate it. The owner must
 review `workflow-policy snapshot` and separately install that exact proposal as
 mode-0600 workflow-policy.activation.json; see the
 [owner activation steps](specs/dotfiles_ai_distribution/features/remote-worktrunk-policy.md).
+
+### Lifecycle registration on the remote profile (REMOTE-LIFECYCLE-PREREQ-001)
+
+Explicit remote apply installs the pinned user-local `uv` beside mise and gh,
+with or without the Prefect option, and owns the managed DVC runtime: the lock
+renders at `~/.config/dotfiles-ai/runtime/dvc/requirements.txt` and
+`install-managed-dvc.sh` creates the hash-qualified generation with the system
+interpreter. The host needs a system Python 3.12 to 3.14, package-index
+reachability during apply, and bubblewrap at `/usr/bin/bwrap` (root-owned, not
+writable by group or others) for lifecycle evidence isolation. A `~/.local/bin/uv`
+that is a symlink fails the tool hook; remove or replace it before apply. See the
+[storage contract](specs/dotfiles_ai_distribution/features/workflow-storage-policy.md#managed-dvc-runtime-qualification).
 Fork A may document this step, but neither fork writes the owner's activation.
 Without it new allocation still refuses; existing work remains retained.
 
@@ -515,6 +527,8 @@ The [installer](../run_onchange_after_install-managed-dvc.sh.tmpl) uses installe
 Python 3.12–3.14 and uv; it does not update them or download another interpreter.
 It installs hash-checked packages into a generation selected by the lock SHA-256,
 qualifies GCS import and exact versions, then marks that generation complete.
+A missing uv or system interpreter stops the installer with a fixed diagnostic
+before any runtime write.
 Completed generations are verified on reapply. An incomplete or unsafe generation
 refuses and requires explicit recovery; the installer does not remove or reuse it.
 Package installation uses independent copies; this does not change DVC's
@@ -529,10 +543,13 @@ compatible helper/lock generation; an unavailable backend is not proof of dirty
 outputs, failed authentication or missing remote data. GCS connectivity needs its
 own authorized check. Guest/remote environments remain unactivated until their
 own qualification; the source installer is not fleet consent.
-Automatic installation is currently qualified only for macOS. Other platforms
-exclude the installer, and explicit unsupported execution refuses before writes.
-Managed DVC consumers on those platforms require a separately qualified runtime;
-an unavailable runtime retains work without reverting to project/global PATH.
+Automatic installation is qualified for macOS and for the managed remote Linux
+x86_64 profile, where explicit foundation apply deploys the lock and installer
+and installs the pinned user-local uv. Other platforms, including the Linux
+workstation profile, exclude the installer, and explicit unsupported execution
+refuses before writes. Managed DVC consumers on those platforms require a
+separately qualified runtime; an unavailable runtime retains work without
+reverting to project/global PATH.
 
 For offline native regression coverage, select an already prepared disposable
 managed test home with `MANAGED_DVC_TEST_HOME`; fixtures create their own temporary
