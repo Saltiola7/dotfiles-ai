@@ -1,5 +1,31 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## EVIDENCE-PRIVATE-PATH-001 — Admit tracked removals of private-looking paths
+
+A Linux consumer could not commit the removal of tracked files whose names
+look private: `safe_paths` refused by name before the tracked-absence branch,
+and the evidence snapshot refused an index entry whose file was gone. A path
+is now admitted for evidence and Gate Commit only when HEAD tracks a blob
+there and the working tree has no entry, staged or not. It keeps the existing
+tracked-absence binding, brings no bytes into the candidate, and an entry that
+appears during capture is refused. `.key` and `.pem` files are judged by
+content: UTF-8 text without a NUL byte or private-key marker is admitted, and
+binary data or PEM, PGP, SSH, OpenSSH, PuTTY or JSON Web Key private material
+stays refused. Secret names and `.env` names keep their name-based refusal.
+An unverified `.env.template` keeps its refusal and now names a bounded
+provenance category, also for ordinary evidence in a checkout that holds the
+template. The isolation contract lists bubblewrap as a Linux host
+prerequisite. The helper digest pin is updated. No gate exception. Evidence:
+27 in-process fixtures pass on the candidate and 20 of them fail on the
+previous helper, unrelated refusals keep their exact text, and the helper diff
+stays in eight regions. The full local suites pass on the final tree
+(`test_completion_reconciliation`: 43 passed) and on the unchanged helper
+(`test_dbsctrctl`: 253 passed with 112 subtests; the wider lifecycle
+selection: 3382 passed); the end-to-end sandbox fixtures run in required CI
+because a nested sandbox is unavailable inside recorded evidence.
+Source-only draft PR: no installation follows. Intended Final Push: draft pull
+request into `main`.
+
 ## FORGEJO-CONTROLLER-CONSUMER-002 — Host-independent consumer tests
 
 Continuous integration failed both new consumer modules for reasons in the
