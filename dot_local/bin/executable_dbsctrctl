@@ -119,11 +119,11 @@ EVIDENCE_SIDECAR_CAP = 256 * 1024
 SECRET_OPTION = re.compile(r"(?:pass(?:word)?|secret|token|key|credential|auth(?:orization)?|cookie)", re.I)
 SECRET_VALUE = re.compile(r"(?:op://\S+|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:gh[pousr]_|AKIA)[A-Za-z0-9_=-]{16,}|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|\bBearer\s+\S+|\b(?:authorization|password|secret|token|api[_-]?key)\s*[:=]\s*\S+|\w+://[^\s/@:]+:[^\s/@]+@)", re.I)
 HIGH_ENTROPY = re.compile(r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{32,}(?![A-Za-z0-9_-])")
-# A key suffix alone is not a secret: key-suffixed text without these markers is data.
+# A key suffix alone is not a secret: markers, secret patterns and key shape decide.
 KEY_SUFFIXES = (".key", ".pem")
 PRIVATE_KEY_CONTENT = re.compile(
     r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|SSH PRIVATE KEY FILE FORMAT"
-    r"|PuTTY-User-Key-File-")
+    r"|PuTTY-User-Key-File-|AGE-SECRET-KEY-")
 JWK_KEY_TYPE = re.compile(r"\"kty\"\s*:\s*\"(?:EC|RSA|oct|OKP)\"")
 JWK_PRIVATE_MEMBER = re.compile(r"\"(?:d|k|oth|p|q|dp|dq)\"\s*:")
 SAFE_EVIDENCE_LINE = re.compile(r"(?:ok|pass(?:ed)?|success|succeeded|\d+ (?:passed|failed)(?:, \d+ skipped)?)", re.I)
@@ -20624,14 +20624,23 @@ def tracked_deletion(root, name):
 
 
 def private_key_content(data):
-    """Binary cannot be proven harmless; text is refused only on a private-key marker."""
+    """Binary cannot be proven harmless; text is refused on key material or a key-only shape."""
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return True
-    if "\0" in text or PRIVATE_KEY_CONTENT.search(text):
+    if ("\0" in text or PRIVATE_KEY_CONTENT.search(text) or SECRET_VALUE.search(text)
+            or HIGH_ENTROPY.search(text)):
         return True
-    return text.lstrip().startswith("{") and bool(JWK_KEY_TYPE.search(text) and JWK_PRIVATE_MEMBER.search(text))
+    lines = [line.split() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return False
+    if text.lstrip().startswith("{") and JWK_KEY_TYPE.search(text) and JWK_PRIVATE_MEMBER.search(text):
+        return True
+    # Raw private keys carry no marker: a key file is one or a few bare tokens,
+    # while data files have lines with several words.
+    return (not any(len(words) >= 2 for words in lines)
+            or any(len(words) == 1 and len(words[0]) >= 32 for words in lines))
 
 
 def private_key_file(root, name):

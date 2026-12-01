@@ -92,9 +92,12 @@ def test_tracked_absence_predecessor_tamper_cannot_be_committed(deletion, tamper
 PRIVATE_NAMES = ("keys/answer-0.key", "certs/public.pem", ".env", "credentials.json", "id_rsa")
 KEY_TEXT = {
     "plain.key": "keyphrase one\nkeyphrase two\n",
-    "public.pem": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOC\n-----END PUBLIC KEY-----\n",
-    "cert.pem": "-----BEGIN CERTIFICATE-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOC\n-----END CERTIFICATE-----\n",
+    "notes.pem": "# provisioning notes\n# several words per line\n",
+    "answers.key": ("complexified configuration space\nCL\ndistribution\n"
+                    "improved understanding, relying on the combination of analytical and numerical insight\n"),
 }
+# Raw private keys carry no PEM, SSH or PuTTY marker, so a bare-token file is unproven.
+# Certificate and public-key bodies are bare tokens as well and are refused for that reason.
 KEY_MATERIAL = {
     "rsa.key": b"-----BEGIN RSA PRIVATE KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOC\n-----END RSA PRIVATE KEY-----\n",
     "pkcs8.key": b"-----BEGIN PRIVATE KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOC\n-----END PRIVATE KEY-----\n",
@@ -104,10 +107,18 @@ KEY_MATERIAL = {
     "pgp.key": b"-----BEGIN PGP PRIVATE KEY BLOCK-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOC\n-----END PGP PRIVATE KEY BLOCK-----\n",
     "ssh1.key": b"SSH PRIVATE KEY FILE FORMAT 1.1\nMIIBIjANBgkqhkiG9w0BAQEFAAOC\n",
     "ppk.key": b"PuTTY-User-Key-File-2: ssh-rsa\nMIIBIjANBgkqhkiG9w0BAQEFAAOC\n",
+    "age.key": b"AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQSSSSSSS\n",
+    "wireguard.key": b"bmXOCk1N9c0YFOq6JqluGPDWtLhQ0BljT7F0YtPQlU=\n",
+    "rails.key": b"0f1c2d3e4a5b6c7d8e9f0a1b2c3d4e5f\n",
+    "hex.key": b"6b7f9d2e4a1c8f03d5e7b9a2c4d6e8f0\n",
+    "minisign.key": (b"untrusted comment: minisign secret key\n"
+                     b"RWRTY0Iy72hbgzX4efFGp2FsXMWmSL9Ud4FJCkVhWFlGHQhZr57FrFrFUGb\n"),
     "der.key": b"\x30\x82\x04\xbc\x02\x01\x00\x02\x82\x01\x00",
     "jwk.key": b'{"kty":"EC","crv":"P-256","x":"x","y":"y","d":"s"}\n',
     "nul.key": b"keyphrase\x00one\n",
     "utf16.key": "keyphrase\n".encode("utf-16"),
+    "public.pem": b"-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----END PUBLIC KEY-----\n",
+    "cert.pem": b"-----BEGIN CERTIFICATE-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----END CERTIFICATE-----\n",
 }
 
 
@@ -181,7 +192,10 @@ def test_private_named_present_entry_stays_refused(private_checkout, name):
             (root / other).unlink()
     (root / name).write_text("changed\n")
     if name.endswith((".key", ".pem")):
-        # A key suffix is judged by content: plain text is admitted.
+        # A key suffix is judged by content: a one-word file is key-shaped and refused,
+        # while text with several words per line is admitted.
+        assert "refusing possible secret path" in evidence(root, "domain", name, authority="key text", ok=False).stderr
+        (root / name).write_text("changed keyphrase text\n")
         evidence(root, "domain", name, authority="key text")
         return
     result = evidence(root, "domain", name, ok=False)
@@ -197,6 +211,17 @@ def test_private_key_material_is_refused_by_content(name):
 @pytest.mark.parametrize("name", sorted(KEY_TEXT))
 def test_key_suffixed_text_is_not_private_key_material(name):
     assert not helper().private_key_content(KEY_TEXT[name].encode())
+
+
+def test_bare_token_files_are_unproven_and_multi_word_key_files_are_data():
+    module = helper()
+    # One or a few bare tokens: the shape of raw keys, with or without a marker.
+    for text in ("programming\n", "a" * 24 + "\n", "short1\nshort2\n", "x" * 33 + "\n", "  padded   \n"):
+        assert module.private_key_content(text.encode()), text
+    # Lines with several words: answer files, notes, configuration comments.
+    for text in ("", "\n\n", "one keyphrase\nanother keyphrase here\n", "CL\nLangevin process\ndistribution\n",
+                 "# several words per line\n"):
+        assert not module.private_key_content(text.encode()), text
 
 
 def test_key_suffixed_checkout_inputs_follow_content(deletion):
@@ -321,7 +346,7 @@ def test_removed_private_paths_leave_no_bytes_in_the_candidate(private_checkout,
         (root / name).unlink()
     if staged:
         git(root, "add", "--", *PRIVATE_NAMES)
-    (root / "notes.key").write_text("keyphrase one\n")
+    (root / "notes.key").write_text("keyphrase one\nkeyphrase two here\n")
     module = helper()
     selected = [*PRIVATE_NAMES, "notes.key", "tracked.txt"]
     assert module.safe_paths(root, selected) == selected
@@ -332,7 +357,7 @@ def test_removed_private_paths_leave_no_bytes_in_the_candidate(private_checkout,
         # otherwise present in name only.
         assert all(name not in state or state[name] is None for name in PRIVATE_NAMES)
         assert not any((destination / name).exists() for name in PRIVATE_NAMES)
-        assert state["notes.key"][1] == hashlib.sha256(b"keyphrase one\n").hexdigest()
+        assert state["notes.key"][1] == hashlib.sha256(b"keyphrase one\nkeyphrase two here\n").hexdigest()
     (root / "notes.key").write_text("-----BEGIN PRIVATE KEY-----\nx\n-----END PRIVATE KEY-----\n")
     assert module.private_path_refusal(root, "notes.key") == "refusing possible secret path: notes.key"
     with pytest.raises(RuntimeError, match="unsupported or private path"):
