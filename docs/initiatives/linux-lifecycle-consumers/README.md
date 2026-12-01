@@ -28,14 +28,16 @@ slice depends on the other.
 |---|---|
 | HEAD tracks a regular blob at a private-looking path and the working tree has no entry there, staged or unstaged | Admit the path for evidence and Gate Commit with the existing tracked-absence binding (INT-001) |
 | Any other private-looking path | Existing refusal, unchanged (INT-002) |
-| A `.key` or `.pem` file whose content is UTF-8 text without a private-key marker | Admit (INT-003) |
-| A `.key` or `.pem` file that is binary, holds NUL, or carries a private-key marker | Refuse (INT-003) |
+| A `.key` or `.pem` file is present, whatever its content | Refuse by suffix, as before (INT-003) |
+| A `.key` or `.pem` file is tracked at HEAD and the working tree no longer has it | Admit as a tracked removal (INT-001) |
 | An unverified `.env.template`, selected as a path or merely present in the checkout | Distinct report with a bounded provenance category; admission unchanged (INT-004) |
 | Managed remote Linux profile at explicit foundation apply | Deploy lock and installer, install pinned uv, own the runtime generation (INT-006, INT-012) |
 
 **Text equivalent:** only the removal of a tracked private-looking path is newly
-admitted, and only when nothing remains in the working tree to expose. Key
-suffixes are judged by content. The remote profile owns its managed DVC runtime.
+admitted, and only when nothing remains in the working tree to expose. A present
+file keeps its name-based or suffix-based refusal; two review rounds showed that
+judging key files by content is a separate problem. The remote profile owns its
+managed DVC runtime.
 Every other refusal, schema, pin and installer guard is preserved (INT-009).
 
 ## Host prerequisites

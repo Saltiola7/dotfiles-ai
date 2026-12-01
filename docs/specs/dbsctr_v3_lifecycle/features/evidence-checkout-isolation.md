@@ -25,9 +25,10 @@ Use the existing [evidence bindings](workflow-evidence-bindings.md) and gate
 transitions. No installation or new runner service follows from this source
 contract. Old envelopes retain their historical meaning.
 
-The Linux source implementation requires a non-setuid, system-owned
-`/usr/bin/bwrap`, libseccomp, and host policy that permits the required
-namespaces. It does not change host policy or fall back to the live checkout.
+The Linux host prerequisites are a non-setuid, root-owned `/usr/bin/bwrap`
+that group and others cannot write, libseccomp, and host policy that permits
+the required namespaces. It does not change host policy or fall back to the
+live checkout.
 The validator runs with a read-only host view, an isolated network and PID
 namespace, and writable private scratch. Host Unix sockets are unavailable.
 This is write isolation, not a confidentiality boundary for files the caller
@@ -74,11 +75,41 @@ Linux. Then retry the blocked evidence gate in the existing consumer cycle
 without dropping its unavailable receipt. No Forgejo dependency, Mac deployment,
 or change to the consumer repository's service link belongs to this slice.
 
+## Private-looking paths
+
+`EVIDENCE-PRIVATE-PATH-001` is a critical-risk Python and Security source
+slice of the [Linux lifecycle consumer Initiative](../../../initiatives/linux-lifecycle-consumers/README.md)
+under the [Engineering Profile](../PROFILE.md). Refusing a path by name also
+refused a commit that only removes it. Only the removal is newly admitted.
+`EVIDENCE-PRIVATE-PATH-002` tried judging key suffixes by content; review found
+real keys that passed in two rounds, so `EVIDENCE-PRIVATE-PATH-003` restored
+the suffix-based refusal for anything present. Content-based admission of
+key-suffixed files needs its own slice with a positive proof.
+
+| Given | When | Required outcome |
+|---|---|---|
+| HEAD tracks a regular blob at a private-looking path and the working tree has no entry there, staged or not | The path is selected for evidence or Gate Commit | Admit it with the existing tracked-absence binding. The candidate holds no bytes of the path. |
+| The entry appears while the candidate is captured | The helper captures | Refuse; admit no evidence for the candidate. |
+| An index entry has an empty, `.`, `..` or `.git` path component, which only a hand-crafted index can hold | The helper captures | Refuse before capturing anything. Path safety is unconditional and never takes part in the tracked-removal exemption. |
+| Any private-looking path is present, whatever its content, or is absent without a tracked blob at HEAD | The path is selected, or the file is a checkout input | Keep the existing secret-path or isolation refusal. Nothing present is judged by content. |
+| `.env.template` is present and is not an unchanged regular file from the recorded target | The path is selected, or the file is a checkout input | Keep the refusal and name a bounded provenance category, such as a branch upstream that differs from the recorded one. |
+
+Private-looking means a secret name, a name starting with `.env`, or the
+suffix `.key` or `.pem`. A tracked removal is admitted only when nothing
+remains in the working tree to expose; a present entry keeps its refusal, so a
+repository that still tracks a key-suffixed file moves or removes it before
+running evidence. Directory paths and evidence-policy path selection are
+unchanged. A provenance category never includes file content, remote addresses
+or credentials. One Build owner changes the helper, this contract and focused
+regression tests, and keeps the helper digest pin exact. No new command, flag,
+record field or CI workflow follows.
+
 ## Visual Evidence
 
 Boundary, interaction and data/trust: **required**, the capture table identifies the
 parent, child, writable scratch and protected state in execution order.
-State: **required**, the symbolic-link table shows admission and rejection.
+State: **required**, the symbolic-link and private-looking-path tables show
+admission and rejection.
 Schema: **not applicable**, the extension does not change record schemas.
 Dependency/deployment: **required**, follow the source, managed installation
 and consumer retry order above and the existing
@@ -91,6 +122,9 @@ modified candidate cannot pass for the original. The symbolic-link table is
 the canonical capture-state view for this extension: admit a tracked relative
 link to a captured regular file without flattening it; refuse unsupported
 targets before launch and reject passing evidence on link or target drift.
+Of private-looking paths, only a tracked removal enters evidence and it brings
+no bytes; anything present keeps its name-based or suffix-based refusal; an
+unverified template names its provenance category without changing admission.
 Separate source delivery, installation and consumer retry in that order. The
 lifecycle maintainer updates these views when execution, capture, write
 guarantees or rollout ordering changes.

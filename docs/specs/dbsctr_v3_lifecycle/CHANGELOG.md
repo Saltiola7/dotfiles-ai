@@ -1,5 +1,93 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## EVIDENCE-PRIVATE-PATH-004 — Keep path safety unconditional in capture
+
+The previous follow-up dropped a safety check while removing the content
+heuristics: an index entry with an empty, `.`, `..` or `.git` path component
+was no longer refused before capture. Automated code-scanning review caught it
+before merge. Plain Git refuses to store such entries, so reaching the loop
+required a hand-crafted index, but the check exists on `main` and the
+completion contract says path safety is unchanged. This follow-up restores it
+as an unconditional guard ahead of the private-path logic, so the
+tracked-removal exemption can never reach an unsafe component, and documents
+it in the isolation contract. No gate exception. Evidence: eight crafted
+index-entry fixtures fail on the regressed published helper and pass on the
+candidate; the recorded compatibility check now feeds the same entries to the
+capture in every run; unrelated refusals keep their exact text and the helper
+diff stays in eight regions. The end-to-end sandbox fixtures run in required
+CI. Source-only draft PR update: no installation follows. Intended Final
+Push: update draft pull request #397 into `main`.
+
+## EVIDENCE-PRIVATE-PATH-003 — Keep present key-suffix files refused
+
+A second automated code-scanning review showed that the content rule of the
+previous slice still admitted real keys, for example a WireGuard-style file
+whose `PrivateKey = <base64>` line has several words and whose key the
+entropy pattern splits at `+`, `/` and `=`. Rather than add a third layer of
+heuristics to a privacy control, this follow-up removes content judgment
+altogether. A present private-looking path keeps the name-based or
+suffix-based refusal it always had, whatever its content; only a tracked
+removal is admitted, as before. Statement INT-003 of the
+linux-lifecycle-consumers Initiative now records this decision and INT-011
+lists content-based admission of present key-suffixed files as a non-goal
+that needs its own slice with a positive proof. The urgent outcome is
+unchanged: a repository can commit the removal of tracked private-looking
+files, and an unverified `.env.template` names its provenance category. No
+gate exception. Evidence: nine in-process fixtures pass on the candidate and
+five of them fail on the previous helper; present paths are refused by exact
+message for secret names, `.env` names and key suffixes in plain, marker,
+config-form and binary shapes; removals are admitted by name alone; unrelated
+refusals keep their exact text; the helper diff stays in eight regions and
+holds no content heuristic. The end-to-end sandbox fixtures run in required
+CI. Source-only draft PR update: no installation follows. Intended Final
+Push: update draft pull request #397 into `main`.
+
+## EVIDENCE-PRIVATE-PATH-002 — Refuse key-shaped key-suffix files
+
+Automated code-scanning review of the first slice found that marker detection
+alone admitted raw private keys that carry no PEM, PGP, SSH, OpenSSH or PuTTY
+header: WireGuard keys, a Rails master key, age and minisign secret keys, and
+hex or base64 DER material. The content rule for `.key` and `.pem` files now
+also refuses the age secret-key prefix, a match for the helper's existing
+secret patterns, and a key shape: a bare token of 32 or more characters on a
+line, or no line with several words. Certificate and public-key PEM bodies are
+refused for the same shape. Statement INT-003 of the linux-lifecycle-consumers
+Initiative is amended to match. Tracked removals stay admitted regardless of
+content, and every other refusal is unchanged. Measured with the committed
+rule on a corpus of 494 research answer files with the suffix: 489 admitted
+and 5 refused as key-shaped; six raw-key shapes refused. No gate exception.
+Evidence: 35 in-process fixtures pass on the candidate and 28 of them fail on
+the previous helper; unrelated refusals keep their exact text; the helper
+diff stays in eight regions. The end-to-end sandbox fixtures run in required
+CI. Source-only draft PR update: no installation follows. Intended Final
+Push: update draft pull request #397 into `main`.
+
+## EVIDENCE-PRIVATE-PATH-001 — Admit tracked removals of private-looking paths
+
+A Linux consumer could not commit the removal of tracked files whose names
+look private: `safe_paths` refused by name before the tracked-absence branch,
+and the evidence snapshot refused an index entry whose file was gone. A path
+is now admitted for evidence and Gate Commit only when HEAD tracks a blob
+there and the working tree has no entry, staged or not. It keeps the existing
+tracked-absence binding, brings no bytes into the candidate, and an entry that
+appears during capture is refused. `.key` and `.pem` files are judged by
+content: UTF-8 text without a NUL byte or private-key marker is admitted, and
+binary data or PEM, PGP, SSH, OpenSSH, PuTTY or JSON Web Key private material
+stays refused. Secret names and `.env` names keep their name-based refusal.
+An unverified `.env.template` keeps its refusal and now names a bounded
+provenance category, also for ordinary evidence in a checkout that holds the
+template. The isolation contract lists bubblewrap as a Linux host
+prerequisite. The helper digest pin is updated. No gate exception. Evidence:
+27 in-process fixtures pass on the candidate and 20 of them fail on the
+previous helper, unrelated refusals keep their exact text, and the helper diff
+stays in eight regions. The full local suites pass on the final tree
+(`test_completion_reconciliation`: 43 passed) and on the unchanged helper
+(`test_dbsctrctl`: 253 passed with 112 subtests; the wider lifecycle
+selection: 3382 passed); the end-to-end sandbox fixtures run in required CI
+because a nested sandbox is unavailable inside recorded evidence.
+Source-only draft PR: no installation follows. Intended Final Push: draft pull
+request into `main`.
+
 ## FORGEJO-CONTROLLER-CONSUMER-002 — Host-independent consumer tests
 
 Continuous integration failed both new consumer modules for reasons in the
