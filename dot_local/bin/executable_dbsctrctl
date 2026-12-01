@@ -119,6 +119,8 @@ EVIDENCE_SIDECAR_CAP = 256 * 1024
 SECRET_OPTION = re.compile(r"(?:pass(?:word)?|secret|token|key|credential|auth(?:orization)?|cookie)", re.I)
 SECRET_VALUE = re.compile(r"(?:op://\S+|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:gh[pousr]_|AKIA)[A-Za-z0-9_=-]{16,}|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|\bBearer\s+\S+|\b(?:authorization|password|secret|token|api[_-]?key)\s*[:=]\s*\S+|\w+://[^\s/@:]+:[^\s/@]+@)", re.I)
 HIGH_ENTROPY = re.compile(r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{32,}(?![A-Za-z0-9_-])")
+# Key suffixes stay name-based: only a tracked removal of such a path is admitted.
+KEY_SUFFIXES = (".key", ".pem")
 SAFE_EVIDENCE_LINE = re.compile(r"(?:ok|pass(?:ed)?|success|succeeded|\d+ (?:passed|failed)(?:, \d+ skipped)?)", re.I)
 BACKLOG_COLUMNS = {
     "active": ("id", "title", "priority", "status", "depends_on", "owns", "reads",
@@ -20598,6 +20600,24 @@ class UnsupportedCheckoutSymlink(RuntimeError):
     """A link cannot be reproduced inside the bounded checkout."""
 
 
+class UnverifiedCheckoutTemplate(RuntimeError):
+    """A present template cannot be admitted into the bounded checkout."""
+
+    def __init__(self, cause):
+        super().__init__(f"evidence checkout template provenance unverified: {cause}")
+        self.reason = "template_" + cause
+
+
+def tracked_deletion(root, name):
+    """A HEAD blob whose working entry is absent; its removal exposes no bytes."""
+    if os.path.lexists(root / name):
+        return False
+    try:
+        return tracked_predecessor(root, name) is not None
+    except RuntimeError:
+        return False
+
+
 def evidence_link_target(name: str, target: bytes, directories: set[bytes]) -> str:
     parts = os.fsencode(name).split(b"/")[:-1]
     segments = target.split(b"/")
@@ -20712,11 +20732,20 @@ def evidence_checkout_snapshot(root, destination=None, *, verified_template=Fals
     for raw in sorted(names):
         name = raw.decode("utf-8")
         parts = name.split("/")
-        if (any(part in {"", ".", ".."} or part.lower() in (*SECRET_NAMES, ".git", ".env")
-                or part.lower().startswith(".env.") and not (verified_template and name == ".env.template")
-                for part in parts)
-                or PurePosixPath(name).suffix.lower() in {".key", ".pem"}):
+        # Path safety is unconditional: it never takes part in the tracked-removal exemption.
+        if any(part in {"", ".", ".."} or part.lower() == ".git" for part in parts):
             fail("evidence checkout contains an unsupported or private path")
+        private = any(part.lower() in (*SECRET_NAMES, ".env")
+                      or part.lower().startswith(".env.") and not (verified_template and name == ".env.template")
+                      for part in parts)
+        deletion = False
+        if private or PurePosixPath(name).suffix.lower() in KEY_SUFFIXES:
+            # Only a tracked removal may enter evidence: an absent entry has no bytes to expose.
+            if os.path.lexists(root / name) or not tracked_deletion(root, name):
+                if name == ".env.template" and not verified_template:
+                    raise UnverifiedCheckoutTemplate(template_provenance(root, name) or "unverified")
+                fail("evidence checkout contains an unsupported or private path")
+            deletion = True
         try:
             state[name] = capture(root, name, destination / name if destination else None)
         except OSError as exc:
@@ -20734,6 +20763,8 @@ def evidence_checkout_snapshot(root, destination=None, *, verified_template=Fals
             if total > 256 * 1024 * 1024:
                 fail("evidence checkout exceeds byte bound")
         else:
+            if deletion and state[name] is not None:
+                fail("evidence checkout changed during capture")
             if state[name] is None:
                 continue
             files.add(name)
@@ -20884,6 +20915,9 @@ def command_record_evidence(args):
             except UnsupportedCheckoutSymlink:
                 sandbox_error = "checkout_isolation_unavailable"
                 sandbox_reason = "unsupported_checkout_symlink"
+            except UnverifiedCheckoutTemplate as error:
+                sandbox_error = "checkout_isolation_unavailable"
+                sandbox_reason = error.reason
             except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired):
                 sandbox_error = "checkout_isolation_unavailable"
         started, observed, cutoff, start_error = now(), 0, None, False
@@ -21709,43 +21743,54 @@ def preservation_manifest_observations(value):
         return False
 
 
-def verified_upstream_template(root, name):
-    """Admit only unchanged regular template bytes from the cycle's recorded target."""
+def template_provenance(root, name):
+    """None for unchanged regular template bytes from the recorded target, else a fixed cause."""
     if name != ".env.template":
-        return False
+        return "not_a_template"
     try:
         _, record = load(root)
         require_active(record)
         baseline = record["git"]
         target_ref = baseline["upstream"]
-        if (not target_ref or upstream(root) != target_ref
-                or baseline.get("remote") != remote_destination(root, target_ref)):
-            return False
+        if not target_ref or upstream(root) != target_ref:
+            return "branch_upstream_differs"
+        if baseline.get("remote") != remote_destination(root, target_ref):
+            return "remote_destination_differs"
         remote, remote_branch = remote_for_upstream(root, target_ref)
         if not remote or not remote_branch:
-            return False
-        target = git(root, "rev-parse", "--verify", target_ref + "^{commit}").stdout.strip()
+            return "recorded_target_unavailable"
+        target = git(root, "rev-parse", "--verify", target_ref + "^{commit}", check=False)
+        if target.returncode or not target.stdout.strip():
+            return "recorded_target_unavailable"
+        target = target.stdout.strip()
         if git(root, "merge-base", "--is-ancestor", baseline["head"], target, check=False).returncode:
-            return False
+            return "recorded_target_not_descended"
         pending = git(root, "rev-parse", "--verify", "-q", "MERGE_HEAD", check=False)
         if pending.returncode == 0 and pending.stdout.strip() != target:
-            return False
+            return "merge_in_progress"
         entry = git(root, "ls-tree", "-z", target, "--", name).stdout
         fields = entry.rstrip("\0").split("\t")
         if len(fields) != 2 or fields[1] != name:
-            return False
+            return "target_lacks_template"
         mode, kind, blob = fields[0].split()
         if mode not in ("100644", "100755") or kind != "blob":
-            return False
+            return "target_entry_not_regular"
         index = git(root, "ls-files", "--stage", "-z", "--", name).stdout
         if index != f"{mode} {blob} 0\t{name}\0":
-            return False
+            return "index_differs"
         path = root / name
         if path.is_symlink() or not path.is_file():
-            return False
-        return git(root, "hash-object", "--no-filters", "--", name).stdout.strip() == blob
+            return "worktree_entry_not_regular"
+        if git(root, "hash-object", "--no-filters", "--", name, check=False).stdout.strip() != blob:
+            return "content_differs"
+        return None
     except (RuntimeError, OSError, ValueError, TypeError, KeyError):
-        return False
+        return "provenance_unavailable"
+
+
+def verified_upstream_template(root, name):
+    """Admit only unchanged regular template bytes from the cycle's recorded target."""
+    return template_provenance(root, name) is None
 
 
 def path_is_ignored(root: Path, name: str) -> bool:
@@ -21757,6 +21802,25 @@ def path_is_ignored(root: Path, name: str) -> bool:
     return result.returncode == 0
 
 
+def private_path_refusal(root, name):
+    """None when evidence may select this private-looking path, else its refusal message.
+
+    Only a tracked removal is admitted. Secret names, .env names and key suffixes
+    keep their name-based refusal for anything present.
+    """
+    removal = not os.path.lexists(root / name) and tracked_deletion(root, name)
+    if name == ".env.template":
+        if removal:
+            return None
+        cause = template_provenance(root, name)
+        return None if cause is None else f"refusing possible secret path: {name} (template provenance: {cause})"
+    basename = PurePosixPath(name).name.lower()
+    if (basename == ".env" or basename.startswith(".env.") or basename in SECRET_NAMES
+            or PurePosixPath(name).suffix.lower() in KEY_SUFFIXES):
+        return None if removal else f"refusing possible secret path: {name}"
+    return None
+
+
 def safe_paths(root, paths):
     if not paths:
         fail("at least one path is required")
@@ -21766,9 +21830,10 @@ def safe_paths(root, paths):
         if pure.is_absolute() or ".." in pure.parts or name.startswith(".") and name == ".":
             fail(f"path must be repo-relative: {name}")
         basename = pure.name.lower()
-        if basename == ".env" or basename.startswith(".env.") or basename in SECRET_NAMES or pure.suffix.lower() in (".key", ".pem"):
-            if not verified_upstream_template(root, name):
-                fail(f"refusing possible secret path: {name}")
+        if (basename == ".env" or basename.startswith(".env.") or basename in SECRET_NAMES
+                or pure.suffix.lower() in KEY_SUFFIXES):
+            if refusal := private_path_refusal(root, name):
+                fail(refusal)
         tracked = git(root, "--literal-pathspecs", "ls-files", "--error-unmatch", "--", name,
                       check=False).returncode == 0
         if not (root / pure).is_file() and not tracked and tracked_predecessor(root, name) is None:

@@ -104,7 +104,10 @@ Ordinary tracked deletion works both staged and unstaged. Derive tracking from
 the validated parent/baseline tree, not solely the current index. Use the existing
 absence representation (`null`) with an explicit predecessor blob/mode proof in
 new custody. Never-tracked missing paths remain invalid. Renames are explicit
-delete/add; path safety and secret-path restrictions remain unchanged. Read and
+delete/add and path safety is unchanged. A private-looking name is admitted as
+a tracked removal only under the
+[isolation contract](evidence-checkout-isolation.md#private-looking-paths);
+every other secret-path restriction remains. Read and
 commit the same normalized path set; stage ordering must not change admissibility.
 
 ## Affected evidence reconciliation
