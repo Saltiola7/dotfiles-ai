@@ -1,6 +1,8 @@
 """Serialized, private switch journal. Unknown mutations are never replayed."""
 from contextlib import contextmanager
+import base64
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -206,6 +208,83 @@ class Controller:
         journal['receipt'] = receipt
         self._finish(journal, receipt)
 
+    def rebuild_tui(self, raw, expected_digest=None):
+        """Approve a new layout without treating a held save as start authority."""
+        plan = layout.validate_plan(protocol.decode(raw))
+        layout.headless_grid(plan)
+        journal = self.store.read('transaction.json')
+        boot = self.store.read('boot.json')
+        manifest = self.store.read('manifest.json')
+        if (not journal or journal.get('phase') != 'complete' or journal.get('target') != 'tui'
+                or not manifest or manifest.get('runtime') != 'tui'
+                or (boot and boot.get('status') != 'complete') or self.store.read('tui-reconnect.json')):
+            raise ControllerError('held TUI rebuild state unavailable')
+        witness = self._tui_observation(manifest)
+        if not witness or witness.get('hold') is not True:
+            raise ControllerError('held TUI observation required')
+        exit_run, exit_pids = witness['run'], witness['pids']
+        shared = self.backend.rebuild_absence(plan, exit_run, exit_pids)
+        snapshot, identity = self.backend.snapshot_evidence()
+        final_path = self.backend.snapshot_path.with_name('session-final-save.json')
+        inputs = {
+            'snapshot': self.backend._read(self.backend.snapshot_path, layout.MAX_BYTES),
+            'final-save': self.backend._read(final_path, layout.MAX_BYTES),
+        }
+        if hashlib.sha256(inputs['snapshot']).hexdigest() != identity['digest']:
+            raise ControllerError('held TUI snapshot changed')
+        records = {
+            'transaction': journal, 'manifest': manifest, 'observation': witness,
+            'boot': boot, 'owned-tui': self.store.read('owned-tui.json'),
+        }
+        binding = {
+            'operation': 'held-tui-rebuild-v1', 'plan': hashlib.sha256(raw).hexdigest(),
+            'snapshot': identity, 'records': records, 'backend': shared,
+            'final-save': hashlib.sha256(inputs['final-save']).hexdigest(),
+        }
+        digest = hashlib.sha256(json.dumps(binding, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+        agents = len(self.backend_sessions(plan))
+        result = {
+            'digest': digest, 'agents': agents,
+            'shells': sum(len(tab['panes']) for space in plan['spaces'] for tab in space['tabs']) - agents,
+        }
+        if expected_digest is None:
+            return {**result, 'status': 'preview'}
+        if expected_digest != digest:
+            raise ControllerError('held TUI rebuild approval changed')
+        txid = uuid.uuid4().hex
+        for name, value in records.items():
+            self.store.write(f'rebuild-{txid}-{name}.json', {'record': value})
+        for name, value in inputs.items():
+            self.store.write(f'rebuild-{txid}-{name}.json', {'base64': base64.b64encode(value).decode('ascii')})
+        if (self.backend.rebuild_absence(plan, exit_run, exit_pids) != shared
+                or self.backend.snapshot_evidence()[1] != identity
+                or self.backend._read(final_path) != inputs['final-save']):
+            raise ControllerError('held TUI files changed before rebuild')
+        receipt = {'runtime': 'tui', 'txid': txid, 'document': snapshot,
+                   'pending': {'operation': 'tui.write'}, 'tui_lineage': txid,
+                   'exit_run': exit_run, 'exit_pids': exit_pids, 'rebuild_preimage': identity,
+                   'rebuild_backend': shared}
+        intent = {'schema_version': 1, 'target': 'tui', 'source': 'tui', 'txid': txid,
+                  'plan': plan, 'receipt': receipt, 'rebuild_digest': digest}
+        self._journal(intent, 'restore_pending')
+        self._resume_rebuild(intent, receipt)
+        return {**result, 'status': 'rebuilt'}
+
+    def _resume_rebuild(self, journal, receipt):
+        plan = journal['plan']
+        receipt = self.backend.recover_tui(plan, journal['txid'], receipt)
+        manifest = self._manifest(journal, receipt)
+        snapshot, live_plan, matched = self._observe_tui(manifest)
+        witness = self._tui_observation(manifest)
+        if (not matched or not self._same_tui_plan(live_plan, plan)
+                or witness['run'] != receipt['ready_run']['run']
+                or {client['session_id'] for client in witness['clients'].values()} != self.backend_sessions(plan)
+                or any(client['service'] != receipt['rebuild_backend'] for client in witness['clients'].values())):
+            raise ControllerError('rebuilt TUI has no verified save')
+        # The native save has live identities required by later stop/restore.
+        receipt['document'] = snapshot
+        self._finish(journal, receipt)
+
     def switch(self, target, replace_target=False, imported=None):
         try:
             if target not in {'tui', 'herdr-core'}:
@@ -296,6 +375,9 @@ class Controller:
             receipt = self.store.read('receipt-' + journal['txid'] + '.json') or journal['receipt']
             if phase not in {'restore_pending', 'verify_pending'} or receipt is None:
                 raise ControllerError('switch recovery phase unsupported')
+            if 'rebuild_digest' in journal:
+                self._resume_rebuild(journal, receipt)
+                return
             if journal['target'] == 'herdr-core':
                 if self.backend.selected() != 'herdr-core':
                     raise ControllerError('recovery selection changed')

@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "id": "remote-herdr-maintenance-recovery",
+  "title": "Rebuild held Herdr layouts and prevent unmanaged reconnect starts",
+  "state": "ready",
+  "coordinator_repository": "Saltiola7/dotfiles-ai",
+  "statements": [
+    {"id":"INT-001","kind":"requirement","text":"Offer an explicit managed TUI rebuild from an owner-reviewed canonical layout plan when a previously managed layout is held offline and no saved bytes match its final-save receipt. Preserve the held snapshot, observation, receipt and completed transaction in private custody before writing the new layout.","disposition":"ready","artifacts":["docs/initiatives/remote-herdr-maintenance-recovery/README.md"]},
+    {"id":"INT-002","kind":"requirement","text":"Use the current Mac topology and keep three retained VM panes in their previous tabs. The live acceptance plan expects 70 unique agent panes: 47 pre-stop agents in Mac-layout panes, 3 retained VM agents, and 20 distinct Mac-only agents. Two duplicate Mac-only panes become plain shells in place, for 3 plain shells total. One Mac-only agent enters the shared store at final catch-up before live preview. Counts are live acceptance criteria, not runtime constants.","disposition":"ready","artifacts":["docs/initiatives/remote-herdr-maintenance-recovery/README.md"]},
+    {"id":"INT-003","kind":"requirement","text":"Keep duplicate Mac panes as plain shells in place; omit out-of-scope personal panes and unmappable shells with owner approval. Require exact unique session IDs in the shared database and existing mapped directories before apply. No title or recency inference at runtime.","disposition":"ready","artifacts":["docs/initiatives/remote-herdr-maintenance-recovery/README.md"]},
+    {"id":"INT-004","kind":"constraint","text":"Bind a read-only rebuild preview to exact plan bytes and the held-state identities. Live approval is separate from source launch approval. Reuse private journaling, managed startup intent and exact client verification, and fail closed on drift, foreign ownership or ambiguous effects. Preserve existing restore and switch behavior.","disposition":"ready","artifacts":["docs/initiatives/remote-herdr-maintenance-recovery/README.md"]},
+    {"id":"INT-005","kind":"requirement","text":"Test the held offline case using synthetic inputs, missing and duplicate sessions, stale approval, preservation, and interrupted write/start and retry. Qualify the managed entry point and exact layout/client proof in disposable Linux before live rollout.","disposition":"ready","artifacts":["docs/initiatives/remote-herdr-maintenance-recovery/README.md"]},
+    {"id":"INT-006","kind":"requirement","text":"For the managed default session, non-interactive saved-machine reconnect attaches only to the managed server. When absent or unproven, refuse without spawning a server or rewriting the save. Keep unrelated sessions and hosts on existing behavior.","disposition":"open","artifacts":["docs/initiatives/remote-herdr-maintenance-recovery/README.md"]},
+    {"id":"INT-007","kind":"requirement","text":"Provide a documented remote-herdr maintenance stop and resume that serializes against automatic restore, proves managed shutdown and the final save, and resumes only through managed startup after backend readiness. Qualify stock-client reconnect while up, stopped, and resuming on disposable Linux.","disposition":"open","artifacts":["docs/initiatives/remote-herdr-maintenance-recovery/README.md"]}
+  ],
+  "contexts": [
+    {"id":"dotfiles_ai_distribution","repository":"Saltiola7/dotfiles-ai","status":"ready","depends_on":[]}
+  ],
+  "slices": [
+    {"id":"held-tui-rebuild","context":"dotfiles_ai_distribution","state":"ready","execution_owner":"build","requirements":["INT-001","INT-002","INT-003","INT-004","INT-005"],"depends_on":[],"release_group":"held-tui-recovery","artifacts":["docs/initiatives/remote-herdr-maintenance-recovery/README.md","docs/initiatives/remote-herdr-maintenance-recovery/MANIFEST.json","docs/specs/dotfiles_ai_distribution/features/remote-herdr-runtime.md"]},
+    {"id":"managed-tui-maintenance","context":"dotfiles_ai_distribution","state":"discovering","execution_owner":"build","requirements":["INT-006","INT-007"],"depends_on":["held-tui-rebuild"],"release_group":"managed-tui-maintenance","artifacts":["docs/initiatives/remote-herdr-maintenance-recovery/README.md","docs/initiatives/remote-herdr-maintenance-recovery/MANIFEST.json","docs/specs/dotfiles_ai_distribution/features/remote-herdr-runtime.md"]}
+  ],
+  "release_groups": [
+    {"id":"held-tui-recovery","members":["held-tui-rebuild"],"state":"ready"},
+    {"id":"managed-tui-maintenance","members":["managed-tui-maintenance"],"state":"planning"}
+  ]
+}

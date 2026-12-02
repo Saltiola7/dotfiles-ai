@@ -108,6 +108,12 @@ case ${1:-} in
         wait_user
         no_login
         as_user timeout 3300 python3 /opt/f07/verify-user.py verify-k-second-boot
+        touch /run/f07-k-second-boot
+        ;;
+    verify-held-rebuild)
+        stage=verify-held-rebuild-precondition
+        [[ -f /run/f07-k-second-boot && ! -e /var/lib/f07/qualified ]] || fail
+        as_user timeout 900 python3 /opt/f07/verify-user.py verify-held-rebuild
         touch /var/lib/f07/qualified
         echo 'F07: native-layout-and-inflight-turn-qualification-complete'
         ;;

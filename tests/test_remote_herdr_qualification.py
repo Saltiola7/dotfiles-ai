@@ -303,6 +303,43 @@ def test_fixture_failure_diagnostics_never_include_native_output(monkeypatch):
             raise AssertionError('failed CLI must stay failed')
 
 
+def test_same_os_restart_diagnostic_reports_only_fixed_labels_and_counts(monkeypatch):
+    fixture = runpy.run_path(str(FIXTURE / 'verify-user.py'))
+    diagnostic = fixture['k_restart_diagnostic']
+
+    class Store:
+        def __init__(self, root): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def read(self, name):
+            assert name == 'boot.json'
+            return {'status': 'start_pending'}
+
+    class Native:
+        present = False
+        refusal = ''
+
+        def __init__(self, *args): pass
+        def endpoint_present(self, runtime):
+            assert runtime == 'tui'
+            return self.present
+        def _coverage(self, plan):
+            if self.refusal:
+                raise ValueError(self.refusal)
+            return [object()] * 50
+
+    monkeypatch.setitem(diagnostic.__globals__, 'adapter', lambda: (Store, Native))
+    monkeypatch.setitem(diagnostic.__globals__, 'later_witness_diagnostic',
+                        lambda *_: 'readback-unmatched-save')
+    assert diagnostic({}) == 'start-pending-endpoint-absent'
+    Native.present = True
+    assert diagnostic({}) == 'start-pending-exact-clients-50-probe-readback-unmatched-save'
+    Native.refusal = 'session client coverage incomplete or duplicate'
+    assert diagnostic({}) == 'start-pending-client-coverage'
+    Native.refusal = 'PRIVATE-RUNTIME-DETAIL'
+    assert diagnostic({}) == 'start-pending-readback-unavailable'
+
+
 def test_r1_observe_refusal_is_fixed_and_survives_poll_deadline(monkeypatch):
     fixture = runpy.run_path(str(FIXTURE / 'verify-user.py'))
     namespace = fixture['observe'].__globals__

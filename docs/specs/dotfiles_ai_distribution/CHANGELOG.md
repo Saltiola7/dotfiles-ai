@@ -1,5 +1,28 @@
 # dotfiles-ai Distribution Changelog
 
+## HELD-TUI-REBUILD-002 — Diagnose same-OS restart qualification failures
+
+PR qualification stopped at the existing same-OS restore check with exit
+75 before reaching the held rebuild. Keep the native CLI, time budgets and
+acceptance checks. On failure the disposable fixture now reports the
+observed startup phase, endpoint, client proof or save state using fixed
+labels and counts. It retains the failed result and does not replay startup.
+
+## HELD-TUI-REBUILD-001 — Rebuild a held offline managed TUI
+
+An explicit `remote-herdr rebuild-tui` preview binds an owner-reviewed
+canonical layout to the retained held state. Apply archives the original
+records and saved bytes, then uses the managed startup intent and verifies
+the approved layout and exact live clients. An unproven offline start is
+retained for inspection rather than repeated.
+
+Disposable x86-64 qualification on source commit `009f0af0` passed
+([run 46819589429](https://github.com/Saltiola7/dotfiles-ai/actions/runs/46819589429)).
+It rebuilt a deliberately rewritten save with 50 exact clients, verified the
+retained archive and left the shared backend running. The live workspace
+rebuild still needs final catch-up, exact-plan approval and owner acceptance.
+Source-only draft delivery; no shared workspace deployment.
+
 ## REMOTE-LIFECYCLE-PREREQ-002 — Base update after the lifecycle slice merged
 
 The published head of this slice was prepared against `aafef267`. After the

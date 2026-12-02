@@ -38,6 +38,11 @@ def main():
     sub.add_parser('restore', help='restore only the selected runtime; unfinished switches block')
     sub.add_parser('recover', help='reconcile a retained switch without blindly repeating mutations')
     sub.add_parser('selected', help='print the explicit selection (compatibility default: tui)')
+    rebuild = sub.add_parser('rebuild-tui', help='preview or explicitly rebuild a held offline TUI')
+    rebuild.add_argument('--plan', required=True, type=Path)
+    approval = rebuild.add_mutually_exclusive_group(required=True)
+    approval.add_argument('--preview', action='store_true')
+    approval.add_argument('--expected-digest')
     sub.add_parser('exec-tui', help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
@@ -132,7 +137,10 @@ def main():
                 stack.enter_context(store)
             backend = Native(home, store)
             controller = Controller(store, backend)
-            if args.operation == 'switch':
+            if args.operation == 'rebuild-tui':
+                raw = backend._read(args.plan.absolute(), layout.MAX_BYTES)
+                print(json.dumps(controller.rebuild_tui(raw, args.expected_digest), sort_keys=True))
+            elif args.operation == 'switch':
                 imported = None
                 if args.from_file:
                     value = json.loads(backend._read(args.from_file.absolute(), layout.MAX_BYTES),
