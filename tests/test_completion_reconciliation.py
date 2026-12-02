@@ -356,3 +356,31 @@ def test_tracked_removal_exemption_never_covers_unsafe_components(deletion, monk
     crafted_index(module, monkeypatch, "nested/../../tracked.txt")
     with pytest.raises(RuntimeError, match=r"^evidence checkout contains an unsupported or private path$"):
         module.evidence_checkout_snapshot(deletion.repo)
+
+
+# Withheld output names the first matching rule, most sensitive first. A reason is a
+# fixed category, so later samples also carry a weaker rule's hit to prove the order.
+WITHHELD_SAMPLES = {
+    "secret_pattern": [b"token=abc123\n", b"ghp_abcdefghijklmnopqrstuvwxyz1234567890\n",
+                       b"Authorization: Bearer a /etc/x\n"],
+    "high_entropy": [b"run 0123456789abcdef0123456789abcdef done\n",
+                     b"see https://example.invalid/a 0123456789abcdef0123456789abcdef\n"],
+    "url": [b"fetching https://example.invalid/a\n"],
+    "absolute_path": [b"/home/fixture/repo/tests/test_a.py:12: in test_x\n", b"ok /tmp/x\n\x07\n"],
+    "control_character": [b"ok\x07\n"],
+    "line_format": [b"2 passed, 1 failed in 0.12s\n", b"FAILED tests/test_a.py::test_x\n", b"hello world\n", b"\n\n"],
+    "non_utf8": [b"ok\xff"],
+}
+
+
+@pytest.mark.parametrize("reason", WITHHELD_SAMPLES)
+def test_withheld_output_names_the_first_matching_rule(reason):
+    module = helper()
+    for raw in WITHHELD_SAMPLES[reason]:
+        assert module.safe_output(raw) == ({"status": "withheld", "reason": reason}, None), raw
+
+
+def test_retained_and_empty_output_are_unchanged():
+    module = helper()
+    assert module.safe_output(b"") == ({"status": "no_content"}, None)
+    assert module.safe_output(b"ok\n2 passed, 1 skipped\n") == (None, b"ok\n2 passed, 1 skipped\n")

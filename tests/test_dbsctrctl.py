@@ -2364,7 +2364,21 @@ class DbsctrctlTest(unittest.TestCase):
         serialized = json.dumps(envelope)
         self.assertNotIn(secret, serialized)
         self.assertEqual(envelope["argv"][-1], "[REDACTED]")
-        self.assertEqual(envelope["content"], {"status": "withheld", "reason": "unclassified"})
+        self.assertEqual(envelope["content"], {"status": "withheld", "reason": "secret_pattern"})
+
+    def test_record_evidence_names_a_program_the_sandbox_cannot_find(self):
+        self.start()
+        missing = str(Path(self.temp.name) / "missing-program")
+        # The path probe runs before the candidate becomes the working directory,
+        # so a program relative to the checkout is not found either.
+        for program in (missing, ".venv/bin/python"):
+            with self.subTest(program=program):
+                result = run(self.repo, "record-evidence", "domain", "--authority", "unit", "--", program, "arg")
+                record = json.loads(self.record_path().read_text())
+                envelope = record["evidence"]["items"][record["gates"]["domain"]["evidence"]]
+                self.assertEqual(envelope["result"], "unavailable")
+                self.assertEqual(envelope["content"], {"status": "withheld", "reason": "program_unavailable"})
+                self.assertIn("evidence program unavailable: not_found", result.stderr)
 
     def test_record_evidence_retains_only_allowlisted_output_and_sanitizes_argv(self):
         self.start()

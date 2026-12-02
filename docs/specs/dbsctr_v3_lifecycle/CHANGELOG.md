@@ -1,5 +1,23 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## EVIDENCE-SANDBOX-DIAGNOSTICS-001 — Name why evidence output is withheld
+
+The first Linux consumer could not tell why an environment manager failed as
+an evidence authority: every withheld output carried the reason
+`unclassified`, and a program the sandbox could not find left no explanation.
+`record-evidence` records the first matching rule (`secret_pattern`,
+`high_entropy`, `url`, `absolute_path`, `control_character`, `line_format`;
+`non_utf8` stays) and names a missing program with the reason
+`program_unavailable` and a bounded notice, with its exit status unchanged.
+The isolation contract and the `dbsctr` skill state the sandbox rules: a
+read-only host view, no network, writable scratch only under `TMPDIR`, no
+ignored files, an absolute program path and no-cache options. Which output is
+withheld or retained, admission, isolation and earlier records do not change.
+Validation covers every reason and its order in-process, red then green
+against the base helper, an end-to-end missing-program fixture, publication
+and instruction checks, and a compatibility program over 77 corpus decisions.
+Source-only draft PR into `main`; rollout stays with the foundation pin route.
+
 ## FORGEJO-OWNER-PROVIDER-001 — Add the managed Forgejo owner provider
 
 The consumer controller can use a byte-pinned provider to read Forgejo Git
