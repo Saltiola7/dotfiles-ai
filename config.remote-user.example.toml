@@ -17,7 +17,8 @@ root = "/home/you/.local/state/worktrees"
 enabled = false
 
 [data.dotfiles_ai.prefect_mcp]
-# Enabling installs pinned user-local uv and mise-managed Python 3.13.
+# Pinned user-local uv is always installed; the managed DVC runtime needs it.
+# Enabling adds the mise-managed Python 3.13 for the Prefect adapter.
 # Runtime installation retains its frozen lock and --no-python-downloads policy.
 enabled = false
 

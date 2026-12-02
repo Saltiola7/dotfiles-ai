@@ -20,7 +20,7 @@ done
 install -d -m 0755 "$bin"
 temporary=$(mktemp -d "$bin/.remote-tools.XXXXXX")
 trap 'rm -rf "$temporary"' EXIT
-for name in mise gh{{ if .dotfiles_ai.prefect_mcp.enabled }} uv{{ end }}; do
+for name in mise gh uv; do
     [[ ! -L "$bin/$name" && ( ! -e "$bin/$name" || ( -f "$bin/$name" && -O "$bin/$name" ) ) ]] || {
         echo 'remote tool target is unsafe' >&2; exit 1;
     }
@@ -46,8 +46,7 @@ if ! { [[ -x "$bin/gh" ]] && printf '%s  %s\n' "$gh_binary_sha256" "$bin/gh" | s
     "$candidate" --version >/dev/null
     mv -f "$candidate" "$bin/gh"
 fi
-{{ if .dotfiles_ai.prefect_mcp.enabled -}}
-# The Prefect adapter owns its frozen environment; the next mise hook owns Python.
+# The managed DVC installer and the Prefect adapter select uv; each owns its own environment.
 uv_version={{ .dotfiles_ai.remote_user_environment.uv_version | quote }}
 uv_archive_sha256={{ .dotfiles_ai.remote_user_environment.uv_archive_sha256 | quote }}
 uv_binary_sha256={{ .dotfiles_ai.remote_user_environment.uv_binary_sha256 | quote }}
@@ -63,4 +62,3 @@ if ! { [[ -x "$bin/uv" ]] && printf '%s  %s\n' "$uv_binary_sha256" "$bin/uv" | s
     "$candidate" --version >/dev/null
     mv -f "$candidate" "$bin/uv"
 fi
-{{ end -}}
