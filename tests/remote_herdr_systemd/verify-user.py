@@ -10,6 +10,7 @@ Runtime OpenAPI is checked before the first mutation. Unsupported schemas fail;
 the fixture never fabricates or migrates SQLite rows to satisfy the adapter.
 """
 import ast
+import base64
 import copy
 import importlib.util
 import hashlib
@@ -3508,6 +3509,49 @@ def k_boot(*, second):
         k_service_only_restart(plan)
 
 
+def held_rebuild_fixture():
+    """Exercise explicit rebuild of a synthetic held, rewritten save."""
+    global STEP
+    STEP = 'held-rebuild-stage'
+    evidence = json.loads(K_EXPECTED.read_text())
+    require(evidence['boots'] == 2)
+    plan, service_pid = evidence['plan'], backend_pid()
+    Store, Native = adapter()
+    unit('stop', 'remote-herdr-tui.service')
+    with Store(ROOT) as store:
+        backend = Native(HOME, store)
+        journal = store.read('transaction.json')
+        require(journal['phase'] == 'complete' and journal['target'] == 'tui')
+        witness = store.read('tui-observation.json')
+        store.write('tui-observation.json', {**witness, 'hold': True})
+        snapshot = backend.snapshot_path
+        final = snapshot.with_name('session-final-save.json').read_bytes()
+        rewritten = snapshot.read_bytes() + b'\n'
+        backend._atomic(snapshot, rewritten)
+    plan_file = HOME / 'qualification-held-rebuild.json'
+    write(plan_file, plan)
+    command = (BIN / 'remote-herdr', 'rebuild-tui', '--plan', plan_file)
+    STEP = 'held-rebuild-preview'
+    preview = json.loads(run(*command, '--preview'))
+    require(preview['status'] == 'preview' and preview['agents'] == 50)
+    require(snapshot.read_bytes() == rewritten)
+    STEP = 'held-rebuild-apply'
+    result = json.loads(run(*command, '--expected-digest', preview['digest'], timeout=800))
+    require(result == {**preview, 'status': 'rebuilt'})
+    STEP = 'held-rebuild-exact-layout-and-custody'
+    require(len(observe('tui', plan)['clients']) == 50)
+    with Store(ROOT) as store:
+        rebuilt = store.read('transaction.json')
+        require(rebuilt['phase'] == 'complete' and rebuilt['txid'] != journal['txid'])
+        prefix = 'rebuild-' + rebuilt['txid']
+        require(store.read(prefix + '-transaction.json')['record'] == journal)
+        require(base64.b64decode(store.read(prefix + '-snapshot.json')['base64']) == rewritten)
+        require(base64.b64decode(store.read(prefix + '-final-save.json')['base64']) == final)
+        require(not store.read('tui-observation.json')['hold'])
+    require(backend_pid() == service_pid)
+    print('F07: held-rebuild-exact-clients-50', flush=True)
+
+
 def k_same_os_restarts(plan, service_pid, closed):
     """Two real clean exits on one Linux boot; interrupt one authorized start."""
     global STEP
@@ -3636,7 +3680,8 @@ if __name__ == '__main__':
                   'verify-r8-recover': lambda: verify_r8(recover=True),
                   'verify-r8-boot': lambda: (verify_r8(recover=False), k_arm()),
                   'verify-k-boot': lambda: k_boot(second=False),
-                  'verify-k-second-boot': lambda: k_boot(second=True)}
+                  'verify-k-second-boot': lambda: k_boot(second=True),
+                  'verify-held-rebuild': held_rebuild_fixture}
         stages[sys.argv[1]]()
         print('F07: stage-complete')
     except Exception as error:

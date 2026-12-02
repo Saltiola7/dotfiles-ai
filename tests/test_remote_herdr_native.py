@@ -4178,6 +4178,81 @@ def test_tui_target_requires_backup_and_live_identity_readiness(backend):
     assert tui.calls == [['/usr/bin/systemctl', '--user', 'start', 'remote-herdr-tui.service']]
 
 
+def test_held_rebuild_preview_and_interrupted_recovery_keep_originals(backend, monkeypatch):
+    value = plan()
+    tui = FakeTui(backend, active=False)
+    original = backend.snapshot_path.read_bytes()
+    final = backend.snapshot_path.with_name('session-final-save.json')
+    final.write_bytes(b'{"retained":"fixture"}')
+    witness = {'lineage': 'previous', 'hold': True, 'run': {'pid': 20}, 'pids': []}
+    previous = {'target': 'tui', 'phase': 'complete', 'txid': 'previous'}
+    backend.store.write('transaction.json', previous)
+    backend.store.write('manifest.json', {'runtime': 'tui', 'txid': 'previous', 'receipt': {}})
+    backend.store.write('tui-observation.json', witness)
+    monkeypatch.setattr(backend, 'rebuild_absence', lambda *_: None)
+    control = runtime_controller.Controller(backend.store, backend)
+    raw = json.dumps(value).encode()
+    before = copy.deepcopy(backend.store.values)
+    preview = control.rebuild_tui(raw)
+    assert preview == {'status': 'preview', 'digest': preview['digest'], 'agents': 1, 'shells': 0}
+    assert backend.store.values == before and not tui.calls
+    with pytest.raises(ValueError, match='approval changed'):
+        control.rebuild_tui(raw + b'\n', preview['digest'])
+    assert backend.store.values == before
+    # Formatting changes alone invalidate the approved save identity.
+    backend.snapshot_path.write_bytes(original + b'\n')
+    with pytest.raises(ValueError, match='approval changed'):
+        control.rebuild_tui(raw, preview['digest'])
+    assert backend.store.values == before
+    backend.snapshot_path.write_bytes(original)
+    preview = control.rebuild_tui(raw)
+
+    def interrupted(_plan, _txid, _receipt):
+        raise ValueError('interrupted before native write')
+
+    monkeypatch.setattr(backend, 'recover_tui', interrupted)
+    with pytest.raises(ValueError, match='interrupted'):
+        control.rebuild_tui(raw, preview['digest'])
+    intent = backend.store.read('transaction.json')
+    assert intent['phase'] == 'restore_pending'
+    archived = f"rebuild-{intent['txid']}"
+    assert backend.store.read(f'{archived}-transaction.json')['record'] == previous
+    assert backend.store.read(f'{archived}-observation.json')['record'] == witness
+    assert runtime_controller.base64.b64decode(backend.store.read(f'{archived}-snapshot.json')['base64']) == original
+    assert backend.snapshot_path.read_bytes() == original
+    with pytest.raises(ValueError, match='recovery uncertain; private journal retained'):
+        control.recover()
+    assert backend.store.read('transaction.json') == intent
+    assert not tui.calls
+
+
+def test_held_rebuild_refuses_unverified_offline_start_replay(backend, monkeypatch):
+    tui = FakeTui(backend, active=False)
+    monkeypatch.setattr(backend, 'tui_unit_stopped', lambda: True)
+    receipt = {'runtime': 'tui', 'txid': 'fixture', 'document': tui.saved,
+               'exit_pids': [], 'rebuild_preimage': {}, 'pending': {'operation': 'tui.start'}}
+    with pytest.raises(native.NativeError, match='startup outcome unavailable'):
+        backend.recover_tui(plan(), 'fixture', receipt)
+    assert not tui.calls
+
+
+def test_held_rebuild_refuses_changed_preimage_before_write(backend, monkeypatch):
+    tui = FakeTui(backend, active=False)
+    original, identity = backend.snapshot_evidence()
+    receipt = {'runtime': 'tui', 'txid': 'fixture', 'document': original, 'exit_run': {'pid': 20},
+               'exit_pids': [], 'rebuild_preimage': identity, 'rebuild_backend': None,
+               'pending': {'operation': 'tui.write'}}
+    monkeypatch.setattr(backend, 'tui_unit_stopped', lambda: True)
+    monkeypatch.setattr(backend, '_pids_absent', lambda _: True)
+    monkeypatch.setattr(backend, 'rebuild_absence', lambda *_: None)
+    backend.snapshot_path.write_bytes(backend.snapshot_path.read_bytes() + b'\n')
+    changed = backend.snapshot_path.read_bytes()
+    with pytest.raises(native.NativeError, match='preimage changed'):
+        backend.recover_tui(plan(None), 'fixture', receipt)
+    assert backend.snapshot_path.read_bytes() == changed
+    assert not tui.calls
+
+
 @pytest.mark.parametrize('change', ['duplicate_agent', 'foreign_agent', 'missing_identity'])
 def test_tui_unknown_or_duplicate_agent_views_refuse_before_stop(backend, change):
     tui = FakeTui(backend)

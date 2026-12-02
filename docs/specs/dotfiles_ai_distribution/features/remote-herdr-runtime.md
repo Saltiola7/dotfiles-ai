@@ -190,6 +190,34 @@ Automatic restore refuses unfinished switches. `recover` explicitly reconciles
 retained boot/switch intent. Reapply enables the timer without restarting either
 runtime or the shared OpenCode service.
 
+### Explicit rebuild of a held offline TUI
+
+When no available save matches the managed final-save receipt, use a new,
+owner-reviewed canonical schema 1 plan. Prepare topology and exact session
+bindings outside the controller; never infer agents from pane titles. In the
+maintenance window, pause saved-machine reconnects and drain the restore timer
+and service. Verify final catch-up and backend readiness before live approval.
+
+```sh
+remote-herdr rebuild-tui --plan "$approved_plan" --preview
+remote-herdr rebuild-tui --plan "$approved_plan" --expected-digest "$approved_digest"
+```
+
+| State | Controller behavior |
+|---|---|
+| Selected TUI is offline, its completed journal is intact and its observation is held | Preview under the owner lock, binding exact plan bytes, held records and save identity. Report only a digest and pane counts. |
+| Plan, records, save, directory or session evidence changes, or a runtime/client is still present | Refuse; do not start a server. |
+| Exact approval still matches | Archive the held records and raw save and final receipt before writing a new journal and rebuilding the save. Start through the managed unit. |
+| Write interrupted | `remote-herdr recover` can reconcile the exact retained preimage or generated candidate. |
+| Start interrupted | `recover` can verify a live managed unit. An unproven offline start is held for inspection; the controller does not replay it. |
+| Managed unit and save prove the approved topology and every exact client is live once | Complete the rebuild, retain the original evidence and use the new managed observation for ordinary restore. |
+
+Text equivalent: only a separately approved plan can authorize the new
+layout. It cannot validate the old save or clear the old hold in place.
+The private archive remains available if completion is interrupted. The
+rebuild never changes the shared backend or imports sessions into it. The
+operator resumes the restore timer and reconnects only after live acceptance.
+
 Selected-core user edits become a baseline after current-document adoption and
 exact process/session proof. Unselected target replacement and unrelated ownership
 conflicts still refuse. Stored shell argv

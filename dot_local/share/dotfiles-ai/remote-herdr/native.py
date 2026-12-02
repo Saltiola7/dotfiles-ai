@@ -1758,6 +1758,28 @@ class Native:
         return isinstance(state, str) and state.strip() in {'inactive', 'failed'}
 
     @bounded
+    def rebuild_absence(self, plan, exit_run, exit_pids):
+        self._binary('tui')
+        if (self.selected() != 'tui' or not self.tui_unit_stopped()
+                or self.endpoint_present('tui') or self.endpoint_present('herdr-core')
+                or not self._pids_absent([exit_run]) or not self._pids_absent(exit_pids)):
+            raise NativeError('held TUI rebuild requires verified offline state')
+        if any(not Path(directory).is_dir() for directory in (
+                *(space['directory'] for space in plan['spaces']), *(pane['cwd'] for pane in panes(plan)))):
+            raise NativeError('held TUI rebuild directory unavailable')
+        self._db_sessions(plan)
+        self.absent(sessions(plan), [])
+        return self._pid_proofs([self.shared_main_pid()])[0]
+
+    def _managed_tui_run(self):
+        run = self.tui_run()
+        main_pid = self.command(['/usr/bin/systemctl', '--user', 'show', 'remote-herdr-tui.service',
+                                 '--property=MainPID', '--value'])
+        if main_pid.strip() != str(run['pid']) or self.tui_run() != run:
+            raise NativeError('TUI managed unit ownership unavailable')
+        return run
+
+    @bounded
     def check_tui_start_file(self, plan, txid, receipt):
         """Type=exec's last check: the intent authorizes one exact saved file."""
         if (type(receipt) is not dict or receipt.get('txid') != txid or receipt.get('runtime') != 'tui'
@@ -1777,6 +1799,8 @@ class Native:
                     and not self._pids_absent([receipt['exit_run']])):
                 raise NativeError('TUI process exit not proven')
             self.absent(sessions(plan), [])
+        if 'rebuild_backend' in receipt and self._pid_proofs([self.shared_main_pid()])[0] != receipt['rebuild_backend']:
+            raise NativeError('held TUI rebuild backend changed')
         return file['digest']
 
     @bounded
@@ -1845,6 +1869,17 @@ class Native:
         self.absent(sessions(plan), [])
         generated = layout.to_tui_snapshot(plan)
         current = self._optional_snapshot()
+        needs_write = current != generated
+        if 'rebuild_preimage' in receipt:
+            if not pending or pending.get('operation') != 'tui.write':
+                raise NativeError('held TUI rebuild startup outcome unavailable')
+            if self.rebuild_absence(plan, receipt['exit_run'], receipt['exit_pids']) != receipt['rebuild_backend']:
+                raise NativeError('held TUI rebuild backend changed')
+            _, file = self.snapshot_evidence()
+            needs_write = file['digest'] != hashlib.sha256(json.dumps(generated).encode()).hexdigest()
+            if needs_write:
+                if file != receipt['rebuild_preimage'] or current != receipt['document']:
+                    raise NativeError('held TUI rebuild preimage changed')
         if preserve_snapshot:
             if (current != receipt['document'] or current is None
                     or self._semantic(layout.from_tui_snapshot(current), native_ratios=True)
@@ -1853,7 +1888,7 @@ class Native:
             # Boot observes a saved native snapshot, not a switch-generated file.
             # Supported focus/default/history fields and original bytes stay intact.
             generated = current
-        elif current != generated:
+        elif needs_write:
             if pending == {'operation': 'tui.start'}:
                 if (receipt['document'] != generated or current is None
                         or not layout.matches_tui_shutdown(current, plan)):
@@ -1869,9 +1904,18 @@ class Native:
                 raise NativeError('TUI recovery snapshot changed before write')
             self._other_off('tui')
             self.absent(sessions(plan), [])
+            if 'rebuild_preimage' in receipt and self.snapshot_evidence()[1] != receipt['rebuild_preimage']:
+                raise NativeError('held TUI rebuild preimage changed before write')
             self._atomic(self.snapshot_path, json.dumps(generated).encode())
         receipt['document'] = generated
         receipt['pending'] = {'operation': 'tui.start'}
+        if 'rebuild_preimage' in receipt:
+            document, file = self.snapshot_evidence()
+            if document != generated or file['digest'] != hashlib.sha256(json.dumps(generated).encode()).hexdigest():
+                raise NativeError('held TUI rebuild candidate changed before start')
+            receipt['start_file'] = file
+            if self.rebuild_absence(plan, receipt['exit_run'], receipt['exit_pids']) != receipt['rebuild_backend']:
+                raise NativeError('held TUI rebuild backend changed')
         self._receipt(receipt)
         if preserve_snapshot and 'tui_lineage' in receipt:
             if not self.tui_unit_stopped():
@@ -2043,7 +2087,10 @@ class Native:
             receipt.update({'document': document, 'doc_version': version})
             self._coverage(plan)
         else:
+            rebuild_run = self._managed_tui_run() if 'rebuild_preimage' in receipt else None
             live, api, facts, deferred = self._tui_live()
+            if rebuild_run and deferred:
+                raise NativeError('held TUI rebuild requires all clients live')
             # The pinned TUI reports and saves split ratios as 32-bit floats
             # (RRW-007G-R11). Every other field stays exact.
             if (self._semantic(live, native_ratios=True)
@@ -2064,7 +2111,7 @@ class Native:
                             or not self._pids_absent([binding['process']])):
                         raise NativeError('deferred TUI pane has no matching run binding')
                     bindings[pane['pane_id']] = binding
-                if self.tui_run() != run:
+                if self.tui_run() != run or (rebuild_run and self._managed_tui_run() != rebuild_run):
                     raise NativeError('TUI server changed during readiness')
                 receipt['ready_run'] = {'run': run, 'pids': pids, 'clients': bindings}
         self._db_sessions(plan)
