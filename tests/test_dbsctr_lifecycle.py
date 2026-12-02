@@ -1232,3 +1232,12 @@ def test_dks_retirement_slices_preserve_non_dks_delivery():
          "No archive or recovery copy"),
     ):
         assert phrase in text(path)
+
+
+def test_evidence_authority_guidance_names_the_sandbox_rules():
+    # Linux consumers learned these rules by trial; the skill states them where the
+    # authority is chosen.
+    source = " ".join(text(SKILLS / "dbsctr/SKILL.md").split())
+    for phrase in ("read-only host view", "no network", "ignored files", "absolute path",
+                   "pytest -p no:cacheprovider", "ruff --no-cache", "`uv run`", "`pre-commit`"):
+        assert phrase in source, phrase

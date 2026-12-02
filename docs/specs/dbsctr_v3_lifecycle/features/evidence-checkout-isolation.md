@@ -104,12 +104,53 @@ or credentials. One Build owner changes the helper, this contract and focused
 regression tests, and keeps the helper digest pin exact. No new command, flag,
 record field or CI workflow follows.
 
+## Evidence program diagnostics
+
+`EVIDENCE-SANDBOX-DIAGNOSTICS-001` is a critical-risk Python and Security
+source slice of the [Linux lifecycle consumer Initiative](../../../initiatives/linux-lifecycle-consumers/README.md)
+under the [Engineering Profile](../PROFILE.md). The first Linux consumer could
+not tell why an environment manager failed inside the sandbox, and every
+withheld output carried the same reason. Only reporting and guidance change;
+admission, isolation, the retain list and earlier records keep their meaning.
+
+Choosing an evidence program on Linux:
+
+- The program runs with a read-only host view, an isolated network and
+  writable scratch only under `TMPDIR`. It cannot download, and a home cache
+  is not writable.
+- Ignored files, including a project virtual environment, are not in the
+  candidate. An environment or hook manager that installs dependencies, such
+  as `uv run` or `pre-commit`, fails there and is not an authority.
+- Name an installed program by absolute path. The path probe runs before the
+  candidate becomes the working directory, so a path relative to the checkout
+  is not found.
+- Pass no-cache options, such as `pytest -p no:cacheprovider` and
+  `ruff --no-cache`, or write caches under `$TMPDIR`.
+- Each retained line is exactly `ok`, `pass`, `passed`, `success`,
+  `succeeded`, `N passed` or `N failed`, optionally followed by
+  `, N skipped`. Other output is withheld; the exit status is the gate result.
+
+| Given | When | Required outcome |
+|---|---|---|
+| The sandbox path probe cannot find or execute the evidence program | The helper records the run | Unavailable result and withheld reason `program_unavailable`, then the bounded stderr notice `evidence program unavailable: not_found`. Exit status and gate disposition are the existing ones for an unavailable run. |
+| Output matches a rule that withholds it | The helper records the run | Withhold the whole output and name the first matching rule in this order: `secret_pattern`, `high_entropy`, `url`, `absolute_path`, `control_character`, `line_format`. `non_utf8` stays. A reason never carries output content, paths, addresses or sandbox internals. |
+| Output passes every rule | The helper records the run | Retain it as before. |
+
+The rules and their order are fixed categories; which output is withheld or
+retained does not change. A record written earlier keeps its recorded reason,
+including `unclassified` and `start_failed`. Sandbox arguments, the child
+environment, record schemas and refusal messages do not change. One Build
+owner changes the helper, this contract, the `dbsctr` skill guidance and
+focused regression tests, and keeps the helper digest pin exact. Rollout stays
+with the foundation pin route; consumers read the guidance from the installed
+skill.
+
 ## Visual Evidence
 
 Boundary, interaction and data/trust: **required**, the capture table identifies the
 parent, child, writable scratch and protected state in execution order.
 State: **required**, the symbolic-link and private-looking-path tables show
-admission and rejection.
+admission and rejection, and the diagnostics table shows what a record names.
 Schema: **not applicable**, the extension does not change record schemas.
 Dependency/deployment: **required**, follow the source, managed installation
 and consumer retry order above and the existing
@@ -125,6 +166,8 @@ targets before launch and reject passing evidence on link or target drift.
 Of private-looking paths, only a tracked removal enters evidence and it brings
 no bytes; anything present keeps its name-based or suffix-based refusal; an
 unverified template names its provenance category without changing admission.
+An evidence record names the rule that withheld its output and the program the
+sandbox cannot find; which output is retained does not change.
 Separate source delivery, installation and consumer retry in that order. The
 lifecycle maintainer updates these views when execution, capture, write
 guarantees or rollout ordering changes.
