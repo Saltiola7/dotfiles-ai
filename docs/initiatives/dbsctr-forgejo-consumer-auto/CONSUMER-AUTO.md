@@ -29,7 +29,7 @@ safety requirement.
 | Forge | Credential | Condition that makes the path ordinary |
 | --- | --- | --- |
 | GitHub | Fine-grained credential in the operator's name, limited to the selected repositories, with contents and pull-request write and no administration | Branch protection enforces required checks on administrators |
-| Forgejo | Repository-scoped write credential of the repository owner | Default-branch protection applies to administrators |
+| Forgejo | Repository-scoped write credential of the repository owner | Default-branch protection applies to administrators, and its merge whitelist is off or names the operator |
 
 - The operator creates each credential deliberately and stores it in its
   authenticated owner. Nothing is copied from local configuration. Rotation or
@@ -100,7 +100,11 @@ Production deltas:
    the guard on the native merge path: for one candidate that satisfies native
    protection, it requests the merge without a grant and requires the guard's
    own denial. The install record states dispatch as unverified until that
-   step's record exists. Enrollment refuses without it.
+   step's record exists. Enrollment refuses without it. Forgejo refuses a
+   merge that its own protection does not admit before any hook runs, so the
+   step records the target's rule, relaxes exactly the fields that would
+   refuse that one candidate, and restores the rule and compares every field
+   afterwards.
 8. **Removal.** A removal command restores the recorded original state: it
    removes the wrapper and the private state and leaves generated hooks
    unchanged, verified against the recorded digests.
@@ -139,6 +143,29 @@ with an expiry. It replaces the fixture's marker and changelog checker, its
 fixed size and time limits, and its single-attempt assumption with the
 consumer's own validation and limits from the check plan.
 
+The validation process receives neither the credential directory nor any token;
+only the posting step reads the CI credential.
+
+Four details settle its interfaces:
+
+- **Candidate source.** The producer materializes the exact completed head
+  from the controller's local Build checkout, whose Build record already names
+  that head, its tree and its owned commits. It fetches nothing and needs no
+  repository credential. The tree it materialized must equal the recorded
+  tree, or it stops.
+- **Validation definition.** The consumer repository commits one file that
+  names its validation: the working directory, the argument vector and a time
+  limit. The check plan carries that file's digest as `definition_digest`; a
+  candidate whose file does not match is not run.
+- **Receipt.** The producer writes the execution record the controller already
+  reads through the provider's `ci_execution` operation: subject, context,
+  producer digest, invocation, phase and per-attempt receipts. A retry under
+  the grant's repair allowance appends one attempt and never rewrites the
+  first.
+- **Status.** The producer posts the status for the tested object with the CI
+  credential from the controller's credential directory, once per attempt,
+  and reads it back before reporting success.
+
 ## Owner-side provider
 
 The provider is a managed lifecycle program with the fixture operations:
@@ -155,6 +182,61 @@ identities come from the private recipe; none is written into the source. It
 provisions one production grant per merge submission through the server-side
 grant writer, bound to the activation, the original grant and the expiry
 ceiling.
+
+Seven details settle its interfaces. The merge permission, the pull request
+identity and the refusal evidence are findings of the dispatch verification,
+read from the pinned Forgejo version's source and observed on the fixture.
+
+- **Server objects.** On the fixture the provider ran on the Forgejo host.
+  The managed provider runs on the controller's host, so it fetches
+  into a private object store in private custody: the target ref, the pull
+  request's head and the candidate head, each as one explicit refspec with no
+  tag following. It answers `ref`, `commit` and `ancestor` from that store,
+  with replacement objects and grafts disabled, and never from a Build
+  checkout. The fetch authenticates through the credential handoff below.
+- **Credential handoff.** The provider reads each token from the service
+  credential directory at the moment of use and nowhere else. Git receives the
+  write token through a credential helper given as a configuration value that
+  carries the credential file's path, never its content: no helper file is
+  written, and no token value appears in an argument, an environment variable
+  or a file the provider creates. HTTP requests carry the token in the
+  provider's own process. No other child receives either.
+- **Server trust.** The provider reaches the Forgejo owner over the existing
+  SSH trust with fixed options: batch mode, strict host-key checking against
+  the pinned host-key file, one named identity file, no agent or X11
+  forwarding, no connection sharing, no proxy command and a bounded connect
+  time. Both files are paths in the private recipe. `attest` runs the
+  installed harness's health check over that path and reports the recipe's
+  guard digest only when it returns `ok`, which re-digests the guard, its
+  wrapper, the configuration and the generated hooks against the installation
+  receipt. A path that needs an agent or interactive input is refused there,
+  before any grant or merge.
+- **Merge permission.** A protected branch's merge whitelist applies to the
+  repository owner and to administrators in the pinned Forgejo version. The
+  consumer's rule therefore leaves the whitelist off or names the operator,
+  and the provider reads the target's rule before requesting a merge. When
+  the merge identity cannot merge, it refuses and names the rule; it never
+  requests the merge to find out.
+- **Pull request identity.** The grant's pull request field, and the merge
+  verification, name the internal identifier that Forgejo puts into its merge
+  push environment. It is the `id` of the pull request resource, never its
+  visible number.
+- **Grant submission.** One merge submission provisions one grant through the
+  installed harness, `pi-forgejo-guard --repository OWNER/REPO grant`, with
+  the ten-field document on standard input and nothing else. Base is the
+  target's tip read from the server store at that moment, head is the
+  candidate head, tested tree is the Build record's tree, and expiry is the
+  earliest of the operation's expiry and the grant's ceiling. The writer's
+  refusals end the submission. A grant already present for the same base and
+  head is neither replaced nor removed, and the submission continues only
+  while that grant is unexpired and carries the same activation identity. The
+  provider never removes a grant; a stale one is removed by the operator on
+  the server.
+- **Refusal evidence.** A merge the guard refuses returns HTTP 409 whose
+  message carries the guard's own line, `PushRejected with remote message:
+  exact-base guard denied: CATEGORY`. The provider keeps the status and that
+  line unchanged in its failure record, so dispatch is provable from the
+  receipt and a denial is never retried as if it were transient.
 
 ## Controller for a real repository
 
@@ -190,7 +272,7 @@ consent.
 
 | Item | Required state |
 | --- | --- |
-| Protection | Default branch protected; the required status from the check plan; protection applies to administrators; no direct push, force push or deletion; no separate pull-request approval |
+| Protection | Default branch protected; the required status from the check plan; protection applies to administrators; merge whitelist off, or naming the operator; no direct push, force push or deletion; no separate pull-request approval |
 | Identities | Operator publishes and merges. The CI account produces the status only. |
 | Credentials | Two systemd user credentials enrolled by the operator: the operator's repository-scoped write token and the CI account's status token. The recipe carries their paths only. |
 | Guard | Installed, dispatch health verified, digest recorded in the recipe |
@@ -244,6 +326,18 @@ verifies its protection and CI like any GitHub target.
 | A consumer binding on the standard HTTPS port | The recipe is parsed | It is accepted; any version other than the pinned one is refused |
 | Protection that requires no approval | Merge preconditions are evaluated | The recorded operator approval of the run is the review and the merge may proceed |
 | Protection that requires approval | Merge preconditions are evaluated | A reviewer who is neither author, actor nor producer is still required |
+| A candidate whose materialized tree differs from the Build record | The producer is asked to run | It runs nothing and reports the mismatch |
+| A candidate whose committed validation file does not match the plan digest | The producer is asked to run | It is refused and no status is posted |
+| One passing and one failing validation run | The producer publishes | Each posts one status for the exact tested object with the CI account and keeps one receipt; a retry appends one attempt |
+| The validation process | It runs | Its environment holds neither the credential directory nor any token |
+| The provider is asked for a server ref, commit or ancestry | It answers | The answer comes from its private fetched store, with replacement objects and grafts disabled, and equals the server's value |
+| A fetch or push started by the provider | Git needs the credential | The helper carries the credential file's path only; no token value is in an argument, an environment variable or a written file |
+| Attestation for a consumer | The health check over SSH does not return ok, or the path needs an agent or interactive input | Attest refuses and names the reason; nothing is granted or merged |
+| A merge submission | The provider provisions its grant | The installed harness receives one ten-field document on standard input over SSH; no program crosses to the server |
+| A grant for the same base and head is already present | The provider provisions | It is neither replaced nor removed; the submission continues only while that grant is unexpired and carries the same activation identity |
+| Protection whose merge whitelist excludes the merge identity | Merge preconditions are evaluated | The merge is not requested and the refusal names the rule |
+| A grant or a merge verification | It names the pull request | It carries the internal identifier, never the visible number |
+| A merge refused by the guard | The provider reports the failure | HTTP 409, with the guard's own line kept unchanged in the failure record |
 | A consumer recipe | The controller starts | It runs as a transient user service whose credential directory holds exactly the two named credentials; a Build process it starts receives none |
 
 ## Visual Evidence
@@ -257,6 +351,7 @@ verifies its protection and CI like any GitHub target.
 | Schema | required: grant fields under "Managed guard" |
 | Dependency/deployment | required: ordered qualification steps above |
 | Controller for a real repository | required: the adaptation table and acceptance rows under that heading |
+| Owner-side provider | required: the sequence diagram below, with its text equivalent |
 | Quantitative | not_applicable: no numeric comparison drives a decision |
 
 **Review question** Who may write a grant, who may publish a green status,
@@ -276,6 +371,7 @@ sequenceDiagram
     C->>P: exact candidate
     P->>I: result and receipt
     I->>F: required status
+    O->>F: read target, pull request and candidate into a private store
     C->>O: merge preconditions
     O->>W: one grant over SSH
     W->>W: validate, create once
@@ -289,7 +385,9 @@ sequenceDiagram
 **Text Equivalent.** The controller hands one exact candidate to the local
 producer. The producer runs validation and, through the separate CI account,
 publishes the native required status and keeps the execution receipt. The
-controller asks the owner-side provider for merge preconditions. The provider
+provider reads the target, the pull request and the candidate from Forgejo
+into a private object store. The controller asks the owner-side provider for
+merge preconditions. The provider
 submits one immutable grant to the fixed server-side writer over SSH, then
 submits the merge with the expected head.
 Forgejo asks the receive guard to admit the protected update, and the guard
