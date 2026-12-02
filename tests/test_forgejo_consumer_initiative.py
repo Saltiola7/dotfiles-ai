@@ -36,13 +36,14 @@ def checked(relative):
     return json.loads(report.stdout)
 
 
-def test_consumer_initiative_delivers_the_guard_and_follow_up_and_readies_controller_and_producer():
+def test_consumer_initiative_records_delivered_prerequisites_and_readies_producer_and_provider():
     value = manifest(CONSUMER)
     report = checked(CONSUMER)
     assert report["initiative_id"] == "dbsctr-forgejo-consumer-auto"
-    assert slices(value, "delivered") == ["draft-followup-route", "forgejo-guard"]
+    assert slices(value, "delivered") == [
+        "draft-followup-route", "forgejo-controller-consumer", "forgejo-guard"]
     assert report["ready_slices"] == slices(value, "ready") == [
-        "forgejo-ci-producer", "forgejo-controller-consumer"]
+        "forgejo-ci-producer", "forgejo-owner-provider"]
 
 
 def test_consumer_specification_states_the_controller_for_a_real_repository():
