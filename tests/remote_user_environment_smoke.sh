@@ -91,6 +91,18 @@ test "$(chezmoi -S "$source_root" -D "$HOME" -c "$HOME/.config/dotfiles-ai/chezm
 "$HOME/.local/bin/atuin" --version
 "$HOME/.local/bin/mise" --version
 "$HOME/.local/bin/gh" --version
+"$HOME/.local/bin/uv" --version
+# Foundation apply owns the managed DVC runtime: one deployed lock, one generation.
+dvc_runtime="$HOME/.config/dotfiles-ai/runtime/dvc"
+dvc_qualified='{"backend": "gs", "dvc": "3.67.1", "dvc_data": "3.18.3", "dvc_gs": "3.1.0"}'
+test "$("$HOME/.local/bin/managed-dvc" --check-runtime)" = "$dvc_qualified"
+dvc_lock_sha=$(sha256sum "$dvc_runtime/requirements.txt" | cut -d' ' -f1)
+test "$dvc_lock_sha" = "$(sha256sum "$source_root/private_dot_config/dotfiles-ai/runtime/dvc/requirements.txt" | cut -d' ' -f1)"
+test "$(ls -A "$dvc_runtime/venvs")" = "$dvc_lock_sha"
+dvc_generation_inventory() {
+    find "$dvc_runtime/venvs/$dvc_lock_sha" -printf '%P %T@ %s %m\n' | LC_ALL=C sort | sha256sum
+}
+dvc_inventory_before=$(dvc_generation_inventory)
 test -s "$HOME/.agents/skills/herdr/SKILL.md"
 grep -q '^name: herdr$' "$HOME/.agents/skills/herdr/SKILL.md"
 herdr integration status | grep -E '^opencode: current'
@@ -100,7 +112,7 @@ from pathlib import Path
 home = Path.home()
 source = Path(os.environ['DOTFILES_AI_SOURCE'])
 pins = tomllib.loads((source / '.chezmoidata.toml').read_text())['dotfiles_ai']['remote_user_environment']
-for name, key in [('mise', 'mise_sha256'), ('gh', 'gh_binary_sha256')]:
+for name, key in [('mise', 'mise_sha256'), ('gh', 'gh_binary_sha256'), ('uv', 'uv_binary_sha256')]:
     assert hashlib.sha256((home / '.local/bin' / name).read_bytes()).hexdigest() == pins[key]
 herdr = tomllib.loads((home / '.config/herdr/config.toml').read_text())
 assert herdr['session']['resume_agents_on_restore'] is True
@@ -122,6 +134,20 @@ from pathlib import Path
 pins = tomllib.loads((Path(os.environ['DOTFILES_AI_SOURCE']) / '.chezmoidata.toml').read_text())['dotfiles_ai']['remote_user_environment']
 assert hashlib.sha256((Path.home() / '.local/bin/mise').read_bytes()).hexdigest() == pins['mise_sha256']
 PY
+# uv is a foundation tool: a tampered copy fails integrity and is repaired by retry.
+printf '#!/bin/sh\nexit 42\n' >"$HOME/.local/bin/uv"
+if remote-user-foundation refresh-auth; then
+  echo 'tampered uv unexpectedly passed integrity' >&2
+  exit 1
+fi
+remote-user-foundation retry
+python3 - <<'PY'
+import hashlib, os, tomllib
+from pathlib import Path
+pins = tomllib.loads((Path(os.environ['DOTFILES_AI_SOURCE']) / '.chezmoidata.toml').read_text())['dotfiles_ai']['remote_user_environment']
+assert hashlib.sha256((Path.home() / '.local/bin/uv').read_bytes()).hexdigest() == pins['uv_binary_sha256']
+PY
+test "$(dvc_generation_inventory)" = "$dvc_inventory_before"
 remote-user-foundation supported-flags | python3 -c \
   'import json,sys;v=json.load(sys.stdin);assert set(v)=={"onepassword","prefect_mcp","pm_kernel","jfrog_cli","history_projection","opencode.vertex_project"}'
 python3 - <<'PY'
@@ -385,6 +411,8 @@ test "$(sha256sum "$HOME/.config/mise/mise.lock")" = "$lock_before"
 remote-user-foundation apply "$(git -C "$source_root" rev-parse HEAD)"
 test "$(sha256sum "$HOME/.config/mise/mise.lock")" = "$lock_before"
 printf 'remote native mise lock and enabled Prefect reapply passed\n'
+test "$(dvc_generation_inventory)" = "$dvc_inventory_before"
+test "$("$HOME/.local/bin/managed-dvc" --check-runtime)" = "$dvc_qualified"
 # Project idiomatic pins override the global baseline for normal shells only.
 idiomatic_project="$HOME/fixture-python-project"
 install -d -m 0700 "$idiomatic_project"
@@ -451,3 +479,10 @@ assert selected.exists() and hashlib.sha256(selected.read_bytes()).hexdigest() =
 assert tomllib.loads((home / '.config/mise/config.toml').read_text())['tools'] == {}
 PY
 printf 'remote mise and frozen Prefect qualification passed\n'
+
+# Later applies, with the Prefect option on and off, leave the generation unchanged.
+test "$dvc_lock_sha" = "$(sha256sum "$dvc_runtime/requirements.txt" | cut -d' ' -f1)"
+test "$(ls -A "$dvc_runtime/venvs")" = "$dvc_lock_sha"
+test "$(dvc_generation_inventory)" = "$dvc_inventory_before"
+test "$("$HOME/.local/bin/managed-dvc" --check-runtime)" = "$dvc_qualified"
+printf 'remote managed DVC runtime qualification passed\n'

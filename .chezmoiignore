@@ -4,7 +4,7 @@ tests/
 pyproject.toml
 uv.lock
 .config/dotfiles-ai/runtime/dvc/requirements.in
-{{ if ne .chezmoi.os "darwin" }}
+{{ if and (ne .chezmoi.os "darwin") (or (ne .chezmoi.os "linux") (not .dotfiles_ai.remote_user_environment.enabled)) }}
 install-managed-dvc.sh
 {{ end }}
 # Separately approved private root identities are runtime state, never source-owned.
@@ -219,12 +219,17 @@ install-dbsctr-quality-services.sh
 {{ if and $clineVertex $clineCLI }}
 !.config/dotfiles-ai/cline-vertex.json
 {{ end }}
-{{ if and .dotfiles_ai.remote_user_environment.enabled .dotfiles_ai.prefect_mcp.enabled }}
-!.config/dotfiles-ai/prefect-mcp.toml
+{{ if .dotfiles_ai.remote_user_environment.enabled }}
 !.config/dotfiles-ai/runtime
 .config/dotfiles-ai/runtime/*
+!.config/dotfiles-ai/runtime/dvc
+.config/dotfiles-ai/runtime/dvc/*
+!.config/dotfiles-ai/runtime/dvc/requirements.txt
+{{ if .dotfiles_ai.prefect_mcp.enabled }}
+!.config/dotfiles-ai/prefect-mcp.toml
 !.config/dotfiles-ai/runtime/prefect-mcp
 !.config/dotfiles-ai/runtime/prefect-mcp/**
+{{ end }}
 {{ end }}
 {{ end }}
 

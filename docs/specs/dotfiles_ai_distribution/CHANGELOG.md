@@ -1,5 +1,49 @@
 # dotfiles-ai Distribution Changelog
 
+## REMOTE-LIFECYCLE-PREREQ-002 — Base update after the lifecycle slice merged
+
+The published head of this slice was prepared against `aafef267`. After the
+lifecycle slice (#397) merged, `main` advanced to `497aa51b`. This follow-up
+merges that `main` into the published branch through the helper's target
+reconciliation. The two Initiative record files had changed on both sides;
+they take the amended statements from `main`: present key-suffixed files stay
+refused by suffix (INT-003) and content-based admission of present
+key-suffixed files is a non-goal (INT-011). No file of this slice changes:
+its eleven files are byte-identical to the published head, and the eight
+paths the merge brings are byte-identical to `main`. Evidence: both slices'
+sandbox-safe suites pass on the merged tree (346 tests); the merged tree is
+red then green against the pre-slice helper for the lifecycle admission
+fixtures. The hosted RHEL smoke of run 46566307026 still applies, because
+every runtime file of this slice is unchanged. Deploy, Operate and
+Maintain/Retire evidence remains disposable-hosted, not live. No gate
+exception. Source-only draft PR update: no installation follows. Intended
+Final Push: update draft pull request #398 into `main`.
+
+## REMOTE-LIFECYCLE-PREREQ-001 — Own the managed DVC runtime on the remote profile
+
+Lifecycle registration on the managed remote Linux profile requires the
+managed DVC runtime, but its installer and lock rendered on macOS only, and
+the installer stops without uv, which the remote tools hook installed only
+with the optional Prefect feature. The managed remote profile now renders the
+lock and installer, installs the pinned user-local uv regardless of the
+Prefect option, and validates the uv pin in foundation integrity. The
+installer allows Linux, names a missing system Python 3.12 to 3.14 interpreter
+with a fixed diagnostic before any runtime write, and still refuses unsupported
+platforms. Other platforms and the Linux workstation profile are unchanged;
+lock contents, versions and every installer guard are preserved. The runbook
+and README list the host prerequisites of lifecycle registration: bubblewrap
+at `/usr/bin/bwrap`, a system Python 3.12 to 3.14 interpreter and package-index
+reachability during foundation apply. Evidence: the disposable RHEL foundation
+smoke on the exact Gate Commit tree installs the runtime natively with pinned
+uv 0.13.6 and the system interpreter, proves `managed-dvc --check-runtime`,
+repairs a tampered uv through retry, and shows that later applies with the
+Prefect option on and off leave the lock and runtime generation unchanged
+(hosted run 46566307026). Red-then-green fixtures cover the installer, hooks,
+foundation and managed closure; the wider local selection passes. Deploy,
+Operate and Maintain/Retire evidence is disposable-hosted, not live. No gate
+exception. Source-only draft PR: rollout follows the existing foundation pin
+route. Intended Final Push: draft pull request into `main`.
+
 ## Optional Forgejo installation profile
 
 - Enroll one encrypted read-only credential for an explicit repository list.
