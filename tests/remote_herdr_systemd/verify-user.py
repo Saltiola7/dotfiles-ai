@@ -3584,9 +3584,15 @@ def k_same_os_restarts(plan, service_pid, closed):
                 else:
                     raise CommandFailure('k-start-checkpoint-missed')
                 require(store.read('boot.json')['status'] == 'start_pending')
-            cli('recover')
+            try:
+                cli('recover')
+            except CommandFailure as error:
+                raise CommandFailure(error.reason + '-' + k_restart_diagnostic(plan)) from None
         else:
-            run(BIN / 'remote-herdr', 'restore', timeout=855)
+            try:
+                run(BIN / 'remote-herdr', 'restore', timeout=855)
+            except CommandFailure as error:
+                raise CommandFailure(error.reason + '-' + k_restart_diagnostic(plan)) from None
         capture = observe('tui', plan)
         with Store(ROOT) as store:
             backend = Native(HOME, store)
@@ -3597,6 +3603,29 @@ def k_same_os_restarts(plan, service_pid, closed):
             require(witness['run'] == new and len(witness['clients']) == 50)
             require(witness['pids'] == capture['pids'] and not backend.scan({closed}))
         require(backend_pid() == service_pid)
+
+
+def k_restart_diagnostic(plan):
+    """Classify a failed CLI start without changing the unit or private state."""
+    Store, Native = adapter()
+    labels = tui_refusal_labels() | {
+        'session client coverage incomplete or duplicate': 'client-coverage',
+        'session client directory mismatch': 'client-directory',
+        'session client executable or identity unsupported': 'client-argv',
+        'native observation or mutation uncertain': 'native-uncertain',
+    }
+    phase = 'phase-unavailable'
+    try:
+        with Store(ROOT) as store:
+            backend = Native(HOME, store)
+            boot = store.read('boot.json')
+            phase = 'start-pending' if boot and boot.get('status') == 'start_pending' else 'no-pending-start'
+            if not backend.endpoint_present('tui'):
+                return phase + '-endpoint-absent'
+            clients = len(backend._coverage(plan))
+    except Exception as error:
+        return phase + '-' + labels.get(str(error), 'readback-unavailable')
+    return f'{phase}-exact-clients-{clients}-probe-{later_witness_diagnostic(Store, Native)}'
 
 
 def k_collision():

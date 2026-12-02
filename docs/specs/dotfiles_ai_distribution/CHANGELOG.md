@@ -1,5 +1,13 @@
 # dotfiles-ai Distribution Changelog
 
+## HELD-TUI-REBUILD-002 — Diagnose same-OS restart qualification failures
+
+PR qualification stopped at the existing same-OS restore check with exit
+75 before reaching the held rebuild. Keep the native CLI, time budgets and
+acceptance checks. On failure the disposable fixture now reports the
+observed startup phase, endpoint, client proof or save state using fixed
+labels and counts. It retains the failed result and does not replay startup.
+
 ## HELD-TUI-REBUILD-001 — Rebuild a held offline managed TUI
 
 An explicit `remote-herdr rebuild-tui` preview binds an owner-reviewed
