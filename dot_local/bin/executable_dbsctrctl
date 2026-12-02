@@ -26191,6 +26191,7 @@ def initiative_managed_service(root):
     recipe = runtime.recipe()
     tick = runtime.protected_tick
     repair_route = None
+    ci_reader = None
     fixture = recipe.forgejo
     if fixture is not None:
         runtime.credentials = None if fixture.consumer is None else _consumer_credential_directory()
@@ -26207,12 +26208,33 @@ def initiative_managed_service(root):
                                    lambda activation: runtime._forgejo_source(activation, fixture),
                                    runtime._forgejo_authorize)
         runtime.provider = delivery
+        ci_reader = delivery.observe_ci
+        retry_ports = bridge
+        producer = None
+        if fixture.consumer is not None and fixture.consumer.provider_program == "forgejo_provider.py":
+            from integration_coordinator.forgejo_ci_producer import ConsumerCI, Producer, StatusPublisher
+
+            producer = ConsumerCI(delivery, Producer(runtime.custody, StatusPublisher(fixture.binding, runtime.credentials)))
+            retry_ports = producer
+
+            def ci_reader(activation, admission, read_at):
+                from integration_coordinator.initiative_authority import initiative_effect_lock
+
+                with initiative_effect_lock(runtime.custody, activation.grant_id):
+                    producer.initial(activation)
+                observed = int(datetime.fromisoformat(now()).timestamp())
+                return delivery.observe_ci(activation, admission, max(read_at, observed))
+
         if recipe.repair_policy is not None and INFRASTRUCTURE in recipe.repair_policy["class_qualifications"]:
-            repair_route = ForgejoRetry(runtime.custody, delivery, bridge, now)
+            repair_route = ForgejoRetry(runtime.custody, delivery, retry_ports, now)
         def tick(_recipe, activation):
             from integration_coordinator import core
+            from integration_coordinator.initiative_authority import initiative_effect_lock
 
             try:
+                if producer is not None:
+                    with initiative_effect_lock(runtime.custody, activation.grant_id):
+                        producer.initial(activation)
                 delivery.advance(activation)
             except (core.Unavailable, core.Conflict, core.Ambiguous, core.Invalid):
                 raise
@@ -26221,7 +26243,7 @@ def initiative_managed_service(root):
     return InitiativeService(runtime.custody, committed_scope=runtime.committed_scope, live_binding=runtime.live_binding,
         preflight=runtime.preflight, prior_delivery=runtime.prior_delivery, writer=runtime.writer,
         provider=runtime.provider, registration=runtime, protected_tick=tick, clock=now,
-        ci_reader=runtime.provider.observe_ci, repair_route=repair_route), runtime.operator_identity
+        ci_reader=ci_reader or runtime.provider.observe_ci, repair_route=repair_route), runtime.operator_identity
 
 
 def command_initiative_auto(args):

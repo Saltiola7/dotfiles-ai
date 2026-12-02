@@ -102,6 +102,19 @@ it. Both modules pass (271). Source, grants and the service start are
 unchanged; the helper is unchanged and its benchmark pin stands. No gate
 exception. Intended Final Push: update draft PR #396 into `main`.
 
+## FORGEJO-CI-PRODUCER-001 — Publish exact local Forgejo CI
+
+The consumer controller runs the committed `.forgejo/ci.json` definition
+from the exact completed Build tree. Schema 1 names `cwd`, `argv`, and
+`timeout_seconds`; the plan binds the file bytes as `definition_digest` and
+the producer module bytes as `producer_digest`. Validation runs in an
+offline Linux bubblewrap worker with the checkout and system tools, without
+host credentials or custody. The CI account posts and reads back one status
+per attempt. Private receipts retain the first attempt across the one approved
+infrastructure retry; an uncertain post is held for reconciliation. Source-only
+draft PR into `main`; installation, tool availability, and the live consumer
+route are qualified separately.
+
 ## FORGEJO-CONTROLLER-CONSUMER-001 — Consumer recipe and service start for a real Forgejo repository
 
 Recipe schema 5 adapts the maintained Forgejo controller to one real Forgejo
