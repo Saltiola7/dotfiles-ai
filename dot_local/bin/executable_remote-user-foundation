@@ -297,9 +297,7 @@ def validate_tool_integrity(data: dict) -> None:
         if path.stat().st_nlink != 1 or hashlib.sha256(path.read_bytes()).hexdigest() != core['binary_sha256']:
             raise RuntimeError('foundation Herdr core integrity changed')
     pins = data.get("remote_user_environment", {})
-    tools = [("mise", "mise_sha256"), ("gh", "gh_binary_sha256")]
-    if data.get("prefect_mcp", {}).get("enabled", False):
-        tools.append(("uv", "uv_binary_sha256"))
+    tools = [("mise", "mise_sha256"), ("gh", "gh_binary_sha256"), ("uv", "uv_binary_sha256")]
     for name, key in tools:
         if key in pins:
             path = binaries / name

@@ -611,6 +611,17 @@ Remote foundation checks include Worktrunk; Linux prerequisites include lsof/xz.
 Source verification does not authorize applying this transition to active
 installations or changing the separate V2 fleet-cutover plan.
 
+**REMOTE-LIFECYCLE-PREREQ-001 source implementation:** the
+[approved slice](features/workflow-storage-policy.md#managed-dvc-runtime-qualification)
+makes the managed remote Linux profile own the managed DVC runtime: explicit
+foundation apply deploys the lock and installer and installs the pinned
+user-local uv without the optional Prefect feature. Host prerequisites of
+lifecycle registration on the remote profile are bubblewrap at `/usr/bin/bwrap`
+(root-owned, not writable by group or others), a system Python 3.12 to 3.14
+interpreter, and package-index reachability during foundation apply. The Linux
+workstation profile is unchanged. Source verification does not authorize a live
+apply; rollout follows the existing foundation pin route.
+
 ## Qualified Host Runtime Rollout Evidence
 
 HOST-RUNTIME-ROLLOUT deployed the qualified recovery pair and model settings,

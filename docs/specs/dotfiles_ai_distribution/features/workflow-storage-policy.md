@@ -352,10 +352,23 @@ object format. The dedicated resolved hash lock owns transitive versions; direct
 pins alone do not lock them. The installer uses existing Python 3.12–3.14 and uv,
 requires hashes, and never upgrades or downloads a Python interpreter. Python
 environment creation and dependency installation belong only to the installer.
-This repair qualifies the automatic installer on macOS only. Non-macOS rendering
-excludes it; an explicit unsupported invocation refuses before dependency writes.
-Guest/remote DVC consumers retain work if their required managed runtime has not
-been separately qualified and activated. There is no fallback to PATH DVC.
+The automatic installer is qualified on macOS and on the managed remote Linux
+x86_64 profile. macOS always renders it. The managed remote Linux profile renders
+the installer and lock and installs the pinned user-local uv without the optional
+Prefect feature, so an explicit foundation apply owns the runtime generation.
+Other platforms and the Linux workstation profile exclude it, and an explicit
+unsupported invocation refuses before dependency writes. The installer needs a
+system Python 3.12 to 3.14 interpreter and names its absence with a fixed
+diagnostic, as it does a missing uv. Consumers on a profile without a qualified
+runtime retain work. There is no fallback to PATH DVC.
+
+`REMOTE-LIFECYCLE-PREREQ-001` is an elevated-risk distribution slice of the
+[Linux lifecycle consumer Initiative](../../../initiatives/linux-lifecycle-consumers/README.md).
+The disposable RHEL foundation smoke installs the runtime natively with the
+pinned uv and the system interpreter, checks a tampered uv against foundation
+integrity, and proves that later applies, with the Prefect option on or off,
+leave the lock and the runtime generation unchanged. The Linux workstation
+profile is not activated by this slice.
 
 ### Behavior and failures
 
