@@ -1,5 +1,16 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## FORGEJO-OWNER-PROVIDER-001 — Add the managed Forgejo owner provider
+
+The consumer controller can use a byte-pinned provider to read Forgejo Git
+objects, publish the claimed branch and pull request, and request a protected
+merge. The provider rechecks branch protection, uses pinned SSH trust to
+request an exact receive-guard grant, and retains the guard's HTTP 409 refusal
+in private custody. Existing consumers using another provider keep their
+recipe and enrollment digest. Validation covers the bridge, local Git
+transport, credential handoff, grant and refusal paths. Source-only draft PR
+into `main`; managed installation and qualification belong to later slices.
+
 ## EVIDENCE-PRIVATE-PATH-004 — Keep path safety unconditional in capture
 
 The previous follow-up dropped a safety check while removing the content

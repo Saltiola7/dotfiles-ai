@@ -29,7 +29,7 @@ sys.path.insert(0, str(ROOT / "private_dot_config/dotfiles-ai"))
 
 from test_forgejo_controller_consumer import (  # noqa: E402
     FIXTURE_ENV, TOKENS, consumer_block, credentials, fixture_document, managed, provider_environment, recipe_document,
-    relax, service_directory, service_root)
+    relax, server_files, service_directory, service_root)
 from test_initiative_local_launch import launch  # noqa: E402
 from test_integration_forgejo_merge import Fixture  # noqa: E402
 from integration_coordinator import core, gitproof, initiative_authority as authority  # noqa: E402

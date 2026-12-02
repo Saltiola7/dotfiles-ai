@@ -2,7 +2,8 @@
 
 Recipe schema 5 enrolls one real repository with the same controller. Its
 consumer block adapts the provider program, the child environment, the pull
-request title, the merge grant and the review rule; everything else stays.
+request title, the merge grant, the review rule and the server trust; everything
+else stays.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from .initiative_authority import initiative_effect_lock
 
 _FIXTURE_PROGRAM = "forgejo-fixture-provider.py"
 _CONSUMER_KIND = "consumer"
-_CONSUMER_FIELDS = frozenset({"kind", "provider_program", "pull_request_title", "credentials"})
+_CONSUMER_FIELDS = frozenset({"kind", "provider_program", "pull_request_title", "credentials", "server"})
 _PROVIDER_PROGRAM = re.compile(r"[a-z][a-z0-9_]*\.py")
 _STANDARD_PORT_ORIGIN = re.compile(r"(https://[a-z0-9.-]+):443")
 _CREDENTIAL_BYTES = 64 * 1024
@@ -108,6 +109,17 @@ class Credentials:
 
     operator: str
     ci: str
+
+
+@dataclass(frozen=True, slots=True)
+class Server:
+    """The existing SSH trust to the Forgejo owner: account, port, and the paths of one identity file
+    and one pinned host-key file. The managed provider reaches the grant writer through it."""
+
+    account: str
+    port: int
+    identity: str
+    known_hosts: str
 
 
 # The two credential IDs of a consumer's transient user service, and the one variable its
@@ -233,13 +245,20 @@ class Consumer(Fixture):
         return package_program(self.provider_program)
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ServerConsumer(Consumer):
+    """A consumer with explicit SSH trust for the managed owner-side provider."""
+
+    server: Server
+
+
 def parse_fixture(raw: object, *, consumer: bool = False) -> Fixture:
     """Validate one enrolled Forgejo block; only a schema 5 recipe admits the consumer fields."""
     value = l.object_value(raw)
     fields = {"binding", "target_ref", "root_oid", "actor_id", "operator_id", "guard_digest",
               "dispatcher_digest", "policy_digest", "checks", "bridge_digest", "draft_prefixes"}
-    if consumer:  # The pull request title is optional: the fixed candidate title is its default.
-        required, admitted = fields | _CONSUMER_FIELDS - {"pull_request_title"}, fields | _CONSUMER_FIELDS
+    if consumer:
+        required, admitted = fields | _CONSUMER_FIELDS - {"pull_request_title", "server"}, fields | _CONSUMER_FIELDS
     else:
         required = admitted = fields
     if not required <= set(value) <= admitted:
@@ -278,9 +297,14 @@ def parse_fixture(raw: object, *, consumer: bool = False) -> Fixture:
         return Fixture(*enrolled)
     if value["kind"] != _CONSUMER_KIND:
         raise ValueError("initiative_forgejo_consumer_invalid")
-    return Consumer(*enrolled, _provider_program(value["provider_program"]), _credentials(value["credentials"]),
-                    _pull_request_title(value["pull_request_title"], prefixes) if "pull_request_title" in value
-                    else None)
+    program = _provider_program(value["provider_program"])
+    credentials = _credentials(value["credentials"])
+    title = _pull_request_title(value["pull_request_title"], prefixes) if "pull_request_title" in value else None
+    if "server" in value:
+        return ServerConsumer(*enrolled, program, credentials, title, server=_server(value["server"]))
+    if program == "forgejo_provider.py":
+        raise ValueError("initiative_forgejo_server_invalid")
+    return Consumer(*enrolled, program, credentials, title)
 
 
 def _standard_origin(origin: object) -> object:
@@ -299,6 +323,23 @@ def _provider_program(value: object) -> str:
         raise ValueError("initiative_forgejo_provider_invalid")
     package_program(name)
     return name
+
+
+def _server(value: object) -> Server:
+    """The SSH trust to the Forgejo owner. Its two files are owner-only like credentials; their bytes are never read."""
+    try:
+        fields = l.object_value(value)
+        if set(fields) != {"account", "port", "identity", "known_hosts"}:
+            raise ValueError("initiative_forgejo_server_invalid")
+        account = l.text(fields["account"], 127)
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,126}", account) is None:
+            raise ValueError("initiative_forgejo_server_invalid")
+        port = fields["port"]
+        if type(port) is not int or not 0 < port <= 65535:
+            raise ValueError("initiative_forgejo_server_invalid")
+        return Server(account, port, _credential(fields["identity"]), _credential(fields["known_hosts"]))
+    except (TypeError, ValueError, OSError):
+        raise ValueError("initiative_forgejo_server_invalid") from None
 
 
 def _pull_request_title(value: object, prefixes: tuple[str, ...]) -> str:

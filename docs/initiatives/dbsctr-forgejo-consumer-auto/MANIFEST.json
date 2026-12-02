@@ -165,6 +165,13 @@
       "text": "The Auto controller requires the activated preference to be Auto, while that preference refuses launches in repositories that are not enrolled. Qualification must sequence the two and restore Draft PR for other work.",
       "disposition": "ready",
       "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md"]
+    },
+    {
+      "id": "INT-024",
+      "kind": "requirement",
+      "text": "In the pinned Forgejo version a protected branch's merge whitelist applies to the repository owner and to administrators. The consumer's default-branch rule leaves the whitelist off or names the operator. The owner-side provider reads the rule before requesting a merge and refuses, naming the rule, when the merge identity cannot merge; enrollment requires that rule.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md"]
     }
   ],
   "contexts": [
@@ -186,7 +193,7 @@
     {
       "id": "forgejo-controller-consumer",
       "context": "dbsctr_v3_lifecycle",
-      "state": "ready",
+      "state": "delivered",
       "execution_owner": "build",
       "requirements": ["INT-020", "INT-021", "INT-022", "INT-012", "INT-013"],
       "depends_on": [],
@@ -206,9 +213,9 @@
     {
       "id": "forgejo-owner-provider",
       "context": "dbsctr_v3_lifecycle",
-      "state": "discovering",
+      "state": "ready",
       "execution_owner": "build",
-      "requirements": ["INT-006", "INT-009", "INT-012", "INT-013", "INT-016"],
+      "requirements": ["INT-006", "INT-009", "INT-012", "INT-013", "INT-016", "INT-024"],
       "depends_on": ["forgejo-controller-consumer"],
       "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md", "docs/initiatives/dbsctr-auto-forge-parity/INITIATIVE-AUTO.md"],
       "release_group": "forgejo-consumer"
@@ -218,7 +225,7 @@
       "context": "dotfiles_ai_distribution",
       "state": "discovering",
       "execution_owner": "build",
-      "requirements": ["INT-005", "INT-006", "INT-007", "INT-008", "INT-012", "INT-013", "INT-021", "INT-022"],
+      "requirements": ["INT-005", "INT-006", "INT-007", "INT-008", "INT-012", "INT-013", "INT-021", "INT-022", "INT-024"],
       "depends_on": ["forgejo-controller-consumer", "forgejo-ci-producer", "forgejo-owner-provider"],
       "artifacts": ["docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md", "docs/specs/dotfiles_ai_distribution/features/workflow-storage-policy.md"],
       "release_group": "forgejo-consumer"

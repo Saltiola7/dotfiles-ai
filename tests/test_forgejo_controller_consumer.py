@@ -34,7 +34,27 @@ GRANT = {"repository_id": REPOSITORY_ID, "ref": TARGET, "base": BASE, "head": HE
          "actor_id": ACTOR, "pull_request_id": PULL_ID, "expires_at": 4_000_000_000}
 MARKER_GRANT = {**GRANT, "schema_version": 1, "synthetic": True}
 ACTIVATION_GRANT = {**GRANT, "schema_version": 1, "activation_id": ACTIVATION}
-CONSUMER_FIELDS = {"kind": "consumer", "provider_program": "core.py", "pull_request_title": "Consumer candidate"}
+CONSUMER_FIELDS = {"kind": "consumer", "provider_program": "core.py", "pull_request_title": "Consumer candidate",
+                   "server": None}
+# The consumer's server trust, filled per test by `server_files`: two owner-only files must exist for it.
+SERVER = {}
+
+
+@pytest.fixture(autouse=True)
+def server_files(tmp_path):
+    """One owner-only identity file and one owner-only pinned host-key file for the consumer's server trust."""
+    directory = tmp_path / "server"
+    directory.mkdir(mode=0o700)
+    files = {}
+    for name in ("identity", "known_hosts"):
+        path = directory / name
+        path.write_text("inert\n")
+        path.chmod(0o600)
+        files[name] = str(path)
+    SERVER.clear()
+    SERVER.update({"account": "owner", "port": 22, **files})
+    yield SERVER
+    SERVER.clear()
 
 
 @pytest.fixture
@@ -95,7 +115,7 @@ def provider_environment(directory):
 
 
 def consumer_block(native, paths, **changes):
-    block = {**fixture_document(native), **CONSUMER_FIELDS, "credentials": dict(paths)}
+    block = {**fixture_document(native), **CONSUMER_FIELDS, "credentials": dict(paths), "server": dict(SERVER)}
     block.update(changes)
     return block
 
@@ -145,7 +165,7 @@ def test_schema5_accepts_a_consumer_recipe_and_binds_the_consumer_block_in_its_d
     recipe = parse(tmp_path, block, credential_source="systemd")
 
     assert recipe.credential_source == "systemd" and recipe.ci_policy == POLICY and recipe.repair_policy is None
-    assert type(recipe.forgejo) is auto.Consumer and recipe.consumer is recipe.forgejo
+    assert isinstance(recipe.forgejo, auto.Consumer) and recipe.consumer is recipe.forgejo
     assert recipe.forgejo.provider_program == "core.py"
     assert recipe.forgejo.pull_request_title == "Consumer candidate"
     assert asdict(recipe.forgejo.credentials) == credentials
