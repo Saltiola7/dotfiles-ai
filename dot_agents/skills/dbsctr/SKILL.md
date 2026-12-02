@@ -516,11 +516,21 @@ For schema-3 cycles, execute a project-selected authority through
 `dbsctrctl record-evidence GATE --authority NAME [--path FILE ...] -- PROGRAM ...`.
 This nested authority execution is permission-gated. The helper runs
 an argument vector without a shell, stores only conservative metadata and safe
-allowlisted output, withholds everything unclassified, and binds passing evidence
+allowlisted output, withholds everything outside its retain list and records
+which rule withheld it, and binds passing evidence
 to the exact validated path/blob set and its Gate Commit. Do not place secrets in command arguments merely because the
 record sanitizes them; use the project-owned secret wrapper and inherited process
 environment. Gates with no file changes retain evidence only when its HEAD still
 matches Final Push HEAD.
+
+On Linux the authority runs in the sandbox of the evidence checkout isolation
+contract (`docs/specs/dbsctr_v3_lifecycle/features/evidence-checkout-isolation.md`):
+a read-only host view, no network and writable scratch only under `TMPDIR`, and
+ignored files such as `.venv` are not in the candidate. Name an installed
+program by absolute path, pass no-cache options such as
+`pytest -p no:cacheprovider` and `ruff --no-cache`, and keep `uv run`,
+`pre-commit` and other managers that download packages or write a home cache
+out of evidence; they fail there.
 
 The primary alone stages, commits, and pushes. If hooks reject a commit, fix the
 issue and create a new commit; never bypass hooks or rewrite published history.

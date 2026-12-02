@@ -20468,18 +20468,26 @@ def sanitized_argv(argv):
 
 
 def safe_output(raw):
+    """Retain allowlisted lines; otherwise withhold with the first matching fixed reason."""
     if not raw:
         return {"status": "no_content"}, None
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
         return {"status": "withheld", "reason": "non_utf8"}, None
-    if (SECRET_VALUE.search(text) or HIGH_ENTROPY.search(text) or "://" in text
-            or re.search(r"(?:^|\s)(?:/|~)[^\s]+", text) or any(ord(char) < 32 and char not in "\n\r\t" for char in text)):
-        return {"status": "withheld", "reason": "unclassified"}, None
+    # Most sensitive rule first. A reason is a fixed category, never output content.
+    for reason, hits in (
+            ("secret_pattern", lambda: SECRET_VALUE.search(text)),
+            ("high_entropy", lambda: HIGH_ENTROPY.search(text)),
+            ("url", lambda: "://" in text),
+            ("absolute_path", lambda: re.search(r"(?:^|\s)(?:/|~)[^\s]+", text)),
+            ("control_character", lambda: any(ord(char) < 32 and char not in "\n\r\t" for char in text)),
+    ):
+        if hits():
+            return {"status": "withheld", "reason": reason}, None
     lines = [line for line in text.splitlines() if line]
     if not lines or not all(SAFE_EVIDENCE_LINE.fullmatch(line) for line in lines):
-        return {"status": "withheld", "reason": "unclassified"}, None
+        return {"status": "withheld", "reason": "line_format"}, None
     return None, text.encode("utf-8")
 
 
@@ -20995,7 +21003,9 @@ def command_record_evidence(args):
             incomplete = [name for name in GATES[:GATES.index(args.gate)] if not disposed(record["gates"][name])]
             if incomplete:
                 fail("gate predecessors are incomplete: " + ", ".join(incomplete))
-        content, retained = ({"status": "withheld", "reason": cutoff or "start_failed"}, None) if (cutoff or start_error) else safe_output(bytes(raw))
+        # A program the sandbox probe cannot find is named; other spawn failures keep start_failed.
+        withheld = "program_unavailable" if missing_authority else cutoff or "start_failed"
+        content, retained = ({"status": "withheld", "reason": withheld}, None) if (cutoff or start_error) else safe_output(bytes(raw))
         envelope = {"id": "ev-" + uuid.uuid4().hex, "gate": args.gate, "authority": authority,
                     "argv": sanitized, "paths": path_blobs,
                     "head": original[0] if not start_error else git(root, "rev-parse", "HEAD").stdout.strip(),
@@ -21028,6 +21038,9 @@ def command_record_evidence(args):
         print(evidence_id)
         if sandbox_error:
             fail("evidence isolation: " + sandbox_error + (f" ({sandbox_reason})" if sandbox_reason else ""))
+        if missing_authority:
+            # Bounded notice: the envelope and the unavailable gate are already recorded.
+            print("dbsctrctl: evidence program unavailable: not_found", file=sys.stderr)
         if binding_error:
             fail("evidence binding unavailable: " + binding_error)
 
