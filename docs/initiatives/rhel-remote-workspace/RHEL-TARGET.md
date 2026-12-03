@@ -21,9 +21,9 @@
    install command with pinned chezmoi, `dotfiles-ai-update`, rollback to a full commit,
    and in-place conversion of revision-pinned installs. Retire `remote-user-bootstrap` and
    the `remote-user-foundation` commands on the RHEL target.
-2. **Features:** setup asks about each optional feature. Remove the RHEL refusal of
-   knowledge services, Hermes and the R&D worker, and render them as on the Linux
-   workstation target, using systemd user units.
+2. **Features:** setup asks about each optional feature (off by default). DKS is not
+   offered. Hermes and the R&D worker stay refused, with a message naming the follow-up
+   port (INT-109).
 3. **Host prerequisites:** publish the list in the runbook, and have the installer check
    it before any write.
 4. **Shell:** stop managing `.bashrc`, `.bash_profile`, `.common_profile`, starship and

@@ -4,7 +4,7 @@
 
 Coordinator: the `rhel-remote-workspace` Initiative in the private remote-workspace coordinator repository,
 slice `rrw-007l-generic-rhel-target`, requirements INT-086, INT-088, INT-091 to
-INT-098, INT-100 and INT-102 to INT-108. Owner decisions are dated 2026-12-02 and
+INT-098, INT-100 and INT-102 to INT-108; INT-109 is a deferred follow-up. Owner decisions are dated 2026-12-02 and
 2026-12-03. Fork A carries this work while Fork B is paused (INT-098).
 
 The stock Herdr restore test (`rrw-018`, INT-096) ran on 2026-12-03 and gave the
@@ -117,14 +117,14 @@ user's configuration.
 | Prefect MCP | mise-managed Python 3.13 adapter |
 | JFrog CLI | |
 | History projection | |
-| Knowledge services | Knowledge store, embedding and quality services, per user |
-| Hermes and R&D worker | Scheduled autonomous R&D through systemd user timers |
 
-- **Removed limit:** the target no longer refuses knowledge services, Hermes or
-  the R&D worker. Each is available as on the Linux workstation target, through
-  systemd user units and timers.
-- **Not offered:** retired experimental features (for example DKS) and GUI
-  applications (Cline desktop, the Herdr desktop app).
+- **Not offered:** the DBSCTR knowledge services (DKS), which are retired everywhere
+  pending a redesign ([`dks-feature-retirement.md`](dks-feature-retirement.md)), other
+  retired experimental features, and GUI applications (Cline desktop, the Herdr
+  desktop app).
+- **Not yet:** Hermes and the R&D worker exist only as macOS launchd jobs. The target
+  keeps refusing them, with a message naming the follow-up port (INT-109), until a
+  later slice ports them to systemd user units.
 - **Owner's profile:** on the workspace, the owner enables every optional feature.
   Each other user chooses at setup; a colleague's selection is tailored in RRW-006.
 
@@ -140,7 +140,7 @@ checks it and never installs it.
 | System Python 3.12 to 3.14 (`python3`) | Installer, DBSCTR, helpers |
 | `curl` and `tar` | Installer downloads |
 | A systemd user manager with linger enabled for the user | Herdr and the OpenCode service survive logout and start at boot |
-| Rootless Podman with subordinate IDs | Only when PM Kernel or knowledge services are selected |
+| Rootless Podman with subordinate IDs | Only when PM Kernel is selected |
 
 ## Shell (INT-105)
 
@@ -289,7 +289,7 @@ converts in place like any other.
 
 | Concern | Authority |
 |---|---|
-| Rendering | `pytest` render tests of the RHEL target. They check that there is no target for `.bashrc`, `.bash_profile`, `.common_profile`, starship or atuin; that the drop-ins are present; and the `herdr.service` content and Herdr pin. They check that nothing retired remains: `remote-herdr`, `remote-herdr-core`, `herdr-host`, the custom build, `remote-agent-readiness` and `remote-herdr-tui.service`. They check the `google-vertex` provider with the environment mapping and no `google-vertex-anthropic`, and that optional features render, including knowledge services, Hermes and the R&D worker. |
+| Rendering | `pytest` render tests of the RHEL target. They check that there is no target for `.bashrc`, `.bash_profile`, `.common_profile`, starship or atuin; that the drop-ins are present; and the `herdr.service` content and Herdr pin. They check that nothing retired remains: `remote-herdr`, `remote-herdr-core`, `herdr-host`, the custom build, `remote-agent-readiness` and `remote-herdr-tui.service`. They check the `google-vertex` provider with the environment mapping and no `google-vertex-anthropic`, and that optional features render, while DKS, Hermes and the R&D worker are refused with a clear message. |
 | No company values | Rendered output and defaults contain no company project, account, repository or host name |
 | Installer | Stub-tool tests: refusal on a missing prerequisite before any write, refusal on a checksum mismatch, idempotent second run, in-place conversion of a revision-pinned install, update refusal on a changed checkout, rollback to a full commit |
 | RHEL lane | The existing RHEL CI workflow renders and installs into a RHEL 10 container without systemd; units are checked statically there |
@@ -366,7 +366,7 @@ isolated from the default credential.
 |---|---|---|---|
 | `herdr.service` | `herdr server` (default session) | At boot through linger; enabled at install | Linger; the OpenCode wrapper for resumed agents |
 | OpenCode shared service | The shared OpenCode server | As today | Machine environment in the user manager |
-| Optional feature units and timers | PM Kernel, knowledge services, Hermes and R&D worker | When selected | Rootless Podman for PM Kernel and knowledge services |
+| Optional feature units | PM Kernel PostgreSQL (Podman quadlet) | When selected | Rootless Podman |
 
 **Text Equivalent:** Herdr and OpenCode are separate user services. Resumed agents
 reach the shared OpenCode service through the managed wrapper. Optional features

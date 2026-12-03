@@ -11,13 +11,13 @@ specifies a generic RHEL 10 x86_64 target with no company values:
   `remote-herdr` controller, `herdr-core`, the desktop runtime and the custom build retire there.
 - **Shell:** shell files, prompt and atuin move to each user's personal dotfiles; dotfiles-ai
   adds only `~/.bashrc.d` drop-ins.
-- **Optional features:** knowledge services, Hermes and the R&D worker become available as
-  optional features.
+- **Optional features:** setup asks about each optional feature. DKS stays retired, and Hermes
+  and the R&D worker stay refused until a follow-up systemd port (INT-109).
 - **OpenCode:** the built-in `google-vertex` provider maps `GOOGLE_VERTEX_PROJECT` and
   `GOOGLE_VERTEX_LOCATION`, and `google-vertex-anthropic` is removed (hard switch).
 
 Coordinator: `rhel-remote-workspace` INT-086, INT-088, INT-091 to INT-098, INT-100 and INT-102
-to INT-108.
+to INT-109.
 
 ## HELD-TUI-REBUILD-002 — Diagnose same-OS restart qualification failures
 
