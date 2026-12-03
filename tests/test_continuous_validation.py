@@ -767,3 +767,54 @@ def test_compare_never_counts_one_request_as_two_samples(tmp_path, same_observat
     assert result['matched'] is False
     assert result['status'] == 'unqualified'
     assert all('duplicate_sample' in reasons for reasons in result['qualification_reasons'])
+
+
+def test_declared_tracked_template_is_captured_and_others_stay_excluded(worktree, tmp_path):
+    (worktree / '.env.template').write_text('PLACEHOLDER_NAME=\n')
+    git(worktree, 'add', '-f', '.env.template')
+    git(worktree, 'commit', '-m', 'template')
+    base = git(worktree, 'rev-parse', 'HEAD')
+    (worktree / '.env.template').write_text('PLACEHOLDER_NAME=\nSECOND_NAME=\n')  # unstaged edit is captured
+    (worktree / '.env').write_text('PRIVATE_FIXTURE=do-not-copy\n')
+    (worktree / '.env.local').write_text('PRIVATE_LOCAL=do-not-copy\n')
+    result = runner.capture_snapshot(worktree, ['**', '.env.template'], tmp_path / 'state', base)
+    snapshot = Path(result['path'])
+    assert (snapshot / '.env.template').read_text() == 'PLACEHOLDER_NAME=\nSECOND_NAME=\n'
+    assert not (snapshot / '.env').exists() and not (snapshot / '.env.local').exists()
+    assert '.env.template' in git(snapshot, 'ls-tree', '-r', '--name-only', result['base'])
+
+
+def test_undeclared_or_glob_declared_template_is_excluded(worktree, tmp_path):
+    (worktree / '.env.template').write_text('PLACEHOLDER_NAME=\n')
+    git(worktree, 'add', '-f', '.env.template')
+    git(worktree, 'commit', '-m', 'template')
+    base = git(worktree, 'rev-parse', 'HEAD')
+    for patterns in (['**'], ['**', '.env.*'], ['**', '**/.env.template'], ['**', '.env.template', '!.env.template']):
+        result = runner.capture_snapshot(worktree, patterns, tmp_path / ('state-' + str(len(patterns)) + patterns[-1][:1]), base)
+        assert not (Path(result['path']) / '.env.template').exists(), patterns
+
+
+@pytest.mark.parametrize('staged', [False, True])
+def test_declared_template_must_be_tracked(worktree, tmp_path, staged):
+    base = git(worktree, 'rev-parse', 'HEAD')
+    (worktree / '.env.template').write_text('PLACEHOLDER_NAME=\n')
+    if staged:
+        git(worktree, 'add', '-f', '.env.template')
+        result = runner.capture_snapshot(worktree, ['**', '.env.template'], tmp_path / 'state', base)
+        assert (Path(result['path']) / '.env.template').exists()
+    else:
+        with pytest.raises(runner.ValidationError, match='template_not_tracked'):
+            runner.capture_snapshot(worktree, ['**', '.env.template'], tmp_path / 'state', base)
+
+
+def test_declared_template_that_does_not_exist_is_refused(worktree, tmp_path):
+    base = git(worktree, 'rev-parse', 'HEAD')
+    with pytest.raises(runner.ValidationError, match='template_not_tracked'):
+        runner.capture_snapshot(worktree, ['**', 'configs/.env.template'], tmp_path / 'state', base)
+
+
+def test_plain_env_is_never_selected_even_when_named_exactly():
+    assert not runner.selected_name('.env', ['**', '.env'])
+    assert not runner.selected_name('sub/.env', ['**', 'sub/.env'])
+    assert runner.selected_name('sub/.env.example', ['**', 'sub/.env.example'])
+    assert not runner.selected_name('sub/.env.example', ['**', '.env.example'])

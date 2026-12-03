@@ -1,5 +1,16 @@
 # Continuous Validation Changelog
 
+## 2026-12-03 — CVTP-RUNNER-001: tracked env templates and declared client telemetry
+
+Initiative `ci-vm-throughput` (coordinated by the consuming repository), slice
+`runner-template-and-client-telemetry`. Snapshot capture now
+admits a `.env.<suffix>` file only when an adapter names it as an exact input
+pattern and the path is tracked (`template_not_tracked` otherwise); plain
+`.env`, glob matches and negated names stay excluded. The Dagger backend sets
+the client OTLP exporter variables only from a declared `telemetry_endpoint`
+unix socket and still strips inherited values. No release; the consuming CI
+account is re-provisioned by the consumer's `ci-green-verdict` slice.
+
 ## 2026-11-25 — HERDR-QUAD-CV-REFRESH-001: Refresh the worker draft
 
 Reconcile draft #377 with the protected base containing #375 and #376.

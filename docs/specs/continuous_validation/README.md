@@ -216,6 +216,16 @@ selected private `--adapter-config` file. The adapter owns its closed
 configuration schema. The controller binds its canonical digest but never emits
 the configuration body in telemetry.
 
+The Dagger backend removes every inherited `DAGGER_*`, `OTEL_*`, `TRACEPARENT`,
+`TRACESTATE`, registry, container and SSH agent variable from the client
+environment. A check configuration may declare `telemetry_endpoint`, an absolute
+`unix:///` socket path without `.`/`..` segments (consumer Initiative
+`ci-vm-throughput`); only
+then does the client export, with exactly `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`,
+`OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` set to it and
+`OTEL_EXPORTER_OTLP_PROTOCOL=grpc`. Any other value is unavailable as
+`telemetry_endpoint_invalid` before a connection opens.
+
 Optional enrollment fields are `mode` (only `shadow`), `max_running` (default 2),
 `max_expensive` (default 1), `debounce_seconds` (default 1),
 `max_debounce_seconds` (default 5), `admission_timeout_seconds` (default 30),
@@ -328,7 +338,14 @@ relationship grants formal gate authority.
 Capture includes selected tracked modifications, staged and unstaged content,
 deletions, and explicitly allowed untracked files. It excludes ignored data,
 `.env`/`.env.*` files, reserved private runtime paths, and unselected files by
-declared policy. Repository adapters own additional credential exclusions. An
+declared policy. One narrow exception (consumer Initiative `ci-vm-throughput`):
+an exact, glob-free positive input pattern naming a `.env.<suffix>`
+file declares a tracked template. Its committed, staged or unstaged content is
+captured like any selected file, but only while the path is in the Git index;
+a declared template that is untracked or absent refuses capture with
+`template_not_tracked`. Glob patterns never select a `.env.*` name, a negation
+still excludes it, and a plain `.env` is never captured. Repository adapters own
+additional credential exclusions. An
 excluded input required by a check makes that check unavailable. Referenced data
 must be materialized by its existing owner; the runner never hydrates it
 implicitly. Symlinks cannot escape declared roots, and submodules need an

@@ -138,7 +138,7 @@ def _validated(request):
     if not config.get("engine"):
         raise _Unavailable("dagger_engine_unconfigured")
     required = {"argv", "platform", "image", "python_version", "uv_version", "engine"}
-    if not required <= config.keys() or config.keys() - required - {"groups", "project_path", "artifacts", "cli", "cli_sha256", "source_excludes"}:
+    if not required <= config.keys() or config.keys() - required - {"groups", "project_path", "artifacts", "cli", "cli_sha256", "source_excludes", "telemetry_endpoint"}:
         raise _Unavailable("dagger_configuration_invalid")
     if ("cli" in config) != ("cli_sha256" in config):
         raise _Unavailable("dagger_configuration_invalid")
@@ -146,6 +146,8 @@ def _validated(request):
                             or not isinstance(config["cli_sha256"], str)
                             or not re.fullmatch(r"[0-9a-f]{64}", config["cli_sha256"])):
         raise _Unavailable("dagger_configuration_invalid")
+    if "telemetry_endpoint" in config:
+        _telemetry_environment(config["telemetry_endpoint"])
     config = dict(config)
     lane = check.get("lane")
     architectures = {"arm64": "arm64", "aarch64": "arm64", "amd64": "amd64", "x86_64": "amd64"}
@@ -244,12 +246,25 @@ def _configured_cli(config):
     return _probe_binary(str(path))
 
 
+def _telemetry_environment(endpoint):
+    """Client OTLP export only to a declared absolute unix socket; inherited OTEL values never pass."""
+    if endpoint is None:
+        return {}
+    if (not isinstance(endpoint, str) or not re.fullmatch(r"unix:///[A-Za-z0-9._/-]{1,240}", endpoint)
+            or endpoint.endswith("/") or "//" in endpoint[len("unix:///"):]
+            or {".", ".."} & set(endpoint[len("unix://"):].split("/"))):
+        raise _Unavailable("telemetry_endpoint_invalid")
+    return {"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": endpoint, "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT": endpoint,
+            "OTEL_EXPORTER_OTLP_PROTOCOL": "grpc"}
+
+
 @contextmanager
-def _cli_environment(executable=None, engine=None):
+def _cli_environment(executable=None, engine=None, telemetry_endpoint=None):
     """Isolate registry and saved Cloud auth; disable pinned CLI analytics."""
     # Public images only. Never read, copy, or alter host credential files.
     # Dagger 0.21.10 analytics checks DO_NOT_TRACK=1; its separate Cloud trace
     # exporter falls back to XDG_CONFIG_HOME/dagger/credentials.json.
+    telemetry = _telemetry_environment(telemetry_endpoint)
     with tempfile.TemporaryDirectory(prefix="continuous-validation-cli-") as directory:
         private = Path(directory)
         private.chmod(0o700)
@@ -273,16 +288,17 @@ def _cli_environment(executable=None, engine=None):
             environment["_EXPERIMENTAL_DAGGER_CLI_BIN"] = executable
         if engine is not None:
             environment["_EXPERIMENTAL_DAGGER_RUNNER_HOST"] = engine
+        environment.update(telemetry)
         yield environment
 
 
 @contextmanager
-def _connection_environment(executable, engine):
+def _connection_environment(executable, engine, telemetry_endpoint=None):
     # The command is process-isolated. Refuse concurrent in-process executions
     # rather than racing the SDK's process-environment session configuration.
     previous = dict(os.environ)
     try:
-        with _cli_environment(executable, engine) as environment:
+        with _cli_environment(executable, engine, telemetry_endpoint) as environment:
             os.environ.clear()
             os.environ.update(environment)
             yield
@@ -397,7 +413,7 @@ async def _pipeline(sdk, config, snapshot, log_path, timeout, executable):
     log = _PrivateLog(log_path)
     stage = "connection"
     try:
-        with _connection_environment(executable, config["engine"]):
+        with _connection_environment(executable, config["engine"], config.get("telemetry_endpoint")):
             async with sdk.Connection(sdk.Config(
                 log_output=log, load_workspace_modules=False,
                 timeout=sdk.Timeout(timeout, connect=min(timeout, 10)),
