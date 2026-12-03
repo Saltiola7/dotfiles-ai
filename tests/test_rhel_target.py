@@ -244,9 +244,10 @@ def test_missing_prerequisites_stop_before_any_write(installer, home, tmp_path, 
     for tool in ("systemctl", "loginctl"):
         (bin_dir / tool).chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
-    user_owned = tmp_path / "bwrap"
-    user_owned.write_text("")
-    monkeypatch.setattr(installer, "BWRAP", user_owned)
+    unsafe = tmp_path / "bwrap"
+    unsafe.write_text("")
+    unsafe.chmod(0o775)  # group-writable: refused whoever owns it (CI runs as root)
+    monkeypatch.setattr(installer, "BWRAP", unsafe)
     assert installer.main(["--feature", "pm-kernel"]) == 2
     err = capsys.readouterr().err
     assert "bubblewrap" in err and "linger" in err and "nothing was written" in err

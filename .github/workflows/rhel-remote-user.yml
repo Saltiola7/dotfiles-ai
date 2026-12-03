@@ -67,10 +67,6 @@ jobs:
       - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e  # v10.3.2
         with:
           python-version: "3.12"
-      - name: Check the RHEL target renders, installer and update command
-        run: >-
-          uv run --frozen --group test pytest
-          tests/test_rhel_target.py tests/test_remote_user_environment.py -q
       - name: Check legacy Codex projection upgrades
         run: >-
           uv run --frozen --group test pytest
@@ -86,3 +82,8 @@ jobs:
           git -C "$public" -c user.name=CI -c user.email=ci@example.invalid commit -q -m baseline
           env -i PATH="$PATH" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory \
             GIT_CONFIG_VALUE_0='*' "$public/tests/rhel_target_smoke.sh" "$public"
+      # After the smoke: renders need the chezmoi the real installer placed in the fixture home.
+      - name: Check the RHEL target renders, installer and update command
+        run: >-
+          PATH="/home/you/.local/bin:$PATH" uv run --frozen --group test pytest
+          tests/test_rhel_target.py tests/test_remote_user_environment.py -q
