@@ -13,7 +13,8 @@ from test_worktrunk_registration import fixture
 from test_dbsctr_forgejo_completion import cycle, ready as local_ready
 
 
-def register_policy(initiative, capsys, *, program=None, runtime=False, inputs=("tracked.txt",)):
+def register_policy(initiative, capsys, *, program=None, runtime=False, inputs=("tracked.txt",),
+                    evidence_policy=None):
     core, target, path, argv, _, plan_path = initiative
     program = program or [sys.executable, "-c", "print('passed')"]
     receipt = core.initiative_receipt(target / "docs/initiatives/test/MANIFEST.json", "slice-a", target)
@@ -22,7 +23,7 @@ def register_policy(initiative, capsys, *, program=None, runtime=False, inputs=(
                    "environment": ["PROJECT_MODE"], "toolchain_paths": [], "scope_complete": True}
     if runtime:
         declaration["runtime"] = {"probe_argv": program, "probe_timeout_seconds": 5, "max_age_seconds": 3600}
-    plan["evidence_policy"] = {"schema_version": 1,
+    plan["evidence_policy"] = evidence_policy or {"schema_version": 1,
         "requirements": {name: {"revision": "1", "depends_on": [], "gates": ["domain"]}
                          for name in receipt["requirements"]}, "gates": {"domain": declaration}}
     plan_path.write_text(json.dumps(plan))
@@ -289,12 +290,16 @@ def test_runtime_identity_comes_from_fresh_child_output(initiative, capsys, monk
     assert not (target / "DO_NOT_USE_CALLER_PATH").exists()
 
 
-def amend_policy(core, target, path, plan_path, capsys):
-    record = core.read_cycle_record(target, path)
-    argv = ["initiative-amend", "--cycle-id", "cycle-1", "--initiative-manifest", "docs/initiatives/test/MANIFEST.json",
-            "--initiative-slice", "slice-a", "--initiative-digest", record["initiative"]["manifest_digest"],
+def amend_policy(core, target, plan_path, capsys, *, source=None):
+    manifest = "docs/initiatives/test/MANIFEST.json"
+    authority = source if source is not None else target
+    receipt = core.initiative_receipt(authority / manifest, "slice-a", authority)
+    argv = ["initiative-amend", "--cycle-id", "cycle-1", "--initiative-manifest", manifest,
+            "--initiative-slice", "slice-a", "--initiative-digest", receipt["manifest_digest"],
             "--plan", str(plan_path), "--expected-plan-digest", hashlib.sha256(plan_path.read_bytes()).hexdigest(),
             "--reason", "Synthetic policy revision", "--json"]
+    if source is not None:
+        argv.extend(["--initiative-source", str(source)])
     capsys.readouterr()
     core.command_initiative_amend(core.parser().parse_args([*argv, "--preflight"]))
     prepared = json.loads(capsys.readouterr().out)
@@ -304,6 +309,89 @@ def amend_policy(core, target, path, plan_path, capsys):
     result = json.loads(capsys.readouterr().out)
     assert result["status"] == "applied"
     return apply
+
+
+@pytest.mark.parametrize("change", ["editorial", "semantic", "declared_document_input"])
+def test_committed_authority_amendment_preserves_only_equivalent_evidence(initiative, fixture, capsys, change):
+    core, target, path, argv, _, plan_path = initiative
+    manifest = "docs/initiatives/test/MANIFEST.json"
+    doc = "docs/specs/test/CHANGELOG.md"
+    value = json.loads((target / manifest).read_text())
+    requirements = {
+        "INT-001": {"revision": "1", "depends_on": [], "gates": ["domain"]},
+        "INT-002": {"revision": "1", "depends_on": ["INT-001"], "gates": ["behavior"]},
+        "INT-003": {"revision": "1", "depends_on": [], "gates": ["contract"]},
+    }
+    for name in ("INT-002", "INT-003"):
+        value["statements"].append({**value["statements"][0], "id": name})
+        value["slices"][0]["requirements"].append(name)
+    (target / manifest).write_text(json.dumps(value))
+    core.git(target, "commit", "-am", "Declare prerequisite and independent requirements")
+    core.git(target, "push", "upstream", "HEAD:refs/heads/base")
+    digest = core.initiative_receipt(target / manifest, "slice-a", target)["manifest_digest"]
+    argv[argv.index("--initiative-digest") + 1] = digest
+
+    def program(gate):
+        return [sys.executable, "-B", "-c", f"print('{gate} checked')"]
+
+    declarations = {
+        gate: {"authority": "fixture", "argv": program(gate),
+               "inputs": [doc if gate == "domain" and change == "declared_document_input" else "tracked.txt"],
+               "environment": [], "toolchain_paths": [], "scope_complete": True}
+        for gate in ("domain", "behavior", "contract")
+    }
+    register_policy(initiative, capsys, evidence_policy={
+        "schema_version": 1, "requirements": requirements, "gates": declarations})
+
+    def qualify(gate, *paths):
+        selectors = [arg for name in paths for arg in ("--path", name)]
+        core.command_record_evidence(core.parser().parse_args([
+            "record-evidence", gate, "--authority", "fixture", *selectors, "--", *program(gate)]))
+
+    for gate in ("domain", "behavior", "spec", "contract"):
+        qualify(gate)
+    before = core.read_cycle_record(target, path)
+    core.git(fixture.repo, "merge", "--ff-only", "task")
+    revised = ("Require independent acceptance review.\n" if change == "semantic"
+               else "Editorial: clarify an existing example.\n")
+    (fixture.repo / doc).write_text(revised)
+    if change == "semantic":
+        value["statements"][0]["text"] = revised.strip()
+        (fixture.repo / manifest).write_text(json.dumps(value))
+        plan = json.loads(plan_path.read_text())
+        plan["evidence_policy"]["requirements"]["INT-001"]["revision"] = "2"
+        plan_path.write_text(json.dumps(plan))
+    core.git(fixture.repo, "commit", "-am", "Amend committed Discovery artifact")
+    amend_policy(core, target, plan_path, capsys, source=fixture.repo)
+    after = core.read_cycle_record(target, path)
+    assert after["engineering_profile"] == before["engineering_profile"]
+    assert after["initiative_amendments"][-1]["receipt"]["manifest_commit"] != before["initiative"]["manifest_commit"]
+    assert after["evidence"] == before["evidence"]
+    assert after["gates"]["contract"] == before["gates"]["contract"]
+
+    if change == "semantic":
+        decisions = core.completion_evidence_dispositions(target, after)
+        assert decisions["contract"]["evidence"] == before["gates"]["contract"]["evidence"]
+        for gate in ("domain", "behavior"):
+            assert after["gates"][gate]["result"] == "pending"
+            assert decisions[gate]["disposition"] != "retained"
+        return
+
+    (target / doc).write_text(revised)
+    qualify("spec", doc)
+    core.command_gate_commit(core.parser().parse_args([
+        "gate-commit", "--message", "Review amended authority", "--gates", "spec", "--paths", doc]))
+    current = core.read_cycle_record(target, path)
+    core.require_amendment_completion(target, current)
+    decisions = core.completion_evidence_dispositions(target, current)
+    assert decisions["contract"]["evidence"] == before["gates"]["contract"]["evidence"]
+    if change == "declared_document_input":
+        assert decisions["domain"]["reason_code"] == "validation_inputs_changed"
+        assert decisions["behavior"]["reason_code"] == "requirement_dependency_changed"
+    else:
+        for gate in ("domain", "behavior"):
+            assert decisions[gate]["disposition"] == "retained"
+            assert decisions[gate]["evidence"] == before["gates"][gate]["evidence"]
 
 
 def test_policy_only_revision_retains_unaffected_binding_and_retries_without_fake_git_commit(initiative, capsys):
@@ -316,7 +404,7 @@ def test_policy_only_revision_retains_unaffected_binding_and_retries_without_fak
     plan = json.loads(plan_path.read_text())
     plan["evidence_policy"]["gates"]["contract"] = dict(plan["evidence_policy"]["gates"]["domain"])
     plan_path.write_text(json.dumps(plan))
-    apply = amend_policy(core, target, path, plan_path, capsys)
+    apply = amend_policy(core, target, plan_path, capsys)
     after = core.read_cycle_record(target, path)
     assert after["gates"]["domain"] == before["gates"]["domain"]
     assert after["evidence"]["items"][identifier] == before["evidence"]["items"][identifier]
@@ -345,7 +433,7 @@ def test_policy_revision_reopens_changed_requirement_and_keeps_original_run(init
     for requirement in plan["evidence_policy"]["requirements"].values():
         requirement["revision"] = "2"
     plan_path.write_text(json.dumps(plan))
-    amend_policy(core, target, path, plan_path, capsys)
+    amend_policy(core, target, plan_path, capsys)
     after = core.read_cycle_record(target, path)
     assert after["gates"]["domain"]["result"] == "pending"
     assert after["evidence"]["items"][identifier] == before["evidence"]["items"][identifier]
@@ -399,7 +487,7 @@ def test_legacy_policy_enrollment_has_supported_capture_writer(initiative, capsy
         plan["evidence_policy"]["gates"]["domain"]["runtime"] = {
             "probe_argv": program, "probe_timeout_seconds": 5, "max_age_seconds": 3600}
     plan_path.write_text(json.dumps(plan))
-    amend_policy(core, target, path, plan_path, capsys)
+    amend_policy(core, target, plan_path, capsys)
     enrolled = core.read_cycle_record(target, path)
     assert enrolled["initiative_amendments"][-1]["evidence_policy_revision"]["kind"] == "enroll"
     assert enrolled["applicability_plan"] == original_plan

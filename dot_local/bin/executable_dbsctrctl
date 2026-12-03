@@ -8037,7 +8037,7 @@ def require_current_profile(root, record):
     profile = record["engineering_profile"]
     current = git(root, "rev-parse", f"HEAD:{profile['path']}", check=False).stdout.strip()
     if current != profile["blob"]:
-        fail("Engineering Profile changed; update the applicability plan")
+        fail("Engineering Profile changed; update the applicability plan with `dbsctrctl update-plan --plan <plan>`")
 
 
 def apply_stricter_plan(root, record, plan):

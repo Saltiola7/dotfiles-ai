@@ -1,5 +1,14 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## AMENDMENT-EVIDENCE-001 — Qualify selective amendment reuse
+
+Approved amendments to committed Discovery documents now have regression
+coverage for editorial, semantic, and validation-input changes. Equivalent
+bindings retain their original evidence IDs; a changed requirement or input
+requires revalidation of its dependency closure without discarding unrelated
+evidence. The reuse rules are unchanged. Stale-profile diagnostics name
+`dbsctrctl update-plan --plan <plan>`. Source-only draft PR.
+
 ## EVIDENCE-INVOCATION-001 — Preview declared test commands
 
 `evidence-plan` shows a bounded, privacy-filtered argv for declared gates.
