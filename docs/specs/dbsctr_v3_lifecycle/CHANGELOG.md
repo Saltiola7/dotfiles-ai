@@ -1,5 +1,18 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## RECONCILIATION-OWNERSHIP-001 — Attribute inherited merge paths
+
+`reconcile-target` recognizes its prepared merge, reports the exact parents
+and conflict paths, and summarizes large staged inventories (`--details`
+shows the bounded list). Review/Integrate evidence binds the resolved tree
+and both parents. Gate Commit and draft delivery use the same Git proof:
+inherited paths need no explicit arguments; resolutions and other edits do.
+Delivery skips inherited DVC pointers and rechecks approved, declared file
+objects on the selected remote without requiring an upload. Directory closure
+remains unverified. Regression coverage includes native Git reconciliation,
+external completion, and the pinned DVC runtime with a disposable local remote.
+Source-only draft PR into `main`; managed installation is a separate action.
+
 ## EVIDENCE-SANDBOX-DIAGNOSTICS-001 — Name why evidence output is withheld
 
 The first Linux consumer could not tell why an environment manager failed as

@@ -86,6 +86,34 @@ def test_native_file_upload_is_targeted_bound_and_independently_requeried(preser
     assert (repo / "result.txt").read_bytes() == b"synthetic file\n"
 
 
+def test_completion_accepts_verified_owned_file_without_upload(preservation_native, monkeypatch):
+    core, repo, remote, cache, run = preservation_native
+    (repo / "result.txt").write_bytes(b"synthetic completion result\n")
+    run("dvc", "add", "result.txt")
+    record, path, _ = declared_record(core, repo, run, "result.txt.dvc", monkeypatch)
+    run("dvc", "push", "-r", "backup", "result.txt.dvc")  # Pre-existing fixture object.
+    object_path = Path(run("dvc", "get", ".", "result.txt", "--show-url").strip())
+    assert object_path.is_relative_to(remote) and object_path.is_file()
+    core.record_declared_dvc_preservation(repo, path, record,
+        SimpleNamespace(declaration="outputs.json", remote="backup", upload=False))
+    assert "dvc_push" not in record
+    core.require_completion_dvc(repo, record, {"result.txt.dvc"})
+    alternate = remote.parent / "other-remote"
+    alternate.mkdir(mode=0o700)
+    run("dvc", "remote", "add", "--local", "other", str(alternate))
+    with pytest.raises(RuntimeError, match="preservation_scope_or_destination_not_approved"):
+        core.record_declared_dvc_preservation(repo, path, record,
+            SimpleNamespace(declaration="outputs.json", remote="other", upload=False))
+    run("dvc", "cache", "dir", "--local", str(cache.parent / "cold"))
+    core.require_completion_dvc(repo, record, {"result.txt.dvc"})
+    object_path.unlink()
+    with pytest.raises(RuntimeError, match="remote_objects_not_verified"):
+        core.require_completion_dvc(repo, record, {"result.txt.dvc"})
+    run("git", "rm", "result.txt.dvc")
+    run("git", "commit", "-m", "remove fixture pointer")
+    core.require_completion_dvc(repo, record, {"result.txt.dvc"})
+
+
 @pytest.mark.parametrize("when", ["during_push", "before_verification"])
 def test_upload_attempt_state_survives_interruption(preservation_native, monkeypatch, when):
     core, repo, _, _, run = preservation_native
@@ -172,6 +200,8 @@ def test_native_directory_member_absence_never_passes_even_with_present_dir_obje
     assert value["verification"]["status"] == "unavailable"
     assert "remote_directory_closure_unverified" in value["verification"]["reasons"]
     assert (repo / "dataset/item.txt").read_bytes() == b"synthetic directory member\n"
+    with pytest.raises(RuntimeError, match="remote_directory_closure_unverified"):
+        core.require_completion_dvc(repo, record, {"dataset.dvc"})
 
 
 def test_native_removal_checks_absent_unchanged_modified_and_ignored_data(tmp_path, monkeypatch):
