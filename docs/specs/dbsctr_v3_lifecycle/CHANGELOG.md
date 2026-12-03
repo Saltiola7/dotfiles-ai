@@ -1,5 +1,14 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## EVIDENCE-INVOCATION-001 — Preview declared test commands
+
+`evidence-plan` shows a bounded, privacy-filtered argv for declared gates.
+Known Python/pytest arguments and committed input selectors stay visible;
+ambiguous arguments and private values are withheld. Exact execution still
+requires the approved declaration. A synthetic nested pytest project passed
+both directly and through evidence capture with the same configuration and
+`--confcutdir`. Source-only draft PR; managed rollout is separate.
+
 ## RECONCILIATION-COMPAT-001 — Keep explicit-path merge commits
 
 Ordinary merges still use the full staged-path check at Gate Commit.
