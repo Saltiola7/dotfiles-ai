@@ -1,0 +1,6 @@
+{{- /* Effective Vertex project: the local answer, or on the RHEL target the machine's GOOGLE_VERTEX_PROJECT (INT-094, INT-107). */ -}}
+{{- if .dotfiles_ai.opencode.vertex_project -}}
+{{- .dotfiles_ai.opencode.vertex_project -}}
+{{- else if .dotfiles_ai.remote_user_environment.enabled -}}
+{{- env "GOOGLE_VERTEX_PROJECT" -}}
+{{- end -}}

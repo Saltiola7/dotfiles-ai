@@ -30,6 +30,11 @@ specifies compatible managed activation and one privately nominated successful
 cycle recovery after merged source. It preserves evidence and separates logical
 completion from physical cleanup; Discovery is not a live activation claim.
 
+The [generic RHEL target](features/rhel-target.md) (RRW-007L) is normative for any RHEL 10
+x86_64 machine: user-run install and chezmoi updates, stock Herdr under a user unit, shell
+files left to personal dotfiles, and the `google-vertex` provider mapping. It supersedes the
+RHEL parts of the two remote contracts below.
+
 The [remote Herdr runtime contract](features/remote-herdr-runtime.md) owns explicit
 per-user `[data.dotfiles_ai.herdr] runtime = "herdr-core" | "tui"` selection
 (`tui` by default). The foundation installs checksum-pinned core 0.1.18; native

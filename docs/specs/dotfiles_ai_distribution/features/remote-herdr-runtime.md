@@ -1,5 +1,11 @@
 # Remote Herdr Runtime Selection (RRW-007F)
 
+> **Superseded on the RHEL target by [the generic RHEL target](rhel-target.md) (RRW-007L,
+> 2026-12-03):** stock Herdr under the `herdr.service` user unit replaces the
+> `remote-herdr` controller, `herdr-core`, the desktop runtime and the custom build (rrw-018 outcome
+> "stock", INT-096). This file remains the historical record and still
+> applies where the RHEL target does not override it.
+
 ## Authority and readiness
 
 INT-077 and INT-079, coordinator Discovery #508, authorize one remote user's

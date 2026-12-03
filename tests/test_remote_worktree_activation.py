@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from test_worktrunk_native_policy import generation_source, git, policy, render_generation, storage_home
-from test_remote_personalisation import ROOT, render, foundation
+from test_remote_personalisation import ROOT, render
 
 
 @pytest.fixture
@@ -153,21 +153,11 @@ def test_activation_runs_after_installers_and_updaters():
 
 
 def test_ubi_qualifies_automatic_default_not_manual_activation():
-    smoke = (ROOT / 'tests/remote_user_environment_smoke.sh').read_text()
+    smoke = (ROOT / 'tests/rhel_target_smoke.sh').read_text()
     assert 'remote Worktrunk default apply activation qualification passed' in smoke
     assert 'install -m 0600 "$proposal"' not in smoke
     assert 'review_fixture_generation' not in smoke
     assert 'assert_activation_retained' in smoke
-
-
-def test_fresh_foundation_provisions_default_cache_before_snapshot(tmp_path, monkeypatch):
-    core = foundation(tmp_path, monkeypatch)
-    cache = core.HOME / '.cache/dotfiles-ai/dvc'
-    assert not cache.exists()
-    root = core.HOME / '.local/state/worktrees'
-    core.provision_workspace_directories({'workspaces': {'schema_version': 1, 'root': str(root)}})
-    assert cache.is_dir() and root.is_dir()
-    assert stat.S_IMODE(cache.stat().st_mode) == 0o700
 
 
 def test_publication_failure_retains_no_partial_activation(policy, activation, monkeypatch):
@@ -365,8 +355,8 @@ def test_policy_document_and_activation_hook_are_reached_together(tmp_path, syst
 
 
 def test_workstation_flag_unlocks_no_remote_user_target():
-    remote_only = {'.config/dotfiles-ai/herdr-core.json', '.config/dotfiles-ai/herdr-runtime.json',
-                   '.local/bin/remote-herdr', '.local/bin/remote-user-foundation',
+    remote_only = {'.config/systemd/user/herdr.service', '.local/bin/dotfiles-ai-update',
+                   '.local/bin/dotfiles-ai-herdr-cutover', 'install-05-herdr-service.sh',
                    'install-02-remote-tools.sh', 'install-03-remote-mise.sh',
                    'install-04-remote-opencode-service.sh', '.config/mise/config.toml'}
     remote = set(chezmoi_output(chezmoi_data('linux', True, False), 'managed').splitlines())

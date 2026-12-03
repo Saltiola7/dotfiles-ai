@@ -11,6 +11,7 @@ install-managed-dvc.sh
 .config/dotfiles-ai/workflow-policy.activation.json
 README.md
 LICENSE
+install/
 config.example.toml
 config.omarchy.example.toml
 config.omarchy-try.example.toml
@@ -24,16 +25,12 @@ graphify-out/
 Brewfile
 
 {{ if not .dotfiles_ai.remote_user_environment.enabled }}
-.config/dotfiles-ai/herdr-core.json
-.config/dotfiles-ai/herdr-runtime.json
-.local/bin/remote-herdr-core
-.local/bin/remote-herdr
-.config/systemd/user/remote-herdr-restore.service
-.config/systemd/user/remote-herdr-restore.timer
-.config/systemd/user/remote-herdr-tui.service
-.local/share/dotfiles-ai/remote-herdr/
-install-00z-remote-herdr-core.sh
-install-05-remote-herdr-runtime.sh
+.config/systemd/user/herdr.service
+install-05-herdr-service.sh
+.local/bin/dotfiles-ai-update
+.local/bin/dotfiles-ai-herdr-cutover
+.bashrc.d/00-dotfiles-ai-env.sh
+.bashrc.d/10-dotfiles-ai-worktrunk.sh
 .config/dotfiles-ai/runtime/prefect-mcp/.python-version
 install-02-remote-tools.sh
 install-03-remote-mise.sh
@@ -51,7 +48,7 @@ zz-remote-worktree-activation.sh
 {{ end }}
 
 {{ if and .dotfiles_ai.remote_user_environment.enabled (or .dotfiles_ai.knowledge_store.enabled .dotfiles_ai.hermes.enabled .dotfiles_ai.rnd.enabled) }}
-{{ fail "knowledge_store, hermes and rnd are unavailable on the remote-user profile" }}
+{{ fail "unavailable on the RHEL target: DKS (knowledge_store) is retired; hermes and rnd wait for their systemd port (INT-109)" }}
 {{ end }}
 
 {{ $clineDesktop := eq .dotfiles_ai.cline_desktop.enabled true }}
@@ -108,9 +105,6 @@ install-codex.sh
 {{ if ne .chezmoi.arch "arm64" }}
 .local/bin/opencode-install
 {{ end }}
-.local/bin/remote-user-bootstrap
-.local/bin/remote-user-foundation
-.local/bin/remote-agent-readiness
 install-00-remote-herdr.sh
 install-01-remote-opencode.sh
 {{ end }}
@@ -121,6 +115,32 @@ install-01-remote-opencode.sh
 {{ end }}
 {{ if .dotfiles_ai.remote_user_environment.enabled }}
 enable-atuin-server.sh
+# RHEL target (RRW-007L, INT-105): personal dotfiles own the shell files, prompt and atuin;
+# earlier rendered copies stay in place. dotfiles-ai adds only ~/.bashrc.d drop-ins.
+.bashrc
+.bash_profile
+.common_profile
+.config/starship.toml
+.config/atuin/config.toml
+install-starship.sh
+install-atuin.sh
+install-bash-preexec.sh
+# Retired on the RHEL target with the herdr-host restore path (stock Herdr resumes agents).
+.local/bin/herdr-server-owner
+.local/bin/herdr-opencode-restore
+{{ if not .dotfiles_ai.personal_ai.enabled }}
+# Personal AI is optional on the RHEL target (INT-097).
+.local/bin/codex
+.local/bin/codex-archive
+.local/bin/codex-control-plane
+.local/bin/codex-install
+.local/bin/codex-project
+.local/bin/codex-rollback
+.local/bin/codex-update-all
+install-codex.sh
+project-codex.sh
+update-codex.sh
+{{ end }}
 {{ end }}
 {{ if not .dotfiles_ai.remote_workspace.enabled }}
 .config/dotfiles-ai/remote-workspace.env
@@ -155,7 +175,7 @@ enable-atuin-server.sh
 .config/dotfiles-ai/knowledge/projects.json
 .local/share/dbsctr-knowledge/
 {{ end }}
-{{ if not .dotfiles_ai.opencode.vertex_project }}
+{{ if not (or .dotfiles_ai.opencode.vertex_project (and .dotfiles_ai.remote_user_environment.enabled (env "GOOGLE_VERTEX_PROJECT"))) }}
 .config/opencode/agents/build-claude.md
 .config/opencode/agents/explore-vertex.md
 .config/opencode/agents/scout-vertex.md
@@ -185,9 +205,6 @@ build-herdr-host.sh
 .local/bin/opencode-install
 install-01-remote-opencode.sh
 {{ end }}
-.local/bin/remote-user-bootstrap
-.local/bin/remote-user-foundation
-.local/bin/remote-agent-readiness
 install-00-remote-herdr.sh
 {{ end }}
 .local/bin/dksctl
@@ -210,12 +227,10 @@ install-dbsctr-quality-services.sh
 {{ if or .dotfiles_ai.remote_user_environment.enabled $workstation }}
 !.config/dotfiles-ai/workflow-policy.json
 {{ end }}
-{{ if .dotfiles_ai.remote_user_environment.enabled }}
-!.config/dotfiles-ai/herdr-core.json
-!.config/dotfiles-ai/herdr-runtime.json
-{{ end }}
+{{ if not (and .dotfiles_ai.remote_user_environment.enabled (not .dotfiles_ai.personal_ai.enabled)) }}
 !.config/dotfiles-ai/codex-managed
 !.config/dotfiles-ai/codex-managed/**
+{{ end }}
 {{ if and $clineVertex $clineCLI }}
 !.config/dotfiles-ai/cline-vertex.json
 {{ end }}
@@ -251,9 +266,6 @@ install-atuin.sh
 install-bash-preexec.sh
 install-guest-development-tools.sh
 .local/bin/docker
-.local/bin/remote-user-bootstrap
-.local/bin/remote-user-foundation
-.local/bin/remote-agent-readiness
 {{ end }}
 
 {{ if not .dotfiles_ai.linux_workstation.enabled }}

@@ -113,11 +113,13 @@ def data(
     codex_channel: str = "stable",
     remote_user_environment: bool = False,
     knowledge_postgres: bool = False,
+    personal_ai: bool = True,
 ) -> dict:
     return {
         "dotfiles_ai": {
             "distribution": {"repository": "https://github.com/example/dotfiles-ai.git"},
             "knowledge_store": {"enabled": False, "postgres_enabled": knowledge_postgres},
+            "personal_ai": {"enabled": personal_ai},
             "state": {"root": state_root},
             "codex": {
                 "channel": codex_channel,
@@ -246,6 +248,7 @@ def chezmoi(
     codex_channel: str = "stable",
     remote_user_environment: bool = False,
     knowledge_postgres: bool = False,
+    personal_ai: bool = True,
     template: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
@@ -259,7 +262,7 @@ def chezmoi(
                              workspace_runtime=workspace_runtime, codex_version=codex_version,
                              codex_channel=codex_channel,
                              remote_user_environment=remote_user_environment,
-                             knowledge_postgres=knowledge_postgres)),
+                             knowledge_postgres=knowledge_postgres, personal_ai=personal_ai)),
             *args,
         ],
         input=template,

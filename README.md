@@ -18,7 +18,7 @@ replace the DBSCTR specifications as lifecycle authority.
 | Start isolated native task work | [Native Task Workspaces](#native-task-workspaces) |
 | Configure Git identities and signed commits | [Git identity and signing guide](docs/git-identity-signing.md) |
 | Enable autonomous R&D | [Optional Autonomous RD](#optional-autonomous-rd) |
-| Plan a standalone RHEL 10 user | [RHEL 10 Remote User Foundation](#rhel-10-remote-user-foundation) |
+| Install for your user on RHEL 10 | [RHEL target](#rhel-target) |
 | Maintain this repository | [Update And Validate](#update-and-validate) and [Documentation Authority](#documentation-authority) |
 | Update tools and dependencies | [Manual update runbook](docs/UPDATES.md) |
 
@@ -240,8 +240,8 @@ automatically. Worktrunk 0.81.0 and later compute a new custom destination after
 pre-switch, so the existing storage hook cannot validate that destination before
 creation. This includes the v0.83.0 pinned on the Linux workstation and in CI.
 The source guards accept exactly 0.83.0, 0.81.0 and 0.80.0: the Linux
-workstation pins 0.83.0, macOS keeps 0.81.0 and the remote-user foundation
-retains 0.80.0. Changing native version requires matching policy activation
+workstation pins 0.83.0, macOS keeps 0.81.0 and the RHEL target retains
+0.80.0. Changing native version requires matching policy activation
 after qualification.
 
 For example, an operator can prepare a task against the repository's protected
@@ -301,67 +301,32 @@ autonomous execution. See [`docs/RND_RUNBOOK.md`](docs/RND_RUNBOOK.md) for trans
 status and historical recovery reference. Project maintainers must qualify the
 native identity, complete capture and permission routes before re-enabling dispatch.
 
-## RHEL 10 Remote User Foundation
+## RHEL target
 
-The approved successor remote user role targets a standalone RHEL 10 x86_64
-home without changing the Fedora Lima profile. RRW-002 implements the UBI 10
-CI replacement, IAP-only client and local-only Atuin configuration. Native x86_64
-UBI install/retry/reapply/update/rollback smoke passed; full RHEL-host and actual
-user qualification remain separate. Prior CentOS proof is historical, not a RHEL
-acceptance claim. See the
-[successor contract](docs/specs/dotfiles_ai_distribution/features/remote-user-rollout-runtime.md#approved-rhel-successor-rrw-002).
-Host bootstrap supplies system
-packages; this source owns pinned user-local `chezmoi`, tools, and configuration.
-System prerequisites include `lsof` and `xz`; foundation readiness also verifies
-the pinned Worktrunk runtime before running authentication probes.
+Each user installs dotfiles-ai for their own account on any RHEL 10 x86_64
+machine by following [`docs/RHEL_INSTALL.md`](docs/RHEL_INSTALL.md); the
+[RHEL target contract](docs/specs/dotfiles_ai_distribution/features/rhel-target.md)
+is normative. No step uses `sudo` or asks for a credential.
 
-```sh
-git clone https://github.com/Saltiola7/dotfiles-ai.git \
-  "$HOME/.local/share/chezmoi-dotfiles-ai"
-revision=$(git -C "$HOME/.local/share/chezmoi-dotfiles-ai" rev-parse HEAD)
-"$HOME/.local/share/chezmoi-dotfiles-ai/dot_local/bin/executable_remote-user-bootstrap" \
-  bootstrap "$revision"
-```
-
-The bootstrap accepts only a full commit identity, rejects unowned or symlinked
-paths, verifies the public source, installs checksum-pinned `chezmoi`, creates a
-mode-`0600` non-secret config for the current home, and invokes the existing
-foundation apply. The foundation records an owner-private managed-target
-manifest and emits content-free status:
-
-```sh
-remote-user-foundation status
-remote-user-foundation retry
-remote-user-foundation rollback
-remote-user-foundation refresh-auth
-```
-
-Rendering and startup never authenticate providers. OpenAI, Vertex, Codex,
-1Password login remain explicit per-user operations. The RHEL successor keeps
-Atuin local-only: no history synchronization, server activation, or startup
-login/sync request. Existing history and credential stores remain untouched. Atuin
-server, PostgreSQL, knowledge services, R&D scheduling, and privileged container
-daemons stay disabled.
-
-After the foundation succeeds, each user runs their own interactive logins:
-
-```sh
-opencode auth login
-vertex-reauth
-codex login
-op signin
-remote-agent-readiness
-```
-
-Set only the non-secret Vertex project in the private config before running
-`vertex-reauth`. The readiness command returns fixed OpenAI, Vertex, Codex, and
-1Password success/failure classes plus `ready` or `auth_pending`; it discards
-provider output and never prints account, credential, content, session, or path
-data.
-`refresh-auth` validates the recorded revision, managed targets, configuration,
-and pinned runtime versions before running that probe. Damage becomes
-`failed_retryable`; incomplete login becomes `auth_pending`; complete probes
-become `ready`. It never starts a login.
+- **Install:** `install/rhel.py` checks host prerequisites, places SHA-256-verified
+  chezmoi 2.69.4 in `~/.local/bin`, clones this source tracking `main`, writes
+  `~/.config/dotfiles-ai/chezmoi.toml` if missing, and applies.
+- **Update and roll back:** `dotfiles-ai-update` follows `main`;
+  `dotfiles-ai-update --rollback <full sha>` applies an earlier commit.
+- **Features:** `personal-ai` (Codex CLI and personal sign-in), `onepassword`,
+  `pm-kernel`, `prefect-mcp`, `jfrog-cli` and `history-projection` are off unless
+  chosen with `--feature`. DKS is retired; Hermes and R&D are refused until a
+  systemd port.
+- **Herdr:** stock Herdr 0.9.5 runs under the user unit `herdr.service`, enabled
+  at install, and resumes agent panes after a restart or reboot.
+- **Shell:** dotfiles-ai adds only `~/.bashrc.d/` drop-ins; your personal dotfiles
+  own `.bashrc`, prompt and atuin. Files an earlier release wrote stay in place.
+- **Sign-in:** run `vertex-reauth` for the `google-vertex` provider; the machine's
+  `GOOGLE_VERTEX_PROJECT`/`GOOGLE_VERTEX_LOCATION` or your local values supply the
+  project. Other providers use their own login.
+- **Migration:** move from the retired `remote-herdr` runtime with
+  `dotfiles-ai-herdr-cutover` (`--rollback` to undo, `--retire` after a verified
+  restart). `remote-user-bootstrap` and `remote-user-foundation` are retired.
 
 ## JFrog guidance and optional CLI
 
@@ -502,7 +467,7 @@ and replace `/home/you` with your home path. Use this independent config for
 The opt-in `linux_workstation.enabled` profile installs native x86_64 Herdr,
 OpenCode and Codex and deploys the shared agent configuration. It preserves
 Omarchy shell configuration and disables guest VMs in the example. It does not
-use the standalone remote-user role (RHEL successor qualification pending).
+use the [RHEL target](#rhel-target).
 Authenticate providers separately on the laptop.
 
 On Omarchy (including Try Omarchy), the workstation profile also ensures that

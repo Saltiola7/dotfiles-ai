@@ -1,0 +1,4 @@
+interface:
+  display_name: "Dotfiles AI Install"
+  short_description: "Install dotfiles-ai's RHEL target for yourself"
+  default_prompt: "Use $dotfiles-ai-install to install or convert dotfiles-ai's RHEL target with my chosen features."

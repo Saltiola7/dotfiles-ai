@@ -82,16 +82,18 @@ def prepare():
         'https://github.com/Saltiola7/dotfiles-ai.git')
     run('git', '-C', str(SOURCE), 'checkout', '--detach')
     CONFIG.parent.mkdir(parents=True, mode=0o700)
-    # Public bootstrap helper only downloads and verifies chezmoi. No stubs.
-    spec = importlib.util.spec_from_file_location('bootstrap', '/opt/f01/bootstrap.py')
+    # The public RHEL installer's checksum-verified chezmoi download only. No stubs.
+    spec = importlib.util.spec_from_file_location('rhel_install', '/opt/f01/rhel.py')
     if spec is None or spec.loader is None:
-        raise InvariantFailure('bootstrap loader unavailable')
+        raise InvariantFailure('installer loader unavailable')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    print('F01: prepare bootstrap-config', flush=True)
-    module.prepare_config()
+    print('F01: prepare example-config', flush=True)
+    example = (SOURCE / 'config.remote-user.example.toml').read_text()
+    CONFIG.write_text(example.replace('/home/you', str(HOME)))
+    CONFIG.chmod(0o600)
     print('F01: prepare install-chezmoi', flush=True)
-    module.install_chezmoi()
+    module.install_chezmoi(HOME)
     # Empty real config prevents unrelated plugins/MCP/provider integrations.
     # This fixture qualifies unit/wrapper/native behavior, NOT the full profile.
     config_dir = HOME / '.config/opencode'

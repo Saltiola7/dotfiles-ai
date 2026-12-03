@@ -1,0 +1,37 @@
+#!/bin/bash
+# RHEL target (RRW-007L): stock Herdr under the herdr.service user unit (INT-096).
+# While the retired remote-herdr runtime is still in use this changes nothing and
+# points to dotfiles-ai-herdr-cutover, so an apply never disturbs a running TUI.
+set -euo pipefail
+target="$HOME/.local/bin/herdr"
+version={{ .dotfiles_ai.herdr.version | quote }}
+url={{ .dotfiles_ai.herdr.linux_amd64_asset_url | quote }}
+sha256={{ .dotfiles_ai.herdr.linux_amd64_asset_sha256 | quote }}
+[[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || { echo "the RHEL target requires Linux x86_64" >&2; exit 1; }
+for unit in remote-herdr-tui.service remote-herdr-restore.timer; do
+    if systemctl --user is-enabled --quiet "$unit" 2>/dev/null || systemctl --user is-active --quiet "$unit" 2>/dev/null; then
+        echo "dotfiles-ai: the retired remote-herdr runtime is still in use; run dotfiles-ai-herdr-cutover to move to herdr.service" >&2
+        exit 0
+    fi
+done
+replaced=""
+if ! { [[ -x $target && ! -L $target ]] && printf '%s  %s\n' "$sha256" "$target" | sha256sum --check --status; }; then
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp" "$target.new"' EXIT
+    curl -fsSL --retry 3 --retry-all-errors --connect-timeout 10 --max-time 180 "$url" -o "$tmp/herdr"
+    printf '%s  %s\n' "$sha256" "$tmp/herdr" | sha256sum --check --status || { echo "Herdr download does not match the pinned SHA-256" >&2; exit 1; }
+    install -d -m 0755 "${target%/*}"
+    install -m 0755 "$tmp/herdr" "$target.new"
+    [[ $("$target.new" --version) == "herdr $version" ]] || { echo "managed Herdr version mismatch" >&2; exit 1; }
+    mv -f "$target.new" "$target"
+    replaced=1
+fi
+systemctl --user daemon-reload
+systemctl --user is-enabled --quiet herdr.service || systemctl --user enable --quiet herdr.service
+if systemctl --user is-active --quiet herdr.service; then
+    [[ -z $replaced ]] || echo "dotfiles-ai: Herdr $version installed; run 'systemctl --user restart herdr.service' when convenient (agents resume)"
+elif "$target" status server --json 2>/dev/null | grep -Eq '"running"[[:space:]]*:[[:space:]]*true'; then
+    echo "dotfiles-ai: a Herdr server runs outside herdr.service; stop it with 'herdr server stop', then 'systemctl --user start herdr.service'" >&2
+else
+    systemctl --user start herdr.service
+fi

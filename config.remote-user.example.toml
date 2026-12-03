@@ -1,4 +1,7 @@
-# Copy to ~/.config/dotfiles-ai/chezmoi.toml and replace /home/you.
+# RHEL target configuration. install/rhel.py writes this file to
+# ~/.config/dotfiles-ai/chezmoi.toml from your --feature choices when it is
+# missing (see docs/RHEL_INSTALL.md). To write it by hand, copy it there and
+# replace /home/you.
 # Credentials, tokens, provider sessions, and encryption keys do not belong here.
 sourceDir = "/home/you/.local/share/chezmoi-dotfiles-ai"
 persistentState = "/home/you/.local/state/dotfiles-ai/chezmoi.boltdb"
@@ -6,12 +9,16 @@ persistentState = "/home/you/.local/state/dotfiles-ai/chezmoi.boltdb"
 [data.dotfiles_ai.remote_user_environment]
 enabled = true
 
-# Setup creates these user-owned roots; explicit apply initializes fresh
-# default-home activation. Existing/stale activation still requires owner review.
-# Keep repo-path-hash layout.
+# Explicit apply initializes fresh default-home activation.
+# Existing/stale activation still requires owner review. Keep repo-path-hash layout.
 [data.dotfiles_ai.workspaces]
 schema_version = 1
 root = "/home/you/.local/state/worktrees"
+
+# Optional features are off unless chosen; change one, then run dotfiles-ai-update.
+[data.dotfiles_ai.personal_ai]
+# Codex CLI, personal provider sign-in, personal default models and tools.
+enabled = false
 
 [data.dotfiles_ai.onepassword]
 enabled = false
@@ -28,41 +35,22 @@ enabled = false
 [data.dotfiles_ai.history_projection]
 enabled = false
 
+[data.dotfiles_ai.pm_kernel]
+enabled = false
+postgres_enabled = false
+
 [data.dotfiles_ai.codex]
 channel = "stable"
 
 [data.dotfiles_ai.opencode]
 # Setup records the user's tab-bar preference: auto, on, off; empty is unmanaged.
 # tab_bar_mode = "off"
-# Set the non-secret project before starting the user-owned Vertex login.
+# The google-vertex provider uses the machine's GOOGLE_VERTEX_PROJECT and
+# GOOGLE_VERTEX_LOCATION when they are exported, else these values.
+# Run vertex-reauth yourself; no credential belongs here.
 vertex_project = ""
 vertex_location = "global"
 vertex_account = ""
 
-[data.dotfiles_ai.herdr]
-# Either "tui" (compatibility default) or "herdr-core" for the desktop client.
-# Setup writes this explicit per-user choice; never infer it from OS Login.
-runtime = "tui"
-launchagent = false
-host_enabled = false
-
-[data.dotfiles_ai.atuin]
-# Remote history stays local; the role ignores any inherited sync endpoint.
-sync_address = ""
-server_enabled = false
-
-[data.dotfiles_ai.hermes]
-enabled = false
-
-[data.dotfiles_ai.rnd]
-enabled = false
-
-[data.dotfiles_ai.pm_kernel]
-enabled = false
-postgres_enabled = false
-
-[data.dotfiles_ai.knowledge_store]
-enabled = false
-quality_services_enabled = false
-postgres_enabled = false
-reconcile_enabled = false
+# Not available on the RHEL target: DKS (knowledge_store) is retired, and
+# hermes and rnd stay macOS-only until a later systemd port. Leave them unset.

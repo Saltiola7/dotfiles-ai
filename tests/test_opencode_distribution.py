@@ -256,8 +256,6 @@ def test_native_guard_preserves_client_standard_input(native_host_fixture, monke
 
 
 def test_native_guard_launch_fits_herdr_inventory(native_host_fixture, monkeypatch, tmp_path):
-    from test_remote_herdr_native import native as herdr_native
-
     _, _, scripts = native_host_fixture
     bin_dir = tmp_path / 'record-python'
     bin_dir.mkdir()
@@ -277,7 +275,9 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
     assert result.returncode == 0, result.stderr
     argv = json.loads(capture.read_text())
     inventory = [{'foreground': {'argv': argv}}]
-    assert herdr_native.layout._json_copy(inventory) == inventory
+    # Herdr's process inventory carries argv as plain JSON strings.
+    assert json.loads(json.dumps(inventory)) == inventory
+    assert all(isinstance(item, str) for item in argv)
     assert 'synthetic-private' not in json.dumps(argv)
     assert json.loads(result.stdout)[:2] == ['--server', 'http://127.0.0.1:12345']
 

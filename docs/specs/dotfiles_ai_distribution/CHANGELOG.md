@@ -1,5 +1,24 @@
 # dotfiles-ai Distribution Changelog
 
+## RRW-007L Discovery — Generic RHEL target (2026-12-03)
+
+Discovery only, no implementation. [features/rhel-target.md](features/rhel-target.md)
+specifies a generic RHEL 10 x86_64 target with no company values:
+- **Install and update:** each user installs from `docs/RHEL_INSTALL.md` and updates with
+  chezmoi tracking `main`.
+- **Herdr:** stock Herdr runs under the `herdr.service` user unit (rrw-018 outcome "stock":
+  four restart runs passed, ready in 1.7 s, and agents resumed with no client attached). The
+  `remote-herdr` controller, `herdr-core`, the desktop runtime and the custom build retire there.
+- **Shell:** shell files, prompt and atuin move to each user's personal dotfiles; dotfiles-ai
+  adds only `~/.bashrc.d` drop-ins.
+- **Optional features:** setup asks about each optional feature. DKS stays retired, and Hermes
+  and the R&D worker stay refused until a follow-up systemd port (INT-109).
+- **OpenCode:** the built-in `google-vertex` provider maps `GOOGLE_VERTEX_PROJECT` and
+  `GOOGLE_VERTEX_LOCATION`, and `google-vertex-anthropic` is removed (hard switch).
+
+Coordinator: `rhel-remote-workspace` INT-086, INT-088, INT-091 to INT-098, INT-100 and INT-102
+to INT-109.
+
 ## HELD-TUI-REBUILD-002 — Diagnose same-OS restart qualification failures
 
 PR qualification stopped at the existing same-OS restore check with exit

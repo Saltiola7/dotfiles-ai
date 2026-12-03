@@ -1,0 +1,25 @@
+# RHEL target (RRW-007L, INT-096): stock Herdr serves the default session and resumes
+# each agent pane's exact OpenCode session after a restart, with or without a client.
+[Unit]
+Description=Herdr server (dotfiles-ai)
+Wants=opencode-shared.service
+After=opencode-shared.service
+
+[Service]
+Type=simple
+Environment=PATH=%h/.local/bin:%h/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin
+Environment=XDG_CONFIG_HOME=%h/.config
+Environment=XDG_DATA_HOME=%h/.local/share
+Environment=XDG_STATE_HOME=%h/.local/state
+Environment=XDG_CACHE_HOME=%h/.cache
+Environment=HERDR_CONFIG_PATH=%h/.config/herdr/config.toml
+Environment=LANG=C.UTF-8
+WorkingDirectory=%h
+ExecStart=%h/.local/bin/herdr server
+Restart=on-failure
+RestartSec=2
+KillMode=mixed
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target

@@ -50,8 +50,8 @@ Do not overwrite a live lock to conceal other drift; investigate it separately.
 Remote mise enables `idiomatic_version_file_enable_tools = ["python"]`.
 Repository `.python-version` files now select project Python instead of inheriting
 the global Prefect baseline. Install the requested interpreter with mise in that
-repository; uv still never downloads interpreters. Foundation calls remain
-isolated from project/HOME version files and keep their pinned adapter Python.
+repository; uv still never downloads interpreters. Installer and adapter calls
+remain isolated from project/HOME version files and keep their pinned adapter Python.
 
 ### Remote Worktrunk activation (RRW-F03)
 
@@ -75,7 +75,7 @@ that is a symlink fails the tool hook; remove or replace it before apply. See th
 Fork A may document this step, but neither fork writes the owner's activation.
 Without it new allocation still refuses; existing work remains retained.
 
-### Existing Codex users upgrading the foundation
+### Existing Codex users upgrading
 
 `codex-project` preserves native top-level `tui` and `notice` tables, including
 first-launch screen-reader detection, without accepting edits to managed models,
@@ -87,70 +87,101 @@ file digests; exact private preimages and transaction recovery remain in place.
 Old projectors cannot read version 2, so downgrading to one needs separately
 reviewed metadata migration, not an unconditional rollback/reset.
 
-Fork A owns the subsequent immutable source pin, revision fetch through
-`remote-user-bootstrap`, convergence observer, and authorized rollout. This repair
-does not touch the owner's live config, sessions, history or authentication.
+On the RHEL target each user receives this repair with their own
+`dotfiles-ai-update`; the retired revision fetch through `remote-user-bootstrap`
+no longer applies. This repair does not touch the owner's live config, sessions,
+history or authentication.
 Keep native config writers quiescent for a guaranteed upgrade snapshot; projector
 locks coordinate projectors, not an independently writing Codex process. Observed
 intervening writes cause refusal with the journal retained, not an automatic reset.
 
-### Setup keys and supported flags
+### Setup keys and features (RRW-007L)
 
-RRW-007A keeps the user-owned remote source independent of the personal overlay.
-Start from `config.remote-user.example.toml`; keep it mode 0600. The setup owner
-supplies these non-secret settings before foundation apply:
+Each user installs the RHEL target with [`install/rhel.py`](../install/rhel.py) as
+described in the [RHEL install runbook](RHEL_INSTALL.md). The installer writes
+`~/.config/dotfiles-ai/chezmoi.toml` (shaped like `config.remote-user.example.toml`)
+only when it is missing; keep it private. It records these non-secret settings:
 
 | TOML key | Type / value | Ownership |
 |---|---|---|
-| `sourceDir` | absolute path to the pinned shared clone | Setup |
-| `persistentState` | absolute user-owned chezmoi state file | Setup |
-| `data.dotfiles_ai.remote_user_environment.enabled` | boolean `true` | Remote role selection |
+| `sourceDir` | absolute path to the source clone, tracking `main` | Installer |
+| `persistentState` | absolute user-owned chezmoi state file | Installer |
+| `data.dotfiles_ai.remote_user_environment.enabled` | boolean `true` | RHEL target selection |
 | `data.dotfiles_ai.workspaces.schema_version` | integer `1` | Existing Worktrunk policy |
-| `data.dotfiles_ai.workspaces.root` | absolute `HOME/.local/state/worktrees` | Setup creates the root; policy retains `<repo>-<path-hash>/<branch>` |
-| `data.dotfiles_ai.herdr.launchagent` | boolean `false` | macOS host machinery remains unavailable |
-| `data.dotfiles_ai.herdr.host_enabled` | boolean `false` | No GUI host app |
+| `data.dotfiles_ai.workspaces.root` | absolute `HOME/.local/state/worktrees` | Policy retains `<repo>-<path-hash>/<branch>` |
 
-`remote-user-foundation supported-flags` prints the canonical flag-to-data-key
-mapping as JSON, without reading credentials or starting services. Fork A's
-`pins.toml` `supported_flags` uses the names in the first column below; the setup
-script writes the TOML key in the second column.
+Each optional feature is off unless chosen with `--feature`. To change one later,
+edit its `enabled` key and run `dotfiles-ai-update`.
 
-| Supported flag | TOML key | Type / default |
+| `--feature` | TOML key | Type / default |
 |---|---|---|
+| `personal-ai` | `data.dotfiles_ai.personal_ai.enabled` | boolean / `false` |
 | `onepassword` | `data.dotfiles_ai.onepassword.enabled` | boolean / `false` |
-| `prefect_mcp` | `data.dotfiles_ai.prefect_mcp.enabled` | boolean / `false` |
-| `pm_kernel` | `data.dotfiles_ai.pm_kernel.enabled` | boolean / `false` |
-| `jfrog_cli` | `data.dotfiles_ai.jfrog_cli.enabled` | boolean / `false` |
-| `history_projection` | `data.dotfiles_ai.history_projection.enabled` | boolean / `false` |
-| `opencode.vertex_project` | `data.dotfiles_ai.opencode.vertex_project` | string / empty |
+| `prefect-mcp` | `data.dotfiles_ai.prefect_mcp.enabled` | boolean / `false` |
+| `pm-kernel` | `data.dotfiles_ai.pm_kernel.enabled` | boolean / `false` |
+| `jfrog-cli` | `data.dotfiles_ai.jfrog_cli.enabled` | boolean / `false` |
+| `history-projection` | `data.dotfiles_ai.history_projection.enabled` | boolean / `false` |
 
-Keep `data.dotfiles_ai.knowledge_store.enabled`,
-`data.dotfiles_ai.hermes.enabled` and `data.dotfiles_ai.rnd.enabled` false. Remote
-render and foundation configuration reject enabling them. Existing per-user
-options retain their owners: Vertex location/account, 1Password account selection,
-and Prefect profile/API URL plus credential **environment-variable names** may be
-supplied through their existing documented tables. Never put tokens or copied
-provider state in setup config. Enabling a feature does not log the user in or
-grant permission to copy another user's data. PM Kernel's local CLI does not imply
-PostgreSQL activation; history projection does not imply a Linux refresh daemon.
+`personal-ai` gates Codex CLI on the RHEL target. `remote-user-bootstrap` and
+`remote-user-foundation` (`apply`, `retry`, `rollback`, `status`, `refresh-auth`,
+`supported-flags`) are retired on this target; `dotfiles-ai-update` follows `main`
+and `dotfiles-ai-update --rollback <full sha>` applies an earlier commit.
+Keys this target no longer reads (`herdr.runtime`, the `herdr_core` table) are
+reported as ignored and left in place.
 
-The foundation installs checksum-pinned user-local `mise` and `gh`. Enabling
-`prefect_mcp` additionally installs pinned user-local `uv` and **mise-managed
-Python 3.13.18** through the reviewed global config/lock. RRW-007C supersedes the
-earlier host-provisioned Python prerequisite; Fork A only verifies enabled Prefect
-on the next setup run. The existing adapter retains its frozen lock,
+DKS is retired, and Hermes and the R&D worker stay macOS-only until a later
+systemd port: the installer and render refuse `knowledge_store`, `hermes` and
+`rnd` on this target.
+
+Existing per-user options retain their owners: Vertex location/account, 1Password
+account selection, and Prefect profile/API URL plus credential
+**environment-variable names** may be supplied through their existing documented
+tables. Never put tokens or copied provider state in setup config. Enabling a
+feature does not log the user in or grant permission to copy another user's data.
+Choosing `pm-kernel` at install also sets `pm_kernel.postgres_enabled`; history
+projection does not imply a Linux refresh daemon.
+
+The RHEL target installs checksum-pinned user-local `mise`, `gh` and `uv`.
+Enabling `prefect_mcp` additionally installs **mise-managed Python 3.13.18**
+through the reviewed global config/lock. RRW-007C supersedes the earlier
+host-provisioned Python prerequisite; an enabled Prefect is verified on the next
+install or update. The existing adapter retains its frozen lock,
 `--system` interpreter selection and `--no-python-downloads`; no Python download
 by uv or lock migration is implied. Remote integrity checks effective local data and
 the installed tool bytes. The source owns pins; local config cannot override them.
 The bounded tool check runs on every apply without redownloading matching bytes;
-same-revision retry repairs damaged tools before foundation success is recorded.
+a repeated install or update repairs damaged tools.
 
 Worktrunk root qualification/activation remains separately governed by
 `workflow-policy`; creating the root or setting a data key does not bypass its
-storage checks. Existing checkouts do not move. The foundation owns `.bashrc` and
-sources readable `.bashrc.d/*.sh` snippets in shell glob order; another source may
-own disjoint snippets, not `.bashrc` itself. Remote Herdr receives its release's
-generated skill, native OpenCode integration, and enabled agent-session restore.
+storage checks. Existing checkouts do not move.
+
+On the RHEL target dotfiles-ai no longer manages `.bashrc`, `.bash_profile`,
+`.common_profile`, starship (binary and config), atuin (binary, config and server)
+or bash-preexec; the user's personal dotfiles own shell, prompt and atuin. Files an
+earlier release rendered stay in place. dotfiles-ai adds only `~/.bashrc.d/`
+drop-ins: `00-dotfiles-ai-env.sh` (PATH for `~/.local/bin` and mise shims,
+`UV_PYTHON_DOWNLOADS=never`), `00-dotfiles-ai-mise.sh` and
+`10-dotfiles-ai-worktrunk.sh`. RHEL's default `.bashrc` sources them; the installer
+reports how to enable them otherwise and never edits `.bashrc`.
+
+Herdr on the RHEL target is stock Herdr 0.9.5 (the `linux_amd64_asset_*` pin)
+under the systemd user unit `herdr.service`, which runs `herdr server`, is enabled
+at install and resumes agents with `[session] resume_agents_on_restore = true`,
+paced by `startup_per_agent_delay_ms = 250`. Herdr receives its release's generated
+skill and native OpenCode integration. The `remote-herdr` controller,
+`remote-herdr-core` (herdr-core 0.1.18), the custom `0.9.5+rrw.007k.1` build,
+`remote-herdr-tui.service`, `remote-herdr-restore.{service,timer}` and
+`remote-agent-readiness` are retired. Move from the old runtime with
+`dotfiles-ai-herdr-cutover` (`--rollback`, then `--retire` after a verified
+restart); see section 6 of the [RHEL install runbook](RHEL_INSTALL.md#6-herdr).
+
+OpenCode on the RHEL target uses the built-in `google-vertex` provider with
+`project: "{env:GOOGLE_VERTEX_PROJECT}"` and `location: "{env:GOOGLE_VERTEX_LOCATION}"`
+when the machine exports them, otherwise the local `vertex_project` and
+`vertex_location`, and the isolated `vertex-reauth` credential.
+`google-vertex-anthropic` is no longer rendered there; macOS and Omarchy are
+unchanged.
 
 The remote shared source owns `.config/mise/config.toml`, its Linux-x64
 `mise.lock`, and `.bashrc.d/00-dotfiles-ai-mise.sh`. Its locked native installer
@@ -161,15 +192,16 @@ intact. mise shims are available noninteractively; interactive activation retain
 each repository's own version selection. uv never downloads interpreters, and a
 global `UV_PYTHON` value does not override project toolchains. See the
 [remote mise contract](specs/dotfiles_ai_distribution/features/remote-mise-toolchain.md).
-Foundation/adapter installation uses the thin `remote-mise` context to isolate
+Adapter installation uses the thin `remote-mise` context to isolate
 that reviewed global config from HOME/project configs and global fragments.
 Remote Prefect's source-owned `.python-version` participates in its immutable
 generation digest: a pin update creates a new qualified generation and retains
 the older environment, rather than silently reusing a different interpreter.
 
-This is a source contract, not a live RHEL acceptance receipt. Record the actual
-merged foundation SHA and bootstrap checksum only after protected delivery; live
-setup, authentication, owner overlay and colleague acceptance remain separate.
+This is a source contract, not a live RHEL acceptance receipt. The normative
+contract is the [RHEL target specification](specs/dotfiles_ai_distribution/features/rhel-target.md);
+live install, Herdr cutover, authentication and other users' acceptance remain
+separate.
 
 ## Check after a package-manager upgrade
 
@@ -254,7 +286,7 @@ Worktrunk need the reviewed pin/qualification procedure below, not a generic
 | Optional Cline Desktop / CLI | Independent default-off `cline_desktop.enabled` and `cline_cli.enabled` switches select missing-only installation. Desktop uses the official Homebrew `cline-app` cask on macOS; new CLI installations use npm `cline@3.0.73` on macOS/Linux. Existing installations keep their owner/version. Desktop updates use its native updater or explicitly selected Homebrew cask upgrade; CLI updates use explicit npm installation after reviewing the candidate. Do not replace the deprecated Homebrew CLI formula with npm implicitly. Shared Vertex configuration requires CLI 3+, uses `cline_vertex.enabled` and inherits `opencode.vertex_*`; `cline-vertex` / `cline-desktop` supply the exact ADC path renewed by `vertex-reauth` in a dedicated `~/.cline-vertex` profile and loopback Hub. Finish managed sessions and stop only that profile Hub before changing ADC paths/ports; reauthentication may require restarting it. Default Cline profiles/history remain separate. Check local readiness with each launcher's `--check`, not a paid model request. Native settings preimages under `~/.config/dotfiles-ai/backups/cline/` can contain secrets: retain privately, restore only with Cline stopped, and never publish them. Setting a switch false does not uninstall or delete native data. |
 | Native OpenCode | [Bootstrap](../dot_local/bin/executable_opencode-install.tmpl) is missing-only on supported macOS ARM64 and Linux ARM64/AMD64 source routes; reapply is not an upgrade and must not downgrade a healthy newer binary. The [contract](specs/dotfiles_ai_distribution/features/native-platform-updates.md) selects native notify/manual `/update`, no automatic installation or implicit shared-service restart. Use only after that environment's native ownership is qualified/activated. Do not invoke legacy `opencode-update-all` on selected native routes. Legacy Linux pins in TOML are not native update authority. |
 | Native Codex | macOS ARM64 [bootstrap](../dot_local/bin/executable_codex-install.tmpl) owns the separate native install directory and preserves `CODEX_HOME`. On the qualified native route, use explicit `codex update` through the managed environment exporting `CODEX_INSTALL_DIR`; no legacy `codex-update-all`. The explicit [headless Linux ARM64 profile](../config.headless-server.example.toml) has its own native missing-only route; ordinary Linux routing remains distinct in [the apply hook](../run_after_update-codex.sh.tmpl). The contract requires native daemon automatic installation disabled independently of notifications; its settings interface was qualified for 0.160.1 and needs requalification on later releases. |
-| Herdr | Chezmoi owns the version/protocol/asset URL/SHA-256 tuple in [defaults](../.chezmoidata.toml), with selected local TOML overrides. Review/update the coherent tuple for each supported architecture, installers and matching skill; this is not a `herdr update` command. The [macOS installer](../run_onchange_before_install-herdr.sh.tmpl) checks the asset, version and server protocol, then uses supported live handoff without killing/restarting panes. It refuses incompatible clients, missing handoff support or more than 64 panes. The [Linux installer](../run_onchange_after_install-00-remote-herdr.sh.tmpl) refuses an executable upgrade while its server is active; defer to a separately approved maintenance plan, not an automatic stop. See the operational hold below. |
+| Herdr | Chezmoi owns the version/protocol/asset URL/SHA-256 tuple in [defaults](../.chezmoidata.toml), with selected local TOML overrides. Review/update the coherent tuple for each supported architecture, installers and matching skill; this is not a `herdr update` command. The [macOS installer](../run_onchange_before_install-herdr.sh.tmpl) checks the asset, version and server protocol, then uses supported live handoff without killing/restarting panes. It refuses incompatible clients, missing handoff support or more than 64 panes. The [Omarchy installer](../run_onchange_after_install-00-remote-herdr.sh.tmpl) refuses an executable upgrade while its server is active; defer to a separately approved maintenance plan, not an automatic stop. The RHEL target installs the stock 0.9.5 `herdr-linux-x86_64` asset from the same `linux_amd64_asset_url`/`linux_amd64_asset_sha256` pin (SHA-256 `14d9e8bc8b4a9e0118d77c32266f76d461f09b40342eb23752960bd89f59929d`) and runs it under the systemd user unit `herdr.service` through [its service script](../run_after_install-05-herdr-service.sh.tmpl), which changes nothing while the retired runtime is still in use and, on a pin bump, replaces the executable and asks for a unit restart (agents resume); the custom build and `herdr-core` are retired there. See the operational hold below. |
 | Worktrunk | Homebrew owns the Mac executable. The source validator supports exact **0.83.0, 0.81.0 and 0.80.0** on every host; activation binds the actual version. The macOS bundle hook requires and pins 0.81.0 before non-upgrading reapply. [Linux workstation](../run_onchange_after_install-00-workstation-tools.sh.tmpl) pins 0.83.0 and refuses to replace another installed version; [guest/remote](../run_onchange_after_install-guest-development-tools.sh.tmpl) stays on checksum-pinned 0.80.0. [CI](../.github/workflows/test.yml) exercises 0.83.0. Follow [Worktrunk on macOS](#worktrunk-on-macos) and [Worktrunk on the Linux workstation](#worktrunk-on-the-linux-workstation); source support does not activate a host. |
 | Homebrew and host prerequisites | Brewfile contains only the Anomaly tap, `mise` and `worktrunk`; it is not a complete host inventory. Chezmoi, Git, Python, uv, Bun, Lima and other preinstalled host prerequisites retain their actual native installation owner unless a source installer explicitly owns them. Review each owner's supported update procedure separately; no blanket Brew/OS upgrade or second competing installer. |
 | Python / uv / Bun / CI | [pyproject.toml](../pyproject.toml) requires Python >=3.12 and a pytest test group; [uv.lock](../uv.lock) owns its resolved transitive test dependencies. Review constraints and regenerate/review the lock together when changing that family; updating uv itself is separate from updating this lock. [CI](../.github/workflows/test.yml) selects Python 3.14 for PR/main and 3.12–3.15 for weekly/manual compatibility, with frozen explicit interpreter selection. It retains Node 26.12.1, Node-24-based setup actions, Bun 1.4.4 and the separate `opencode-ai@1.19.4` test fixture. Those are not live OpenCode pins or permission for a global Bun upgrade. Review the [RHEL userland workflow](../.github/workflows/rhel-remote-user.yml) independently. |
@@ -263,7 +295,7 @@ Worktrunk need the reviewed pin/qualification procedure below, not a generic
 | Podman, Compose, PostgreSQL and Atuin server | Supported containers are rootless **inside selected managed guests**, not a host-runtime rollout ([configuration](../config.example.toml)). Podman comes from guest provisioning; Compose is asset-pinned. PostgreSQL image/backup location are selected local inputs. PostgreSQL runs as a rootless podman quadlet selected by `enable-pm-postgres` (the darwin Lima configure path retired 2026-11-18). Review enabled Atuin/Postgres service configuration, image compatibility, backups and exact restart/migration plan separately. |
 | Embeddings, reranker and models | Optional [embedding installer](../run_onchange_after_install-dbsctr-embedding.sh.tmpl) owns exact llama.cpp/model revisions, sizes and hashes. [Quality installer](../run_onchange_after_install-dbsctr-quality-services.sh.tmpl) and [space manifests](../private_dot_config/dotfiles-ai/knowledge/) own additional runtime/model identities. A new model is not just “latest”: preserve dimensions, space compatibility, artifact verification and required benchmark activation. Keep retrieval activation separate from candidate installation. No paid model requests are needed for this runbook. |
 | Auth CLIs | Guest/remote `op` and gcloud are version/checksum-pinned by the guest installer; host `op`, gcloud, `gh` and optional Tailscale retain their actual installation owner unless explicitly provisioned. Updating a binary is not credential migration or reauthentication consent. Preserve isolated ADC, Keychain and per-environment boundaries; never print tokens or copy credentials between hosts/guests. |
-| Shell tools and skills | [Atuin](../run_onchange_after_install-atuin.sh.tmpl), [Starship](../run_onchange_after_install-starship.sh.tmpl) and [bash-preexec](../run_onchange_after_install-bash-preexec.sh.tmpl) retain their selected source-owned pins. Repository [skills](../dot_agents/skills/) update with reviewed source; [Herdr skill](../run_onchange_after_install-herdr-skill.sh.tmpl) is generated by its matching binary. Other preinstalled skills are not automatically owned here. |
+| Shell tools and skills | [Atuin](../run_onchange_after_install-atuin.sh.tmpl), [Starship](../run_onchange_after_install-starship.sh.tmpl) and [bash-preexec](../run_onchange_after_install-bash-preexec.sh.tmpl) retain their selected source-owned pins where those installers still run. They no longer apply to the RHEL target, where personal dotfiles own shell, prompt and atuin and dotfiles-ai adds only `~/.bashrc.d/` drop-ins. Repository [skills](../dot_agents/skills/) update with reviewed source; [Herdr skill](../run_onchange_after_install-herdr-skill.sh.tmpl) is generated by its matching binary. Other preinstalled skills are not automatically owned here. |
 | Global Graphify | This source's [native uv bootstrap and skill hook](../run_onchange_after_install-graphify.sh.tmpl) owns the single executable version/dependency recipe on macOS ARM64. Existing healthy installations are retained, not upgraded or migrated on reapply. The [project adapter](../dot_local/bin/executable_dbsctr-project-graphify) consumes this CLI with each cycle's exact version selection. Follow [Graphify](#graphify) before an explicit update; personal dotfiles must not retain a competing package/installer declaration. |
 | Optional DKS Graphify | The [quality installer](../run_onchange_after_install-dbsctr-quality-services.sh.tmpl) stages the separate hash-pinned SQL runtime 0.9.48 used by [dbsctr-graphify](../dot_local/bin/executable_dbsctr-graphify). Package, Python, runtime and producer identities are jointly bound. Preserve it and its disabled state; updating the global CLI neither updates nor qualifies this consumer. |
 | OpenCode plugins and SDKs | [Managed configuration](../.chezmoitemplates/opencode.json.tmpl) selects `@dietrichgebert/ponytail@4.10.3` and unversioned `@ai-sdk/openai-compatible` provider adapters. Repository [DKS tool](../private_dot_config/opencode/tools/dks.ts) and [maintenance observer](../private_dot_config/dotfiles-ai/opencode-maintenance-observer/tui.ts) consume distinct OpenCode plugin APIs. Review their native runtime compatibility and actual resolver ownership; source identifiers alone are not a transitive lock. Preserve vendor-owned caches/locks excluded by [.chezmoiignore](../.chezmoiignore). Loading/installing a plugin is not a read-only probe. |
@@ -316,14 +348,15 @@ grant installation, restart, minor-version migration or fleet authority.
   Node version selected for test commands. Bun 1.4.4 includes separate security
   fixes; retain installer ownership if a package-manager release lags.
 
-- Host Atuin/Starship may be Homebrew-owned while guest/remote installers pin
-  Atuin 18.17.1 and Starship 1.26.0. Their source installers exclude macOS; do not
-  diagnose newer host clients as guest pin violations.
+- Host Atuin/Starship may be Homebrew-owned while guest installers pin
+  Atuin 18.17.1 and Starship 1.26.0. Their source installers exclude macOS and no
+  longer apply to the RHEL target; do not diagnose newer host or RHEL clients as
+  guest pin violations.
 - Hermes pins its wheel and Python interpreter, but does not supply a repository
   transitive dependency lock. Record its resolved environment separately before
   any explicit upgrade; do not promise reproducibility from the wheel hash alone.
-- [Remote bootstrap](../dot_local/bin/executable_remote-user-bootstrap) separately
-  pins chezmoi 2.69.4 on Linux AMD64. Lima's guest literals and ordinary Codex guest
+- The [RHEL installer](../install/rhel.py) separately pins chezmoi 2.69.4 on Linux
+  AMD64 and verifies its SHA-256. Lima's guest literals and ordinary Codex guest
   bootstrap are independent of the current host's native installation.
 - CI action tags and runner/container tags may move. The
   [RHEL userland job](../.github/workflows/rhel-remote-user.yml) uses `ubuntu-latest` and
@@ -334,9 +367,12 @@ grant installation, restart, minor-version migration or fleet authority.
   separate. Record the selected base revision,
   runtime versions and any workflow/check-name migration in implementation
   evidence; UBI installation does not establish live RHEL, SELinux, systemd,
-  OS Login or rootless-Podman qualification. Remote-only local Atuin history must
-  not disable host/Fedora sync. See the
-  [RHEL successor contract](specs/dotfiles_ai_distribution/features/remote-user-rollout-runtime.md#approved-rhel-successor-rrw-002).
+  OS Login or rootless-Podman qualification. The RHEL target no longer manages
+  Atuin; any per-user local history comes from personal dotfiles and must not
+  disable host/Fedora sync. See the
+  [RHEL successor contract](specs/dotfiles_ai_distribution/features/remote-user-rollout-runtime.md#approved-rhel-successor-rrw-002)
+  (historical) and the
+  [RHEL target specification](specs/dotfiles_ai_distribution/features/rhel-target.md).
 - Explicitly select the supported validation interpreter. An unconstrained
   `uv run` may choose a newer installed Python than the tested CI matrix even
   while `python3` resolves another interpreter. Package lock identity does not
@@ -543,9 +579,9 @@ compatible helper/lock generation; an unavailable backend is not proof of dirty
 outputs, failed authentication or missing remote data. GCS connectivity needs its
 own authorized check. Guest/remote environments remain unactivated until their
 own qualification; the source installer is not fleet consent.
-Automatic installation is qualified for macOS and for the managed remote Linux
-x86_64 profile, where explicit foundation apply deploys the lock and installer
-and installs the pinned user-local uv. Other platforms, including the Linux
+Automatic installation is qualified for macOS and for the RHEL target (Linux
+x86_64), where the user's install or `dotfiles-ai-update` deploys the lock and
+installer and installs the pinned user-local uv. Other platforms, including the Linux
 workstation profile, exclude the installer, and explicit unsupported execution
 refuses before writes. Managed DVC consumers on those platforms require a
 separately qualified runtime; an unavailable runtime retains work without
@@ -562,7 +598,11 @@ is never a production runtime override.
 Herdr source defaults now select 0.9.5/protocol 22. The macOS ARM64 isolated
 named-server probe and both selected asset checksums qualify only those source
 inputs—not live handoff, Linux execution, guest updates or deployment. The separate
-guest literals remain 0.9.1. Upstream 0.9.5 stops installing Codex turn hooks and
+guest literals remain 0.9.1. The RHEL target uses the stock Linux x86_64 pin
+(`herdr-linux-x86_64`, SHA-256
+`14d9e8bc8b4a9e0118d77c32266f76d461f09b40342eb23752960bd89f59929d`) under
+`herdr.service`; the stock restore test passed graceful and server-kill restarts
+on that release. Upstream 0.9.5 stops installing Codex turn hooks and
 uses screen detection for Codex status; review existing integration configuration
 and any `herdr integration install codex` change inside the exact approved host
 plan, never run it automatically as pin maintenance. See the

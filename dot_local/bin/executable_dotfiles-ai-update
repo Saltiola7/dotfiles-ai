@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Update dotfiles-ai's RHEL target to main, or roll back to an earlier commit (RRW-007L).
+
+    dotfiles-ai-update                 # chezmoi update with the dotfiles-ai configuration
+    dotfiles-ai-update --rollback SHA  # apply an earlier full commit of main
+
+Refuses, changing nothing, when the source checkout has local changes. After a
+rollback, the next plain update returns to main.
+"""
+
+import argparse
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tomllib
+
+COMMIT = re.compile(r"[0-9a-f]{40}")
+
+
+def git(source, *args):
+    return subprocess.run(["git", "-C", str(source), *args], text=True, capture_output=True, check=False)
+
+
+def fail(message):
+    print(f"dotfiles-ai-update: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--rollback", metavar="SHA", help="full commit of main to apply")
+    args = parser.parse_args(argv)
+    config = Path(os.environ.get("DOTFILES_AI_CONFIG", "~/.config/dotfiles-ai/chezmoi.toml")).expanduser()
+    try:
+        source = Path(tomllib.loads(config.read_text())["sourceDir"]).expanduser()
+    except (OSError, KeyError, tomllib.TOMLDecodeError):
+        fail(f"cannot read sourceDir from {config}; install with docs/RHEL_INSTALL.md first")
+    chezmoi = shutil.which("chezmoi") or str(Path("~/.local/bin/chezmoi").expanduser())
+    if git(source, "status", "--porcelain").stdout.strip():
+        fail(f"{source} has local changes; nothing was changed")
+    if git(source, "fetch", "--quiet", "origin", "main").returncode != 0:
+        fail("fetching origin/main failed; nothing was changed")
+    if args.rollback is not None:
+        if not COMMIT.fullmatch(args.rollback):
+            fail("--rollback needs a full 40-character commit")
+        if git(source, "merge-base", "--is-ancestor", args.rollback, "origin/main").returncode != 0:
+            fail("that commit is not on main; nothing was changed")
+        if git(source, "checkout", "--quiet", "--detach", args.rollback).returncode != 0:
+            fail("checking out the commit failed")
+        command = [chezmoi, "--config", str(config), "apply"]
+    else:
+        if git(source, "symbolic-ref", "--quiet", "HEAD").returncode != 0:
+            if git(source, "checkout", "--quiet", "main").returncode != 0:
+                fail("returning the source to main failed")
+        command = [chezmoi, "--config", str(config), "update"]
+    sys.exit(subprocess.run(command, check=False).returncode)
+
+
+if __name__ == "__main__":
+    main()

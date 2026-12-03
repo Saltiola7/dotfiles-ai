@@ -6,7 +6,7 @@
 | Owner | Project maintainers |
 | Languages/frameworks | Go templates, TOML, JSON, Markdown, Python, Bash, and launchd plist |
 | Modules | Python, Security, Cloud |
-| Runtime/platform support | Try Omarchy VM (Arch Linux aarch64 workstation, the sole workstation target since the 2026-11-18 retirement); remote user environments (RHEL 10 x86_64 qualification pending); optional default-off Omarchy security-toolchain profile. Apple macOS remains an apply target but is neither a development host nor tested in CI (owner decision 2026-11-24); Fedora Lima guests retired 2026-11-18; chezmoi; OpenCode; Codex CLI; Herdr; launchd/systemd user services; Python `>=3.12` tests |
+| Runtime/platform support | Try Omarchy VM (Arch Linux aarch64 workstation, the sole workstation target since the 2026-11-18 retirement); the generic RHEL target for any RHEL 10 x86_64 machine ([features/rhel-target.md](features/rhel-target.md), RRW-007L; qualification pending); optional default-off Omarchy security-toolchain profile. Apple macOS remains an apply target but is neither a development host nor tested in CI (owner decision 2026-11-24); Fedora Lima guests retired 2026-11-18; chezmoi; OpenCode; Codex CLI; Herdr; launchd/systemd user services; Python `>=3.12` tests |
 | Compatibility | Stable local TOML keys and managed state boundaries; OpenCode-default automation; sanitized defaults; qualified native platform-local installer ownership with compatibility and recovery checks |
 | Trust/data | Public configuration; credentials and machine identifiers remain local |
 | Delivery | Feature branch and draft pull request; managed local deployment only after affected gates pass |

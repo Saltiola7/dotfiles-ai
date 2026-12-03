@@ -7,7 +7,7 @@ import sys
 import tomllib
 
 import pytest
-from test_remote_personalisation import ROOT, foundation, render
+from test_remote_personalisation import ROOT, render
 from test_prefect_mcp_runtime import launcher, layout, fake_install
 
 
@@ -73,26 +73,6 @@ def test_native_lock_rewrite_converges_without_reset_or_force(tmp_path):
     for _ in range(2):
         subprocess.run(command, check=True, capture_output=True)
         assert destination.read_bytes() == canonical
-
-
-def test_native_lock_ubi_reapply_gate_is_explicit():
-    smoke = (ROOT / 'tests/remote_user_environment_smoke.sh').read_text()
-    assert 'mise" lock --global --platform linux-x64' in smoke
-    assert 'remote native mise lock and enabled Prefect reapply passed' in smoke
-    feature = (ROOT / 'docs/specs/dotfiles_ai_distribution/features/remote-mise-toolchain.md').read_text()
-    assert 'RRW-F04' in feature and 'byte-identical' in feature
-    assert 'without resetting the' in feature
-    assert 'Native mise lock formatting (RRW-F04)' in (ROOT / 'docs/UPDATES.md').read_text()
-
-
-def test_idiomatic_project_pin_qualification_keeps_foundation_boundary():
-    smoke = (ROOT / 'tests/remote_user_environment_smoke.sh').read_text()
-    assert 'printf \'3.14\\n\' >"$idiomatic_project/.python-version"' in smoke
-    assert 'install python@3.14' in smoke
-    assert '$(python3 --version) == Python\\ 3.14.*' in smoke
-    assert 'remote-mise" exec -- python --version' in smoke
-    assert 'remote idiomatic Python version file qualification passed' in smoke
-    assert 'Repository Python version files (RRW-F05)' in (ROOT / 'docs/UPDATES.md').read_text()
 
 
 @pytest.mark.parametrize('remote', [False, True])
@@ -213,46 +193,6 @@ def test_enabled_mise_hook_requires_the_exact_python_pin(tmp_path, version):
     assert result.returncode == (0 if version == '3.13.18' else 1)
 
 
-@pytest.mark.parametrize('fault', ['', 'version', 'outside'])
-def test_foundation_qualifies_mise_interpreter_path_and_version(tmp_path, monkeypatch, fault):
-    import hashlib
-    core = foundation(tmp_path, monkeypatch, '[data.dotfiles_ai.prefect_mcp]\nenabled = true\n')
-    data = core.configuration()
-    binary = core.HOME / '.local/bin'
-    binary.mkdir(parents=True)
-    for name, key in [('mise', 'mise_sha256'), ('gh', 'gh_binary_sha256'), ('uv', 'uv_binary_sha256')]:
-        path = binary / name
-        path.write_bytes(b'fixture')
-        path.chmod(0o755)
-        data['remote_user_environment'][key] = hashlib.sha256(path.read_bytes()).hexdigest()
-    # Full foundation validation includes its managed core pin before mise.
-    # Supply valid synthetic bytes so these cases reach the Python boundary.
-    herdr_core = binary / 'herdr-core'
-    herdr_core.write_bytes(b'fixture-core')
-    herdr_core.chmod(0o755)
-    data['herdr_core']['binary_sha256'] = hashlib.sha256(herdr_core.read_bytes()).hexdigest()
-    install_context(binary)
-    install = core.HOME / '.local/share/mise/installs/python/3.13.18'
-    interpreter = install / 'bin/python3.13'
-    interpreter.parent.mkdir(parents=True)
-    interpreter.write_bytes(b'fixture-python')
-    interpreter.chmod(0o755)
-    selected = interpreter if fault != 'outside' else Path('/usr/bin/python3')
-    def command(*args, **kwargs):
-        if args[0] == str(binary / 'remote-mise'):
-            assert args[:4] == (str(binary / 'remote-mise'), 'exec', '--', str(binary / 'uv'))
-            assert '--no-python-downloads' in args
-            return subprocess.CompletedProcess(args, 0, stdout=str(selected))
-        assert args[0] == str(interpreter)
-        return subprocess.CompletedProcess(args, 0, stdout='3.13.17' if fault == 'version' else '3.13.18')
-    monkeypatch.setattr(core, 'command', command)
-    if fault:
-        with pytest.raises(RuntimeError, match='Python'):
-            core.validate_tool_integrity(data)
-    else:
-        core.validate_tool_integrity(data)
-
-
 def test_remote_python_pin_changes_adapter_generation_identity(launcher, layout):
     before = launcher.input_identity(layout.base)[0]
     (layout.base / '.python-version').write_text('3.13.18\n')
@@ -303,35 +243,13 @@ def install_context(binary):
     path.chmod(0o755)
 
 
-@pytest.mark.parametrize('status', [0, 23])
-def test_optional_smoke_diagnostics_preserve_failure(tmp_path, status):
-    smoke = (ROOT / 'tests/remote_user_environment_smoke.sh').read_text()
-    diagnostic = smoke.split('# BEGIN optional-apply diagnostics\n', 1)[1].split(
-        '# END optional-apply diagnostics', 1)[0]
-    helper = tmp_path / 'foundation'
-    helper.write_text('import subprocess\n'
-        'def command(*args, **kwargs):\n'
-        f'    return subprocess.run(["/bin/sh", "-c", "echo fixture-out; echo fixture-error >&2; exit {status}"],'
-        ' check=True, text=True, capture_output=True)\n'
-        'def main():\n'
-        '    try: command()\n'
-        '    except subprocess.CalledProcessError: raise SystemExit(1)\n')
-    result = subprocess.run([sys.executable, '-', '0' * 40, str(helper)], input=diagnostic,
-                            text=True, capture_output=True)
-    assert result.returncode == (0 if status == 0 else 1)
-    if status:
-        assert 'fixture-out' in result.stderr
-        assert 'fixture-error' in result.stderr
-    else:
-        assert result.stderr == ''
-
-
 def test_optional_smoke_checks_python_in_user_shell_before_interference():
-    smoke = (ROOT / 'tests/remote_user_environment_smoke.sh').read_text()
+    smoke = (ROOT / 'tests/rhel_target_smoke.sh').read_text()
     assert 'command -v python3.13' in smoke
     assert '$(python3.13 --version)' in smoke
     assert 'Python 3.13.18' in smoke
-    assert smoke.index('command -v python3.13') < smoke.index('# Deliberately invalid extra configs')
+    # The interpreter is reached through the drop-ins alone, before the second install.
+    assert smoke.index('command -v python3.13') < smoke.index('# A second install changes nothing')
 
 
 def normalization_script():
