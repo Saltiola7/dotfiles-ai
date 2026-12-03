@@ -22496,6 +22496,89 @@ def command_validate(args):
         raise SystemExit(2 if pending else 1)
 
 
+def public_pytest_selector(root, arg, inputs, *, kind):
+    path, *nodes = arg.split("::")
+    if (len(arg) > 512 or review_unsafe(arg)
+            or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*", path)
+            or len(nodes) > 2 or any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", node) for node in nodes)
+            or nodes and (kind != "selector" or not path.endswith(".py"))
+            or not any(path == item or path.startswith(item + "/") for item in inputs)):
+        return False
+    try:
+        evidence_policy_paths([path])
+    except RuntimeError:
+        return False
+    entry = git(root, "--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", path,
+                env=INSPECT_ENV, check=False).stdout
+    header, tab, name = entry.partition("\t")
+    if not tab or name != path + "\0":
+        return False
+    directory = header.startswith("040000 tree ")
+    regular = header.startswith(("100644 blob ", "100755 blob "))
+    if kind == "--confcutdir":
+        return directory
+    if kind == "-c":
+        return regular
+    if directory:
+        return not nodes
+    if not regular or not path.endswith(".py"):
+        return False
+    # A selector suffix is free text unless the identifier also occurs in
+    # the committed test definition. Parameter values are never displayed.
+    for index, node in enumerate(nodes):
+        definition = f"class {node}" if len(nodes) == 2 and index == 0 else f"def {node}("
+        if git(root, "--literal-pathspecs", "grep", "-q", "-F", "-e", definition, "HEAD", "--", path,
+               env=INSPECT_ENV, check=False).returncode:
+            return False
+    return True
+
+
+def evidence_invocation_preview(root, declaration):
+    """Project only known command roles; never use the saved invocation as prose."""
+    argv = declaration["argv"]
+    withheld = "[REDACTED]"
+    display = [withheld] * len(argv)
+    tool = PurePosixPath(argv[0]).name
+    index, pytest_command = 1, tool == "pytest"
+    if pytest_command:
+        display[0] = tool
+    elif re.fullmatch(r"python(?:3(?:\.[0-9]{1,2})?)?", tool):
+        display[0] = tool
+        while index < len(argv) and argv[index] in {"-B", "-I"}:
+            display[index] = argv[index]
+            index += 1
+        if argv[index:index + 2] == ["-m", "pytest"]:
+            display[index:index + 2] = argv[index:index + 2]
+            index += 2
+            pytest_command = True
+    while pytest_command and index < len(argv):
+        arg = argv[index]
+        option, separator, value = arg.partition("=")
+        if arg in {"-q", "-v", "-s", "-x", "-ra", "--collect-only", "--disable-warnings"}:
+            display[index] = arg
+        elif argv[index:index + 2] == ["-p", "no:cacheprovider"]:
+            display[index:index + 2] = argv[index:index + 2]
+            index += 1
+        elif option in {"--confcutdir", "-c"}:
+            if separator:
+                safe = public_pytest_selector(root, value, declaration["inputs"], kind=option)
+                display[index] = option + "=" + (value if safe else withheld)
+            else:
+                display[index] = option
+                index += 1
+                if index < len(argv) and public_pytest_selector(
+                        root, argv[index], declaration["inputs"], kind=option):
+                    display[index] = argv[index]
+        elif arg.startswith("-"):
+            break  # Unknown options may consume later arguments; their roles are not known.
+        elif public_pytest_selector(root, arg, declaration["inputs"], kind="selector"):
+            display[index] = arg
+        index += 1
+    if len(ledger_payload(display).encode()) > 4096:
+        display = []
+    return {"argv": display, "redacted": display != argv}
+
+
 def command_evidence_plan(args):
     checks = reuse_checks(args.check)
     root = root_dir()
@@ -22517,8 +22600,11 @@ def command_evidence_plan(args):
                     reusable.append(identifier)
                 else:
                     refused[identifier] = code
-        gates[name] = {"result": gate["result"], "obligation": "declared" if policy and name in policy["gates"]
-                       else "undeclared", "reusable": reusable, "refused": refused}
+        declaration = policy["gates"].get(name) if policy else None
+        gates[name] = {"result": gate["result"], "obligation": "declared" if declaration else "undeclared",
+                       "reusable": reusable, "refused": refused}
+        if declaration:
+            gates[name]["invocation"] = evidence_invocation_preview(root, declaration)
     selection = reuse_selection(root, record)
     if selection is None:
         selected = {"status": "unavailable", "error_code": "continuous_validation_owner_unavailable"}
