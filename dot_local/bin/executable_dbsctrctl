@@ -21801,7 +21801,7 @@ def preservation_manifest_observations(value):
 
 
 def template_provenance(root, name):
-    """None for unchanged regular template bytes from the recorded target, else a fixed cause."""
+    """None for unchanged regular template bytes from the recorded target (or a follow-up's staged default), else a fixed cause."""
     if name != ".env.template":
         return "not_a_template"
     try:
@@ -21822,23 +21822,35 @@ def template_provenance(root, name):
         target = target.stdout.strip()
         if git(root, "merge-base", "--is-ancestor", baseline["head"], target, check=False).returncode:
             return "recorded_target_not_descended"
+        sources = [target]
         pending = git(root, "rev-parse", "--verify", "-q", "MERGE_HEAD", check=False)
         if pending.returncode == 0 and pending.stdout.strip() != target:
-            return "merge_in_progress"
-        entry = git(root, "ls-tree", "-z", target, "--", name).stdout
-        fields = entry.rstrip("\0").split("\t")
-        if len(fields) != 2 or fields[1] != name:
-            return "target_lacks_template"
-        mode, kind, blob = fields[0].split()
-        if mode not in ("100644", "100755") or kind != "blob":
-            return "target_entry_not_regular"
+            # Only a follow-up's staged default merge, the `reconcile-target` source, may add a source.
+            follow_up = validate_follow_up(root, record)
+            if follow_up is None or pending.stdout.strip() != follow_up["observed_base"]:
+                return "merge_in_progress"
+            sources.append(pending.stdout.strip())
+        entries, cause = [], None
+        for source in sources:
+            fields = git(root, "ls-tree", "-z", source, "--", name).stdout.rstrip("\0").split("\t")
+            if len(fields) != 2 or fields[1] != name:
+                cause = cause or "target_lacks_template"
+                continue
+            mode, kind, blob = fields[0].split()
+            if mode not in ("100644", "100755") or kind != "blob":
+                cause = cause or "target_entry_not_regular"
+                continue
+            entries.append((mode, blob))
+        if not entries:
+            return cause
         index = git(root, "ls-files", "--stage", "-z", "--", name).stdout
-        if index != f"{mode} {blob} 0\t{name}\0":
+        accepted = [blob for mode, blob in entries if index == f"{mode} {blob} 0\t{name}\0"]
+        if not accepted:
             return "index_differs"
         path = root / name
         if path.is_symlink() or not path.is_file():
             return "worktree_entry_not_regular"
-        if git(root, "hash-object", "--no-filters", "--", name, check=False).stdout.strip() != blob:
+        if git(root, "hash-object", "--no-filters", "--", name, check=False).stdout.strip() not in accepted:
             return "content_differs"
         return None
     except (RuntimeError, OSError, ValueError, TypeError, KeyError):
