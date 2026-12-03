@@ -1,5 +1,11 @@
 # Remote User Rollout Runtime
 
+> **Superseded on the RHEL target by [the generic RHEL target](rhel-target.md) (RRW-007L,
+> 2026-12-03):** each user installs and updates from `docs/RHEL_INSTALL.md` with
+> chezmoi tracking `main`; the revision-pinned `remote-user-bootstrap` and `remote-user-foundation`
+> commands are retired there (INT-092, INT-106). This file remains the historical record and still
+> applies where the RHEL target does not override it.
+
 ## Outcome
 
 RWUE-005A supplies the public user-owned runtime required before private
