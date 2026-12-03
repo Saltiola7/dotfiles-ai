@@ -4,6 +4,7 @@ Fixture consent and GitHub observations do not authenticate a production actor.
 """
 import copy
 import json
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -574,3 +575,86 @@ def test_followup_read_rejects_malformed_binding(followup, capsys, change):
     path.write_text(json.dumps(record))
     with pytest.raises(RuntimeError, match="follow-up"):
         case.core.read_cycle_record(case.root, path, historical=True)
+
+
+TEMPLATE = ".env.template"
+
+
+def publish_template(case, content="PLACEHOLDER=\n"):
+    """Publish a feature head, with a template when content is given, and no import commit."""
+    core = case.core
+    authority = core.git(case.fixture.repo, "rev-parse", "HEAD").stdout.strip()
+    core.git(case.root, "merge", "--no-ff", authority, "-m", "Published authority")
+    if content is not None:
+        (case.root / TEMPLATE).write_text(content)
+        core.git(case.root, "add", TEMPLATE)
+        core.git(case.root, "commit", "-m", "Feature template")
+    subprocess.run(["git", "push", "origin", core.branch(case.root)], cwd=case.root, check=True, capture_output=True)
+    case.pull["head"]["sha"] = case.published = core.git(case.root, "rev-parse", "HEAD").stdout.strip()
+
+
+def sync_feature_tracking(case):
+    subprocess.run(["git", "fetch", "origin"], cwd=case.root, check=True, capture_output=True)
+
+
+def prepare_base_merge(case, capsys):
+    register(case, capsys)
+    sync_feature_tracking(case)
+    case.core.command_reconcile_target(SimpleNamespace(mode="prepare", json=True))
+    assert json.loads(capsys.readouterr().out)["status"] == "prepared"
+    return case.core.git(case.root, "rev-parse", "MERGE_HEAD").stdout.strip()
+
+
+def test_followup_base_merge_keeps_unchanged_template_verifiable(followup, capsys):
+    case = followup
+    publish_template(case)
+    base = advance_default(case)
+    assert prepare_base_merge(case, capsys) == base
+    assert case.core.template_provenance(case.root, TEMPLATE) is None
+    case.core.evidence_checkout_snapshot(case.root, verified_template=True)
+    template = case.root / TEMPLATE
+    template.write_text("CHANGED=\n")
+    assert case.core.template_provenance(case.root, TEMPLATE) == "content_differs"
+    case.core.git(case.root, "add", TEMPLATE)
+    assert case.core.template_provenance(case.root, TEMPLATE) == "index_differs"
+    case.core.git(case.root, "checkout", "HEAD", "--", TEMPLATE)
+    template.unlink()
+    template.symlink_to("tracked.txt")
+    assert case.core.template_provenance(case.root, TEMPLATE) == "worktree_entry_not_regular"
+
+
+def test_followup_base_merge_accepts_template_changed_by_the_base(followup, capsys):
+    case = followup
+    source = case.fixture.repo
+    publish_template(case, None)
+    current = case.core.branch(source)
+    case.core.git(source, "switch", "main")
+    (source / TEMPLATE).write_text("FROM_BASE=\n")
+    case.core.git(source, "add", TEMPLATE)
+    case.core.git(source, "commit", "-m", "Base template")
+    case.core.git(source, "push", "origin", "main")
+    case.core.git(source, "switch", current)
+    assert prepare_base_merge(case, capsys) == case.core.git(source, "rev-parse", "main").stdout.strip()
+    assert case.core.template_provenance(case.root, TEMPLATE) is None
+    case.core.evidence_checkout_snapshot(case.root, verified_template=True)
+    (case.root / TEMPLATE).write_text("CHANGED=\n")
+    assert case.core.template_provenance(case.root, TEMPLATE) == "content_differs"
+
+
+def test_followup_unrelated_merge_head_still_refuses_template(followup, capsys):
+    case = followup
+    source = case.fixture.repo
+    publish_template(case)
+    authority_branch = case.core.branch(source)
+    case.core.git(source, "switch", "-c", "unrelated-fixture", case.original)
+    (source / "unrelated.txt").write_text("Not accepted default history.\n")
+    case.core.git(source, "add", "unrelated.txt")
+    case.core.git(source, "commit", "-m", "Unapproved fixture history")
+    foreign = case.core.git(source, "rev-parse", "HEAD").stdout.strip()
+    case.core.git(source, "switch", authority_branch)
+    register(case, capsys)
+    sync_feature_tracking(case)
+    case.core.git(case.root, "merge", "--no-commit", "--no-ff", foreign)
+    assert case.core.template_provenance(case.root, TEMPLATE) == "merge_in_progress"
+    with pytest.raises(case.core.UnverifiedCheckoutTemplate, match="merge_in_progress"):
+        case.core.evidence_checkout_snapshot(case.root)

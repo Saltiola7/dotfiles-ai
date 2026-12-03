@@ -1,5 +1,11 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## AMENDMENT-EVIDENCE-COMPAT-001 — Update evidence reuse fixture
+
+The evidence-reuse regression now calls the shared amendment test helper
+with its current signature. Validated the originally failing test and
+the reconciled benchmark helper pin. Source-only follow-up to PR #408.
+
 ## AMENDMENT-EVIDENCE-001 — Qualify selective amendment reuse
 
 Approved amendments to committed Discovery documents now have regression
@@ -8,6 +14,28 @@ bindings retain their original evidence IDs; a changed requirement or input
 requires revalidation of its dependency closure without discarding unrelated
 evidence. The reuse rules are unchanged. Stale-profile diagnostics name
 `dbsctrctl update-plan --plan <plan>`. Source-only draft PR.
+
+## FOLLOWUP-BASE-EVIDENCE-001-R1 — Repin the CLI benchmark helper digest
+
+CI repair 1 for PR #407: the CLI benchmark oracle pins the helper's SHA-256, so the
+smoke cohort reported `helper_oracle_unavailable` after the template provenance
+fix. `tests/benchmarks/fixtures/cli_workloads.json` now pins the merged helper;
+`tests/test_python_performance.py` passes directly (62 passed). The evidence
+sandbox cannot run the smoke cohort, so recorded evidence is a pin-equality check;
+native CI runs the suite. Follow-up draft PR update; installation is separate.
+
+## FOLLOWUP-BASE-EVIDENCE-001 — Verify the root template during a follow-up base merge
+
+A follow-up cycle's prepared default merge left `.env.template` provenance as
+`merge_in_progress`, so every evidence capture failed and the base update could
+not pass a gate. When the cycle is a follow-up and the pending parent equals its
+recorded observed default, the template is now accepted if index and working
+bytes equal the template blob of that default or the recorded upstream. Other
+parents, symlinks, changed bytes and non-follow-up merges keep their causes.
+Regressions cover unchanged, base-changed, unrelated-parent and non-follow-up
+cases. Known limit: a follow-up registered with a Discovery import commit
+still reports `recorded_target_not_descended`. Source-only draft PR into
+`main`; managed installation is a separate action.
 
 ## EVIDENCE-INVOCATION-001 — Preview declared test commands
 

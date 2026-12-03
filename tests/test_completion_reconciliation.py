@@ -265,6 +265,20 @@ def test_template_provenance_names_each_cause(remote_template):
     assert module.verified_upstream_template(root, ".env.template")
 
 
+def test_non_follow_up_merge_of_another_commit_still_refuses_template(remote_template):
+    fixture, other = remote_template
+    root = fixture.repo
+    template_from_upstream(fixture, other)
+    module = helper()
+    git(root, "switch", "-c", "side", "HEAD")
+    (root / "side.txt").write_text("side\n")
+    git(root, "add", "side.txt")
+    subprocess.run(["git", "commit", "-m", "side"], cwd=root, check=True, capture_output=True)
+    git(root, "switch", "-")
+    subprocess.run(["git", "merge", "--no-commit", "--no-ff", "side"], cwd=root, check=True, capture_output=True)
+    assert module.template_provenance(root, ".env.template") == "merge_in_progress"
+
+
 def test_unverified_template_reports_its_provenance(remote_template):
     fixture, other = remote_template
     root = fixture.repo
