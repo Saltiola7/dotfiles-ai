@@ -1,5 +1,18 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## FOLLOWUP-BASE-EVIDENCE-001 — Verify the root template during a follow-up base merge
+
+A follow-up cycle's prepared default merge left `.env.template` provenance as
+`merge_in_progress`, so every evidence capture failed and the base update could
+not pass a gate. When the cycle is a follow-up and the pending parent equals its
+recorded observed default, the template is now accepted if index and working
+bytes equal the template blob of that default or the recorded upstream. Other
+parents, symlinks, changed bytes and non-follow-up merges keep their causes.
+Regressions cover unchanged, base-changed, unrelated-parent and non-follow-up
+cases. Known limit: a follow-up registered with a Discovery import commit
+still reports `recorded_target_not_descended`. Source-only draft PR into
+`main`; managed installation is a separate action.
+
 ## RECONCILIATION-COMPAT-001 — Keep explicit-path merge commits
 
 Ordinary merges still use the full staged-path check at Gate Commit.
