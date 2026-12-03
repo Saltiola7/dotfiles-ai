@@ -1,5 +1,14 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## FOLLOWUP-BASE-EVIDENCE-001-R1 — Repin the CLI benchmark helper digest
+
+CI repair 1 for PR #407: the CLI benchmark oracle pins the helper's SHA-256, so the
+smoke cohort reported `helper_oracle_unavailable` after the template provenance
+fix. `tests/benchmarks/fixtures/cli_workloads.json` now pins the merged helper;
+`tests/test_python_performance.py` passes directly (62 passed). The evidence
+sandbox cannot run the smoke cohort, so recorded evidence is a pin-equality check;
+native CI runs the suite. Follow-up draft PR update; installation is separate.
+
 ## FOLLOWUP-BASE-EVIDENCE-001 — Verify the root template during a follow-up base merge
 
 A follow-up cycle's prepared default merge left `.env.template` provenance as
