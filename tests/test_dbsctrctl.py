@@ -3914,7 +3914,7 @@ class DbsctrctlTest(unittest.TestCase):
             self.repo, "gate-commit", "--message", "change", "--gates", "domain",
             "--paths", "tracked.txt", ok=False,
         )
-        self.assertIn("update the applicability plan", result.stderr)
+        self.assertIn("dbsctrctl update-plan --plan <plan>", result.stderr)
         run(self.repo, "update-plan", "--plan", "-", input_text=json.dumps(plan))
         run(
             self.repo, "gate-commit", "--message", "change", "--gates", "domain",

@@ -1,5 +1,20 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## AMENDMENT-EVIDENCE-COMPAT-001 — Update evidence reuse fixture
+
+The evidence-reuse regression now calls the shared amendment test helper
+with its current signature. Validated the originally failing test and
+the reconciled benchmark helper pin. Source-only follow-up to PR #408.
+
+## AMENDMENT-EVIDENCE-001 — Qualify selective amendment reuse
+
+Approved amendments to committed Discovery documents now have regression
+coverage for editorial, semantic, and validation-input changes. Equivalent
+bindings retain their original evidence IDs; a changed requirement or input
+requires revalidation of its dependency closure without discarding unrelated
+evidence. The reuse rules are unchanged. Stale-profile diagnostics name
+`dbsctrctl update-plan --plan <plan>`. Source-only draft PR.
+
 ## FOLLOWUP-BASE-EVIDENCE-001-R1 — Repin the CLI benchmark helper digest
 
 CI repair 1 for PR #407: the CLI benchmark oracle pins the helper's SHA-256, so the
