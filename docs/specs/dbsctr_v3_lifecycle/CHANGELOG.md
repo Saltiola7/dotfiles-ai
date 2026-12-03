@@ -1,5 +1,15 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## FOLLOWUP-LANDING-001 — Verify follow-up receipts against the protected base
+
+A completed follow-up can record an exact-tree landing even when its published
+feature prefix was never on the protected branch. Preview and append use the
+registered PR and its observed protected base to check landing ancestry. The
+original cycle still owns only its recorded commits. Real-Git receipt tests
+cover a final follow-up, an earlier substantive delivery on the same PR, and
+an unrelated landing base. Source-only draft PR to `main`; no record migration
+or installed helper change.
+
 ## RECONCILIATION-COMPAT-001 — Keep explicit-path merge commits
 
 Ordinary merges still use the full staged-path check at Gate Commit.
