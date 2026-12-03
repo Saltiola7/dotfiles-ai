@@ -543,13 +543,12 @@ def reconcile_source(cycle):
     core.command_reconcile_target(core.parser().parse_args([
         "reconcile-target", "--mode", "prepare", "--json",
     ]))
-    record_evidence(cycle, "domain", paths=["upstream.txt"])
+    record_evidence(cycle, "review_integrate")
     core.command_gate_commit(core.parser().parse_args([
-        "gate-commit", "--message", "Reconcile synthetic base", "--gates", "domain",
-        "--paths", "upstream.txt",
+        "gate-commit", "--message", "Reconcile synthetic base", "--gates", "review_integrate",
     ]))
     for gate in core.GATES:
-        if gate not in {"domain", "release"}:
+        if gate not in {"domain", "release", "review_integrate"}:
             record_evidence(cycle, gate)
     return advanced
 

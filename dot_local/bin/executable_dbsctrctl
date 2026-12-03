@@ -29464,6 +29464,10 @@ def reconciliation_merge_state(root):
 
 
 def reconciliation_candidate(root, record):
+    if "pending_reconciliation" not in record:
+        # Ordinary Gate Commits still require every staged path. Only a bound
+        # reconciliation can omit inherited paths.
+        return None
     parents = reconciliation_merge_parents(root)
     if not parents:
         return None

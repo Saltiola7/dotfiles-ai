@@ -1,5 +1,13 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## RECONCILIATION-COMPAT-001 — Keep explicit-path merge commits
+
+Ordinary merges still use the full staged-path check at Gate Commit.
+Only a merge prepared by `reconcile-target` can omit inherited paths,
+and it requires fresh Review/Integrate evidence. External-completion
+regressions cover both routes and reject a recorded secondary parent
+outside the actual squash base. Source-only follow-up on draft PR #403.
+
 ## RECONCILIATION-OWNERSHIP-001 — Attribute inherited merge paths
 
 `reconcile-target` recognizes its prepared merge, reports the exact parents
