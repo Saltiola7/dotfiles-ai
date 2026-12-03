@@ -94,8 +94,8 @@ def qualify(case, selectors):
 
 
 def commit_and_close(case, selectors):
-    qualify(case, selectors)
     case.core.git(case.root, "add", "--", *selectors)
+    qualify(case, selectors)
     fixtures.run(case.root, "gate-commit", "--message", "Reviewed follow-up",
                  "--gates", *[gate for gate in fixtures.GATES if gate != "release"],
                  "--paths", *selectors)
@@ -166,8 +166,7 @@ def test_followup_completes_with_contained_or_reconciled_default(followup, capsy
     assert result["status"] == ("prepared" if diverged else "integrated")
     changelog = "docs/specs/test/CHANGELOG.md"
     (case.root / changelog).write_text("Qualified follow-up.\n")
-    selectors = sorted({changelog, *result["staged_paths"]})
-    commit_and_close(case, selectors)
+    commit_and_close(case, [changelog])
     path, record = case.core.load(case.root)
     case.core.finish_push(case.root, path, record)
     assert record["state"] == "completed"
@@ -421,10 +420,10 @@ def test_followup_draft_recovery_after_default_advance(followup, capsys, monkeyp
     qualified_base = advance_default(case)
     register(case, capsys)
     core.command_reconcile_target(SimpleNamespace(mode="prepare", json=True))
-    staged = json.loads(capsys.readouterr().out)["staged_paths"]
+    assert json.loads(capsys.readouterr().out)["status"] == "prepared"
     changelog = "docs/specs/test/CHANGELOG.md"
     (case.root / changelog).write_text("Reviewed draft recovery.\n")
-    commit_and_close(case, sorted({changelog, *staged}))
+    commit_and_close(case, [changelog])
     original_push = core.push_github_branch
 
     def interrupted(*args):

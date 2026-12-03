@@ -1,5 +1,28 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## RECONCILIATION-COMPAT-001 — Keep explicit-path merge commits
+
+Ordinary merges still use the full staged-path check at Gate Commit.
+Only a merge prepared by `reconcile-target` can omit inherited paths,
+and it requires fresh Review/Integrate evidence. External-completion
+regressions cover both routes and reject a recorded secondary parent
+outside the actual squash base. Plain and Initiative follow-up fixtures
+also verify recovery after the default branch advances. Source-only
+follow-up on draft PR #403.
+
+## RECONCILIATION-OWNERSHIP-001 — Attribute inherited merge paths
+
+`reconcile-target` recognizes its prepared merge, reports the exact parents
+and conflict paths, and summarizes large staged inventories (`--details`
+shows the bounded list). Review/Integrate evidence binds the resolved tree
+and both parents. Gate Commit and draft delivery use the same Git proof:
+inherited paths need no explicit arguments; resolutions and other edits do.
+Delivery skips inherited DVC pointers and rechecks approved, declared file
+objects on the selected remote without requiring an upload. Directory closure
+remains unverified. Regression coverage includes native Git reconciliation,
+external completion, and the pinned DVC runtime with a disposable local remote.
+Source-only draft PR into `main`; managed installation is a separate action.
+
 ## EVIDENCE-SANDBOX-DIAGNOSTICS-001 — Name why evidence output is withheld
 
 The first Linux consumer could not tell why an environment manager failed as

@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "id": "lifecycle-tooling-reconciliation",
+  "title": "Reconcile lifecycle tooling and runtime findings",
+  "state": "ready",
+  "coordinator_repository": "Saltiola7/dotfiles-ai",
+  "statements": [
+    {"id":"INT-001","kind":"decision","text":"Preserve host socket isolation and qualify bounded, fresh target-bound read-only observations.","disposition":"open","artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"]},
+    {"id":"INT-002","kind":"constraint","text":"Document namespace UID behavior and use host-side owner verification.","disposition":"open","artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"]},
+    {"id":"INT-003","kind":"requirement","text":"Admit safe authority labels and name a rejecting rule without echoing the input.","disposition":"open","artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"]},
+    {"id":"INT-004","kind":"requirement","text":"Bound timeout and missing-pin diagnostics and make Begin JSON selection consistent.","disposition":"open","artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"]},
+    {"id":"INT-005","kind":"requirement","text":"Guide exact-cycle merge observation according to the draft delivery contract.","disposition":"open","artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"]},
+    {"id":"INT-006","kind":"requirement","text":"Retain only proven unchanged affected-scope evidence and explain current profile rebinding.","disposition":"open","artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"]},
+    {"id":"INT-007","kind":"requirement","text":"Recognize interrupted owned reconciliation and prove inherited paths without dropping fresh review of the full candidate.","disposition":"ready","artifacts":["docs/specs/dbsctr_v3_lifecycle/features/reconciliation-ownership.md"]},
+    {"id":"INT-008","kind":"requirement","text":"Verify cycle-owned DVC file targets on the approved remote. Skip unchanged inherited metadata and keep directory closure explicitly unverified.","disposition":"ready","artifacts":["docs/specs/dbsctr_v3_lifecycle/features/reconciliation-ownership.md"]},
+    {"id":"INT-009","kind":"requirement","text":"Retain safe structural evidence argv while preserving privacy and historic redactions.","disposition":"open","artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"]},
+    {"id":"INT-010","kind":"requirement","text":"Show approved gate invocations and qualify a synthetic nested test environment against its CI authority.","disposition":"open","artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"]},
+    {"id":"INT-011","kind":"requirement","text":"Diagnose unsupported evidence platforms before capture.","disposition":"open","artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"]},
+    {"id":"INT-012","kind":"requirement","text":"Admit provably never-hydrated outputs during clean linked-checkout cache bootstrap.","disposition":"open","artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"]},
+    {"id":"INT-013","kind":"risk","text":"Diagnose a pending held TUI rebuild and qualify exact same-run recovery without duplicate starts.","disposition":"open","artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"]},
+    {"id":"INT-014","kind":"requirement","text":"Document the managed OpenCode wrapper for resuming shared-service sessions.","disposition":"open","artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"]},
+    {"id":"INT-015","kind":"risk","text":"Diagnose effective builder permissions; retain deliberate Discovery writer restrictions.","disposition":"open","artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"]},
+    {"id":"INT-016","kind":"risk","text":"Locate the launch boundary that omits USER before proposing an NSS-derived value.","disposition":"open","artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"]},
+    {"id":"INT-017","kind":"non-goal","text":"Retain the credential CLI symptom and existing consumer mitigation as a routed finding; no vendor or credential changes.","disposition":"deferred","artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"]},
+    {"id":"INT-018","kind":"idea","text":"Compare pinned and stock Herdr split-argument diagnostics and route to the verified owner.","disposition":"open","artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"]},
+    {"id":"INT-019","kind":"idea","text":"Propose shell-only pane input that emits zero input for a non-shell or unknown foreground.","disposition":"open","artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"]}
+  ],
+  "contexts": [
+    {"id":"dbsctr_v3_lifecycle","repository":"Saltiola7/dotfiles-ai","status":"ready","depends_on":[]},
+    {"id":"dotfiles_ai_distribution","repository":"Saltiola7/dotfiles-ai","status":"discovering","depends_on":[]},
+    {"id":"opencode_control_plane","repository":"Saltiola7/dotfiles-ai","status":"discovering","depends_on":[]}
+  ],
+  "slices": [
+    {
+      "id": "reconciliation-ownership",
+      "context": "dbsctr_v3_lifecycle",
+      "state": "ready",
+      "execution_owner": "build",
+      "requirements": ["INT-007", "INT-008"],
+      "depends_on": [],
+      "artifacts": [
+        "docs/initiatives/lifecycle-tooling-reconciliation/README.md",
+        "docs/initiatives/dbsctr-workflow-convergence/CORE-SOURCE.plan.json",
+        "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
+        "docs/specs/dbsctr_v3_lifecycle/features/reconciliation-ownership.md"
+      ],
+      "release_group": "reconciliation-source"
+    },
+    {"id":"evidence-usability","context":"dbsctr_v3_lifecycle","state":"captured","execution_owner":"build","requirements":["INT-001","INT-002","INT-003","INT-004","INT-005","INT-006","INT-009","INT-010","INT-011"],"depends_on":["reconciliation-ownership"],"artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"],"release_group":"followups"},
+    {"id":"cold-worktree-cache","context":"dotfiles_ai_distribution","state":"captured","execution_owner":"build","requirements":["INT-012"],"depends_on":[],"artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"],"release_group":"followups"},
+    {"id":"managed-tui-diagnostics","context":"dotfiles_ai_distribution","state":"discovering","execution_owner":"discovery","requirements":["INT-013","INT-014","INT-018","INT-019"],"depends_on":[],"artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"],"release_group":"followups"},
+    {"id":"opencode-launch-diagnostics","context":"opencode_control_plane","state":"discovering","execution_owner":"discovery","requirements":["INT-015","INT-016"],"depends_on":[],"artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"],"release_group":"followups"}
+  ],
+  "release_groups": [
+    {"id":"reconciliation-source","members":["reconciliation-ownership"],"state":"ready"},
+    {"id":"followups","members":["evidence-usability","cold-worktree-cache","managed-tui-diagnostics","opencode-launch-diagnostics"],"state":"planning"}
+  ]
+}

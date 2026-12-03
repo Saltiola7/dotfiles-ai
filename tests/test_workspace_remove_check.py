@@ -306,19 +306,38 @@ def test_directory_closure_is_unavailable_even_when_cloud_status_would_be_empty(
     assert value["reasons"] == ["remote_directory_closure_unverified"]
 
 
-@pytest.mark.parametrize("cloud,expected", [("{}", "verified"), ('{"result.txt":"missing"}', "unavailable"),
-                                           ("[]", "unavailable"), ("broken", "unavailable")])
-def test_file_presence_query_is_exact_and_nonempty_or_malformed_status_never_passes(removal, monkeypatch, cloud, expected):
+@pytest.mark.parametrize("cloud,exists,expected", [
+    ("{}", True, "verified"),
+    ("{}", False, "unavailable"),
+    ('{"result.txt":"deleted"}', True, "verified"),
+    ('{"result.txt":"missing"}', True, "unavailable"),
+    ("[]", True, "unavailable"),
+    ("broken", True, "unavailable"),
+])
+def test_file_presence_requires_native_location_and_existing_object(
+        removal, monkeypatch, tmp_path, cloud, exists, expected):
     core, _, target = removal
+    destination = tmp_path / "disposable-remote"
+    destination.mkdir()
+    location = destination / "object"
+    if exists:
+        location.write_bytes(b"fixture")
+    monkeypatch.setattr(core, "preservation_destination", lambda *_: ({"path": str(destination)}, "digest"))
     calls = []
+
     def native(root, argv):
         calls.append(argv)
-        return cloud
+        return cloud if argv[1] == "status" else str(location) + "\n"
+
     monkeypatch.setattr(core, "removal_run", native)
     value = core.preservation_remote_observation(target, [{"kind": "file", "target": "file.dvc",
-        "algorithm": "md5", "object_id": "a" * 32}], "backup")
+        "path": "result.txt", "algorithm": "md5", "object_id": "a" * 32}], "backup")
     assert value["status"] == expected
-    assert calls == [["dvc", "status", "--cloud", "--json", "-r", "backup", "file.dvc"]]
+    assert calls[0] == ["dvc", "status", "--cloud", "--json", "-r", "backup", "--", "file.dvc"]
+    if cloud in ("{}", '{"result.txt":"deleted"}'):
+        assert calls[1:] == [["dvc", "get", "--show-url", "--remote", "backup", "--", ".", "result.txt"]]
+    else:
+        assert len(calls) == 1
 
 
 def test_native_dvc_status_distinguishes_absence_from_modified_data(removal):
