@@ -176,6 +176,22 @@ def test_no_company_values_in_rhel_sources():
             assert pattern not in text.lower().replace("demo-project", ""), pattern
 
 
+@pytest.mark.parametrize("remote", [True, False])
+def test_live_opencode_config_drops_the_old_vertex_entry_only_on_rhel(remote):
+    data = rhel_data(opencode={"vertex_project": "local-project"})
+    data["dotfiles_ai"]["remote_user_environment"]["enabled"] = remote
+    script = render(data, "execute-template", env=MACHINE,
+                    template=(ROOT / "private_dot_config/opencode/modify_private_opencode.json.tmpl").read_text()).stdout
+    live = {"provider": {"google-vertex-anthropic": {"options": {"project": "old"}}, "local-only": {"name": "kept"}},
+            "theme": "kept"}
+    result = subprocess.run([sys.executable, "-"], input=script.replace("sys.stdin.read()", repr(json.dumps(live))),
+                            text=True, capture_output=True, check=True)
+    config = json.loads(result.stdout)
+    assert config["provider"]["local-only"] == {"name": "kept"} and config["theme"] == "kept"
+    assert ("google-vertex-anthropic" in config["provider"]) is not remote
+    assert ("google-vertex" in config["provider"]) is remote
+
+
 # --- Installer -----------------------------------------------------------------------------
 
 @pytest.fixture
