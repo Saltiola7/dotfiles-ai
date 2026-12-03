@@ -4116,7 +4116,10 @@ Only the exact root `.env.template` may pass the existing secret-name guard, and
 only when an active cycle's unchanged recorded upstream and remote identify an
 accepted regular-file blob identical to both the index and working file. The
 upstream must descend from the cycle baseline. If a merge is pending, its sole
-parent must equal that upstream commit. A changed, untracked, symlinked, foreign,
+parent must equal that upstream commit. In a follow-up cycle, the pending parent
+may instead equal the recorded observed default that `reconcile-target --mode
+prepare` merges; the template must then match the blob of either that default or
+the recorded upstream. Any other pending parent is refused. A changed, untracked, symlinked, foreign,
 or unverifiable template remains refused. All other secret-name refusals remain.
 
 Validation covers a 513-file real merge, excessive inventory refusal before
@@ -4137,7 +4140,7 @@ topology and quantitative charts are not applicable to these path guards.
 |---|---|---|
 | Pre-merge union fits inventory bounds | Prepare merge and report all paths | Refuse before merge |
 | Exact root template has recorded upstream provenance | Compare regular blob, index and working bytes | Keep secret-path refusal |
-| All template bytes and pending parent match | Admit path to ordinary evidence binding | Keep secret-path refusal |
+| All template bytes and pending parent match (follow-up: upstream or observed default) | Admit path to ordinary evidence binding | Keep secret-path refusal |
 | Any other secret filename | None | Keep existing refusal |
 
 Text equivalent: inventory validation precedes mutation; template provenance

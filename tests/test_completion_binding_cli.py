@@ -3,6 +3,7 @@
 import hashlib
 import json
 from pathlib import Path
+import subprocess
 import sys
 
 import pytest
@@ -12,12 +13,12 @@ from test_worktrunk_registration import fixture
 from test_dbsctr_forgejo_completion import cycle, ready as local_ready
 
 
-def register_policy(initiative, capsys, *, program=None, runtime=False):
+def register_policy(initiative, capsys, *, program=None, runtime=False, inputs=("tracked.txt",)):
     core, target, path, argv, _, plan_path = initiative
     program = program or [sys.executable, "-c", "print('passed')"]
     receipt = core.initiative_receipt(target / "docs/initiatives/test/MANIFEST.json", "slice-a", target)
     plan = json.loads(plan_path.read_text())
-    declaration = {"authority": "fixture", "argv": program, "inputs": ["tracked.txt"],
+    declaration = {"authority": "fixture", "argv": program, "inputs": list(inputs),
                    "environment": ["PROJECT_MODE"], "toolchain_paths": [], "scope_complete": True}
     if runtime:
         declaration["runtime"] = {"probe_argv": program, "probe_timeout_seconds": 5, "max_age_seconds": 3600}
@@ -38,6 +39,86 @@ def register_policy(initiative, capsys, *, program=None, runtime=False):
 def capture(core, program):
     args = core.parser().parse_args(["record-evidence", "domain", "--authority", "fixture", "--", *program])
     return core.command_record_evidence(args)
+
+
+@pytest.mark.parametrize("attached", [False, True])
+def test_plan_previews_declared_nested_pytest_invocation(initiative, capsys, monkeypatch, attached):
+    core, root, *_ = initiative
+    nested = root / "packages/check"
+    nested.mkdir(parents=True)
+    (root / "conftest.py").write_text("raise RuntimeError('Parent conftest must stay excluded')\n")
+    (nested / "pytest.ini").write_text("[pytest]\naddopts = -ra\n")
+    (nested / "conftest.py").write_text(
+        "import pytest\n\n@pytest.fixture\ndef nested_config():\n    return 'nested'\n")
+    (nested / "test_project.py").write_text(
+        "import os\n\ndef test_project(nested_config, pytestconfig):\n"
+        "    assert nested_config == 'nested'\n"
+        "    assert pytestconfig.inipath.name == 'pytest.ini'\n"
+        "    assert pytestconfig.inipath.parent.name == 'check'\n"
+        "    assert os.environ['PROJECT_MODE'] == 'ci-fixture'\n")
+    core.git(root, "add", "packages", "conftest.py")
+    core.git(root, "commit", "-m", "Synthetic nested test project")
+    core.git(root, "push", "upstream", "HEAD:refs/heads/base")
+    monkeypatch.setenv("PROJECT_MODE", "ci-fixture")
+    cut = ["--confcutdir=packages/check"] if attached else ["--confcutdir", "packages/check"]
+    program = [sys.executable, "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider",
+               "-c", "packages/check/pytest.ini", *cut, "packages/check/test_project.py::test_project"]
+    subprocess.run(program, cwd=root, capture_output=True, check=True, timeout=30)
+    core, root, path, _ = register_policy(initiative, capsys, program=program,
+                                         inputs=("packages/check", "conftest.py"))
+    before = path.read_bytes()
+    core.command_evidence_plan(core.parser().parse_args(["evidence-plan", "--json"]))
+    gates = json.loads(capsys.readouterr().out)["gates"]
+    assert gates["domain"]["invocation"] == {"argv": [Path(sys.executable).name, *program[1:]], "redacted": True}
+    assert "invocation" not in gates["behavior"]
+    assert "ci-fixture" not in json.dumps(gates)
+    assert path.read_bytes() == before
+    core.command_evidence_plan(core.parser().parse_args(["evidence-plan", "--gate", "domain"]))
+    assert "packages/check/test_project.py::test_project" in capsys.readouterr().out
+    declaration = {"argv": ["pytest", "packages/check/test_project.py::private_suffix",
+                            "--confcutdir=packages/../check"], "inputs": ["packages/check"]}
+    assert core.evidence_invocation_preview(root, declaration)["argv"] == [
+        "pytest", "[REDACTED]", "--confcutdir=[REDACTED]"]
+    capture(core, program)
+    record = core.read_cycle_record(root, path)
+    evidence = record["gates"]["domain"]["evidence"]
+    assert record["gates"]["domain"]["result"] == "passed"
+    assert core.load_evidence_binding(root, record, evidence)["command_digest"] == core.continuation_digest(program)
+    with pytest.raises(RuntimeError, match="invocation_mismatch"):
+        capture(core, [*program, "-x"])
+
+
+def test_plan_omits_private_and_ambiguous_arguments(initiative, capsys):
+    core, root, *_ = initiative
+    program = ["/private/path/python3", "-m", "pytest", "--confcutdir=/private/folder",
+               "unknown.py", "--synthetic-opaque", "tracked.txt"]
+    core, _, _, _ = register_policy(initiative, capsys, program=program)
+    core.command_evidence_plan(core.parser().parse_args(["evidence-plan", "--gate", "domain", "--json"]))
+    output = capsys.readouterr().out
+    invocation = json.loads(output)["gates"]["domain"]["invocation"]
+    assert invocation == {"argv": ["python3", "-m", "pytest", "--confcutdir=[REDACTED]",
+                                   "[REDACTED]", "[REDACTED]", "[REDACTED]"], "redacted": True}
+    assert "/private" not in output
+
+
+def test_plan_withholds_inline_code(initiative, capsys):
+    core, _, _, _ = register_policy(initiative, capsys)
+    core.command_evidence_plan(core.parser().parse_args(["evidence-plan", "--gate", "domain", "--json"]))
+    output = capsys.readouterr().out
+    assert json.loads(output)["gates"]["domain"]["invocation"] == {
+        "argv": [Path(sys.executable).name, "[REDACTED]", "[REDACTED]"], "redacted": True}
+    assert "print(" not in output
+
+
+def test_invocation_projection_is_byte_bounded(initiative):
+    core, root, *_ = initiative
+    long_path = "/".join(["config"] * 70)
+    (root / long_path).mkdir(parents=True)
+    (root / long_path / "test_fixture.py").write_text("def test_fixture(): pass\n")
+    core.git(root, "add", "--", long_path)
+    core.git(root, "commit", "-m", "Synthetic long test path")
+    declaration = {"argv": ["pytest", *[f"{long_path}/test_fixture.py"] * 12], "inputs": [long_path]}
+    assert core.evidence_invocation_preview(root, declaration) == {"argv": [], "redacted": True}
 
 
 def test_reconciliation_preview_keeps_only_unaffected_bound_execution(initiative, capsys):
@@ -244,6 +325,10 @@ def test_policy_only_revision_retains_unaffected_binding_and_retries_without_fak
     assert core.git(target, "rev-parse", "HEAD").stdout == original_head
     core.require_amendment_completion(target, after)
     core.verify_envelope(target, after, "domain")
+    capsys.readouterr()
+    core.command_evidence_plan(core.parser().parse_args(["evidence-plan", "--gate", "contract", "--json"]))
+    planned = json.loads(capsys.readouterr().out)["gates"]["contract"]
+    assert planned["obligation"] == "declared" and planned["invocation"]["redacted"]
     snapshot = path.read_bytes()
     core.command_initiative_amend(core.parser().parse_args(apply))
     assert json.loads(capsys.readouterr().out)["status"] == "already_applied"
