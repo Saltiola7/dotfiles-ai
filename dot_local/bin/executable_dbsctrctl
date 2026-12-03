@@ -21916,7 +21916,7 @@ def command_gate_commit(args):
     require_current_profile(root, record)
     reconciliation = reconciliation_candidate(root, record)
     if reconciliation:
-        if args.gates != ["review_integrate"]:
+        if "review_integrate" not in args.gates:
             fail("prepared reconciliation requires a Review/Integrate Gate Commit")
         review = verify_envelope(root, record, "review_integrate")
         if (review["result"] != "passed" or "references" in review
@@ -29531,7 +29531,7 @@ def reconciliation_progress(root, pending, args):
         "status": "conflicts" if conflicts else "prepared",
         "parents": pending["parents"],
         "staged_count": len(staged),
-        "staged_paths": sorted(staged)[:len(staged) if args.details else 64],
+        "staged_paths": sorted(staged)[:len(staged) if getattr(args, "details", False) else 64],
         "conflict_count": len(conflicts),
         "conflict_paths": sorted(conflicts),
         "continue": "Resolve and stage conflicts, then capture fresh Review/Integrate evidence and Gate Commit.",

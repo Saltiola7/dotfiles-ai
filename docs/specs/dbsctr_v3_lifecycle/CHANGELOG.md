@@ -6,7 +6,9 @@ Ordinary merges still use the full staged-path check at Gate Commit.
 Only a merge prepared by `reconcile-target` can omit inherited paths,
 and it requires fresh Review/Integrate evidence. External-completion
 regressions cover both routes and reject a recorded secondary parent
-outside the actual squash base. Source-only follow-up on draft PR #403.
+outside the actual squash base. Plain and Initiative follow-up fixtures
+also verify recovery after the default branch advances. Source-only
+follow-up on draft PR #403.
 
 ## RECONCILIATION-OWNERSHIP-001 — Attribute inherited merge paths
 
