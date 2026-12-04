@@ -27,8 +27,9 @@ dependency-safe delivery slices enter separate DBSCTR cycles.
 
 The Initiative coordinator owns cross-context decomposition and coverage.
 Context homes own durable domain truth and contracts. DBSCTR Cycle Records own
-implementation and delivery evidence. PM Kernel and Jira remain optional,
-separately invoked reporting workflows with no Initiative authority.
+implementation and delivery evidence. PM Kernel remains a separately invoked reporting workflow. Discovery approves
+native tracker mappings, managed fields, and sprint reallocations for opted-in
+[engineering ticket upkeep](engineering-ticket-upkeep.md).
 
 ## Behavior
 

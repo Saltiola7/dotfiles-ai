@@ -863,6 +863,10 @@ reporting workflow activated only by direct `pmctl`, `/pm-kernel`, or
 `/jira-ticket` invocation; its files cannot affect lifecycle readiness, gates,
 receipts, audits, DKS, or autonomous R&D.
 
+Opted-in [engineering ticket upkeep](features/engineering-ticket-upkeep.md)
+projects Discovery-approved work into a native tracker without granting tracker
+state authority over readiness, gates, receipts, or delivery.
+
 Applicability plans are checkout-local inputs under Git-ignored
 `.dbsctr/plans/`. Managed cycle state remains under the Git common directory at
 `.git/dbsctr/` so worktrees share one safe lifecycle registry.

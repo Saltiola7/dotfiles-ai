@@ -1,5 +1,10 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## Offline engineering ticket upkeep
+
+- Defined Discovery-approved description ownership and added a source-only
+  coordinator with synthetic reconciliation, fallback, and capacity evidence.
+
 ## GITHUB-RECIPE-TOOLING-001 — Author and preview a private pilot recipe
 
 `initiative-auto recipe-author` validates the local checkout and its committed
