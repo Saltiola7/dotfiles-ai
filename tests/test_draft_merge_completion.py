@@ -71,7 +71,9 @@ def published(cycle, monkeypatch, capsys):
     amend(ws, capsys)
     post.prepare(ws, deferred=(), extra=(MANIFEST,))
     assert ws.invoke("final-push") == 0
-    ws.report = ws.capsys.readouterr().out
+    output = ws.capsys.readouterr()
+    ws.report = output.out
+    ws.guidance = output.err
     record = json.loads(ws.path.read_text())
     assert record["state"] == "awaiting_merge" and "completed_at" not in record
     assert record["completion_contract"] == CONTRACT
@@ -292,9 +294,26 @@ def test_frozen_publication_refuses_writers_and_an_interrupted_release_retries_e
         assert "dbsctrctl:" in ws.capsys.readouterr().err, command
     assert pointer.read_bytes() == b"cycle-1\n" and ws.path.read_bytes() == frozen
     assert ws.invoke("final-push") == 0
-    assert "awaiting_merge" in ws.capsys.readouterr().out and calls == []
+    output = ws.capsys.readouterr()
+    assert "awaiting_merge" in output.out and calls == []
+    assert "complete-external --cycle-id cycle-1" in output.err
+    assert "--post-delivery" not in output.err
     assert not pointer.exists() and ws.path.read_bytes() == frozen
     assert ws.invoke("status", "--json") == 0 and ws.capsys.readouterr().out == "null\n"
+
+
+@bound
+def test_verified_merge_guidance_previews_exact_publication(published):
+    ws = published
+    assert "complete-external" not in ws.report
+    number = ws.publication["pull_request"]["number"]
+    line = next(line.strip() for line in ws.guidance.splitlines()
+                if line.strip().startswith("dbsctrctl complete-external "))
+    args = ws.core.parser().parse_args(
+        line.replace("MERGED_PR_HEAD", "a" * 40).replace("MERGE_COMMIT", "b" * 40).split()[1:])
+    assert args.cycle_id == "cycle-1" and args.pr_number == number
+    assert args.expected_head == "a" * 40 and args.expected_merge == "b" * 40
+    assert args.preview and not args.post_delivery
 
 
 @bound
