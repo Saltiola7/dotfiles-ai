@@ -409,14 +409,28 @@ def matches(path, patterns):
             and not any(matched(pattern[1:]) for pattern in patterns if pattern.startswith("!")))
 
 
+def declared_templates(patterns):
+    """Exact, glob-free positive patterns naming a `.env.*` file: the adapter's tracked-template declaration."""
+    return {pattern for pattern in patterns
+            if not pattern.startswith("!") and PurePosixPath(pattern).name.startswith(".env.")
+            and not any(character in pattern for character in "*?[")}
+
+
 def selected_name(name, patterns):
     parts = PurePosixPath(name).parts
-    return (not any(part in RESERVED for part in parts)
-            and parts[-1] != ".env" and not parts[-1].startswith(".env.")
-            and matches(name, patterns))
+    if any(part in RESERVED for part in parts) or parts[-1] == ".env":
+        return False
+    if parts[-1].startswith(".env."):
+        return name in declared_templates(patterns) and matches(name, patterns)
+    return matches(name, patterns)
 
 
 def inventory(worktree, patterns, *, content=True, omit_unsupported=False):
+    templates = declared_templates(patterns)
+    if templates:
+        tracked = set(git(worktree, "ls-files", "--cached", "-z").split(b"\0"))
+        if any(name.encode() not in tracked for name in templates):
+            raise ValidationError("template_not_tracked")
     paths = git(worktree, "ls-files", "--cached", "--others", "--exclude-standard", "-z").split(b"\0")
     entries = {}
     total = 0
