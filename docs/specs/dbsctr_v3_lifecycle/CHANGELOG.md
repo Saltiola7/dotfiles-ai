@@ -1,5 +1,12 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## LIFECYCLE-CLI-DIAGNOSTICS-COMPAT-001 — Exercise stale plan preflight
+
+Run the stale-plan test through preflight so it reaches the plan digest
+comparison without requiring a launch digest. Preserve current `main` receipt
+behavior and pin the combined helper for CLI benchmark validation. Source-only
+follow-up to draft PR #409.
+
 ## LIFECYCLE-CLI-DIAGNOSTICS-001 — Clarify Begin and timeout errors
 
 `record-evidence --timeout` shows the inclusive 1–600 second range.
@@ -8,6 +15,29 @@ Begin identifies missing and malformed registration pins by option name.
 approval notices stay on stderr and preflight digests keep their existing
 shape. Regression checks cover parsing and registration routes. Source-only
 draft PR; managed rollout is separate.
+
+## FOLLOWUP-LANDING-003 — Reconcile receipt and amendment evidence
+
+Retain the receipt ancestry fix alongside #408's amendment evidence checks.
+The benchmark fixture pins the combined helper bytes. Source-only update to
+draft PR #406.
+
+## FOLLOWUP-LANDING-002 — Reconcile the receipt fix with `main`
+
+Preserve the declared-evidence preview and the follow-up template checks in
+the receipt fix. The CLI benchmark now pins the combined helper. Validation
+covers receipt ancestry, template provenance, declared invocations and the
+benchmark pin. Source-only update to draft PR #406.
+
+## FOLLOWUP-LANDING-001 — Verify follow-up receipts against the protected base
+
+A completed follow-up can record an exact-tree landing even when its published
+feature prefix was never on the protected branch. Preview and append use the
+registered PR and its observed protected base to check landing ancestry. The
+original cycle still owns only its recorded commits. Real-Git receipt tests
+cover a final follow-up, an earlier substantive delivery on the same PR, and
+an unrelated landing base. Source-only draft PR to `main`; no record migration
+or installed helper change.
 
 ## AMENDMENT-EVIDENCE-COMPAT-001 — Update evidence reuse fixture
 

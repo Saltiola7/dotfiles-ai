@@ -3002,6 +3002,7 @@ class DbsctrctlTest(unittest.TestCase):
             "--initiative-manifest", "docs/initiatives/test/MANIFEST.json",
             "--initiative-slice", "slice-a", "--initiative-digest", checked["manifest_digest"],
             "--expected-plan-digest", "0" * 64, "--expected-repository", "example/test",
+            "--preflight",
             ok=False,
         )
         self.assertIn("plan changed after approval", stale.stderr)
