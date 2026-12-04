@@ -1,5 +1,13 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## FOLLOWUP-READBACK-001 — Verify a lagging follow-up PR after push
+
+Final Push rereads an open follow-up PR when its head still shows the approved
+prefix but Git confirms the owned tip. The same check applies after a lost push
+reply. Ref drift, another PR head, missing proof or an exhausted read budget
+still leaves delivery unconfirmed. Local Git fixtures cover these cases and
+check that no push is replayed. Source-only draft PR to `main`.
+
 ## RECORDED-EVIDENCE-INVOCATION-001 — Retain approved pytest arguments
 
 New evidence for exact approved invocations uses the plan's privacy-filtered

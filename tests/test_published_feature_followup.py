@@ -6,6 +6,7 @@ import copy
 import json
 import subprocess
 import sys
+from contextvars import ContextVar
 from types import SimpleNamespace
 
 import pytest
@@ -415,11 +416,92 @@ def test_followup_uncertain_push_retry_observes_existing_tip_without_repush(foll
     head = case.core.git(case.root, "rev-parse", "HEAD").stdout
     _, record = case.core.load(case.root)
     assert record["state"] == "finalizing"
+    # The push landed despite the interruption; the PR endpoint still serves
+    # the approved prefix on the first read of the resumed invocation.
+    native = case.core.external_github
+    lagged = []
+
+    def stale_once(root, env, endpoint):
+        result = native(root, env, endpoint)
+        if endpoint.endswith("/pulls/17") and not lagged:
+            lagged.append(True)
+            result["head"]["sha"] = case.published
+        return result
+
+    monkeypatch.setattr(case.core, "external_github", stale_once)
     case.core.finish_push(case.root, record_path, record)
     assert record["state"] == "completed"
     assert record["delivery"]["pull_request"]["number"] == 17
     assert case.core.git(case.root, "rev-parse", "HEAD").stdout == head
-    assert pushes == [True]
+    assert pushes == lagged == [True]
+
+
+@pytest.mark.parametrize(("view", "reads", "error"), [
+    ("catches_up", 2, None),
+    ("stays_at_prefix", 4, "published head changed"),
+    ("different_head", 1, "published head changed"),
+    ("ref_moves", 1, "feature ref changed"),
+    ("ref_times_out", 1, "readback timed out"),
+    ("closes_on_reread", 2, "PR or account identity mismatch"),
+])
+def test_followup_post_push_readback(followup, capsys, monkeypatch, view, reads, error):
+    case = followup
+    core = case.core
+    _, record = register(case, capsys)
+    delivery = record["delivery"]
+    remote = core.git(case.root, "remote", "get-url", "origin").stdout.strip()
+    tip = core.git(case.root, "rev-parse", "HEAD").stdout.strip()
+    assert tip != case.published
+    core.push_github_branch(case.root, remote, delivery["branch"], {})
+    native = core.external_github
+    seen = []
+    waits = []
+
+    def read(root, env, endpoint):
+        result = native(root, env, endpoint)
+        if endpoint.endswith("/pulls/17"):
+            seen.append(endpoint)
+            if view == "different_head":
+                result["head"]["sha"] = case.original
+            elif len(seen) == 1 or view == "stays_at_prefix":
+                result["head"]["sha"] = case.published
+            elif view == "closes_on_reread":
+                result["state"] = "closed"
+        return result
+
+    def wait(delay):
+        waits.append(delay)
+        if view == "ref_moves":
+            # A different writer moved the independent ref while the PR lagged.
+            core.git(remote, "update-ref", "refs/heads/" + delivery["branch"], case.original, tip)
+
+    def no_write(*_args):
+        pytest.fail("Post-push readback attempted a second push or PR mutation")
+
+    outer_deadline = None
+    if view == "ref_times_out":
+        outer_deadline = core.time.monotonic() + 4
+        monkeypatch.setattr(core, "INITIATIVE_PUBLICATION_DEADLINE",
+                            ContextVar("outer_publication_deadline", default=outer_deadline))
+
+        def timeout(*_args):
+            assert 0 < core.initiative_publication_timeout() <= 4
+            raise subprocess.TimeoutExpired("git", 4)
+
+        monkeypatch.setattr(core, "github_remote_head", timeout)
+    monkeypatch.setattr(core, "external_github", read)
+    monkeypatch.setattr(core, "time", SimpleNamespace(monotonic=core.time.monotonic, sleep=wait))
+    monkeypatch.setattr(core, "push_github_branch", no_write)
+    monkeypatch.setattr(core, "github_json", no_write)
+    if error:
+        with pytest.raises(RuntimeError, match=error):
+            core.deliver_draft_pr(case.root, record, {"fixture": "readback"})
+    else:
+        result = core.deliver_draft_pr(case.root, record, {"fixture": "readback"})
+        assert (result["number"], result["draft"]) == (17, False)
+    assert len(seen) == reads
+    assert len(waits) == (1 if view in ("ref_moves", "ref_times_out") else reads - 1)
+    assert core.INITIATIVE_PUBLICATION_DEADLINE.get() == outer_deadline
 
 
 @pytest.mark.parametrize("remote_state", ["published", "stale_pr", "ready_pr", "unpublished"])

@@ -157,6 +157,13 @@ refuses or enters existing supported reconciliation; no force push. Preserve the
 existing finalizing/idempotent retry path after uncertain push outcomes: query the
 native ref/PR before retrying and distinguish the original approved prefix from
 the exact already-pushed recorded tip. No duplicate PR, commit or record completion.
+If the feature ref already equals the owned tip but the selected PR still shows
+the approved prefix, Final Push may reread the PR up to three times within eight
+seconds or the shorter enclosing publication deadline. Before each reread,
+verify the feature ref still names the tip. Only the exact PR at the tip
+can confirm delivery. A different head or identity, a changed ref, unavailable
+evidence or exhausted reads leaves publication unconfirmed. The retry performs
+no push or PR mutation. Registration and checks before an actual push stay strict.
 For an interrupted ordinary draft follow-up whose exact recorded tip is already
 published, a later default advance does not bar local closure. Verify the
 recorded final reconciliation and gate evidence against its original base,
@@ -236,7 +243,7 @@ admission, custody, delivery or activation. Tables below are their Text Equivale
 |---|---|
 | No new cycle | Exact approved/native-matching launch creates active follow-up; drift refuses |
 | Active follow-up | Reviewed reconciliation and evidence permit finalizing; failures retain active work |
-| Finalizing | Verified exact push permits completed feature delivery; an already-published exact draft may close locally against retained reconciliation proof after a descendant default advance; uncertainty refuses |
+| Finalizing | Verified exact ref plus exact PR tip permits feature delivery. A lagging approved prefix permits bounded reads only; uncertainty refuses. An already-published exact draft may close locally against retained reconciliation proof after a descendant default advance. |
 | Prior completed cycles | Historical only; no transition, evidence replacement or deletion |
 
 | Custody transfer | Preserved boundary |
