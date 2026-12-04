@@ -220,7 +220,7 @@ def test_plain_followup_refuses_missing_or_malformed_plan_digest(plain, monkeypa
         argv, "--expected-plan-digest", digest)
     before = snapshot(case)
     forbid_native(case, monkeypatch)
-    with pytest.raises(RuntimeError, match="plan digest"):
+    with pytest.raises(RuntimeError, match="--expected-plan-digest"):
         begin(case, argv)
     assert_unregistered(case, before)
 

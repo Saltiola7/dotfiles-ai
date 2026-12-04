@@ -1,5 +1,27 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## LIFECYCLE-CLI-DIAGNOSTICS-BASE-001 — Refresh the tested base
+
+Reconcile draft PR #409 with `main` after #404. No conflicts or changes to
+the CLI fix. Validate the combined Begin and continuous-validation paths;
+required GitHub CI reruns against the refreshed base.
+
+## LIFECYCLE-CLI-DIAGNOSTICS-COMPAT-001 — Exercise stale plan preflight
+
+Run the stale-plan test through preflight so it reaches the plan digest
+comparison without requiring a launch digest. Preserve current `main` receipt
+behavior and pin the combined helper for CLI benchmark validation. Source-only
+follow-up to draft PR #409.
+
+## LIFECYCLE-CLI-DIAGNOSTICS-001 — Clarify Begin and timeout errors
+
+`record-evidence --timeout` shows the inclusive 1–600 second range.
+Begin identifies missing and malformed registration pins by option name.
+`begin --json` explicitly selects the existing single-object stdout result;
+approval notices stay on stderr and preflight digests keep their existing
+shape. Regression checks cover parsing and registration routes. Source-only
+draft PR; managed rollout is separate.
+
 ## FOLLOWUP-LANDING-003 — Reconcile receipt and amendment evidence
 
 Retain the receipt ancestry fix alongside #408's amendment evidence checks.
