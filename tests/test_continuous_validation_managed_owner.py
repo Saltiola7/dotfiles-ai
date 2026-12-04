@@ -34,7 +34,7 @@ def owner(tmp_path, monkeypatch):
 def enrolled(worktree, tmp_path, monkeypatch):
     """One checkpoint-enabled enrollment explicitly bound to the exact worktree and cycle."""
     monkeypatch.setattr(runner, "default_state_root", lambda: tmp_path / "state-root")
-    monkeypatch.setattr(runner, "cycle_open", lambda _: True)
+    monkeypatch.setattr(runner, "cycle_open", lambda _, binding=None: True)
     monkeypatch.setattr(runner, "budget_root", lambda: tmp_path / "shared-admission")
     monkeypatch.setattr(runner, "pressure", lambda _: False)
     adapter = worktree / ".ci/adapter.py"
@@ -120,9 +120,9 @@ def test_validate_is_inactive_without_a_bound_enabled_enrollment(owner, enrolled
 
 
 def test_validate_refuses_a_closed_task_and_a_changed_adapter(owner, enrolled, monkeypatch):
-    monkeypatch.setattr(runner, "cycle_open", lambda _: False)
+    monkeypatch.setattr(runner, "cycle_open", lambda _, binding=None: False)
     assert action(owner, enrolled, "validate") == unavailable("enrolled_task_closed")
-    monkeypatch.setattr(runner, "cycle_open", lambda _: True)
+    monkeypatch.setattr(runner, "cycle_open", lambda _, binding=None: True)
     (enrolled["worktree"] / ".ci/adapter.py").write_text("# replaced after enrollment\n")
     assert action(owner, enrolled, "validate") == unavailable("adapter_identity_changed")
     assert not enrolled["state"].exists()
