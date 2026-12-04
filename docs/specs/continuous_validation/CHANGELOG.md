@@ -1,5 +1,13 @@
 # Continuous Validation Changelog
 
+## 2026-12-04 — CVTP-RUNNER-002: base update for the runner follow-up
+
+Follow-up cycle on the same pull request: merge `main` so the required
+up-to-date check allows merging. No runner change. The test gate carries an
+accepted risk (the evidence sandbox cannot run the incoming socket and
+ownership tests); the required hosted checks decide. Operate stays deferred to
+the consumer's `ci-green-verdict`.
+
 ## 2026-12-03 — CVTP-RUNNER-001: tracked env templates and declared client telemetry
 
 Initiative `ci-vm-throughput` (coordinated by the consuming repository), slice
