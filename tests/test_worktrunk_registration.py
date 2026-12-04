@@ -54,7 +54,8 @@ def test_start_records_native_checkout_and_unavailable_actor(fixture):
     assert git(fixture.repo, "worktree", "list", "--porcelain") == before
 
 
-def test_begin_registers_existing_checkout_without_allocating(fixture):
+@pytest.mark.parametrize("options", [(), ("--json",)])
+def test_begin_registers_existing_checkout_without_allocating(fixture, options):
     remote = fixture.repo.parent / "remote.git"
     git(fixture.repo, "init", "--bare", str(remote))
     git(fixture.repo, "remote", "add", "origin", str(remote))
@@ -62,7 +63,7 @@ def test_begin_registers_existing_checkout_without_allocating(fixture):
     target = task(fixture)
     git(target, "branch", "--set-upstream-to", "origin/base")
     before = git(fixture.repo, "worktree", "list", "--porcelain")
-    result = json.loads(register(fixture, target, "begin").stdout)
+    result = json.loads(register(fixture, target, "begin", extra=options).stdout)
     assert result["worktree"] == str(target.resolve())
     assert result["branch"] == "task"
     assert git(fixture.repo, "worktree", "list", "--porcelain") == before

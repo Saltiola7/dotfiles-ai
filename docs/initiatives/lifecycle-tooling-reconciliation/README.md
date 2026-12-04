@@ -4,9 +4,11 @@
 source slice repaired target reconciliation and DVC ownership together in
 PR #403 (`8e53ab70`).
 [declared evidence invocation](../../specs/dbsctr_v3_lifecycle/features/declared-evidence-invocation.md)
-(INT-010) landed in PR #405 (`8b692cc4`). The next source slice is
+(INT-010) landed in PR #405 (`8b692cc4`).
 [amendment evidence reuse](../../specs/dbsctr_v3_lifecycle/features/amendment-evidence-reuse.md)
-(INT-006). Use
+(INT-006) landed in PR #408 (`a5a1e59f`). The next source slice is
+[CLI diagnostics](../../specs/dbsctr_v3_lifecycle/features/lifecycle-cli-diagnostics.md)
+(INT-004). Use
 synthetic repositories and fixtures throughout. Runtime records, client
 identities, consumer coordinates and operational logs stay in private custody.
 
