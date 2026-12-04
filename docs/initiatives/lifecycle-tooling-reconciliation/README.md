@@ -2,9 +2,11 @@
 
 `dotfiles-ai` owns this Initiative and its [manifest](MANIFEST.json). The first
 source slice repaired target reconciliation and DVC ownership together in
-PR #403 (`8e53ab70`). The next source slice is
+PR #403 (`8e53ab70`).
 [declared evidence invocation](../../specs/dbsctr_v3_lifecycle/features/declared-evidence-invocation.md)
-(INT-010); the selective amendment checks follow it. Use
+(INT-010) landed in PR #405 (`8b692cc4`). The next source slice is
+[amendment evidence reuse](../../specs/dbsctr_v3_lifecycle/features/amendment-evidence-reuse.md)
+(INT-006). Use
 synthetic repositories and fixtures throughout. Runtime records, client
 identities, consumer coordinates and operational logs stay in private custody.
 

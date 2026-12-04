@@ -1,5 +1,11 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## FOLLOWUP-LANDING-003 — Reconcile receipt and amendment evidence
+
+Retain the receipt ancestry fix alongside #408's amendment evidence checks.
+The benchmark fixture pins the combined helper bytes. Source-only update to
+draft PR #406.
+
 ## FOLLOWUP-LANDING-002 — Reconcile the receipt fix with `main`
 
 Preserve the declared-evidence preview and the follow-up template checks in
@@ -16,6 +22,21 @@ original cycle still owns only its recorded commits. Real-Git receipt tests
 cover a final follow-up, an earlier substantive delivery on the same PR, and
 an unrelated landing base. Source-only draft PR to `main`; no record migration
 or installed helper change.
+
+## AMENDMENT-EVIDENCE-COMPAT-001 — Update evidence reuse fixture
+
+The evidence-reuse regression now calls the shared amendment test helper
+with its current signature. Validated the originally failing test and
+the reconciled benchmark helper pin. Source-only follow-up to PR #408.
+
+## AMENDMENT-EVIDENCE-001 — Qualify selective amendment reuse
+
+Approved amendments to committed Discovery documents now have regression
+coverage for editorial, semantic, and validation-input changes. Equivalent
+bindings retain their original evidence IDs; a changed requirement or input
+requires revalidation of its dependency closure without discarding unrelated
+evidence. The reuse rules are unchanged. Stale-profile diagnostics name
+`dbsctrctl update-plan --plan <plan>`. Source-only draft PR.
 
 ## FOLLOWUP-BASE-EVIDENCE-001-R1 — Repin the CLI benchmark helper digest
 

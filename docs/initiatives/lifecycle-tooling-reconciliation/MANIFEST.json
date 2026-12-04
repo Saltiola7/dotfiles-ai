@@ -10,7 +10,7 @@
     {"id":"INT-003","kind":"requirement","text":"Admit safe authority labels and name a rejecting rule without echoing the input.","disposition":"open","artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"]},
     {"id":"INT-004","kind":"requirement","text":"Bound timeout and missing-pin diagnostics and make Begin JSON selection consistent.","disposition":"open","artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"]},
     {"id":"INT-005","kind":"requirement","text":"Guide exact-cycle merge observation according to the draft delivery contract.","disposition":"open","artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"]},
-    {"id":"INT-006","kind":"requirement","text":"Retain only proven unchanged affected-scope evidence and explain current profile rebinding.","disposition":"open","artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"]},
+    {"id":"INT-006","kind":"requirement","text":"Retain only proven unchanged affected-scope evidence and explain current profile rebinding.","disposition":"ready","artifacts":["docs/specs/dbsctr_v3_lifecycle/features/amendment-evidence-reuse.md"]},
     {"id":"INT-007","kind":"requirement","text":"Recognize interrupted owned reconciliation and prove inherited paths without dropping fresh review of the full candidate.","disposition":"ready","artifacts":["docs/specs/dbsctr_v3_lifecycle/features/reconciliation-ownership.md"]},
     {"id":"INT-008","kind":"requirement","text":"Verify cycle-owned DVC file targets on the approved remote. Skip unchanged inherited metadata and keep directory closure explicitly unverified.","disposition":"ready","artifacts":["docs/specs/dbsctr_v3_lifecycle/features/reconciliation-ownership.md"]},
     {"id":"INT-009","kind":"requirement","text":"Retain safe structural evidence argv while preserving privacy and historic redactions.","disposition":"open","artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"]},
@@ -46,15 +46,17 @@
       ],
       "release_group": "reconciliation-source"
     },
-    {"id":"evidence-invocation","context":"dbsctr_v3_lifecycle","state":"ready","execution_owner":"build","requirements":["INT-010"],"depends_on":["reconciliation-ownership"],"artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md","docs/specs/dbsctr_v3_lifecycle/features/declared-evidence-invocation.md","docs/specs/dbsctr_v3_lifecycle/PROFILE.md","docs/initiatives/dbsctr-workflow-convergence/CORE-SOURCE.plan.json"],"release_group":"evidence-invocation-source"},
-    {"id":"evidence-usability","context":"dbsctr_v3_lifecycle","state":"captured","execution_owner":"build","requirements":["INT-001","INT-002","INT-003","INT-004","INT-005","INT-006","INT-009","INT-011"],"depends_on":["evidence-invocation"],"artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"],"release_group":"followups"},
+    {"id":"evidence-invocation","context":"dbsctr_v3_lifecycle","state":"delivered","execution_owner":"build","requirements":["INT-010"],"depends_on":["reconciliation-ownership"],"artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md","docs/specs/dbsctr_v3_lifecycle/features/declared-evidence-invocation.md","docs/specs/dbsctr_v3_lifecycle/PROFILE.md","docs/initiatives/dbsctr-workflow-convergence/CORE-SOURCE.plan.json"],"release_group":"evidence-invocation-source"},
+    {"id":"amendment-evidence-reuse","context":"dbsctr_v3_lifecycle","state":"ready","execution_owner":"build","requirements":["INT-006"],"depends_on":["evidence-invocation"],"artifacts":["docs/specs/dbsctr_v3_lifecycle/PROFILE.md","docs/initiatives/dbsctr-workflow-convergence/CORE-SOURCE.plan.json","docs/initiatives/lifecycle-tooling-reconciliation/README.md"],"release_group":"amendment-evidence-source"},
+    {"id":"evidence-usability","context":"dbsctr_v3_lifecycle","state":"captured","execution_owner":"build","requirements":["INT-001","INT-002","INT-003","INT-004","INT-005","INT-009","INT-011"],"depends_on":["amendment-evidence-reuse"],"artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"],"release_group":"followups"},
     {"id":"cold-worktree-cache","context":"dotfiles_ai_distribution","state":"captured","execution_owner":"build","requirements":["INT-012"],"depends_on":[],"artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"],"release_group":"followups"},
     {"id":"managed-tui-diagnostics","context":"dotfiles_ai_distribution","state":"discovering","execution_owner":"discovery","requirements":["INT-013","INT-014","INT-018","INT-019"],"depends_on":[],"artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"],"release_group":"followups"},
     {"id":"opencode-launch-diagnostics","context":"opencode_control_plane","state":"discovering","execution_owner":"discovery","requirements":["INT-015","INT-016"],"depends_on":[],"artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"],"release_group":"followups"}
   ],
   "release_groups": [
     {"id":"reconciliation-source","members":["reconciliation-ownership"],"state":"delivered"},
-    {"id":"evidence-invocation-source","members":["evidence-invocation"],"state":"ready"},
+    {"id":"evidence-invocation-source","members":["evidence-invocation"],"state":"delivered"},
+    {"id":"amendment-evidence-source","members":["amendment-evidence-reuse"],"state":"ready"},
     {"id":"followups","members":["evidence-usability","cold-worktree-cache","managed-tui-diagnostics","opencode-launch-diagnostics"],"state":"planning"}
   ]
 }
