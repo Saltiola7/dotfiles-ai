@@ -53,7 +53,7 @@ def bound(worktree, tmp_path, monkeypatch):
         "base": git(worktree, "rev-parse", "HEAD"), "state_dir": str(tmp_path / "state"),
     }
     path = private_json(tmp_path / "enrollment.json", value)
-    monkeypatch.setattr(runner, "cycle_open", lambda _: True)
+    monkeypatch.setattr(runner, "cycle_open", lambda _, binding=None: True)
     monkeypatch.setattr(runner, "budget_root", lambda: tmp_path / "shared-admission")
     monkeypatch.setattr(runner, "pressure", lambda _: False)
     return path, value
