@@ -31137,6 +31137,9 @@ def main():
                 len(sys.argv) != 4 or sys.argv[2] != "--envelope-json"):
             history_source_fail("invalid_arguments")
         args = parser().parse_args()
+        if args.command == "record-evidence" and sys.platform != "linux":
+            print("dbsctrctl: record-evidence requires Linux checkout isolation", file=sys.stderr)
+            return 1
         if (args.command == "initiative-auto" and args.initiative_action != "status") or (
                 args.command == "begin" and getattr(args, "forge_credential_source", None) == "systemd"):
             credential_scope.enter_context(_forgejo_systemd_scope())

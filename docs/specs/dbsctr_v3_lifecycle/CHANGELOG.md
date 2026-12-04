@@ -1,5 +1,11 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## EVIDENCE-PLATFORM-DIAGNOSTIC-001 — Diagnose unsupported evidence capture
+
+`record-evidence` reports its Linux checkout isolation requirement before
+looking up a cycle or starting capture on non-Linux hosts. Manifest
+validation through `initiative-check` remains available on macOS.
+
 ## EVIDENCE-AUTHORITY-LABELS-001 — Admit structured authority labels
 
 Evidence plans and `record-evidence --authority` accept long labels built

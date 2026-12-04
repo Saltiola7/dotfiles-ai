@@ -83,6 +83,49 @@ def initiative(fixture, monkeypatch, capsys):
     return core, target, fixture.record_path(), argv, prepared, plan
 
 
+@pytest.mark.parametrize("inside_checkout", [False, True])
+def test_record_evidence_requires_linux_before_cli_dispatch(
+        initiative, monkeypatch, capsys, tmp_path, inside_checkout):
+    core, target, path, argv, _, _ = initiative
+    core.command_begin(core.parser().parse_args([*argv, "--approval", "agent-confirmed"]))
+    capsys.readouterr()
+    original = path.read_bytes()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    monkeypatch.chdir(target if inside_checkout else outside)
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("unsupported evidence capture reached dispatch or telemetry")
+
+    monkeypatch.setattr(core, "local_dispatch_selection", unexpected)
+    monkeypatch.setattr(core, "command_record_evidence", unexpected)
+    monkeypatch.setattr(core, "workflow_operation_finish", unexpected)
+    with monkeypatch.context() as platform:
+        platform.setattr(core.sys, "platform", "darwin")
+        platform.setattr(core.sys, "argv", ["dbsctrctl", "record-evidence", "domain",
+                                           "--authority", "fixture", "--", "true"])
+        result = core.main()
+    output = capsys.readouterr()
+    assert result == 1
+    assert not output.out
+    assert output.err == "dbsctrctl: record-evidence requires Linux checkout isolation\n"
+    assert path.read_bytes() == original
+
+
+def test_initiative_check_still_validates_on_macos(initiative, monkeypatch, capsys):
+    core, target, *_ = initiative
+    manifest = target / "docs/initiatives/test/MANIFEST.json"
+    with monkeypatch.context() as platform:
+        platform.setattr(core.sys, "platform", "darwin")
+        platform.setattr(core.sys, "argv", ["dbsctrctl", "initiative-check", "--manifest",
+                                           str(manifest), "--json"])
+        result = core.main()
+    output = capsys.readouterr()
+    assert result == 0
+    assert json.loads(output.out)["state"] == "discovering"
+    assert not output.err
+
+
 def test_legacy_explicit_intent_keeps_launch_plan_and_digest(initiative, monkeypatch, capsys):
     core, _, path, argv, legacy, _ = initiative
 
