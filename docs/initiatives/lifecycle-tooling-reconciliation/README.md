@@ -8,9 +8,11 @@ PR #403 (`8e53ab70`).
 [amendment evidence reuse](../../specs/dbsctr_v3_lifecycle/features/amendment-evidence-reuse.md)
 (INT-006) landed in PR #408 (`a5a1e59f`).
 [CLI diagnostics](../../specs/dbsctr_v3_lifecycle/features/lifecycle-cli-diagnostics.md)
-(INT-004) landed in PR #409 (`fbf47e04`). The next source slice is
+(INT-004) landed in PR #409 (`fbf47e04`).
 [draft merge guidance](../../specs/dbsctr_v3_lifecycle/features/draft-merge-guidance.md)
-(INT-005). Use
+(INT-005) landed in PR #413 (`8de4b776`). The next source slice is
+[evidence authority labels](../../specs/dbsctr_v3_lifecycle/features/evidence-authority-labels.md)
+(INT-003). Use
 synthetic repositories and fixtures throughout. Runtime records, client
 identities, consumer coordinates and operational logs stay in private custody.
 
