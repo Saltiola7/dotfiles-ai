@@ -267,7 +267,7 @@ def test_reopening_amendment_refuses_earlier_execution(initiative, capsys):
     for requirement in plan["evidence_policy"]["requirements"].values():
         requirement["revision"] = "2"
     plan_path.write_text(json.dumps(plan))
-    amend_policy(core, root, path, plan_path, capsys)
+    amend_policy(core, root, plan_path, capsys)
     assert read_record(path)["gates"]["domain"]["result"] == "pending"
     refuse_reference((root, path), "domain", source, "evidence_predates_authority")
 
