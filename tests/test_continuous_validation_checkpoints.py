@@ -268,7 +268,7 @@ def test_register_binds_exact_private_enrollment(checkpoints, enrolled):
 
 
 def test_missing_binding_is_noop_without_execution_or_creation(checkpoints, enrolled, monkeypatch):
-    monkeypatch.setattr(runner, "cycle_open", lambda value: pytest.fail("absent binding inspected cycle"))
+    monkeypatch.setattr(runner, "cycle_open", lambda value, binding=None: pytest.fail("absent binding inspected cycle"))
     assert enqueue(checkpoints, enrolled)["status"] == "disabled"
     assert not runner.default_state_root().exists()
     assert not enrolled["state"].exists()
@@ -446,13 +446,13 @@ def test_cycle_probe_runs_outside_checkpoint_queue_lock(checkpoints, enrolled, m
     checkpoints.register(enrolled["path"], enrolled["value"])
     enqueue(checkpoints, enrolled)
     original = runner.cycle_open
-    def verify_unlocked(value):
+    def verify_unlocked(value, binding=None):
         with (enrolled["state"] / "checkpoints/queue.lock").open("r+") as stream:
             try:
                 fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 pytest.fail("native cycle probe ran under queue lock")
-        return original(value)
+        return original(value, binding=binding)
     monkeypatch.setattr(runner, "cycle_open", verify_unlocked)
     result = checkpoints.drain_one(enrolled["path"], lambda request: {"status": "passed"})
     assert result["status"] == "passed"

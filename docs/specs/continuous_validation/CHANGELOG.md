@@ -1,5 +1,21 @@
 # Continuous Validation Changelog
 
+## 2026-12-04 — CVTP-VMRUN-001: VM-resident runner mode on main
+
+Initiative `ci-vm-throughput` (coordinated by the consuming repository), slice
+`vm-runner-mainline`. The VM-resident runner mode (INT-096..100: generations,
+the remote engine with the vm-local owner, run authorization, the VM run root)
+and the stall-bound remote execution (INT-092..095), delivered earlier only as
+an unpublished branch (2026-11-12..19), are ported onto main as one change with
+their tests. Conflicts with main's selection pinning are resolved in main's
+favour (`prepare_selection`, which now passes the enrollment to manifest
+validation, and the separate selection-change check) while keeping the run
+binding of every cycle check. The Mac-bridge carrier stays: it shares the remote
+engine protocol and is not separable without a redesign; it is unused. The
+branch's `lint` dependency group is dropped (the lockfile has no entry for it).
+Tests whose fakes replaced `cycle_open` accept the binding keyword. No release;
+the consumer provisions its CI account from main.
+
 ## 2026-12-04 — CVTP-RUNNER-002: base update for the runner follow-up
 
 Follow-up cycle on the same pull request: merge `main` so the required
@@ -65,6 +81,108 @@ installed on the development host and self-installing unmerged source is not
 authorized. Nothing is installed or activated. The Discovery import is
 `5252a102`; gate identities remain in the private Cycle Record. Intended draft
 delivery: `dbsctr/continuous_validation/CVS-SHIFT-LEFT-001`; never main.
+## 2026-11-13 — CVS-RUNTIME-009: poll-interval regression
+
+Independent review noted that the end-of-check poll interval change had no dedicated regression. Fake-clock
+tests now drive the real parent `cancel` callback through a request: a slow successful status never produces
+back-to-back polls (next poll at least 5 s after the previous one finished), a not-open answer cancels at that
+poll and stays cancelled with no further status call, and a fast status never polls earlier than the interval.
+Test-only: the package tree and therefore the generation id are unchanged.
+
+## 2026-11-13 — CVS-RUNTIME-009: enrolled-task status bound
+
+`cycle_open` (the check that an enrolled task is still open) ran `dbsctrctl status` under a fixed 5 s
+bound. On the SEO host cycle that command measures 7.1–7.4 s (one retained amendment, large document
+closure; the same command takes 0.7 s in this repository), so enrollment failed with `enrolled_task_closed`
+and a long run would have been cancelled at its first periodic poll. The bound is now a named constant of 60 s;
+exceeding it, a failing command, another cycle or a closed state still answer *not open* (fail closed). The
+periodic poll interval is measured from the end of the previous check so a slow status never triggers
+back-to-back checks. A new generation id follows from this source change.
+
+## 2026-11-12 — CVS-RUNTIME-009: target-scoped admission and isolated generation
+
+Adopt the reviewed remote-engine bridge source and tests with their original
+authorship, then add the two shared prerequisites a consumer's bounded remote
+qualification needs. Admission entries carry a `target`: an unknown completion
+refuses only requests for its own target (or all targets while it has none, a
+legacy entry), is always retained and stays charged against the unchanged running
+and expensive limits, and slot cleanup removes only its own entry without probing
+others. A legacy entry gains a target only through the explicit
+`admission-annotate` command (exact token, target and approval phrase, prior-bytes
+receipt, readback, schema version unchanged). `admission_target` is a new optional
+private enrollment field defaulting to `local`.
+
+`generation-install`, `generation-verify` and `generation-retire` manage private
+digest-named generations: the complete package in a copied Python 3.14
+environment with a hash-pinned dependency set and a receipt of file, environment
+and `pyvenv.cfg` hashes, interpreter and entrypoints. The id derives from inputs
+only. Remote execution now requires an isolated parent running from a generation,
+an enrolled interpreter that imports the same generation (isolated probe compared
+with the receipt), no `PYTHON*` import variable, and starts the remote adapter
+child isolated. Existing local enrollments are unchanged; the global install is
+never written.
+
+Validation: 609 continuous-validation tests pass on Python 3.14 (542 before the
+change, including the adopted bridge's), and the new admission, generation and
+remote-runner tests also pass on Python 3.12. Mutations of retention, charging,
+cleanup, the receipt comparison, the isolation checks and the child `-I` flag each
+fail a test. The runner keeps the same eleven pre-existing typing diagnostics as
+the protected base; new module and tests are clean. Generations were built with
+the real locked dependency set in a private state root. No live state, admission
+index, global install, host or provider was touched. Deploy and Operate evidence,
+including the one exact-approval annotation, remains separate.
+
+## 2026-11-12 — CVS-RUNTIME-009 repair: guarded annotation, restore and scratch envelope
+
+Review of the live packet found three source gaps. `admission-annotate` now requires the
+reviewed raw-index SHA-256 and checks it inside the index lock before any write. A new
+`admission-restore` returns the index to a receipt's exact prior bytes only under the same lock
+and only while the current bytes still equal the receipt's post-image. `generation-install`,
+`-verify` and `-retire` take `--scratch DIR` and give every child `TMPDIR` in that private
+directory, including Git children. Retire keeps the persistent per-id build-lock file by design. Restore reads only retained
+receipts of the state root and refuses forged or drifted ones; receipts are never silently replaced. The package tree and
+generation id change; no live state, admission index, global install or host was touched.
+
+## 2026-11-12 — Remote runtime isolation (Discovery)
+
+Specify target-scoped admission and a private isolated shared-package generation
+(INT-084..091) so a consumer's bounded remote qualification is not blocked by one
+unresolved earlier completion or by an unqualified installed package. Unknown
+entries stay charged and are never cleared; a legacy entry gains a target only
+through one exact-approval annotation. The slice starts from the protected base,
+adopts the reviewed bridge source with attribution after registration and changes
+no global install. Discovery only: no source, live state, host or provider change.
+
+## 2026-11-11 — CVS-REMOTE-006: native remote engine guard
+
+Add the optional parent-owned permission and lifetime guard around the existing
+local adapter and native Dagger RPC. Closed private receipts and a pinned installed
+consumer helper bind the selected repository, engine URI, runtime and original
+budget. Keep control metadata out of repository adapter input. Reject forged
+parent runtime evidence, changed helper/socket identity and incompatible limits.
+Ordinary checks retain their one-hour limit; qualified remote checks can reserve
+bounded work and cleanup within a maximum 7,500-second execution window.
+
+Partial opening, cancellation and lost forwarding still request exact cleanup.
+Confirm native terminal proof and close every owned local helper before releasing
+admission; preserve private evidence and retain unknown admission otherwise.
+Never re-signal retired helper processes or remove another owner's endpoint.
+Only per-execution remote measurements leave comparison identity; stable engine
+pins remain inputs. Shadow stays default-off, with no automatic installation,
+VM startup, provider call or gate authority.
+
+Validation: 641 affected tests pass with one optional native-client skip on each
+of Python 3.12 and 3.14, including 53 new guard/integration regressions. New module
+and test typing passes without suppressions; the runner retains the same eleven
+pre-existing diagnostics as the protected base. Publication, compilation, diff
+and changed-file secret checks pass. Python, Security and Cloud/platform apply;
+no Gate Exception is selected. Source delivery targets draft branch
+`dbsctr/continuous_validation/CVS-REMOTE-006` into `main`; actual commit/push
+identities remain in the Cycle Record. Consumer installation, live IAP/relay,
+hard quotas/resources, host expiry/idle-stop, full graph and exact-session feedback
+qualification remain separate activation obligations. Preserve the original
+budget and retained cleanup identity when disabling; revoke installed access only
+after owned work is terminal, under the consumer's maintenance/retirement policy.
 
 ## 2026-11-10 — Deterministic capacity-admission regression
 

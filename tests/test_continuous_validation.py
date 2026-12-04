@@ -135,7 +135,7 @@ def configured(worktree, tmp_path, monkeypatch):
         'base': git(worktree, 'rev-parse', 'HEAD'), 'state_dir': str(tmp_path / 'state'),
     }
     path = private_json(tmp_path / 'enrollment.json', value)
-    monkeypatch.setattr(runner, 'cycle_open', lambda _: True)
+    monkeypatch.setattr(runner, 'cycle_open', lambda _, binding=None: True)
     monkeypatch.setattr(runner, 'budget_root', lambda: tmp_path / 'shared-admission')
     monkeypatch.setattr(runner, 'pressure', lambda _: False)
     return path, value
@@ -248,7 +248,7 @@ def test_checkpoint_head_full_formats_are_valid_but_mismatched_capture_is_interr
 
 def test_closed_task_does_not_create_state_or_execute_adapter(configured, monkeypatch):
     path, value = configured
-    monkeypatch.setattr(runner, 'cycle_open', lambda _: False)
+    monkeypatch.setattr(runner, 'cycle_open', lambda _, binding=None: False)
     with pytest.raises(runner.ValidationError, match='enrolled_task_closed'):
         runner.run_request(request(path))
     assert not Path(value['state_dir']).exists()
