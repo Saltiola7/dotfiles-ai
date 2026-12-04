@@ -27322,7 +27322,7 @@ def external_github(root, env, endpoint):
 
 
 def external_merge_proof(root, record, args, env, head, tree, commits, *, observed_target=None, composed_segment=False,
-                         objects=None):
+                         objects=None, protected_base=None):
     """Prove the landing natively; `objects` selects where local Git objects are read."""
     objects = root if objects is None else objects
     delivery, github = record["delivery"], record["delivery"]["github"]
@@ -27396,8 +27396,9 @@ def external_merge_proof(root, record, args, env, head, tree, commits, *, observ
                 or git(objects, "merge-base", "--is-ancestor", parents[0], head, check=False).returncode):
             fail("external two-parent merge is not an exact-tree merge of the retained head")
     parent = parents[0]
+    anchor = record["git"]["head"] if protected_base is None else protected_base
     if (git(objects, "merge-base", "--is-ancestor", merge, target, check=False).returncode
-            or git(objects, "merge-base", "--is-ancestor", record["git"]["head"], parent, check=False).returncode):
+            or git(objects, "merge-base", "--is-ancestor", anchor, parent, check=False).returncode):
         fail("external merge is outside the protected base lineage")
     correspondence = {}
     if rebased:
@@ -28365,6 +28366,8 @@ def post_delivery_select(args):
             or not isinstance(commits, list) or not commits
             or not all(isinstance(entry, dict) and external_oid(entry.get("id")) for entry in commits)):
         fail("post-delivery pull request or delivery record does not match the request")
+    if "follow_up" in delivery and delivery["follow_up"]["number"] != args.pr_number:
+        fail("post-delivery follow-up pull request does not match")
     return root, path, raw, record
 
 
@@ -28399,14 +28402,21 @@ def post_delivery_store(root, url, remote):
         yield store
 
 
-def post_delivery_source(store, original):
+def post_delivery_source(store, original, *, require_base_parent=False):
     """The delivered tip is the last recorded commit, when its retained chain is intact."""
     commits = original["recorded_commits"]
     present = all(not git(store, "cat-file", "-e", f"{oid}^{{commit}}", check=False).returncode
                   for oid in (original["cycle_base"], *commits))
+    if not present:
+        return False
+    if require_base_parent:
+        # A range can enumerate exactly these commits even on a sibling branch.
+        parent = git(store, "rev-parse", "--verify", f"{commits[0]}^1", check=False)
+        if parent.returncode or parent.stdout.strip() != original["cycle_base"]:
+            return False
     listed = git(store, "rev-list", "--reverse", "--first-parent", f"{original['cycle_base']}..{commits[-1]}",
-                 check=False).stdout.split()
-    return present and listed == commits
+                 check=False)
+    return listed.returncode == 0 and listed.stdout.split() == commits
 
 
 def post_delivery_correspondence(store, args, tip):
@@ -28481,7 +28491,8 @@ def post_delivery_landing(root, record, args, original):
                 fail("post-delivery protected base could not be read")
             with local_completion_git_context():
                 target = git(store, "rev-parse", f"refs/heads/{branch}").stdout.strip()
-                if not post_delivery_source(store, original):
+                follow_up = delivery.get("follow_up")
+                if not post_delivery_source(store, original, require_base_parent=follow_up is not None):
                     landing = {"status": "unavailable", "proof": None, "reason": "retained_source_unavailable"}
                 else:
                     tip = original["recorded_commits"][-1]
@@ -28493,8 +28504,11 @@ def post_delivery_landing(root, record, args, original):
                         if refresh is not None:
                             landed, commits = args.expected_head, [*commits, args.expected_head]
                         tree = git(store, "rev-parse", f"{landed}^{{tree}}").stdout.strip()
+                        # Historical record admission validated this binding. Its feature
+                        # prefix bounds owned commits; its observed default bounds the landing.
                         receipt = external_merge_proof(root, record, args, env, landed, tree, commits,
-                                                       observed_target=target, objects=store)
+                                                       observed_target=target, objects=store,
+                                                       protected_base=follow_up["observed_base"] if follow_up else None)
                         require_completion_target_pin(root, record, env, target)
                         landing = {"status": "verified", "proof": proof, "head": args.expected_head,
                                    "merge": receipt["merge"], "merge_parent": receipt["merge_parent"],

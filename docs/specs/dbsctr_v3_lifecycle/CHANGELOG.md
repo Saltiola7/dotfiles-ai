@@ -13,6 +13,29 @@ keep `merge_in_progress`; template byte checks are unchanged. Known #407 limit
 (`recorded_target_not_descended`) remains. Source-only draft PR into `main`;
 managed installation is a separate action.
 
+## FOLLOWUP-LANDING-003 — Reconcile receipt and amendment evidence
+
+Retain the receipt ancestry fix alongside #408's amendment evidence checks.
+The benchmark fixture pins the combined helper bytes. Source-only update to
+draft PR #406.
+
+## FOLLOWUP-LANDING-002 — Reconcile the receipt fix with `main`
+
+Preserve the declared-evidence preview and the follow-up template checks in
+the receipt fix. The CLI benchmark now pins the combined helper. Validation
+covers receipt ancestry, template provenance, declared invocations and the
+benchmark pin. Source-only update to draft PR #406.
+
+## FOLLOWUP-LANDING-001 — Verify follow-up receipts against the protected base
+
+A completed follow-up can record an exact-tree landing even when its published
+feature prefix was never on the protected branch. Preview and append use the
+registered PR and its observed protected base to check landing ancestry. The
+original cycle still owns only its recorded commits. Real-Git receipt tests
+cover a final follow-up, an earlier substantive delivery on the same PR, and
+an unrelated landing base. Source-only draft PR to `main`; no record migration
+or installed helper change.
+
 ## AMENDMENT-EVIDENCE-COMPAT-001 — Update evidence reuse fixture
 
 The evidence-reuse regression now calls the shared amendment test helper
