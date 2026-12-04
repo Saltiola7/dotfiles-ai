@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "id": "native-empty-registration",
+  "title": "Retire one unused native registration while retaining its checkout",
+  "state": "ready",
+  "coordinator_repository": "Saltiola7/dotfiles-ai",
+  "statements": [
+    {"id":"INT-001","kind":"requirement","text":"Expose record-only empty retirement for a pristine, plain schema-5 Linux registration in its original linked checkout. Preserve branch, files, gates, evidence and history.","disposition":"ready","artifacts":["docs/initiatives/native-empty-registration/README.md"]},
+    {"id":"INT-002","kind":"constraint","text":"Prove exact checkout, pointer, baseline and absence of unique work, including ignored bootstrap files and data obligations. Refuse uncertain ownership, writers, or incomplete inventories.","disposition":"ready","artifacts":["docs/initiatives/native-empty-registration/README.md"]},
+    {"id":"INT-003","kind":"requirement","text":"Use a fresh digest-bound preview, explicit writer quiescence, shared locking, durable original-byte preimage, terminal record before pointer cleanup, and checked idempotent recovery.","disposition":"ready","artifacts":["docs/initiatives/native-empty-registration/README.md"]},
+    {"id":"INT-004","kind":"constraint","text":"Validate the public command, existing readers and refusal paths on disposable checkouts. Gate source merge, compatible managed installation and the nominated live retirement independently.","disposition":"ready","artifacts":["docs/initiatives/native-empty-registration/README.md"]},
+    {"id":"INT-005","kind":"non-goal","text":"No general retirement, replacement of a retained cycle, delivery credit, checkout or branch removal, cache operations, automatic cleanup or new service.","disposition":"ready","artifacts":["docs/initiatives/native-empty-registration/README.md"]}
+  ],
+  "contexts": [
+    {"id":"dbsctr_v3_lifecycle","repository":"Saltiola7/dotfiles-ai","status":"ready","depends_on":[]}
+  ],
+  "slices": [
+    {
+      "id":"empty-native-source","context":"dbsctr_v3_lifecycle","state":"ready","execution_owner":"build",
+      "requirements":["INT-001","INT-002","INT-003","INT-004","INT-005"],"depends_on":[],
+      "artifacts":["docs/initiatives/native-empty-registration/README.md","docs/specs/dbsctr_v3_lifecycle/PROFILE.md","docs/initiatives/dbsctr-workflow-convergence/CORE-SOURCE.plan.json"],
+      "release_group":"empty-native-source"
+    }
+  ],
+  "release_groups": [
+    {"id":"empty-native-source","members":["empty-native-source"],"state":"ready"}
+  ]
+}
