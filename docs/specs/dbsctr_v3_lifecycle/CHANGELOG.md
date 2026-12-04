@@ -1,5 +1,14 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## NATIVE-EMPTY-001 — Retire an unused registration without removing its checkout
+
+On Linux, `cycle-retire --disposition empty --preview` proves a plain native
+registration has no work and records an exact private preview. Approved apply
+preserves original bytes, retires the record, then clears only its own pointer.
+Existing readers distinguish retirement from completed delivery. Disposable CLI
+and managed-DVC fixtures cover preserved bytes, blocked writers, drift, and
+interrupted retries. Source-only draft delivery to `main`.
+
 ## GITHUB-RECIPE-TOOLING-001 — Author and preview a private pilot recipe
 
 `initiative-auto recipe-author` validates the local checkout and its committed

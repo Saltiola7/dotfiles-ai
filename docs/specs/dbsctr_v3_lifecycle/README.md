@@ -298,6 +298,13 @@ intact; no checker runtime, skill, module or shared wrapper was added.
 
 ## Effective Initiative authority source interface
 
+[Empty native registration retirement](../../initiatives/native-empty-registration/README.md)
+adds a record-only `cycle-retire --disposition empty` for a pristine, plain Linux
+registration. Run `--preview` in its original checkout; apply requires the exact
+`--expected-state` digest and explicit confirmation that writers have stopped.
+The branch, checkout and data remain. Exact-ID `status` reports interrupted pointer
+cleanup and the original digest for retry. The old `--confirm` form remains disabled.
+
 The [published-feature follow-up prerequisite](features/published-feature-followup.md)
 specifies explicit new-cycle admission on one existing published GitHub PR head,
 with digest-bound Initiative approval, or the approved applicability plan of a
