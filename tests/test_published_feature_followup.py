@@ -169,7 +169,16 @@ def test_followup_completes_with_contained_or_reconciled_default(followup, capsy
     (case.root / changelog).write_text("Qualified follow-up.\n")
     commit_and_close(case, [changelog])
     path, record = case.core.load(case.root)
+    capsys.readouterr()
     case.core.finish_push(case.root, path, record)
+    output = capsys.readouterr()
+    assert output.out.startswith("draft_pr ") and "complete-external" not in output.out
+    line = next(line.strip() for line in output.err.splitlines()
+                if line.strip().startswith("dbsctrctl complete-external "))
+    args = case.core.parser().parse_args(
+        line.replace("MERGED_PR_HEAD", "a" * 40).replace("MERGE_COMMIT", "b" * 40).split()[1:])
+    assert args.cycle_id == record["cycle_id"] and args.pr_number == 17
+    assert args.preview and args.post_delivery
     assert record["state"] == "completed"
     assert record["delivery"]["pull_request"]["number"] == 17
     assert record["delivery"]["pull_request"]["draft"] is False
@@ -436,6 +445,7 @@ def test_followup_draft_recovery_after_default_advance(followup, capsys, monkeyp
     monkeypatch.setattr(core, "push_github_branch", interrupted)
     with pytest.raises(RuntimeError, match="Interrupted publication"):
         core.finish_push(case.root, path, record)
+    assert "complete-external" not in capsys.readouterr().err
 
     def forbidden(*args):
         raise AssertionError("Recovery tried to push or invoke a PR write route")
@@ -456,6 +466,9 @@ def test_followup_draft_recovery_after_default_advance(followup, capsys, monkeyp
         return
 
     core.finish_push(case.root, path, stored)
+    output = capsys.readouterr()
+    assert "recovered " in output.out and "complete-external" not in output.out
+    assert "complete-external --post-delivery --cycle-id local-1 --pr-number 17" in output.err
     assert stored["state"] == "completed"
     assert stored["delivery"]["pull_request"]["draft"] is True
     assert "publication" not in stored and "merge_completion" not in stored

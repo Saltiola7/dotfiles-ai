@@ -4658,7 +4658,8 @@ class DbsctrctlTest(unittest.TestCase):
                 command += ["--path", artifact_path]
             run(self.repo, *command)
         self.pass_gates()
-        run(self.repo, "final-push")
+        result = run(self.repo, "final-push")
+        self.assertNotIn("complete-external", result.stderr)
         self.assertFalse(any((self.git_common / "dbsctr/worktrees").glob("*/active")))
         self.assertEqual(json.loads(self.record_path().read_text())["state"], "completed")
         self.assertEqual(run(self.repo, "status", "--json").stdout.strip(), "null")
@@ -4668,6 +4669,11 @@ class DbsctrctlTest(unittest.TestCase):
         pointer.write_text("cycle-1\n")
         run(self.repo, "final-push")
         self.assertFalse(pointer.exists())
+        closed = self.record_path().read_bytes()
+        result = run(self.repo, "final-push", ok=False)
+        self.assertIn("status --cycle-id ID --json", result.stderr)
+        self.assertFalse(result.stdout)
+        self.assertEqual(self.record_path().read_bytes(), closed)
 
     def test_start_rejects_direct_protected_branch_delivery(self):
         self.prepare_native_checkout()

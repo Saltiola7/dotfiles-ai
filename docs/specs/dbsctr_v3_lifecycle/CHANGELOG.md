@@ -1,5 +1,25 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## DRAFT-MERGE-GUIDANCE-BASE-002 — Retain advanced-base follow-up support
+
+Reconcile draft PR #413 after #410. Preserve the advanced-base template
+checks and route-specific merge guidance, and pin the combined helper for
+CLI benchmark validation.
+
+## DRAFT-MERGE-GUIDANCE-BASE-001 — Refresh the tested base
+
+Reconcile draft PR #413 with `main` after #412. The merge guidance is
+unchanged. Validate the combined publication and continuous-validation
+paths before rerunning required GitHub CI on the refreshed base.
+
+## DRAFT-MERGE-GUIDANCE-001 — Show the next merge-observation command
+
+Final Push prints a read-only preview command on stderr after successful
+draft publication. Ordinary drafts use `--post-delivery`; cycles awaiting
+verified merge use the explicit cycle ID without it. Both ask for the
+actual GitHub head and merge commit. With no active cycle, Final Push points
+to `status --cycle-id ID --json`. Source-only draft PR.
+
 ## FOLLOWUP-ADVANCED-BASE-001-R3 — Reconcile with the continuous-validation VM runner
 
 Merged `main` at `32a586fc` (#412) into draft PR #410 without conflicts; the
