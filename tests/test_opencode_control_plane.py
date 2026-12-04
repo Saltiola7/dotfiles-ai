@@ -443,6 +443,10 @@ def test_opencode_modifier_preserves_machine_local_values_and_mode(tmp_path):
     applied = subprocess.run([*command, "apply", str(target)], text=True, capture_output=True)
     assert applied.returncode == 0, applied.stderr
     merged = json.loads(target.read_text())
+    for config in (rendered_config(), merged):
+        rules = config["agent"]["general"]["permission"]["bash"]
+        assert [(pattern, effect) for pattern, effect in rules.items() if pattern.startswith("git ")] == [
+            ("git *", "deny"), ("git rev-parse origin/main", "allow")]
     assert merged["provider"]["machine-local"]["options"]["endpoint"] == "local"
     assert merged["references"]["machine-local"]["path"] == "/local"
     assert "dbsctr-worktrees" not in merged["references"] and "legacy-worktrees" in merged["references"]

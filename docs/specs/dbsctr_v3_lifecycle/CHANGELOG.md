@@ -1,5 +1,10 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## EVIDENCE-HOST-OWNER-BASE-004 — Refresh after helper inspection update
+
+Reconcile PR #418 with `main` after #420. The evidence backend and host
+ownership check are unchanged.
+
 ## EVIDENCE-HOST-OWNER-BASE-003 — Refresh after Forgejo CI confinement
 
 Reconcile PR #418 with `main` after #419 and preserve both changelog
