@@ -111,6 +111,49 @@ def materialize(common: Path, head: str, tree: str, definition_digest: str, targ
     return definition
 
 
+# Run with isolated system Python inside bubblewrap, before importing any checkout code.
+# libseccomp resolves the native ABI and rejects other syscall architectures by default.
+_ONE_CORE_WORKER = """\
+import ctypes
+import errno
+import os
+import sys
+
+cpu = min(os.sched_getaffinity(0))
+os.sched_setaffinity(0, {cpu})
+seccomp = ctypes.CDLL("libseccomp.so.2")
+seccomp.seccomp_init.argtypes = [ctypes.c_uint32]
+seccomp.seccomp_init.restype = ctypes.c_void_p
+seccomp.seccomp_syscall_resolve_name.argtypes = [ctypes.c_char_p]
+seccomp.seccomp_rule_add.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int, ctypes.c_uint]
+seccomp.seccomp_load.argtypes = [ctypes.c_void_p]
+seccomp.seccomp_release.argtypes = [ctypes.c_void_p]
+allow = 0x7fff0000
+deny = 0x00050000 | errno.EPERM
+ctx = seccomp.seccomp_init(allow)
+if not ctx:
+    sys.exit(1)
+try:
+    call = seccomp.seccomp_syscall_resolve_name(b"sched_setaffinity")
+    if call < 0 or seccomp.seccomp_rule_add(ctx, deny, call, 0) or seccomp.seccomp_load(ctx):
+        sys.exit(1)
+finally:
+    seccomp.seccomp_release(ctx)
+if os.sched_getaffinity(0) != {cpu}:
+    sys.exit(1)
+try:
+    os.sched_setaffinity(0, {cpu})
+except PermissionError as exc:
+    if exc.errno != errno.EPERM:
+        raise
+else:
+    sys.exit(1)
+os.write(1, b"ready")
+os.dup2(2, 1)
+os.execvp(sys.argv[1], sys.argv[1:])
+"""
+
+
 def validate(target: Path, definition: Definition, expires_at: int) -> str:
     """Run the validation in a Linux namespace without custody, credentials, home, or network."""
     backend = Path("/usr/bin/bwrap")
@@ -123,7 +166,7 @@ def validate(target: Path, definition: Definition, expires_at: int) -> str:
     timeout = min(definition.timeout_seconds, expires_at - datetime.now(timezone.utc).timestamp())
     if timeout <= 0:
         raise core.Unavailable("forgejo_ci_expired")
-    with tempfile.TemporaryFile() as state:
+    with tempfile.TemporaryFile() as state, tempfile.TemporaryFile() as ready:
         try:
             run = subprocess.run(
                 [str(backend), "--unshare-user", "--disable-userns", "--unshare-pid", "--unshare-ipc",
@@ -131,15 +174,20 @@ def validate(target: Path, definition: Definition, expires_at: int) -> str:
                  "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
                  "--symlink", "usr/lib64", "/lib64", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
                  "--bind", str(target), "/checkout", "--chdir", str(Path("/checkout") / definition.cwd),
-                 "--json-status-fd", str(state.fileno()), "--", *definition.argv],
+                 "--json-status-fd", str(state.fileno()), "--", "/usr/bin/python3", "-I", "-S",
+                 "-c", _ONE_CORE_WORKER, *definition.argv],
                 env={"HOME": "/tmp", "TMPDIR": "/tmp", "PATH": _PATH, "LC_ALL": "C.UTF-8"},
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL, stdout=ready, stderr=subprocess.DEVNULL,
                 timeout=timeout, pass_fds=(state.fileno(),), check=False,
             )
         except subprocess.TimeoutExpired:
+            if os.pread(ready.fileno(), 5, 0) != b"ready":
+                raise core.Unavailable("forgejo_ci_worker_unavailable") from None
             return "error"
         except OSError:
             raise core.Unavailable("forgejo_ci_worker_unavailable") from None
+        if os.pread(ready.fileno(), 5, 0) != b"ready":
+            raise core.Unavailable("forgejo_ci_worker_unavailable")
         state.seek(0)
         try:
             status = [json.loads(line) for line in state.read(8192).splitlines()]
