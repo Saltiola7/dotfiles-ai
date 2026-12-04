@@ -10,10 +10,11 @@ PR #403 (`8e53ab70`).
 [CLI diagnostics](../../specs/dbsctr_v3_lifecycle/features/lifecycle-cli-diagnostics.md)
 (INT-004) landed in PR #409 (`fbf47e04`).
 [draft merge guidance](../../specs/dbsctr_v3_lifecycle/features/draft-merge-guidance.md)
-(INT-005) landed in PR #413 (`8de4b776`). The next source slice is
+(INT-005) landed in PR #413 (`8de4b776`).
 [evidence authority labels](../../specs/dbsctr_v3_lifecycle/features/evidence-authority-labels.md)
-(INT-003). Use
-synthetic repositories and fixtures throughout. Runtime records, client
+(INT-003) landed in PR #414 (`903167eb`). The next source slice is the
+[evidence platform diagnostic](../../specs/dbsctr_v3_lifecycle/features/evidence-platform-diagnostic.md)
+(INT-011). Use synthetic repositories and fixtures throughout. Runtime records, client
 identities, consumer coordinates and operational logs stay in private custody.
 
 ## RCA
