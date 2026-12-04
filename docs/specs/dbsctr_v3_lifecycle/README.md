@@ -4140,7 +4140,7 @@ topology and quantitative charts are not applicable to these path guards.
 |---|---|---|
 | Pre-merge union fits inventory bounds | Prepare merge and report all paths | Refuse before merge |
 | Exact root template has recorded upstream provenance | Compare regular blob, index and working bytes | Keep secret-path refusal |
-| All template bytes and pending parent match (follow-up: upstream or observed default) | Admit path to ordinary evidence binding | Keep secret-path refusal |
+| All template bytes and pending parent match (follow-up: upstream, registered observed default, or its helper-prepared advanced default) | Admit path to ordinary evidence binding | Keep secret-path refusal |
 | Any other secret filename | None | Keep existing refusal |
 
 Text equivalent: inventory validation precedes mutation; template provenance

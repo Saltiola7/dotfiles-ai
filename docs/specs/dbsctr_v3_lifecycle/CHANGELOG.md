@@ -1,5 +1,11 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## DRAFT-MERGE-GUIDANCE-BASE-002 — Retain advanced-base follow-up support
+
+Reconcile draft PR #413 after #410. Preserve the advanced-base template
+checks and route-specific merge guidance, and pin the combined helper for
+CLI benchmark validation.
+
 ## DRAFT-MERGE-GUIDANCE-BASE-001 — Refresh the tested base
 
 Reconcile draft PR #413 with `main` after #412. The merge guidance is
@@ -13,6 +19,48 @@ draft publication. Ordinary drafts use `--post-delivery`; cycles awaiting
 verified merge use the explicit cycle ID without it. Both ask for the
 actual GitHub head and merge commit. With no active cycle, Final Push points
 to `status --cycle-id ID --json`. Source-only draft PR.
+
+## FOLLOWUP-ADVANCED-BASE-001-R3 — Reconcile with the continuous-validation VM runner
+
+Merged `main` at `32a586fc` (#412) into draft PR #410 without conflicts; the
+helper and its benchmark pin are unchanged. Recorded evidence is the template
+subset with the pin check. Directly, the incoming continuous-validation suites
+passed except `test_continuous_validation_generation.py`, which fails the same
+way on clean `main` on this host because its Python 3.14 `venv --copies` step
+fails there; native CI runs it. Source-only update to draft PR #410.
+
+## FOLLOWUP-ADVANCED-BASE-001-R2 — Reconcile with #404 and #409
+
+Merged `main` at `28651c3c` (#404) without conflicts, then at `fbf47e04` (#409)
+after Final Push found another advance, keeping both changelog entries and
+repinning the CLI benchmark to the combined helper. Recorded evidence is the
+template subset with the pin check. The continuous-validation suites (156) and
+the follow-up, reconciliation, Initiative approval, plain follow-up, Worktrunk
+registration and performance suites (254) passed directly. Inside the evidence
+sandbox root-owned parents appear as an unmapped user, so the
+continuous-validation private-directory check fails there (failed record kept).
+Source-only update to draft PR #410.
+
+## FOLLOWUP-ADVANCED-BASE-001-R1 — Reconcile with the follow-up landing fix
+
+Merged `main` at `99b47f09` (#406) into draft PR #410, keeping both changelog
+entries. The CLI benchmark pins the combined helper. The follow-up,
+reconciliation, post-delivery receipt and performance suites passed directly;
+recorded evidence is the sandbox-safe template subset with the pin check.
+Source-only update to draft PR #410.
+
+## FOLLOWUP-ADVANCED-BASE-001 — Verify the template after the default advances
+
+PR #407 accepted a staged follow-up merge only when it equalled the default
+observed at registration, but `reconcile-target --mode prepare` merges the
+current default. Once the default advanced, the template stayed
+`merge_in_progress` and no evidence could be recorded. The template is now also
+accepted when MERGE_HEAD is this cycle's completed, live-state-matching
+prepared reconciliation target (`parents == [HEAD, MERGE_HEAD]`) that descends
+from the observed default. Mismatched, manual, foreign and non-follow-up merges
+keep `merge_in_progress`; template byte checks are unchanged. Known #407 limit
+(`recorded_target_not_descended`) remains. Source-only draft PR into `main`;
+managed installation is a separate action.
 
 ## LIFECYCLE-CLI-DIAGNOSTICS-BASE-001 — Refresh the tested base
 

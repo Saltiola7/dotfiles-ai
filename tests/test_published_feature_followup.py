@@ -671,3 +671,116 @@ def test_followup_unrelated_merge_head_still_refuses_template(followup, capsys):
     assert case.core.template_provenance(case.root, TEMPLATE) == "merge_in_progress"
     with pytest.raises(case.core.UnverifiedCheckoutTemplate, match="merge_in_progress"):
         case.core.evidence_checkout_snapshot(case.root)
+
+
+def advance_template_default(case, content):
+    """Advance the default with a template change, without touching the checkout."""
+    core, source = case.core, case.fixture.repo
+    current = core.branch(source)
+    core.git(source, "switch", "main")
+    (source / TEMPLATE).write_text(content)
+    core.git(source, "add", TEMPLATE)
+    core.git(source, "commit", "-m", "Advanced base template")
+    core.git(source, "push", "origin", "main")
+    core.git(source, "switch", current)
+    return core.git(source, "rev-parse", "main").stdout.strip()
+
+
+def prepare_advanced_base_merge(case, capsys, advance):
+    """Register at default B0, advance it to B1, then stage B1 through the helper."""
+    register(case, capsys)
+    advanced = advance()
+    sync_feature_tracking(case)
+    case.core.command_reconcile_target(SimpleNamespace(mode="prepare", json=True))
+    assert json.loads(capsys.readouterr().out)["status"] == "prepared"
+    merge_head = case.core.git(case.root, "rev-parse", "MERGE_HEAD").stdout.strip()
+    assert merge_head == advanced
+    assert merge_head != case.core.load(case.root)[1]["delivery"]["follow_up"]["observed_base"]
+    return merge_head
+
+
+def test_followup_advanced_base_merge_keeps_template_verifiable(followup, capsys):
+    case = followup
+    publish_template(case)
+    prepare_advanced_base_merge(case, capsys, lambda: advance_default(case))
+    assert case.core.template_provenance(case.root, TEMPLATE) is None
+    case.core.evidence_checkout_snapshot(case.root, verified_template=True)
+    template = case.root / TEMPLATE
+    template.write_text("CHANGED=\n")
+    assert case.core.template_provenance(case.root, TEMPLATE) == "content_differs"
+    case.core.git(case.root, "add", TEMPLATE)
+    assert case.core.template_provenance(case.root, TEMPLATE) == "index_differs"
+    case.core.git(case.root, "checkout", "HEAD", "--", TEMPLATE)
+    template.unlink()
+    template.symlink_to("tracked.txt")
+    assert case.core.template_provenance(case.root, TEMPLATE) == "worktree_entry_not_regular"
+
+
+def test_followup_advanced_base_merge_accepts_template_changed_by_advanced_base(followup, capsys):
+    case = followup
+    publish_template(case, None)
+    prepare_advanced_base_merge(case, capsys, lambda: advance_template_default(case, "FROM_ADVANCED_BASE=\n"))
+    assert case.core.template_provenance(case.root, TEMPLATE) is None
+    case.core.evidence_checkout_snapshot(case.root, verified_template=True)
+    (case.root / TEMPLATE).write_text("CHANGED=\n")
+    assert case.core.template_provenance(case.root, TEMPLATE) == "content_differs"
+
+
+def test_followup_manual_advanced_merge_without_pending_refuses_template(followup, capsys):
+    case = followup
+    publish_template(case)
+    register(case, capsys)
+    advanced = advance_default(case)
+    sync_feature_tracking(case)
+    case.core.git(case.root, "merge", "--no-commit", "--no-ff", advanced)
+    assert "pending_reconciliation" not in case.core.load(case.root)[1]
+    assert case.core.template_provenance(case.root, TEMPLATE) == "merge_in_progress"
+    with pytest.raises(case.core.UnverifiedCheckoutTemplate, match="merge_in_progress"):
+        case.core.evidence_checkout_snapshot(case.root)
+
+
+@pytest.mark.parametrize("change", ["parents", "cycle", "version", "interrupted", "merge_state"])
+def test_followup_advanced_merge_refuses_mismatched_pending_record(followup, capsys, change):
+    case = followup
+    publish_template(case)
+    prepare_advanced_base_merge(case, capsys, lambda: advance_default(case))
+    path, record = case.core.load(case.root)
+    pending = record["pending_reconciliation"]
+    if change == "parents":
+        pending["parents"] = [pending["parents"][0], case.original]
+    elif change == "cycle":
+        pending["cycle_id"] = "OTHER-CYCLE"
+    elif change == "version":
+        pending["schema_version"] = 2
+    elif change == "interrupted":
+        pending["conflicts"] = None
+    else:
+        pending["merge_state"] = [0, 0, 0]
+    path.write_text(json.dumps(record))
+    assert case.core.template_provenance(case.root, TEMPLATE) == "merge_in_progress"
+    with pytest.raises(case.core.UnverifiedCheckoutTemplate, match="merge_in_progress"):
+        case.core.evidence_checkout_snapshot(case.root)
+
+
+def test_followup_advanced_merge_refuses_target_not_descended_from_observed_base(followup, capsys):
+    case = followup
+    source = case.fixture.repo
+    publish_template(case)
+    advance_default(case)  # observed_base is B1; the foreign commit branches from B0
+    authority_branch = case.core.branch(source)
+    case.core.git(source, "switch", "-c", "unrelated-fixture", case.original)
+    (source / "unrelated.txt").write_text("Not accepted default history.\n")
+    case.core.git(source, "add", "unrelated.txt")
+    case.core.git(source, "commit", "-m", "Unapproved fixture history")
+    foreign = case.core.git(source, "rev-parse", "HEAD").stdout.strip()
+    case.core.git(source, "switch", authority_branch)
+    path, record = register(case, capsys)
+    sync_feature_tracking(case)
+    case.core.git(case.root, "merge", "--no-commit", "--no-ff", foreign)
+    head = case.core.git(case.root, "rev-parse", "HEAD").stdout.strip()
+    record["pending_reconciliation"] = {
+        "schema_version": 1, "cycle_id": record["cycle_id"], "attempt": 1,
+        "parents": [head, foreign], "conflicts": [],
+        "merge_state": case.core.reconciliation_merge_state(case.root)}
+    path.write_text(json.dumps(record))
+    assert case.core.template_provenance(case.root, TEMPLATE) == "merge_in_progress"
