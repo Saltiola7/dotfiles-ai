@@ -28296,6 +28296,22 @@ def publish_awaiting_merge(root, path, record, pointer, decisions, probes):
     return release_publication(root, pointer, record)
 
 
+def print_draft_merge_guidance(record, *, awaiting_merge=False):
+    if record["delivery_intent"] != "draft_pr":
+        return
+    pull = record["publication"]["pull_request"] if awaiting_merge else record["delivery"]["pull_request"]
+    cycle = record["cycle_id"]
+    number = pull["number"]
+    if not OPAQUE_ID.fullmatch(cycle) or type(number) is not int or number < 1:
+        return
+    outcome = "Cycle awaits a verified merge." if awaiting_merge else "Cycle completed at publication."
+    route = "" if awaiting_merge else " --post-delivery"
+    print(f"{outcome} After the PR merges, replace MERGED_PR_HEAD and MERGE_COMMIT with the actual GitHub commit IDs and preview:\n"
+          f"  dbsctrctl complete-external{route} --cycle-id {cycle} --pr-number {number}"
+          " --expected-head MERGED_PR_HEAD --expected-merge MERGE_COMMIT --preview",
+          file=sys.stderr)
+
+
 def release_publication(root, pointer, record):
     """Release only a pointer that still names this cycle; an identical retry publishes nothing."""
     validate_publication(record)
@@ -28307,6 +28323,7 @@ def release_publication(root, pointer, record):
     publication = record["publication"]
     print("draft_pr " + publication["pull_request"]["url"] + " awaiting_merge "
           + " ".join(entry["id"] for entry in record["commits"]) + " publication=" + publication["digest"])
+    print_draft_merge_guidance(record, awaiting_merge=True)
 
 
 POST_DELIVERY_CORE = ("cycle_id", "previous", "original", "landing", "conditions")
@@ -29300,6 +29317,7 @@ def finish_push(root, path, record):
         pointer.unlink(missing_ok=True)
         prefix = "draft_pr " + record["delivery"]["pull_request"]["url"] + " " if record["delivery_intent"] == "draft_pr" else ""
         print(prefix + "pushed " + " ".join(entry["id"] for entry in record["commits"]))
+        print_draft_merge_guidance(record)
         return
     if record["state"] == "awaiting_merge":
         # An interrupted publication releases only its own pointer; nothing is published again.
@@ -29488,11 +29506,15 @@ def finish_push(root, path, record):
     result = "recovered " if recovered_head is not None else "pushed "
     print(prefix + result + " ".join(recorded_commits) + " source_sync=" + source_sync["status"]
           + " profile=" + profile)
+    print_draft_merge_guidance(record)
 
 
 def command_final_push(args):
     root = root_dir()
-    path, record = load(root)
+    try:
+        path, record = load(root)
+    except NoActiveCycle:
+        fail("no active DBSCTR cycle. To inspect a published cycle, use `dbsctrctl status --cycle-id ID --json`.")
     refuse_local_delivery(record)
     with target_lock(root, record), contextlib.ExitStack() as guards:
         if (record.get("initiative_approval", {}).get("method") == "initiative_auto"

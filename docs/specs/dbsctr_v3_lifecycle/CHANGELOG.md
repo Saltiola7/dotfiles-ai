@@ -1,5 +1,13 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## DRAFT-MERGE-GUIDANCE-001 — Show the next merge-observation command
+
+Final Push prints a read-only preview command on stderr after successful
+draft publication. Ordinary drafts use `--post-delivery`; cycles awaiting
+verified merge use the explicit cycle ID without it. Both ask for the
+actual GitHub head and merge commit. With no active cycle, Final Push points
+to `status --cycle-id ID --json`. Source-only draft PR.
+
 ## LIFECYCLE-CLI-DIAGNOSTICS-BASE-001 — Refresh the tested base
 
 Reconcile draft PR #409 with `main` after #404. No conflicts or changes to
