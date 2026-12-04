@@ -21800,6 +21800,22 @@ def preservation_manifest_observations(value):
         return False
 
 
+def prepared_follow_up_target(root, record, follow_up, merge_head):
+    """True only when MERGE_HEAD is this cycle's completed helper-prepared default merge; never fails."""
+    try:
+        pending = record.get("pending_reconciliation")
+        head = git(root, "rev-parse", "HEAD").stdout.strip()
+        return (isinstance(pending, dict) and pending.get("schema_version") == 1
+                and pending.get("cycle_id") == record["cycle_id"]
+                and pending.get("parents") == [head, merge_head]
+                and pending.get("conflicts") is not None
+                and pending.get("merge_state") == reconciliation_merge_state(root)
+                and git(root, "merge-base", "--is-ancestor", follow_up["observed_base"], merge_head,
+                        check=False).returncode == 0)
+    except (RuntimeError, OSError, ValueError, TypeError, KeyError):
+        return False
+
+
 def template_provenance(root, name):
     """None for unchanged regular template bytes from the recorded target (or a follow-up's staged default), else a fixed cause."""
     if name != ".env.template":
@@ -21827,7 +21843,8 @@ def template_provenance(root, name):
         if pending.returncode == 0 and pending.stdout.strip() != target:
             # Only a follow-up's staged default merge, the `reconcile-target` source, may add a source.
             follow_up = validate_follow_up(root, record)
-            if follow_up is None or pending.stdout.strip() != follow_up["observed_base"]:
+            if follow_up is None or not (pending.stdout.strip() == follow_up["observed_base"]
+                                         or prepared_follow_up_target(root, record, follow_up, pending.stdout.strip())):
                 return "merge_in_progress"
             sources.append(pending.stdout.strip())
         entries, cause = [], None

@@ -1,5 +1,18 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## FOLLOWUP-ADVANCED-BASE-001 — Verify the template after the default advances
+
+PR #407 accepted a staged follow-up merge only when it equalled the default
+observed at registration, but `reconcile-target --mode prepare` merges the
+current default. Once the default advanced, the template stayed
+`merge_in_progress` and no evidence could be recorded. The template is now also
+accepted when MERGE_HEAD is this cycle's completed, live-state-matching
+prepared reconciliation target (`parents == [HEAD, MERGE_HEAD]`) that descends
+from the observed default. Mismatched, manual, foreign and non-follow-up merges
+keep `merge_in_progress`; template byte checks are unchanged. Known #407 limit
+(`recorded_target_not_descended`) remains. Source-only draft PR into `main`;
+managed installation is a separate action.
+
 ## AMENDMENT-EVIDENCE-COMPAT-001 — Update evidence reuse fixture
 
 The evidence-reuse regression now calls the shared amendment test helper
