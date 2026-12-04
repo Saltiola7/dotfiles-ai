@@ -465,6 +465,7 @@ def private_scratch(tmp_path):
 def test_every_build_and_probe_subprocess_gets_the_controlled_scratch_root(tmp_path, home, no_requirements, monkeypatch):
     scratch = private_scratch(tmp_path)
     source = make_source(tmp_path)  # fixture git calls are not part of the measured envelope
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")  # set by affected validation
     seen = []
     real = subprocess.run
 

@@ -1,5 +1,10 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## EVIDENCE-HOST-OWNER-BASE-001 — Refresh sandbox ownership PR
+
+Reconcile PR #418 with the updated validation runner on `main`. The
+host ownership check and its documentation are unchanged.
+
 ## EVIDENCE-HOST-OWNER-001 — Document sandbox ownership checks
 
 The lifecycle profile distinguishes the host launcher’s root-ownership

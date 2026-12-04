@@ -131,12 +131,13 @@ def git_environment(environment=None):
     # A caller's GIT_DIR/INDEX/OBJECT redirection must never retarget snapshot
     # mutations. Explicit synthetic identity is the only accepted Git override.
     supplied = environment or os.environ
-    clean = {key: value for key, value in supplied.items() if not key.startswith("GIT_")}
+    scratch = GENERATION_SCRATCH.get()
+    excluded = ("GIT_", "PYTHON") if scratch else ("GIT_",)
+    clean = {key: value for key, value in supplied.items() if not key.startswith(excluded)}
     identity = {"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE",
                 "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_DATE"}
     if environment is not None:
         clean.update({key: value for key, value in environment.items() if key in identity})
-    scratch = GENERATION_SCRATCH.get()
     if scratch:
         clean.update({"TMPDIR": scratch, "HOME": scratch})
     return {**clean, "GIT_OPTIONAL_LOCKS": "0", "GIT_CONFIG_NOSYSTEM": "1",

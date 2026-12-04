@@ -255,7 +255,7 @@ def test_managed_native_launch_keeps_link_until_child_exits(tmp_path, monkeypatc
     executable.write_bytes(b"native fixture")
     executable.chmod(0o700)
     launch = tmp_path / f".codex-launch-{os.getpid()}"
-    monkeypatch.setattr(helper, "_resolve_managed", lambda *_: executable)
+    monkeypatch.setattr(helper, "_resolve_managed", lambda *_: (executable, executable.parent))
 
     def spawn(path, arguments, environment):
         assert path == launch and path.samefile(executable)
@@ -1344,3 +1344,73 @@ def test_rolling_extract_uses_separate_binary_size_limit(tmp_path, size, accepte
         with pytest.raises(helper.UpdateError):
             helper.extract(archive, destination, expected)
         assert not destination.exists()
+
+
+def test_arm64_clean_provision_reapply_and_repair(tmp_path, monkeypatch):
+    """Exercise the Linux workstation updater, lock validator, and spawned CLI."""
+    updater = load_updater()
+    projector = load_projector()
+    version = "0.172.0"
+    cli = b'''#!/bin/sh
+if [ "$1" = --version ]; then echo "codex-cli 0.172.0"; exit; fi
+exec "$(dirname "$0")/codex-code-mode-host" --help
+'''
+    host = b'#!/bin/sh\ntest "$1" = --help && echo "Usage: --listen"\n'
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
+    monkeypatch.setenv("DOTFILES_AI_REMOTE_USER_ENVIRONMENT", "1")
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(platform, "machine", lambda: "aarch64")
+    metadata = release_payload(version)
+    helper_member = "codex-code-mode-host-aarch64-unknown-linux-musl"
+    name = helper_member + ".tar.gz"
+    metadata["assets"].append({
+        "name": name, "digest": "sha256:" + "b" * 64, "size": 6,
+        "browser_download_url": f"https://github.com/openai/codex/releases/download/rust-v{version}/{name}",
+    })
+    monkeypatch.setattr(updater, "release_metadata", lambda *_: metadata)
+    downloads = []
+
+    def download(asset, path):
+        member = asset["url"].split("/")[-1].removesuffix(".tar.gz")
+        downloads.append(member)
+        payload = host if member == helper_member else cli
+        with tarfile.open(path, "w:gz") as bundle:
+            entry = tarfile.TarInfo(member)
+            entry.size = len(payload)
+            bundle.addfile(entry, io.BytesIO(payload))
+
+    monkeypatch.setattr(updater, "download", download)
+    # Schema generation is exercised separately. Both fixture programs execute.
+    monkeypatch.setattr(updater, "validate_binary", lambda *_: None)
+    binary = updater.binary_path()
+    root = updater.package_root()
+    lock_path = root / "release-lock.json"
+    assert updater.main([]) == 0
+    lock = updater.read_lock()
+    helper = binary.parent / ("codex-runtime-" + lock["binary_sha256"]) / "codex-code-mode-host"
+    assert helper.stat().st_mode & 0o777 == 0o700
+    assert lock["helper_sha256"] == hashlib.sha256(host).hexdigest()
+    before = (lock_path.read_bytes(), helper.stat().st_ino)
+    assert updater.main([]) == 0
+    assert len(downloads) == 2
+    assert (lock_path.read_bytes(), helper.stat().st_ino) == before
+    with pytest.raises(SystemExit) as launch:
+        projector.exec_managed(lock_path, binary, ["probe"])
+    assert launch.value.code == 0
+
+    helper.chmod(0o600)
+    with pytest.raises(ValueError, match="code-mode host"):
+        projector.resolve_managed(lock_path, binary)
+    helper.chmod(0o700)
+    helper.write_bytes(host + b"# changed")
+    with pytest.raises(ValueError, match="code-mode host"):
+        projector.resolve_managed(lock_path, binary)
+
+    # The old updater left a real, healthy CLI with no companion or helper pin.
+    helper.unlink()
+    del lock["helper_sha256"]
+    updater.atomic_json(lock_path, lock)
+    assert updater.main([]) == 0
+    assert downloads[2:] == [helper_member]
+    assert projector.resolve_managed(lock_path, binary) == binary
