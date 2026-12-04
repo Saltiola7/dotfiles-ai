@@ -15,6 +15,16 @@
 Existing active cycles remain bound to the profile path recorded in their Cycle
 Record. New cycles use this file.
 
+## Linux evidence checkout isolation
+
+`record-evidence` checks `/usr/bin/bwrap` on the host before entering the
+user namespace. The backend must be owned by host UID 0 and must not be
+setuid, setgid, group-writable or other-writable. If its owner is unmapped
+inside the namespace, Linux reports the configured overflow UID there.
+An inside-namespace UID comparison cannot prove host ownership. See
+[evidence host ownership](features/evidence-host-owner.md) for the
+verification contract.
+
 ## Rebased delivery source slice
 
 The [completion reconciliation extension](features/workflow-completion-reconciliation.md)

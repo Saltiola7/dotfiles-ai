@@ -1,5 +1,10 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## EVIDENCE-HOST-OWNER-001 — Document sandbox ownership checks
+
+The lifecycle profile distinguishes the host launcher’s root-ownership
+check from the overflow UID visible inside the evidence namespace.
+
 ## RECORDED-EVIDENCE-INVOCATION-001 — Retain approved pytest arguments
 
 New evidence for exact approved invocations uses the plan's privacy-filtered
