@@ -323,7 +323,7 @@ def test_followup_keeps_the_initiative_only_refusal_for_partial_initiative_argum
         raise AssertionError("Refused mix reached native access")
 
     monkeypatch.setattr(case.core, "external_github", forbidden)
-    with pytest.raises(RuntimeError, match="follow-up requires an explicit GitHub Initiative draft_pr launch"):
+    with pytest.raises(RuntimeError, match="Initiative begin requires " + ", ".join(dropped)):
         case.core.command_begin(case.core.parser().parse_args(argv))
     assert not case.core.resolved_active_path(case.root).exists()
 
