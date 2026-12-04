@@ -1,5 +1,14 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## FOLLOWUP-ADVANCED-BASE-001-R2 — Reconcile with the continuous-validation runner update
+
+Merged `main` at `28651c3c` (#404) into draft PR #410 without conflicts; the
+helper is unchanged, so the CLI benchmark pin stays valid. Recorded evidence is
+the template subset with the pin check. The continuous-validation suites passed
+directly (156): inside the evidence sandbox, root-owned parents appear as an
+unmapped user, so their private-directory check fails (failed record kept).
+Source-only update to draft PR #410.
+
 ## FOLLOWUP-ADVANCED-BASE-001-R1 — Reconcile with the follow-up landing fix
 
 Merged `main` at `99b47f09` (#406) into draft PR #410, keeping both changelog
