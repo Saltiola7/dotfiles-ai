@@ -9,6 +9,19 @@ Existing readers distinguish retirement from completed delivery. Disposable CLI
 and managed-DVC fixtures cover preserved bytes, blocked writers, drift, and
 interrupted retries. Source-only draft delivery to `main`.
 
+## FORGEJO-CI-ONE-CORE-REFRESH-001 — Reconcile the recipe tooling landing
+
+Keep both source changes and validate the combined initiative assertions and
+worker and recipe tests before updating the existing pull request.
+
+## FORGEJO-CI-ONE-CORE-001 — Confine the workstation CI worker
+
+The managed Forgejo producer verifies a singleton CPU mask and an inherited
+affinity-change denial before executing the committed validation command.
+Worker tests exercise the serial unittest command and its child. Missing
+confinement leaves validation unavailable. Source delivery targets a draft PR;
+installed producer identity and consumer enrollment require separate evidence.
+
 ## GITHUB-RECIPE-TOOLING-001 — Author and preview a private pilot recipe
 
 `initiative-auto recipe-author` validates the local checkout and its committed

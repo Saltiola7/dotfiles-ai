@@ -3,17 +3,19 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import socket
 import subprocess
 import threading
 import time
+from contextlib import contextmanager
 from http.server import ThreadingHTTPServer
 
 import pytest
 
 from test_opencode_control_plane import DATA, OC, ROOT, rendered_config
-from test_opencode_v2_control_plane import Provider
+from test_opencode_v2_control_plane import Provider, project
 
 
 def task_permissions(name):
@@ -150,19 +152,20 @@ def test_deployed_host_helper_configuration_matches_source():
                           else expected[name]['permission']['task'])
 
 
-@pytest.mark.skipif(not os.environ.get("OPENCODE_HELPER_BINARY"), reason="native helper resolution authority not selected")
-def test_native_v2_resolves_helper_permissions_and_model_inheritance(tmp_path):
-    """Resolve roles and launch synthetic children; no external inference."""
+@contextmanager
+def native_helper(tmp_path, projected=False):
     binary = Path(os.environ["OPENCODE_HELPER_BINARY"]).resolve(strict=True)
     env = {"PATH": os.defpath, "TERM": "dumb", "NO_COLOR": "1"}
-    for key, name in {"HOME": "home", "OPENCODE_TEST_HOME": "home", "XDG_CONFIG_HOME": "config",
-                      "OPENCODE_CONFIG_DIR": "config/opencode", "XDG_DATA_HOME": "data",
+    for key, name in {"HOME": "home", "OPENCODE_TEST_HOME": "home", "XDG_CONFIG_HOME": ".config",
+                      "OPENCODE_CONFIG_DIR": ".config/opencode", "XDG_DATA_HOME": "data",
                       "XDG_STATE_HOME": "state", "XDG_CACHE_HOME": "cache", "TMPDIR": "tmp"}.items():
         directory = tmp_path / name
         directory.mkdir(parents=True, exist_ok=True)
         env[key] = str(directory)
-    config_dir = tmp_path / "config/opencode"
-    config = rendered_config()
+    config_dir = tmp_path / ".config/opencode"
+    config = project(tmp_path, "opencode.json") if projected else rendered_config()
+    env["PATH"] = f"{tmp_path / 'bin'}:{os.defpath}"
+    env["SHELL"] = "/bin/bash"
     # Keep exact role configuration; disable external integrations in this fixture.
     server = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
     server.steps, server.requests = [], []
@@ -175,13 +178,30 @@ def test_native_v2_resolves_helper_permissions_and_model_inheritance(tmp_path):
     (config_dir / "opencode.json").write_text(json.dumps(config))
     shutil.copytree(OC / "agents", config_dir / "agents")
 
-    def run(*args):
-        result = subprocess.run([str(binary), *args], cwd=tmp_path, env=env,
+    def run(*args, cwd=tmp_path):
+        result = subprocess.run([str(binary), *args], cwd=cwd, env=env,
                                 text=True, capture_output=True, timeout=60)
         if result.returncode:
             raise AssertionError(result.stderr)
         return result.stdout
 
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    run("service", "set", "port", str(port))
+    try:
+        yield server, run
+    finally:
+        try:
+            run("service", "stop")
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
+@pytest.mark.skipif(not os.environ.get("OPENCODE_HELPER_BINARY"), reason="native helper resolution authority not selected")
+def test_native_v2_resolves_helper_permissions_and_model_inheritance(tmp_path):
+    """Resolve roles and launch synthetic children; no external inference."""
     def agent(name):
         deadline = time.monotonic() + 20
         while True:
@@ -196,11 +216,7 @@ def test_native_v2_resolves_helper_permissions_and_model_inheritance(tmp_path):
     def rules(role, action):
         return {rule["resource"]: rule["effect"] for rule in role["permissions"] if rule["action"] == action}
 
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    run("service", "set", "port", str(port))
-    try:
+    with native_helper(tmp_path) as (server, run):
         for name, model in (("build-gpt", ("openai", "gpt-6.1-sol-fast")),
                             ("build-claude", ("google-vertex", "claude-opus-5-5@default"))):
             role = agent(name)
@@ -257,9 +273,52 @@ def test_native_v2_resolves_helper_permissions_and_model_inheritance(tmp_path):
             assert target.exists() == allowed
             if allowed:
                 assert target.read_text() == "synthetic docs"
-    finally:
-        try:
-            run("service", "stop")
-        finally:
-            server.shutdown()
-            server.server_close()
+
+@pytest.mark.skipif(not os.environ.get("OPENCODE_HELPER_BINARY"), reason="native helper resolution authority not selected")
+@pytest.mark.parametrize("projected", [False, True], ids=["rendered", "projected"])
+def test_general_child_base_inspection(tmp_path, projected):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git = shutil.which("git", path=os.defpath)
+
+    def setup_git(*args):
+        return subprocess.check_output([git, *args], cwd=repo, env={"HOME": str(tmp_path / "home"),
+                                       "PATH": os.defpath, "GIT_CONFIG_NOSYSTEM": "1"}, text=True).strip()
+
+    setup_git("init", "-q")
+    setup_git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+              "commit", "-q", "--allow-empty", "-m", "base")
+    oid = setup_git("rev-parse", "HEAD")
+    setup_git("update-ref", "refs/remotes/origin/main", oid)
+    commands = ["git rev-parse origin/main", "git rev-parse origin/main HEAD", "git fetch origin",
+                "git commit -m fixture", "wt switch --create fixture", "dbsctrctl begin --plan fixture.json"]
+    # Record execution independently of the permission error. Only the allowed
+    # inspection and unrelated native Git discovery calls need a real executable.
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    log = tmp_path / "executions"
+    for name in ("git", "wt", "dbsctrctl"):
+        executable = bindir / name
+        executable.write_text(f'#!/bin/sh\nprintf "%s\\n" "{name} $*" >> {shlex.quote(str(log))}\n'
+                              + (f'exec {shlex.quote(git)} "$@"\n' if name == "git" else "exit 1\n"))
+        executable.chmod(0o700)
+
+    def is_child(request):
+        return any(message["role"] == "user" and "SYNTHETIC_CHILD" in json.dumps(message["content"])
+                   for message in request["messages"])
+
+    with native_helper(tmp_path, projected) as (server, run):
+        server.steps = lambda request: (
+            [("shell", {"command": command, "workdir": str(repo)}) for command in commands]
+            if is_child(request) else [("subagent", {"agent": "general", "description": "Inspect fixture base",
+                                                     "prompt": "SYNTHETIC_CHILD: inspect the fixture base."})])
+        run("run", "--agent", "build", "--model", "probe/first", "--format", "json", "Run base inspection.", cwd=repo)
+    child = [request for request in server.requests if is_child(request)][-1]
+    results = [message["content"] for message in child["messages"] if message["role"] == "tool"]
+    assert len(results) == len(commands)
+    assert oid in results[0]
+    for command, result in zip(commands[1:], results[1:]):
+        assert re.search("denied|not allowed", result, re.I), (command, result)
+    executions = log.read_text().splitlines()
+    assert commands[0] in executions
+    assert set(commands[1:]).isdisjoint(executions)

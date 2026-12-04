@@ -27,6 +27,13 @@ Existing independent-review requirements and the retained reviewer profile remai
   inherit the session-selected model. No fixed-model helpers are automatically
   selected. General remains a native coding helper with child recursion and
   lifecycle/Git mutation commands denied.
+
+  **Pending qualification — General base inspection.** In its assigned checkout,
+  General needs `git rev-parse origin/main` to report the local comparison commit
+  to the primary. Qualify that exact command in the rendered and projected native
+  policy. Check that `git fetch`, `git commit`, `wt switch --create` and
+  `dbsctrctl begin` remain denied to General. The primary creates worktrees with
+  the configured hooks enabled and verifies the base before registration.
 - Given native Plan, default to GPT-6.2 Astra Max; only model-inheriting
   Explore and Scout may run. Child tools remain read-only even if parent grants
   a request. General, builders and docs writers are not eligible.
