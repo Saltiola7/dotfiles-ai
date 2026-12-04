@@ -1,5 +1,12 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## EVIDENCE-AUTHORITY-LABELS-001 — Admit structured authority labels
+
+Evidence plans and `record-evidence --authority` accept long labels built
+from bounded words separated by hyphens or underscores. Known secret
+patterns still fail, diagnostics name the rejecting rule without quoting
+the input, and capture still requires the exact approved label.
+
 ## DRAFT-MERGE-GUIDANCE-BASE-002 — Retain advanced-base follow-up support
 
 Reconcile draft PR #413 after #410. Preserve the advanced-base template

@@ -119,6 +119,7 @@ EVIDENCE_SIDECAR_CAP = 256 * 1024
 SECRET_OPTION = re.compile(r"(?:pass(?:word)?|secret|token|key|credential|auth(?:orization)?|cookie)", re.I)
 SECRET_VALUE = re.compile(r"(?:op://\S+|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:gh[pousr]_|AKIA)[A-Za-z0-9_=-]{16,}|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|\bBearer\s+\S+|\b(?:authorization|password|secret|token|api[_-]?key)\s*[:=]\s*\S+|\w+://[^\s/@:]+:[^\s/@]+@)", re.I)
 HIGH_ENTROPY = re.compile(r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{32,}(?![A-Za-z0-9_-])")
+STRUCTURED_AUTHORITY = re.compile(r"[A-Za-z][A-Za-z0-9]{0,30}(?:[-_][A-Za-z][A-Za-z0-9]{0,30})+")
 # Key suffixes stay name-based: only a tracked removal of such a path is admitted.
 KEY_SUFFIXES = (".key", ".pem")
 SAFE_EVIDENCE_LINE = re.compile(r"(?:ok|pass(?:ed)?|success|succeeded|\d+ (?:passed|failed)(?:, \d+ skipped)?)", re.I)
@@ -7331,9 +7332,7 @@ def validate_evidence_policy(value, gates, requirement_ids=None):
         if (gates.get(name, {}).get("applicability") != "required"
                 or declaration["scope_complete"] is not True):
             fail("evidence policy requires an approved complete input scope")
-        if not isinstance(declaration["authority"], str):
-            fail("invalid evidence policy authority")
-        evidence_text(declaration["authority"], 128, "policy authority")
+        evidence_authority(declaration["authority"], "policy authority")
         evidence_policy_argv(declaration["argv"])
         evidence_policy_paths(declaration["inputs"])
         if not declaration["inputs"]:
@@ -20449,6 +20448,26 @@ def evidence_text(value, limit, name):
     return value
 
 
+def evidence_authority(value, name):
+    if not isinstance(value, str):
+        fail(f"{name} must be text")
+    try:
+        raw = value.encode("utf-8")
+    except UnicodeEncodeError:
+        fail(f"{name} must be UTF-8")
+    if not raw:
+        fail(f"{name} must not be empty")
+    if len(raw) > 128:
+        fail(f"{name} exceeds 128 UTF-8 bytes")
+    if any(ord(char) < 32 or ord(char) == 127 for char in value):
+        fail(f"{name} contains a control character")
+    if SECRET_VALUE.search(value):
+        fail(f"{name} matches a secret pattern")
+    if HIGH_ENTROPY.search(value) and not STRUCTURED_AUTHORITY.fullmatch(value):
+        fail(f"{name} contains an opaque token")
+    return value
+
+
 def redact_argument(value):
     if SECRET_VALUE.search(value) or HIGH_ENTROPY.search(value) or value.startswith("op://"):
         return "[REDACTED]"
@@ -20860,7 +20879,7 @@ def evidence_sandbox_arguments(scratch):
 
 def command_record_evidence(args):
     root = root_dir()
-    authority = evidence_text(args.authority, 128, "authority")
+    authority = evidence_authority(args.authority, "authority")
     argv, sanitized = list(args.program), sanitized_argv(args.program)
     with evidence_lock(root, resolved_active_path(root).read_text(encoding="utf-8").strip()), contextlib.ExitStack() as capture:
         path, record = load(root)
