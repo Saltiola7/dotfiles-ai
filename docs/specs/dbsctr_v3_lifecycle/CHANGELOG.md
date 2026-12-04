@@ -1,5 +1,14 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## GITHUB-RECIPE-TOOLING-001 — Author and preview a private pilot recipe
+
+`initiative-auto recipe-author` validates the local checkout and its committed
+policy, manifest and plans before installing an owner-only recipe.
+`recipe-preview` reports its Start digest and eligible actors offline. A
+conflicting existing recipe is preserved. Offline Git and CLI tests cover
+success and refusal. Draft delivery targets `main`; no pilot enrollment or
+grant is created.
+
 ## RECORDED-EVIDENCE-INVOCATION-001 — Retain approved pytest arguments
 
 New evidence for exact approved invocations uses the plan's privacy-filtered
