@@ -1,5 +1,13 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## FORGEJO-CI-ONE-CORE-001 — Confine the workstation CI worker
+
+The managed Forgejo producer verifies a singleton CPU mask and an inherited
+affinity-change denial before executing the committed validation command.
+Worker tests exercise the serial unittest command and its child. Missing
+confinement leaves validation unavailable. Source delivery targets a draft PR;
+installed producer identity and consumer enrollment require separate evidence.
+
 ## RECORDED-EVIDENCE-INVOCATION-001 — Retain approved pytest arguments
 
 New evidence for exact approved invocations uses the plan's privacy-filtered
