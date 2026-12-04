@@ -4,7 +4,10 @@ Status: source implementation and bounded local qualification; activation and
 performance results remain separately evidenced. The lima-backed local
 execution environment retired on 2026-11-18 with the macOS workstation
 ([macos-workstation-retirement](../macos-workstation-retirement/README.md));
-the feature's VM-native chapter on the Try Omarchy VM is the follow-on. This document does not publish
+the feature's VM-native chapter on the Try Omarchy VM is the follow-on. Amended
+2026-11-15 for stall-bound remote execution (INT-092..095) and 2026-11-17 for a
+VM-resident runner (INT-096..100), landed on main on 2026-12-04 (consumer
+Initiative `ci-vm-throughput`, slice `vm-runner-mainline`). This document does not publish
 live lifecycle gate state.
 
 ## Purpose
@@ -63,7 +66,10 @@ maintenance pins and authorized disposal.
 
 ## Deferred work
 
-Controlled remote execution and authoritative local-evidence admission are explicitly deferred. They do not block measuring an advisory local pilot, and they cannot be represented as delivered.
+Controlled remote execution was deferred from the local source slice. The
+separately bounded `remote-ci-bridge` extension below now selects its generic
+contract. Other remote targets, provisioning and scaling remain deferred, as
+does authoritative local-evidence admission. None is represented as delivered.
 
 ## Visual Evidence
 
@@ -135,3 +141,96 @@ existing receipt/preflight route. Targeted private deployment and merge require
 the selected checks and native protections; preflight never registers a cycle or
 implements the repair. Oversized-journal recovery tools, compact public responses
 and adjacent store-count admission remain outside this slice.
+
+## Trusted native remote bridge extension
+
+The operator approved the existing owner split: continuous validation owns
+shared execution, snapshots, scheduling, telemetry, the default-off flag and
+checkpoint/feedback integration; consumers retain checks and infrastructure.
+Existing lifecycle, native control planes and distribution keep their adjacent
+responsibilities. Concrete endpoints, identities and resource values stay in
+the consumer repository.
+
+[remote-ci-bridge](../../specs/continuous_validation/features/remote-ci-bridge.md)
+and [REMOTE-BRIDGE.plan.json](REMOTE-BRIDGE.plan.json) define an elevated-risk,
+source-only delivery. Reuse the merged local runner, pinned Python Dagger SDK,
+immutable snapshots, observations, storage and qualified CLI feedback. Earlier
+unmerged worker code is candidate reuse, not a prerequisite or activation grant.
+New requirement IDs preserve allocations held by retained earlier work.
+
+The selected transport is native Dagger RPC. Lightweight Python control stays
+local; containers execute on the consumer VM. The non-login CI account owns an
+ephemeral private Unix relay to the administrator-managed privileged engine.
+The admitted human's existing IAP SSH route forwards a private local Unix socket
+to that relay. Native Dagger handles source sync, execution, logs and exports;
+there is no custom bulk protocol, remote SDK client, job broker or second
+scheduler. Temporary engine API capability is explicitly accepted for trusted
+operator-enrolled code; it is not check-only RBAC or hostile-code isolation.
+
+Only small host lifecycle controls remain: qualify the existing profile, grant
+a bounded execution lease, report status and stop exact owned engine/relay state.
+Independent deadlines and existing hard quotas remain consumer-owned. Missing
+support refuses execution; ordinary checks never enable quotas, change host
+configuration, start a stopped VM or discover another endpoint. An unknown
+cleanup result keeps admission charged. Review the trust decision before
+expanding submitters or automatic PR execution.
+
+Source readiness is separate from runtime activation. A later explicitly
+approved pilot must qualify the actual account/socket/IAP path, all write-path
+quotas, aggregate resource enforcement, independent expiry, quiet-job idle
+coordination, native affected/full execution and promised exact-session feedback.
+Matched comparison preserves existing required CI and formal gate authority.
+No measured speedup, installed capability or runtime gate pass is claimed here.
+
+Publication/instruction checks cover the complete indexed candidate closure.
+Build obtains a fresh receipt and exact digest-bound preflight in its explicit
+clean task checkout before registration; launch feasibility is unverified until
+then. Discovery starts no worker, registers no cycle and authorizes no rollout.
+
+## Remote runtime isolation extension
+
+[remote-ci-runtime-isolation](../../specs/continuous_validation/features/remote-ci-runtime-isolation.md)
+and [REMOTE-RUNTIME.plan.json](REMOTE-RUNTIME.plan.json) define the shared-owner
+prerequisites a consumer's bounded remote qualification needs: target-scoped
+admission that keeps an unresolved earlier completion fail-closed and charged, and
+a private digest-named generation of the shared package that parent and adapter
+child provably import. Neither requires merging the unmerged bridge draft or
+resuming hosted CI. The slice starts from the protected base and, after
+registration, adopts the reviewed bridge source with original authorship through
+Gate Commits; the draft stays separately owned and its later reconciliation is
+open work. Requirement IDs 084-091 continue after the earlier retained allocations.
+
+The slice carries bridge adoption itself, so it does not wait for that slice's delivery; it starts no remote work, touches no
+consumer host, makes no global rollout and calls no provider. The live state
+changes it eventually needs, one isolated generation install and one exact-approval
+annotation of the operator's admission entry, are Deploy/Operate evidence with
+their own approvals, not part of source readiness. Publication and instruction
+checks cover the complete indexed closure; Build obtains a fresh receipt and exact
+digest-bound preflight in a clean checkout at the protected base before
+registration.
+
+## 2026-11-15 amendment: stall-bound remote execution (INT-092..095)
+
+**Decision (the operator).** For the SEO remote target, the bridge's 7,200-second per-request work cap, its 7,500-second total and the original-window rule are removed. A versioned stall-based execution bound replaces them, matching the SEO host's 20-minute watchdog. INT-092 supersedes INT-088's exclusion only for this time bound.
+
+**Owner.** The `remote-ci-runtime-isolation` slice, cycle CVS-RUNTIME-009, consistent with INT-091. It also rebuilds and qualifies the isolated generation, keeping the previous one as history (INT-094).
+
+**Dependency.** The SEO repository's host amendment INT-050..060 must ship the matching host contract. A mismatched receipt or host version refuses.
+
+**Risk (INT-095).** The completed bridge cycle's draft PR keeps the earlier contract and must be reconciled before any merge or publication.
+
+**Holds are unchanged.** Default-off; no push, PR, hosted CI or publication; no global installation change; HP's unknown entry stays charged.
+
+## 2026-11-17 amendment: VM-resident runner (INT-096..100)
+
+**Decision (the operator).** For the SEO remote target, add a VM-resident execution mode in which the Python runner executes on the remote VM (`seo-remote-dev`) as the enrolled operator account. A run then depends on neither the Mac, nor the IAP bridge, nor a per-call gcloud or ssh process. Observed 2026-11-15..17: a long run was killed when the laptop-side process died, the shared runner cancelled a run when a slow cycle-status poll failed, the fixed 30-second per-call bridge deadline failed under load or after an access-grant expiry, and a lease left by a dead client never reached the stall bound (host-side fix already made). The Mac-bridge mode stays supported and unchanged. The VM-resident mode is selected only by an explicit, versioned owner kind in the activation receipt and enrollment; a mismatched kind or version refuses and never falls back to the bridge (INT-096). A VM-local owner implements the existing owner contract through the installed host control helper (INT-097). Execution is detached and survivable, with exactly one run per target (INT-098). Authority comes from a bounded run authorization issued from the cycle's checkout, source arrives as a verified bundle, and evidence returns by explicit operator pull (INT-099).
+
+**Owner.** The `remote-ci-runtime-isolation` slice, cycle CVS-RUNTIME-009, consistent with INT-091 and INT-092..095. The host stall watchdog stays the sole execution bound.
+
+**Dependency.** None new on the host; the SEO host helper is unchanged. A receipt, host or runner of a mismatched owner kind or version refuses.
+
+**Risk (INT-100).** The foundation's boot/convergence tooling and the CI installer both install the host idle-stop agent file. A convergence run overwrites the CI-installed copy, and the host control helper then refuses every call as installation-changed, which a consumer sees only as an unavailable bridge. The VM-local owner surfaces that code distinctly. The durable fix is an operator-applied infrastructure change outside this slice. Non-goals: no change to the host helper, quotas, engine cache policy or egress policy; no cloud resource; no scheduling or auto-start of suites; no replacement of hosted CI as enforcement authority; no VM-side DBSCTR cycle store.
+
+**Holds are unchanged.** Default-off; no push, PR, hosted CI or publication; no global installation change; HP's unknown entry stays charged.
+
+**Interface pinned and confirmed (2026-11-17).** The SEO-side interface is confirmed as the binding contract and pinned in the feature spec: owner kind `vm-local-v1` (field `owner_kind`, absent = bridge), `run-authorization.json` (0600) with `schema_version`, `cycle_id`, `enrollment_digest`, `snapshot_id`, `request_id` and absolute-UTC `expires_at`, a verified git bundle delivered with its object-id file, run directory `/home/<operator>/.local/state/seo-ci-run/<request_id>/`, and a `seo-ci-run-<request_id>` user unit. The first Build cycle implements the whole amendment (INT-096..100) in one cycle; the real-host qualification run stays separate Deploy/Operate evidence with its own approval.

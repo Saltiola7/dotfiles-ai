@@ -24,6 +24,34 @@ exact runtime evidence remains private. Qualification does not cover closed
 noninteractive sessions, arbitrary versions, production tasks, native amd64,
 GCP or measured performance improvements.
 
+The [native remote-engine Discovery contract](features/remote-ci-bridge.md)
+selects a default-off extension for trusted jobs on an existing consumer-owned
+VM. Local Python/SDK orchestration uses native Dagger synchronization and RPC
+through IAP SSH Unix forwarding and a temporary CI-user relay. It reuses current
+runner/checkpoint/results rather than a new job wire or worker framework.
+Temporary full engine API capability is explicit, with consumer-enforced quota,
+original deadlines and cleanup. Source delivery and separately approved actual
+activation remain distinct; no remote qualification is established by this link.
+
+The [target-scoped admission and isolated generation contract](features/remote-ci-runtime-isolation.md)
+makes the existing admission inventory block an unknown completion only for the
+resource it describes, still charging it, and defines a private digest-named
+installation generation that parent and adapter child provably share. It adds no
+second scheduler, changes no global install and starts no remote work.
+
+The contract's VM-resident amendment (INT-096..100) is implemented default-off
+alongside the unchanged Mac bridge: an explicit owner kind `vm-local-v1` in the
+stall-bound activation receipt and the enrollment carrier selects a local owner that
+calls the installed host control helper through non-interactive sudo with the helper
+hash verified before exec, connects to the host's relay socket directly and keeps
+local failures distinct (helper hash mismatch, sudo denied, installation changed).
+For that owner kind only, a bounded operator-issued run authorization replaces the
+lifecycle cycle check (expiry, removal or digest change cancels), source arrives as
+a verified bundle of the exact commit before any snapshot worktree exists, and the
+`vm_run` entrypoint runs detached under a transient user unit with one run per
+target, writing progress and its own exit record. Nothing is fetched, pushed or
+published by the runner; a real-host qualification run is separate evidence.
+
 ## Overview
 
 `continuous_validation` owns a portable Python runner that evaluates immutable
