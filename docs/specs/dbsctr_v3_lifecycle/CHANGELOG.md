@@ -1,5 +1,10 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## EVIDENCE-HOST-OWNER-BASE-003 — Refresh after Forgejo CI confinement
+
+Reconcile PR #418 with `main` after #419 and preserve both changelog
+histories. The host ownership check is unchanged.
+
 ## EVIDENCE-HOST-OWNER-BASE-002 — Refresh after GitHub recipe tooling
 
 Reconcile PR #418 with `main` after #421. Keep both changelog histories
@@ -14,6 +19,19 @@ host ownership check and its documentation are unchanged.
 
 The lifecycle profile distinguishes the host launcher’s root-ownership
 check from the overflow UID visible inside the evidence namespace.
+
+## FORGEJO-CI-ONE-CORE-REFRESH-001 — Reconcile the recipe tooling landing
+
+Keep both source changes and validate the combined initiative assertions and
+worker and recipe tests before updating the existing pull request.
+
+## FORGEJO-CI-ONE-CORE-001 — Confine the workstation CI worker
+
+The managed Forgejo producer verifies a singleton CPU mask and an inherited
+affinity-change denial before executing the committed validation command.
+Worker tests exercise the serial unittest command and its child. Missing
+confinement leaves validation unavailable. Source delivery targets a draft PR;
+installed producer identity and consumer enrollment require separate evidence.
 
 ## GITHUB-RECIPE-TOOLING-001 — Author and preview a private pilot recipe
 
