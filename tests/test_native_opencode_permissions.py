@@ -25,6 +25,12 @@ def test_stock_permission_engine_respects_native_role_boundaries(tmp_path, proje
     }.items()}
     effect = package.parent.parent / "effect/dist/index.js"
     cases = [
+        ["general", "git rev-parse origin/main", ["allow"]],
+        ["general", "git rev-parse origin/main HEAD", ["deny"]],
+        ["general", "git fetch origin", ["deny"]],
+        ["general", "git commit -m fixture", ["deny"]],
+        ["general", "wt switch --create fixture", ["deny"]],
+        ["general", "dbsctrctl begin --plan fixture.json", ["deny"]],
         ["build", "dbsctrctl begin --plan fixture.json", ["allow"]],
         ["plan", "dbsctrctl status --json", ["allow"]],
         ["plan", "dbsctrctl start --cycle-id fixture", ["deny"]],

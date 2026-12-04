@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "id": "subagent-git-inspection",
+  "title": "General helper comparison-base inspection",
+  "state": "ready",
+  "coordinator_repository": "Saltiola7/dotfiles-ai",
+  "statements": [
+    {
+      "id": "INT-001",
+      "kind": "requirement",
+      "text": "Allow the native General helper to inspect the local origin/main object ID with the exact git rev-parse origin/main command; preserve existing mutation and lifecycle restrictions.",
+      "disposition": "ready",
+      "artifacts": ["docs/specs/opencode_control_plane/features/native-helper-delegation.md"]
+    }
+  ],
+  "contexts": [{"id": "opencode_control_plane", "repository": "Saltiola7/dotfiles-ai", "status": "approved", "depends_on": []}],
+  "slices": [
+    {
+      "id": "general-base-inspection",
+      "context": "opencode_control_plane",
+      "state": "ready",
+      "execution_owner": "build",
+      "requirements": ["INT-001"],
+      "depends_on": [],
+      "artifacts": ["docs/specs/opencode_control_plane/features/native-helper-delegation.md", "docs/specs/opencode_control_plane/PROFILE.md"],
+      "release_group": "helper-policy"
+    }
+  ],
+  "release_groups": [{"id": "helper-policy", "members": ["general-base-inspection"], "state": "ready"}]
+}
