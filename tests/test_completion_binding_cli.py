@@ -141,9 +141,16 @@ def test_plan_previews_declared_nested_pytest_invocation(initiative, capsys, mon
     record = core.read_cycle_record(root, path)
     evidence = record["gates"]["domain"]["evidence"]
     assert record["gates"]["domain"]["result"] == "passed"
+    assert record["evidence"]["items"][evidence]["argv"] == gates["domain"]["invocation"]["argv"]
     assert core.load_evidence_binding(root, record, evidence)["command_digest"] == core.continuation_digest(program)
+    original = record["evidence"]["items"][evidence]
+    mismatched = [*program, "-x"]
     with pytest.raises(RuntimeError, match="invocation_mismatch"):
-        capture(core, [*program, "-x"])
+        capture(core, mismatched)
+    record = core.read_cycle_record(root, path)
+    assert record["evidence"]["items"][evidence] == original
+    latest = record["gates"]["domain"]["evidence"]
+    assert record["evidence"]["items"][latest]["argv"] == core.sanitized_argv(mismatched)
 
 
 def test_plan_omits_private_and_ambiguous_arguments(initiative, capsys):
@@ -160,23 +167,36 @@ def test_plan_omits_private_and_ambiguous_arguments(initiative, capsys):
 
 
 def test_plan_withholds_inline_code(initiative, capsys):
-    core, _, _, _ = register_policy(initiative, capsys)
+    core, root, path, program = register_policy(initiative, capsys)
     core.command_evidence_plan(core.parser().parse_args(["evidence-plan", "--gate", "domain", "--json"]))
     output = capsys.readouterr().out
     assert json.loads(output)["gates"]["domain"]["invocation"] == {
         "argv": [Path(sys.executable).name, "[REDACTED]", "[REDACTED]"], "redacted": True}
     assert "print(" not in output
+    capture(core, program)
+    record = core.read_cycle_record(root, path)
+    evidence = record["gates"]["domain"]["evidence"]
+    assert record["evidence"]["items"][evidence]["argv"] == json.loads(output)["gates"]["domain"]["invocation"]["argv"]
 
 
-def test_invocation_projection_is_byte_bounded(initiative):
+def test_invocation_projection_is_byte_bounded(initiative, capsys):
     core, root, *_ = initiative
     long_path = "/".join(["config"] * 70)
     (root / long_path).mkdir(parents=True)
     (root / long_path / "test_fixture.py").write_text("def test_fixture(): pass\n")
     core.git(root, "add", "--", long_path)
     core.git(root, "commit", "-m", "Synthetic long test path")
-    declaration = {"argv": ["pytest", *[f"{long_path}/test_fixture.py"] * 12], "inputs": [long_path]}
+    core.git(root, "push", "upstream", "HEAD:refs/heads/base")
+    program = [sys.executable, "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider",
+               *[f"{long_path}/test_fixture.py"] * 12]
+    declaration = {"argv": program, "inputs": [long_path]}
     assert core.evidence_invocation_preview(root, declaration) == {"argv": [], "redacted": True}
+    core, root, path, _ = register_policy(initiative, capsys, program=program, inputs=(long_path,))
+    capture(core, program)
+    record = core.read_cycle_record(root, path)
+    assert record["gates"]["domain"]["result"] == "passed"
+    evidence = record["gates"]["domain"]["evidence"]
+    assert record["evidence"]["items"][evidence]["argv"] == core.sanitized_argv(program)
 
 
 def test_reconciliation_preview_keeps_only_unaffected_bound_execution(initiative, capsys):

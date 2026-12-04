@@ -1,5 +1,11 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## RECORDED-EVIDENCE-INVOCATION-001 — Retain approved pytest arguments
+
+New evidence for exact approved invocations uses the plan's privacy-filtered
+projection against the captured commit. Unmatched commands retain generic
+sanitization, and existing evidence is unchanged.
+
 ## EVIDENCE-PLATFORM-DIAGNOSTIC-001 — Diagnose unsupported evidence capture
 
 `record-evidence` reports its Linux checkout isolation requirement before
