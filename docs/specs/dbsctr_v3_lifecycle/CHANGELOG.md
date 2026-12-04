@@ -1,5 +1,14 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## FOLLOWUP-ADVANCED-BASE-001-R3 — Reconcile with the continuous-validation VM runner
+
+Merged `main` at `32a586fc` (#412) into draft PR #410 without conflicts; the
+helper and its benchmark pin are unchanged. Recorded evidence is the template
+subset with the pin check. Directly, the incoming continuous-validation suites
+passed except `test_continuous_validation_generation.py`, which fails the same
+way on clean `main` on this host because its Python 3.14 `venv --copies` step
+fails there; native CI runs it. Source-only update to draft PR #410.
+
 ## FOLLOWUP-ADVANCED-BASE-001-R2 — Reconcile with #404 and #409
 
 Merged `main` at `28651c3c` (#404) without conflicts, then at `fbf47e04` (#409)
