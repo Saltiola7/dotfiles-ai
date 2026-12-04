@@ -20956,6 +20956,13 @@ def command_record_evidence(args):
                 if probe.returncode and not missing_authority:
                     fail("evidence checkout isolation probe failed")
                 policy_file.seek(0)
+                if declaration and not missing_authority:
+                    try:
+                        projected = evidence_invocation_preview(candidate, declaration, revision=original[0])["argv"]
+                    except (RuntimeError, OSError, UnicodeError):
+                        projected = []
+                    if projected:
+                        sanitized = projected
             except UnsupportedCheckoutSymlink:
                 sandbox_error = "checkout_isolation_unavailable"
                 sandbox_reason = "unsupported_checkout_symlink"
@@ -22554,7 +22561,7 @@ def command_validate(args):
         raise SystemExit(2 if pending else 1)
 
 
-def public_pytest_selector(root, arg, inputs, *, kind):
+def public_pytest_selector(root, arg, inputs, *, kind, revision):
     path, *nodes = arg.split("::")
     if (len(arg) > 512 or review_unsafe(arg)
             or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*", path)
@@ -22566,7 +22573,7 @@ def public_pytest_selector(root, arg, inputs, *, kind):
         evidence_policy_paths([path])
     except RuntimeError:
         return False
-    entry = git(root, "--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", path,
+    entry = git(root, "--literal-pathspecs", "ls-tree", "-z", revision, "--", path,
                 env=INSPECT_ENV, check=False).stdout
     header, tab, name = entry.partition("\t")
     if not tab or name != path + "\0":
@@ -22585,13 +22592,13 @@ def public_pytest_selector(root, arg, inputs, *, kind):
     # the committed test definition. Parameter values are never displayed.
     for index, node in enumerate(nodes):
         definition = f"class {node}" if len(nodes) == 2 and index == 0 else f"def {node}("
-        if git(root, "--literal-pathspecs", "grep", "-q", "-F", "-e", definition, "HEAD", "--", path,
+        if git(root, "--literal-pathspecs", "grep", "-q", "-F", "-e", definition, revision, "--", path,
                env=INSPECT_ENV, check=False).returncode:
             return False
     return True
 
 
-def evidence_invocation_preview(root, declaration):
+def evidence_invocation_preview(root, declaration, *, revision="HEAD"):
     """Project only known command roles; never use the saved invocation as prose."""
     argv = declaration["argv"]
     withheld = "[REDACTED]"
@@ -22619,17 +22626,17 @@ def evidence_invocation_preview(root, declaration):
             index += 1
         elif option in {"--confcutdir", "-c"}:
             if separator:
-                safe = public_pytest_selector(root, value, declaration["inputs"], kind=option)
+                safe = public_pytest_selector(root, value, declaration["inputs"], kind=option, revision=revision)
                 display[index] = option + "=" + (value if safe else withheld)
             else:
                 display[index] = option
                 index += 1
                 if index < len(argv) and public_pytest_selector(
-                        root, argv[index], declaration["inputs"], kind=option):
+                        root, argv[index], declaration["inputs"], kind=option, revision=revision):
                     display[index] = argv[index]
         elif arg.startswith("-"):
             break  # Unknown options may consume later arguments; their roles are not known.
-        elif public_pytest_selector(root, arg, declaration["inputs"], kind="selector"):
+        elif public_pytest_selector(root, arg, declaration["inputs"], kind="selector", revision=revision):
             display[index] = arg
         index += 1
     if len(ledger_payload(display).encode()) > 4096:

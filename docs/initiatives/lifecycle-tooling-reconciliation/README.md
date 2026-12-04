@@ -12,10 +12,13 @@ PR #403 (`8e53ab70`).
 [draft merge guidance](../../specs/dbsctr_v3_lifecycle/features/draft-merge-guidance.md)
 (INT-005) landed in PR #413 (`8de4b776`).
 [evidence authority labels](../../specs/dbsctr_v3_lifecycle/features/evidence-authority-labels.md)
-(INT-003) landed in PR #414 (`903167eb`). The next source slice is the
+(INT-003) landed in PR #414 (`903167eb`).
 [evidence platform diagnostic](../../specs/dbsctr_v3_lifecycle/features/evidence-platform-diagnostic.md)
-(INT-011). Use synthetic repositories and fixtures throughout. Runtime records, client
-identities, consumer coordinates and operational logs stay in private custody.
+(INT-011) landed in PR #415 (`062c9688`). Next is
+[recorded evidence invocation](../../specs/dbsctr_v3_lifecycle/features/recorded-evidence-invocation.md)
+(INT-009). Use synthetic repositories and fixtures throughout. Runtime
+records, client identities, consumer coordinates and operational logs
+stay in private custody.
 
 ## RCA
 
