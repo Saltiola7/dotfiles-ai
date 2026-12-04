@@ -543,13 +543,12 @@ def reconcile_source(cycle):
     core.command_reconcile_target(core.parser().parse_args([
         "reconcile-target", "--mode", "prepare", "--json",
     ]))
-    record_evidence(cycle, "domain", paths=["upstream.txt"])
+    record_evidence(cycle, "review_integrate")
     core.command_gate_commit(core.parser().parse_args([
-        "gate-commit", "--message", "Reconcile synthetic base", "--gates", "domain",
-        "--paths", "upstream.txt",
+        "gate-commit", "--message", "Reconcile synthetic base", "--gates", "review_integrate",
     ]))
     for gate in core.GATES:
-        if gate not in {"domain", "release"}:
+        if gate not in {"domain", "release", "review_integrate"}:
             record_evidence(cycle, gate)
     return advanced
 
@@ -942,13 +941,16 @@ def test_final_target_pin_restores_caller_context(cycle, monkeypatch, failure):
         core.LOCAL_COMPLETION_GIT.reset(token)
 
 
-@pytest.mark.parametrize("outcome", ["missing-push", "dirty-data"])
-def test_changed_dvc_artifacts_require_clean_data_and_paired_push_evidence(ready, monkeypatch, capsys, outcome):
+@pytest.mark.parametrize("outcome", ["legacy-push", "ambiguous-config"])
+def test_external_completion_requires_exact_declared_dvc_scope(ready, monkeypatch, capsys, outcome):
     core, root = ready.core, ready.root
     (root / ".dvc").mkdir()
-    (root / ".dvc/config").write_text("[core]\n")
-    (root / "data.dvc").write_text("outs:\n- path: data\n")
-    paths = [".dvc/config", "data.dvc"]
+    (root / "data.dvc").write_text(
+        "outs:\n- md5: 0123456789abcdef0123456789abcdef\n  size: 1\n  hash: md5\n  path: data\n")
+    paths = ["data.dvc"]
+    if outcome == "ambiguous-config":
+        (root / ".dvc/config").write_text("[core]\n")
+        paths.append(".dvc/config")
     record_evidence(ready, "domain", paths=paths)
     core.command_gate_commit(core.parser().parse_args([
         "gate-commit", "--message", "Record synthetic data change", "--gates", "domain",
@@ -958,32 +960,23 @@ def test_changed_dvc_artifacts_require_clean_data_and_paired_push_evidence(ready
         if gate not in {"domain", "release"}:
             record_evidence(ready, gate)
     refresh_squash(ready, ready.base)
-    if outcome == "dirty-data":
-        core.command_record_dvc_push(core.parser().parse_args([
-            "record-dvc-push", "--head", ready.head, "--evidence", "Synthetic approved paired upload",
-        ]))
+    core.command_record_dvc_push(core.parser().parse_args([
+        "record-dvc-push", "--head", ready.head, "--evidence", "Synthetic approved paired upload",
+    ]))
     capsys.readouterr()
-    original_run = core.subprocess.run
-    calls = []
+    original_run = core.removal_run
 
-    def run(program, *args, **kwargs):
-        if program[0] == "dvc":
-            assert program == ["dvc", "status", "data.dvc"]
-            assert kwargs["cwd"] == root
-            calls.append(program)
-            output = ("changed data.dvc\n" if outcome == "dirty-data"
-                      else "Data and pipelines are up to date.\n")
-            return subprocess.CompletedProcess(program, 0, stdout=output, stderr="")
-        return original_run(program, *args, **kwargs)
+    def run(target, program, *args, **kwargs):
+        assert program[0] != "dvc"
+        return original_run(target, program, *args, **kwargs)
 
-    monkeypatch.setattr(core.subprocess, "run", run)
+    monkeypatch.setattr(core, "removal_run", run)
     before = snapshot(ready)
     assert ready.invoke(*arguments(ready)) == 1
     output = capsys.readouterr()
-    expected = ("dvc status reports changed or missing data" if outcome == "dirty-data"
-                else "separately approved `dvc push` evidence")
+    expected = ("preservation_scope_or_destination_not_approved" if outcome == "ambiguous-config"
+                else "remote_objects_not_verified")
     assert expected in output.err
-    assert calls == [["dvc", "status", "data.dvc"]]
     assert snapshot(ready) == before
     assert ready.native.calls == []
 

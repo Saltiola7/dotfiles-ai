@@ -8037,7 +8037,7 @@ def require_current_profile(root, record):
     profile = record["engineering_profile"]
     current = git(root, "rev-parse", f"HEAD:{profile['path']}", check=False).stdout.strip()
     if current != profile["blob"]:
-        fail("Engineering Profile changed; update the applicability plan")
+        fail("Engineering Profile changed; update the applicability plan with `dbsctrctl update-plan --plan <plan>`")
 
 
 def apply_stricter_plan(root, record, plan):
@@ -12438,7 +12438,7 @@ def removal_path(root, value):
     return path
 
 
-def removal_dvc_paths(root, value):
+def removal_dvc_paths(root, value, *, allow_cold_files=()):
     if not isinstance(value, dict) or set(value) - {"committed", "uncommitted", "unchanged", "not_in_cache", "untracked"}:
         fail("unclassifiable DVC status")
     if value.get("committed") or value.get("untracked"):
@@ -12446,17 +12446,18 @@ def removal_dvc_paths(root, value):
     changes = value.get("uncommitted", {})
     if not isinstance(changes, dict) or set(changes) - {"deleted"}:
         fail("modified DVC data requires explicit disposition")
-    for paths in (changes.get("deleted", []), value.get("not_in_cache", [])):
-        if not isinstance(paths, list) or len(paths) > 10000:
-            fail("unclassifiable DVC status")
-        for name in paths:
-            if os.path.lexists(removal_path(root, name)):
-                fail("present DVC data lacks preservation evidence")
-    unchanged = value.get("unchanged", [])
-    if not isinstance(unchanged, list) or len(unchanged) > 10000:
+    unchanged, deleted, cold = value.get("unchanged", []), changes.get("deleted", []), value.get("not_in_cache", [])
+    if any(not isinstance(paths, list) or len(paths) > 10000 for paths in (unchanged, deleted, cold)):
         fail("unclassifiable DVC status")
-    for name in unchanged:
-        removal_path(root, name)
+    unchanged_paths = {removal_path(root, name) for name in unchanged}
+    allowed = unchanged_paths.intersection(removal_path(root, name) for name in allow_cold_files)
+    for name in deleted:
+        if os.path.lexists(removal_path(root, name)):
+            fail("present DVC data lacks preservation evidence")
+    for name in cold:
+        path = removal_path(root, name)
+        if os.path.lexists(path) and path not in allowed:
+            fail("present DVC data lacks preservation evidence")
     return unchanged
 
 
@@ -20538,6 +20539,11 @@ def verify_envelope(root, record, gate_name, require_bound=False, require_head=T
         fail(f"evidence HEAD is stale: {gate_name}")
     if require_bound and not item.get("commit"):
         fail(f"evidence is not bound to a commit: {gate_name}")
+    verify_evidence_content(root, record, item)
+    return item
+
+
+def verify_evidence_content(root, record, item):
     verify_evidence_absences(root, item)
     content = item.get("content", {})
     if content.get("status") == "sidecar":
@@ -20550,7 +20556,6 @@ def verify_envelope(root, record, gate_name, require_bound=False, require_head=T
             fail("invalid evidence sidecar")
     elif content.get("status") not in ("withheld", "no_content"):
         fail("invalid evidence content")
-    return item
 
 
 def tracked_predecessor(root, name, revision="HEAD"):
@@ -20852,6 +20857,8 @@ def command_record_evidence(args):
         require_active(record)
         require_no_deferred_document_credit(record, args.path or [])
         admitted_bytes = amendment_read(root, path)
+        reconciliation = (reconciliation_candidate(root, record)
+                          if args.gate == "review_integrate" else None)
         path_blobs = evidence_path_blobs(root, args.path or [])
         absence_proof = evidence_absences(root, path_blobs)
         if record.get("schema_version") not in (3, 4, 5, 6):
@@ -20985,6 +20992,8 @@ def command_record_evidence(args):
                     sandbox_error = "checkout_input_drift"
                 elif evidence_checkout_snapshot(candidate, verified_template=verified_template) != original:
                     sandbox_error = "checkout_candidate_modified"
+                elif reconciliation and reconciliation_candidate(root, record) != reconciliation:
+                    sandbox_error = "checkout_input_drift"
             except (RuntimeError, OSError, ValueError):
                 sandbox_error = "checkout_verification_unavailable"
             if result == "passed" and sandbox_error:
@@ -21014,6 +21023,8 @@ def command_record_evidence(args):
                     "summary": "passed" if result == "passed" else "failed" if result == "failed" else "unavailable", "urls": []}
         if absence_proof:
             envelope["absences"] = absence_proof
+        if reconciliation and result == "passed":
+            envelope["reconciliation"] = reconciliation
         if retained is not None:
             retained, truncated = retained[:EVIDENCE_SIDECAR_CAP], len(retained) > EVIDENCE_SIDECAR_CAP
             digest = write_sidecar(root, record["cycle_id"], retained)
@@ -21492,33 +21503,38 @@ def preservation_declaration(root, head, name):
         if not isinstance(target, str) or not target.endswith(".dvc") or target in seen:
             fail("preservation_declaration_invalid")
         seen.add(target)
-        metadata = preservation_committed_bytes(root, head, target)
-        lines = metadata.decode().splitlines()
-        fields = {}
-        if not lines or lines[0] != "outs:":
-            fail("preservation_metadata_format_unsupported")
-        # Deliberately accept only canonical single-output .dvc scalars. Never guess YAML.
-        for index, line in enumerate(lines[1:]):
-            match = re.fullmatch(r"(?:- |  )(md5|size|hash|path|nfiles): (.+)", line)
-            if not match or match[1] in fields or (index == 0) != line.startswith("- "):
-                fail("preservation_metadata_format_unsupported")
-            fields[match[1]] = match[2]
-        if (not {"md5", "size", "hash", "path"} <= fields.keys() or fields["hash"] != "md5"
-                or not re.fullmatch(r"[0-9a-f]{32}(?:\.dir)?", fields["md5"])
-                or not re.fullmatch(r"0|[1-9][0-9]{0,18}", fields["size"])
-                or not re.fullmatch(r"[A-Za-z0-9_.][A-Za-z0-9_./ -]{0,1023}", fields["path"])):
-            fail("preservation_metadata_format_unsupported")
-        relative = str(PurePosixPath(target).parent / fields["path"])
-        removal_path(root, relative)
-        directory = fields["md5"].endswith(".dir")
-        if directory != ("nfiles" in fields) or directory and not re.fullmatch(r"[0-9]{1,10}", fields["nfiles"]):
-            fail("preservation_metadata_format_unsupported")
-        if any(output["path"] == relative for output in outputs):
+        output = preservation_declared_output(root, head, target)
+        if any(existing["path"] == output["path"] for existing in outputs):
             fail("preservation_declaration_invalid")
-        outputs.append({"target": target, "path": relative, "algorithm": "md5", "object_id": fields["md5"],
-                        "kind": "directory" if directory else "file", "metadata_sha256": hashlib.sha256(metadata).hexdigest(),
-                        "closure": None if directory else [{"algorithm": "md5", "object_id": fields["md5"]}]})
+        outputs.append(output)
     return hashlib.sha256(raw).hexdigest(), outputs
+
+
+def preservation_declared_output(root, head, target):
+    metadata = preservation_committed_bytes(root, head, target)
+    lines = metadata.decode().splitlines()
+    fields = {}
+    if not lines or lines[0] != "outs:":
+        fail("preservation_metadata_format_unsupported")
+    # Deliberately accept only canonical single-output .dvc scalars. Never guess YAML.
+    for index, line in enumerate(lines[1:]):
+        match = re.fullmatch(r"(?:- |  )(md5|size|hash|path|nfiles): (.+)", line)
+        if not match or match[1] in fields or (index == 0) != line.startswith("- "):
+            fail("preservation_metadata_format_unsupported")
+        fields[match[1]] = match[2]
+    if (not {"md5", "size", "hash", "path"} <= fields.keys() or fields["hash"] != "md5"
+            or not re.fullmatch(r"[0-9a-f]{32}(?:\.dir)?", fields["md5"])
+            or not re.fullmatch(r"0|[1-9][0-9]{0,18}", fields["size"])
+            or not re.fullmatch(r"[A-Za-z0-9_.][A-Za-z0-9_./ -]{0,1023}", fields["path"])):
+        fail("preservation_metadata_format_unsupported")
+    relative = str(PurePosixPath(target).parent / fields["path"])
+    removal_path(root, relative)
+    directory = fields["md5"].endswith(".dir")
+    if directory != ("nfiles" in fields) or directory and not re.fullmatch(r"[0-9]{1,10}", fields["nfiles"]):
+        fail("preservation_metadata_format_unsupported")
+    return {"target": target, "path": relative, "algorithm": "md5", "object_id": fields["md5"],
+            "kind": "directory" if directory else "file", "metadata_sha256": hashlib.sha256(metadata).hexdigest(),
+            "closure": None if directory else [{"algorithm": "md5", "object_id": fields["md5"]}]}
 
 
 def preservation_destination(root, remote):
@@ -21560,7 +21576,17 @@ def preservation_runtime(root):
     return {"dvc": version, "dvc_data": data[1], "object_format": "files/md5"}
 
 
-def preservation_snapshot_matches(root, head, declaration, digest, outputs, remote, destination, policy, runtime):
+def preservation_data_status(root, outputs, *, read_only=False):
+    argv = ["dvc", "data", "status", "--unchanged", "--json"]
+    if read_only:
+        argv.extend(["--", *[output["target"] for output in outputs]])
+    status = json.loads(removal_run(root, argv), object_pairs_hook=no_duplicate_keys)
+    files = [output["path"] for output in outputs if output["kind"] == "file"] if read_only else []
+    removal_dvc_paths(root, status, allow_cold_files=files)
+
+
+def preservation_snapshot_matches(root, head, declaration, digest, outputs, remote, destination, policy, runtime,
+                                  *, read_only=False, targets=()):
     try:
         if (git(root, "rev-parse", "HEAD").stdout.strip() != head or status_paths(root)
                 or preservation_policy_snapshot(root) != policy
@@ -21568,8 +21594,8 @@ def preservation_snapshot_matches(root, head, declaration, digest, outputs, remo
                 or preservation_destination(root, remote)[1] != destination
                 or preservation_runtime(root) != runtime):
             return False
-        removal_dvc_paths(root, json.loads(removal_run(root, ["dvc", "data", "status", "--unchanged", "--json"]),
-                                          object_pairs_hook=no_duplicate_keys))
+        selected = [output for output in outputs if not targets or output["target"] in targets]
+        preservation_data_status(root, selected, read_only=read_only)
         return True
     except (RuntimeError, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         return False
@@ -21580,10 +21606,24 @@ def preservation_remote_observation(root, outputs, remote):
         return {"status": "unavailable", "reasons": ["remote_directory_closure_unverified"],
                 "observed_at": now(), "objects": []}
     try:
+        destination, _ = preservation_destination(root, remote)
         value = json.loads(removal_run(root, ["dvc", "status", "--cloud", "--json", "-r", remote,
-                                            *[output["target"] for output in outputs]]), object_pairs_hook=no_duplicate_keys)
-        if value != {}:
+                                            "--", *[output["target"] for output in outputs]]),
+                           object_pairs_hook=no_duplicate_keys)
+        # An empty report describes only collected objects. Resolve each
+        # location with DVC and independently check presence under that remote.
+        if not isinstance(value, dict) or any(status != "deleted" for status in value.values()):
             fail("remote_objects_not_verified")
+        directory = Path(destination["path"])
+        for output in outputs:
+            url = removal_run(root, ["dvc", "get", "--show-url", "--remote", remote, "--", ".", output["path"]])
+            location = Path(url.removesuffix("\n"))
+            if (not location.is_absolute() or ".." in location.parts or "\n" in str(location)
+                    or not location.is_relative_to(directory) or location == directory):
+                fail("remote_objects_not_verified")
+            with evidence_input_descriptor(directory, location.relative_to(directory).as_posix()) as descriptor:
+                if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                    fail("remote_objects_not_verified")
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
         return {"status": "unavailable", "reasons": ["remote_objects_not_verified"],
                 "observed_at": now(), "objects": []}
@@ -21605,9 +21645,8 @@ def record_declared_dvc_preservation(root, record_path, record, args):
                 "remote": args.remote, "destination_sha256": destination_digest}
     if expected not in policy["consent"].get("uploads", []):
         fail("preservation_scope_or_destination_not_approved")
-    status = json.loads(removal_run(root, ["dvc", "data", "status", "--unchanged", "--json"]), object_pairs_hook=no_duplicate_keys)
     try:
-        removal_dvc_paths(root, status)
+        preservation_data_status(root, outputs, read_only=not args.upload)
     except RuntimeError:
         if args.upload or not any(o["kind"] == "directory" for o in outputs):
             raise
@@ -21638,7 +21677,7 @@ def record_declared_dvc_preservation(root, record_path, record, args):
             fail("preservation_upload_outcome_unavailable")
     manifest["verification"] = preservation_remote_observation(root, outputs, args.remote)
     if not preservation_snapshot_matches(root, head, args.declaration, declaration_digest, outputs,
-                                         args.remote, destination_digest, policy, runtime):
+                                         args.remote, destination_digest, policy, runtime, read_only=not args.upload):
         reasons = manifest["verification"]["reasons"] + ["preservation_snapshot_changed"]
         manifest["verification"] = {"status": "unavailable", "reasons": reasons,
                                     "observed_at": now(), "objects": []}
@@ -21669,7 +21708,7 @@ def preservation_save_attempt(root, path, manifest):
         fail("preservation_durability_unavailable")
 
 
-def verified_preservation_outputs(root, records, paths):
+def verified_preservation_outputs(root, records, paths, *, targets=()):
     """Requery exact file objects; neither legacy push text nor cached status is proof."""
     if not records or len(records) > 64:
         return False
@@ -21709,16 +21748,21 @@ def verified_preservation_outputs(root, records, paths):
                 continue
             if not set(paths) <= {removal_path(root, o["path"]) for o in value["outputs"]}:
                 continue
+            if not set(targets) <= {o["target"] for o in value["outputs"]}:
+                continue
+            selected = [output for output in value["outputs"] if not targets or output["target"] in targets]
             remote = declaration["remote"]
             if (preservation_destination(root, remote)[0] != value["destination"]
                     or not preservation_snapshot_matches(root, head, declaration["declaration_path"],
                         declaration["declaration_sha256"], value["outputs"], remote,
-                        declaration["destination_sha256"], policy, value["runtime"])):
+                        declaration["destination_sha256"], policy, value["runtime"],
+                        read_only=bool(targets), targets=targets)):
                 continue
-            if preservation_remote_observation(root, value["outputs"], remote)["status"] != "verified":
+            if preservation_remote_observation(root, selected, remote)["status"] != "verified":
                 continue
             if preservation_snapshot_matches(root, head, declaration["declaration_path"], declaration["declaration_sha256"],
-                                             value["outputs"], remote, declaration["destination_sha256"], policy, value["runtime"]):
+                                             value["outputs"], remote, declaration["destination_sha256"], policy,
+                                             value["runtime"], read_only=bool(targets), targets=targets):
                 return True
         except (RuntimeError, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
             continue
@@ -21757,7 +21801,7 @@ def preservation_manifest_observations(value):
 
 
 def template_provenance(root, name):
-    """None for unchanged regular template bytes from the recorded target, else a fixed cause."""
+    """None for unchanged regular template bytes from the recorded target (or a follow-up's staged default), else a fixed cause."""
     if name != ".env.template":
         return "not_a_template"
     try:
@@ -21778,23 +21822,35 @@ def template_provenance(root, name):
         target = target.stdout.strip()
         if git(root, "merge-base", "--is-ancestor", baseline["head"], target, check=False).returncode:
             return "recorded_target_not_descended"
+        sources = [target]
         pending = git(root, "rev-parse", "--verify", "-q", "MERGE_HEAD", check=False)
         if pending.returncode == 0 and pending.stdout.strip() != target:
-            return "merge_in_progress"
-        entry = git(root, "ls-tree", "-z", target, "--", name).stdout
-        fields = entry.rstrip("\0").split("\t")
-        if len(fields) != 2 or fields[1] != name:
-            return "target_lacks_template"
-        mode, kind, blob = fields[0].split()
-        if mode not in ("100644", "100755") or kind != "blob":
-            return "target_entry_not_regular"
+            # Only a follow-up's staged default merge, the `reconcile-target` source, may add a source.
+            follow_up = validate_follow_up(root, record)
+            if follow_up is None or pending.stdout.strip() != follow_up["observed_base"]:
+                return "merge_in_progress"
+            sources.append(pending.stdout.strip())
+        entries, cause = [], None
+        for source in sources:
+            fields = git(root, "ls-tree", "-z", source, "--", name).stdout.rstrip("\0").split("\t")
+            if len(fields) != 2 or fields[1] != name:
+                cause = cause or "target_lacks_template"
+                continue
+            mode, kind, blob = fields[0].split()
+            if mode not in ("100644", "100755") or kind != "blob":
+                cause = cause or "target_entry_not_regular"
+                continue
+            entries.append((mode, blob))
+        if not entries:
+            return cause
         index = git(root, "ls-files", "--stage", "-z", "--", name).stdout
-        if index != f"{mode} {blob} 0\t{name}\0":
+        accepted = [blob for mode, blob in entries if index == f"{mode} {blob} 0\t{name}\0"]
+        if not accepted:
             return "index_differs"
         path = root / name
         if path.is_symlink() or not path.is_file():
             return "worktree_entry_not_regular"
-        if git(root, "hash-object", "--no-filters", "--", name, check=False).stdout.strip() != blob:
+        if git(root, "hash-object", "--no-filters", "--", name, check=False).stdout.strip() not in accepted:
             return "content_differs"
         return None
     except (RuntimeError, OSError, ValueError, TypeError, KeyError):
@@ -21870,6 +21926,15 @@ def command_gate_commit(args):
     require_active(record)
     require_no_deferred_document_credit(record, args.paths)
     require_current_profile(root, record)
+    reconciliation = reconciliation_candidate(root, record)
+    if reconciliation:
+        if "review_integrate" not in args.gates:
+            fail("prepared reconciliation requires a Review/Integrate Gate Commit")
+        review = verify_envelope(root, record, "review_integrate")
+        if (review["result"] != "passed" or "references" in review
+                or review.get("reconciliation") != reconciliation):
+            fail("prepared reconciliation requires fresh Review/Integrate evidence")
+        require_reconciliation_coverage(root, reconciliation, args.paths)
     schema3_items = []
     for name in args.gates:
         gate = record["gates"][name]
@@ -21883,39 +21948,44 @@ def command_gate_commit(args):
             if evidence_path_blobs(root, args.paths) != item["paths"]:
                 fail(f"evidence paths changed after validation: {name}")
             schema3_items.append((name, item))
-    paths = safe_paths(root, args.paths)
-    staged = set(git(root, "diff", "--cached", "--no-renames", "--name-only", "-z").stdout.split("\0")[:-1])
-    if unrelated := staged - set(paths):
-        fail("unrelated staged paths present: " + ", ".join(sorted(unrelated)))
+    paths = safe_paths(root, args.paths) if args.paths or not reconciliation else []
     if git(root, "diff", "--check", check=False).returncode:
         fail("git diff --check failed")
-    to_stage = [name for name in paths if os.path.lexists(root / name)
-                or git(root, "--literal-pathspecs", "ls-files", "--error-unmatch", "--", name,
-                       check=False).returncode == 0]
-    ignored_tracked = []
-    ordinary = []
-    for name in to_stage:
-        if path_is_ignored(root, name):
-            if tracked_predecessor(root, name) is None:
-                fail(f"path is ignored: {name}")
-            ignored_tracked.append(name)
-        else:
-            ordinary.append(name)
-    if ignored_tracked:
-        # Plain add can stage a tracked edit under an ignored parent but exit 1.
-        git(root, "--literal-pathspecs", "add", "-u", "--", *ignored_tracked)
-    if ordinary:
-        git(root, "--literal-pathspecs", "add", "--", *ordinary)
+    if not reconciliation:
+        staged = set(git(root, "diff", "--cached", "--no-renames", "--name-only", "-z").stdout.split("\0")[:-1])
+        if unrelated := staged - set(paths):
+            fail("unrelated staged paths present: " + ", ".join(sorted(unrelated)))
+        ignored_tracked = []
+        ordinary = []
+        for name in paths:
+            if not (os.path.lexists(root / name) or git(
+                    root, "--literal-pathspecs", "ls-files", "--error-unmatch", "--", name, check=False).returncode == 0):
+                continue
+            if path_is_ignored(root, name):
+                if tracked_predecessor(root, name) is None:
+                    fail(f"path is ignored: {name}")
+                ignored_tracked.append(name)
+            else:
+                ordinary.append(name)
+        if ignored_tracked:
+            # Plain add can stage a tracked edit under an ignored parent but exit 1.
+            git(root, "--literal-pathspecs", "add", "-u", "--", *ignored_tracked)
+        if ordinary:
+            git(root, "--literal-pathspecs", "add", "--", *ordinary)
     for name, item in schema3_items:
         if evidence_path_blobs(root, args.paths, index=True) != item["paths"]:
             fail(f"staged paths differ from evidence: {name}")
     if git(root, "diff", "--cached", "--check", check=False).returncode:
         fail("staged git diff --check failed")
-    staged = set(git(root, "diff", "--cached", "--no-renames", "--name-only", "-z").stdout.split("\0")[:-1])
-    if staged != set(paths):
-        fail("staged paths differ from requested paths")
-    if not staged or not git(root, "diff", "--cached", "--quiet", check=False).returncode:
-        fail("staged diff is empty")
+    if reconciliation:
+        if reconciliation_candidate(root, record) != reconciliation:
+            fail("reconciliation candidate changed before commit")
+    else:
+        staged = set(git(root, "diff", "--cached", "--no-renames", "--name-only", "-z").stdout.split("\0")[:-1])
+        if staged != set(paths):
+            fail("staged paths differ from requested paths")
+        if not staged or not git(root, "diff", "--cached", "--quiet", check=False).returncode:
+            fail("staged diff is empty")
     section_authority = (effective_initiative(record) or {}).get("section_authority")
     if section_authority:
         candidate = git(root, "write-tree").stdout.strip()
@@ -21927,8 +21997,13 @@ def command_gate_commit(args):
         target = merge if merge and tracking and git(
             root, "rev-parse", "--verify", "-q", tracking, check=False).stdout.strip() == merge else None
         require_initiative_section_tree(root, record, candidate, prior=previous, target=target)
-    git(root, "commit", "-m", args.message)
+    commit_env = {**GIT_REPOSITORY_ENV, "GIT_NO_REPLACE_OBJECTS": "1"} if reconciliation else None
+    git(root, "commit", "-m", args.message, env=commit_env)
     commit = git(root, "rev-parse", "HEAD").stdout.strip()
+    if reconciliation:
+        require_reconciliation_object(root, reconciliation, commit)
+        record.setdefault("reconciliation_reviews", {})[commit] = review["id"]
+        record.pop("pending_reconciliation")
     if section_authority:
         require_initiative_section_tree(root, record, commit, prior=previous, target=target)
     if record.get("schema_version") in (3, 4, 5, 6):
@@ -22433,6 +22508,89 @@ def command_validate(args):
         raise SystemExit(2 if pending else 1)
 
 
+def public_pytest_selector(root, arg, inputs, *, kind):
+    path, *nodes = arg.split("::")
+    if (len(arg) > 512 or review_unsafe(arg)
+            or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*", path)
+            or len(nodes) > 2 or any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", node) for node in nodes)
+            or nodes and (kind != "selector" or not path.endswith(".py"))
+            or not any(path == item or path.startswith(item + "/") for item in inputs)):
+        return False
+    try:
+        evidence_policy_paths([path])
+    except RuntimeError:
+        return False
+    entry = git(root, "--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", path,
+                env=INSPECT_ENV, check=False).stdout
+    header, tab, name = entry.partition("\t")
+    if not tab or name != path + "\0":
+        return False
+    directory = header.startswith("040000 tree ")
+    regular = header.startswith(("100644 blob ", "100755 blob "))
+    if kind == "--confcutdir":
+        return directory
+    if kind == "-c":
+        return regular
+    if directory:
+        return not nodes
+    if not regular or not path.endswith(".py"):
+        return False
+    # A selector suffix is free text unless the identifier also occurs in
+    # the committed test definition. Parameter values are never displayed.
+    for index, node in enumerate(nodes):
+        definition = f"class {node}" if len(nodes) == 2 and index == 0 else f"def {node}("
+        if git(root, "--literal-pathspecs", "grep", "-q", "-F", "-e", definition, "HEAD", "--", path,
+               env=INSPECT_ENV, check=False).returncode:
+            return False
+    return True
+
+
+def evidence_invocation_preview(root, declaration):
+    """Project only known command roles; never use the saved invocation as prose."""
+    argv = declaration["argv"]
+    withheld = "[REDACTED]"
+    display = [withheld] * len(argv)
+    tool = PurePosixPath(argv[0]).name
+    index, pytest_command = 1, tool == "pytest"
+    if pytest_command:
+        display[0] = tool
+    elif re.fullmatch(r"python(?:3(?:\.[0-9]{1,2})?)?", tool):
+        display[0] = tool
+        while index < len(argv) and argv[index] in {"-B", "-I"}:
+            display[index] = argv[index]
+            index += 1
+        if argv[index:index + 2] == ["-m", "pytest"]:
+            display[index:index + 2] = argv[index:index + 2]
+            index += 2
+            pytest_command = True
+    while pytest_command and index < len(argv):
+        arg = argv[index]
+        option, separator, value = arg.partition("=")
+        if arg in {"-q", "-v", "-s", "-x", "-ra", "--collect-only", "--disable-warnings"}:
+            display[index] = arg
+        elif argv[index:index + 2] == ["-p", "no:cacheprovider"]:
+            display[index:index + 2] = argv[index:index + 2]
+            index += 1
+        elif option in {"--confcutdir", "-c"}:
+            if separator:
+                safe = public_pytest_selector(root, value, declaration["inputs"], kind=option)
+                display[index] = option + "=" + (value if safe else withheld)
+            else:
+                display[index] = option
+                index += 1
+                if index < len(argv) and public_pytest_selector(
+                        root, argv[index], declaration["inputs"], kind=option):
+                    display[index] = argv[index]
+        elif arg.startswith("-"):
+            break  # Unknown options may consume later arguments; their roles are not known.
+        elif public_pytest_selector(root, arg, declaration["inputs"], kind="selector"):
+            display[index] = arg
+        index += 1
+    if len(ledger_payload(display).encode()) > 4096:
+        display = []
+    return {"argv": display, "redacted": display != argv}
+
+
 def command_evidence_plan(args):
     checks = reuse_checks(args.check)
     root = root_dir()
@@ -22454,8 +22612,11 @@ def command_evidence_plan(args):
                     reusable.append(identifier)
                 else:
                     refused[identifier] = code
-        gates[name] = {"result": gate["result"], "obligation": "declared" if policy and name in policy["gates"]
-                       else "undeclared", "reusable": reusable, "refused": refused}
+        declaration = policy["gates"].get(name) if policy else None
+        gates[name] = {"result": gate["result"], "obligation": "declared" if declaration else "undeclared",
+                       "reusable": reusable, "refused": refused}
+        if declaration:
+            gates[name]["invocation"] = evidence_invocation_preview(root, declaration)
     selection = reuse_selection(root, record)
     if selection is None:
         selected = {"status": "unavailable", "error_code": "continuous_validation_owner_unavailable"}
@@ -23426,6 +23587,7 @@ def reconciliation_gate_evidence(root, record, *, target=None, predicting=False,
     return points, review, report
 
 
+@local_completion_git_context()
 def validate_draft_reconciliation(root, cycle_base, target_head, recorded_commits,
                                   evidence_points, review_point=None, *, record=None):
     if git(root, "merge-base", "--is-ancestor", target_head, "HEAD", check=False).returncode:
@@ -23436,12 +23598,16 @@ def validate_draft_reconciliation(root, cycle_base, target_head, recorded_commit
     if len(matches) != 1:
         fail("protected base reconciliation merge is missing or ambiguous")
     reconciliation = matches[0]
+    reviewed_inherited = validated_reconciliation_review(root, record, reconciliation) if record is not None else None
     if record is not None and effective_evidence_policy(record) is not None:
         evidence_points, review_point, _ = reconciliation_gate_evidence(root, record, reconciliation=reconciliation)
         review_item = verify_envelope(root, record, "review_integrate", require_head=False)
         reviewed_parent = git(root, "rev-parse", reconciliation + "^1").stdout.strip()
         changed = set(filter(None, git(root, "diff", "--no-renames", "--name-only", "-z",
                                        reviewed_parent, reconciliation).stdout.split("\0")))
+        if (reviewed_inherited is not None
+                and review_item["id"] == record["reconciliation_reviews"][reconciliation]):
+            changed = set()
         if (review_item.get("commit") != reconciliation or reconciliation not in recorded_commits
                 or review_item.get("result") != "passed"
                 or "references" in review_item or review_item.get("head") != reviewed_parent
@@ -27053,24 +27219,48 @@ def rebased_mapping(root, record, merge):
             "source_retention_ref": rebased_source_ref(record)}
 
 
+def dvc_metadata_path(name):
+    return (PurePosixPath(name).name.endswith(".dvc")
+            or PurePosixPath(name).name in {"dvc.yaml", "dvc.lock", ".dvcignore"}
+            or name == ".dvc/config" or name.endswith("/.dvc/config"))
+
+
+def completion_dvc_paths(root, record, changed):
+    """Subtract only proven inherited entries that survive without further edits."""
+    metadata = {name for name in changed if dvc_metadata_path(name)}
+    reviews = record.get("reconciliation_reviews", {})
+    if not reviews:
+        return metadata
+    inherited = set()
+    prior, target = record["git"]["head"], None
+    with local_completion_git_context():
+        for commit in (entry["id"] for entry in record["commits"] if entry["id"] in reviews):
+            reviewed_inherited = validated_reconciliation_review(root, record, commit)
+            parent, target = lineage_git(root, "show", "-s", "--format=%P", commit).split()
+            inherited -= reconciliation_paths(root, prior, parent) | reconciliation_paths(root, parent, commit)
+            inherited |= {name for name in reviewed_inherited if dvc_metadata_path(name)}
+            prior = commit
+        if target:
+            inherited -= reconciliation_paths(root, prior, "HEAD")
+            metadata |= {name for name in reconciliation_paths(root, target, "HEAD") if dvc_metadata_path(name)}
+    return metadata - inherited
+
+
 def require_completion_dvc(root, record, changed):
-    """Keep paired data obligations identical across delivery and reconciliation."""
-    relevant = any(name.endswith(".dvc") or name in ("dvc.yaml", "dvc.lock", ".dvc/config", ".dvcignore")
-                   for name in changed)
-    if not relevant:
+    owned = completion_dvc_paths(root, record, changed)
+    if not owned:
         return
-    targets = sorted(name for name in changed if name.endswith(".dvc"))
-    if any(name in changed for name in ("dvc.yaml", "dvc.lock")):
-        targets.append("dvc.yaml")
-    if targets:
-        result = subprocess.run(["dvc", "status", *targets], cwd=root, text=True, capture_output=True)
-        if result.returncode:
-            fail(result.stderr.strip() or "dvc status failed")
-        if "Data and pipelines are up to date." not in result.stdout:
-            fail("dvc status reports changed or missing data")
-    pushed = record.get("dvc_push")
-    if not pushed or pushed["head"] != git(root, "rev-parse", "HEAD").stdout.strip():
-        fail("DVC repository requires separately approved `dvc push` evidence at current HEAD")
+    if any(not name.endswith(".dvc") for name in owned):
+        fail("preservation_scope_or_destination_not_approved")
+    with local_completion_git_context():
+        targets = sorted(name for name in owned if tracked_predecessor(root, name) is not None)
+    if not targets:
+        return  # Removed pointers are governed by the existing retirement checks.
+    head = git(root, "rev-parse", "HEAD").stdout.strip()
+    if any(preservation_declared_output(root, head, target)["kind"] == "directory" for target in targets):
+        fail("remote_directory_closure_unverified")
+    if not verified_preservation_outputs(root, [record], [], targets=targets):
+        fail("remote_objects_not_verified: exact declared preservation evidence is required")
 
 
 def external_source(root, record, expected_head):
@@ -27096,7 +27286,8 @@ def external_source(root, record, expected_head):
            and not (gate["result"] in {"failed", "unavailable"} and valid_gate_exception(gate))
            for gate in record["gates"].values()):
         fail("required gates have not all passed or received valid approved exceptions")
-    changed = set(git(root, "diff", "--name-only", f"{base}..{head}").stdout.splitlines())
+    changed = set(git(root, "diff", "--no-renames", "--name-only", "-z",
+                      base, head).stdout.split("\0")) - {""}
     if record["artifact_reviews"]["CHANGELOG"]["path"] not in changed:
         fail("reviewed CHANGELOG path is not committed in this cycle")
     require_completion_dvc(root, record, changed)
@@ -27114,7 +27305,7 @@ def external_github(root, env, endpoint):
 
 
 def external_merge_proof(root, record, args, env, head, tree, commits, *, observed_target=None, composed_segment=False,
-                         objects=None):
+                         objects=None, protected_base=None):
     """Prove the landing natively; `objects` selects where local Git objects are read."""
     objects = root if objects is None else objects
     delivery, github = record["delivery"], record["delivery"]["github"]
@@ -27188,8 +27379,9 @@ def external_merge_proof(root, record, args, env, head, tree, commits, *, observ
                 or git(objects, "merge-base", "--is-ancestor", parents[0], head, check=False).returncode):
             fail("external two-parent merge is not an exact-tree merge of the retained head")
     parent = parents[0]
+    anchor = record["git"]["head"] if protected_base is None else protected_base
     if (git(objects, "merge-base", "--is-ancestor", merge, target, check=False).returncode
-            or git(objects, "merge-base", "--is-ancestor", record["git"]["head"], parent, check=False).returncode):
+            or git(objects, "merge-base", "--is-ancestor", anchor, parent, check=False).returncode):
         fail("external merge is outside the protected base lineage")
     correspondence = {}
     if rebased:
@@ -27511,7 +27703,8 @@ def completion_structural_report(root, record, selected, expected_head, report):
         if decision.get("runtime_status") == "not_evaluated":
             runtime_pending = True
     check("evidence", "artifact_reviews_incomplete", lambda: completion_artifact_check(record))
-    changed = set(lineage_git(root, "diff", "--name-only", baseline["head"], head).splitlines())
+    changed = set(lineage_git(root, "diff", "--no-renames", "--name-only", "-z",
+                              baseline["head"], head).split("\0")) - {""}
     changelog = record["artifact_reviews"]["CHANGELOG"].get("path")
     if changelog not in changed:
         stages["evidence"]["status"] = "blocked"
@@ -28156,6 +28349,8 @@ def post_delivery_select(args):
             or not isinstance(commits, list) or not commits
             or not all(isinstance(entry, dict) and external_oid(entry.get("id")) for entry in commits)):
         fail("post-delivery pull request or delivery record does not match the request")
+    if "follow_up" in delivery and delivery["follow_up"]["number"] != args.pr_number:
+        fail("post-delivery follow-up pull request does not match")
     return root, path, raw, record
 
 
@@ -28190,14 +28385,21 @@ def post_delivery_store(root, url, remote):
         yield store
 
 
-def post_delivery_source(store, original):
+def post_delivery_source(store, original, *, require_base_parent=False):
     """The delivered tip is the last recorded commit, when its retained chain is intact."""
     commits = original["recorded_commits"]
     present = all(not git(store, "cat-file", "-e", f"{oid}^{{commit}}", check=False).returncode
                   for oid in (original["cycle_base"], *commits))
+    if not present:
+        return False
+    if require_base_parent:
+        # A range can enumerate exactly these commits even on a sibling branch.
+        parent = git(store, "rev-parse", "--verify", f"{commits[0]}^1", check=False)
+        if parent.returncode or parent.stdout.strip() != original["cycle_base"]:
+            return False
     listed = git(store, "rev-list", "--reverse", "--first-parent", f"{original['cycle_base']}..{commits[-1]}",
-                 check=False).stdout.split()
-    return present and listed == commits
+                 check=False)
+    return listed.returncode == 0 and listed.stdout.split() == commits
 
 
 def post_delivery_correspondence(store, args, tip):
@@ -28272,7 +28474,8 @@ def post_delivery_landing(root, record, args, original):
                 fail("post-delivery protected base could not be read")
             with local_completion_git_context():
                 target = git(store, "rev-parse", f"refs/heads/{branch}").stdout.strip()
-                if not post_delivery_source(store, original):
+                follow_up = delivery.get("follow_up")
+                if not post_delivery_source(store, original, require_base_parent=follow_up is not None):
                     landing = {"status": "unavailable", "proof": None, "reason": "retained_source_unavailable"}
                 else:
                     tip = original["recorded_commits"][-1]
@@ -28284,8 +28487,11 @@ def post_delivery_landing(root, record, args, original):
                         if refresh is not None:
                             landed, commits = args.expected_head, [*commits, args.expected_head]
                         tree = git(store, "rev-parse", f"{landed}^{{tree}}").stdout.strip()
+                        # Historical record admission validated this binding. Its feature
+                        # prefix bounds owned commits; its observed default bounds the landing.
                         receipt = external_merge_proof(root, record, args, env, landed, tree, commits,
-                                                       observed_target=target, objects=store)
+                                                       observed_target=target, objects=store,
+                                                       protected_base=follow_up["observed_base"] if follow_up else None)
                         require_completion_target_pin(root, record, env, target)
                         landing = {"status": "verified", "proof": proof, "head": args.expected_head,
                                    "merge": receipt["merge"], "merge_parent": receipt["merge_parent"],
@@ -29197,7 +29403,8 @@ def finish_push(root, path, record):
             fail("ahead commits are not exactly the recorded cycle commits")
     if not current_ahead and record["state"] != "finalizing":
         fail("ahead commits are not exactly the recorded cycle commits")
-    changed = set(git(root, "diff", "--name-only", f"{cycle_base}..HEAD").stdout.splitlines())
+    changed = set(git(root, "diff", "--no-renames", "--name-only", "-z",
+                      cycle_base, "HEAD").stdout.split("\0")) - {""}
     changelog_path = record["artifact_reviews"]["CHANGELOG"]["path"]
     if changelog_path not in changed:
         fail("reviewed CHANGELOG path is not committed in this cycle")
@@ -29291,14 +29498,163 @@ def command_final_push(args):
 
 
 def validate_reconciliation_paths(paths):
-    if len(paths) > 8192 or any(len(name.encode("utf-8")) > 4096 for name in paths):
+    if (len(paths) > 8192 or sum(len(name.encode("utf-8")) + 1 for name in paths) > 512 * 1024
+            or any(len(name.encode("utf-8")) > 4096 for name in paths)):
         fail("target reconciliation path output exceeded bounds")
+
+
+def reconciliation_paths(root, *revisions):
+    paths = set(lineage_git(root, "diff", "--no-ext-diff", "--no-renames", "--name-only",
+                            "-z", *revisions, "--").split("\0")) - {""}
+    validate_reconciliation_paths(paths)
+    return paths
+
+
+def reconciliation_ownership(root, proof):
+    """One comparison for admission and delivery; renames are deletions and additions."""
+    head, target = proof["parents"]
+    tree = proof["tree"]
+    with local_completion_git_context():
+        staged = reconciliation_paths(root, head, tree)
+        bases = lineage_git(root, "merge-base", "--all", head, target).splitlines()
+        if len(bases) != 1:
+            return staged, set()
+        incoming = reconciliation_paths(root, bases[0], target)
+        cycle = reconciliation_paths(root, bases[0], head)
+        differs_from_target = reconciliation_paths(root, target, tree)
+        inherited = (staged & incoming) - cycle - differs_from_target
+    return staged, inherited - set(proof["conflicts"])
+
+
+def require_reconciliation_coverage(root, proof, paths):
+    staged, inherited = reconciliation_ownership(root, proof)
+    conflicts = set(proof["conflicts"])
+    validate_reconciliation_paths(conflicts)
+    if not ((staged - inherited) | conflicts) <= set(paths) <= (staged | conflicts):
+        fail("reconciliation requires explicit Review/Integrate path coverage of resolutions and extra edits")
+    return inherited
+
+
+def reconciliation_merge_parents(root):
+    path = git_dir(root) / "MERGE_HEAD"
+    if not os.path.lexists(path):
+        return []
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 256:
+        fail("unsupported reconciliation MERGE_HEAD")
+    parents = path.read_text(encoding="ascii").splitlines()
+    if len(parents) != 1 or not external_oid(parents[0]):
+        fail("unsupported reconciliation MERGE_HEAD")
+    return parents
+
+
+def reconciliation_target_ref(record):
+    if record["delivery"].get("follow_up"):
+        delivery = record["delivery"]
+        return f"refs/remotes/{delivery['remote']}/{delivery['base_branch']}"
+    return record["git"]["upstream"]
+
+
+def require_reconciliation_pending(root, record, incoming):
+    pending = record.get("pending_reconciliation")
+    head = git(root, "rev-parse", "HEAD").stdout.strip()
+    if (not isinstance(pending, dict) or pending.get("schema_version") != 1
+            or pending.get("cycle_id") != record["cycle_id"]
+            or pending.get("parents") != [head, incoming]
+            or branch(root) != record["git"]["branch"]
+            or upstream(root) != record["git"]["upstream"]):
+        fail("another Git operation is already active; merge is not this cycle's prepared reconciliation")
+    if pending["conflicts"] is None:
+        fail("reconciliation preparation was interrupted; inspect changes, then use `git merge --abort` and prepare again")
+    if pending["merge_state"] != reconciliation_merge_state(root):
+        fail("prepared reconciliation Git state was replaced; inspect the active merge before aborting")
+    return pending
+
+
+def reconciliation_merge_state(root):
+    item = (git_dir(root) / "MERGE_HEAD").stat(follow_symlinks=False)
+    return [item.st_dev, item.st_ino, item.st_ctime_ns]
+
+
+def reconciliation_candidate(root, record):
+    if "pending_reconciliation" not in record:
+        # Ordinary Gate Commits still require every staged path. Only a bound
+        # reconciliation can omit inherited paths.
+        return None
+    parents = reconciliation_merge_parents(root)
+    if not parents:
+        return None
+    pending = require_reconciliation_pending(root, record, parents[0])
+    with local_completion_git_context():
+        if lineage_git(root, "rev-parse", reconciliation_target_ref(record)).strip() != parents[0]:
+            fail("reconciliation target advanced; inspect changes, then use `git merge --abort` and prepare again")
+        if (lineage_git(root, "ls-files", "--unmerged", "-z")
+                or lineage_git(root, "diff", "--name-only", "-z")
+                or lineage_git(root, "ls-files", "--others", "--exclude-standard", "-z")
+                or any(entry and not entry.startswith("H ") for entry in
+                       lineage_git(root, "ls-files", "-v", "-z").split("\0"))):
+            fail("reconciliation review requires a resolved index and a worktree matching it")
+        return {key: pending[key] for key in ("schema_version", "cycle_id", "attempt", "parents", "conflicts")} | {
+            "tree": lineage_git(root, "write-tree").strip()}
+
+
+def require_reconciliation_object(root, proof, commit):
+    with local_completion_git_context():
+        tree, *parents = lineage_git(root, "show", "-s", "--format=%T %P", commit).split()
+    if tree != proof["tree"] or parents != proof["parents"]:
+        fail("committed reconciliation differs from the reviewed parents or tree")
+
+
+def validated_reconciliation_review(root, record, commit):
+    identifier = record.get("reconciliation_reviews", {}).get(commit)
+    if identifier is None:
+        return None
+    review = record["evidence"]["items"].get(identifier, {})
+    proof = review.get("reconciliation", {})
+    if (not any(entry["id"] == commit and "review_integrate" in entry["gates"]
+                for entry in record["commits"])
+            or review.get("id") != identifier or review.get("gate") != "review_integrate"
+            or review.get("result") != "passed" or review.get("commit") != commit
+            or "references" in review or set(proof) != {"schema_version", "cycle_id", "attempt", "parents", "conflicts", "tree"}
+            or type(proof["schema_version"]) is not int or proof["schema_version"] != 1
+            or proof.get("cycle_id") != record["cycle_id"]
+            or not isinstance(proof["attempt"], str) or not re.fullmatch(r"[0-9a-f]{32}", proof["attempt"])
+            or not isinstance(proof.get("parents"), list) or len(proof["parents"]) != 2
+            or not all(external_oid(parent) for parent in proof["parents"])
+            or not external_oid(proof.get("tree"))
+            or not isinstance(proof.get("conflicts"), list)
+            or not all(isinstance(name, str) for name in proof["conflicts"])
+            or review.get("head") != proof["parents"][0]):
+        fail("recorded reconciliation requires fresh Review/Integrate evidence")
+    verify_evidence_content(root, record, review)
+    require_reconciliation_object(root, proof, commit)
+    inherited = require_reconciliation_coverage(root, proof, review["paths"])
+    with local_completion_git_context():
+        if evidence_path_blobs(root, review["paths"], commit=commit) != review["paths"]:
+            fail("recorded reconciliation Review/Integrate path evidence changed")
+    return inherited
+
+
+def reconciliation_progress(root, pending, args):
+    with local_completion_git_context():
+        conflicts = reconciliation_paths(root, "--diff-filter=U")
+        staged = reconciliation_paths(root, "--cached")
+    validate_reconciliation_paths(staged | conflicts)
+    return {
+        "status": "conflicts" if conflicts else "prepared",
+        "parents": pending["parents"],
+        "staged_count": len(staged),
+        "staged_paths": sorted(staged)[:len(staged) if getattr(args, "details", False) else 64],
+        "conflict_count": len(conflicts),
+        "conflict_paths": sorted(conflicts),
+        "continue": "Resolve and stage conflicts, then capture fresh Review/Integrate evidence and Gate Commit.",
+        "abort": "Inspect changes before running git merge --abort; prepare again against the current target.",
+    }
 
 
 def command_reconcile_target(args):
     root = root_dir()
     try:
-        _, record = load(root)
+        path, record = load(root)
     except NoActiveCycle:
         fail("no active DBSCTR cycle. If an open same-repository GitHub PR needs a base update after "
              "publication, verify its head and target, then use `begin --follow-up-pr NUMBER` in a "
@@ -29308,10 +29664,12 @@ def command_reconcile_target(args):
     require_active(record)
     require_current_profile(root, record)
     follow_up = validate_follow_up(root, record)
-    if status_paths(root):
+    merge_parents = reconciliation_merge_parents(root)
+    pending = require_reconciliation_pending(root, record, merge_parents[0]) if merge_parents else None
+    if not pending and status_paths(root):
         fail("target reconciliation requires a clean worktree")
-    for operation in ("MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"):
-        if git(root, "rev-parse", "--verify", "-q", operation, check=False).returncode == 0:
+    for operation in ("REBASE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer"):
+        if os.path.lexists(git_dir(root) / operation):
             fail("another Git operation is already active")
 
     baseline = record["git"]
@@ -29359,7 +29717,11 @@ def command_reconcile_target(args):
         if git(root, "merge-base", "--is-ancestor", anchor, target,
                check=False).returncode:
             fail("delivery target no longer descends from the cycle baseline")
-        if target == baseline["head"]:
+        if pending:
+            if target != pending["parents"][1]:
+                fail("reconciliation target advanced; inspect changes, then use `git merge --abort` and prepare again")
+            result = reconciliation_progress(root, pending, args)
+        elif target == baseline["head"]:
             result = {"status": "up_to_date", "staged_paths": [], "conflict_paths": []}
         elif git(root, "merge-base", "--is-ancestor", target, "HEAD", check=False).returncode == 0:
             result = {"status": "integrated", "staged_paths": [], "conflict_paths": []}
@@ -29369,26 +29731,28 @@ def command_reconcile_target(args):
                 _, _, decisions = reconciliation_gate_evidence(root, record, target=target, predicting=True)
                 result["gate_evidence"] = decisions
         else:
-            merge_base = git(root, "merge-base", "HEAD", target).stdout.strip()
-            anticipated = set()
-            for side in ("HEAD", target):
-                anticipated.update(filter(None, git(
-                    root, "diff", "--no-renames", "--name-only", "-z", merge_base, side
-                ).stdout.split("\0")))
-            validate_reconciliation_paths(anticipated)
-            merged = git(root, "merge", "--no-commit", "--no-ff", target, check=False)
-            conflicts = sorted(set(git(
-                root, "diff", "--name-only", "-z", "--diff-filter=U"
-            ).stdout.split("\0")) - {""})
-            staged = sorted(set(git(root, "diff", "--cached", "--name-only", "-z").stdout.split("\0")) - {""})
-            if merged.returncode and not conflicts:
-                fail(merged.stderr.strip() or "target merge failed without conflicts")
-            validate_reconciliation_paths(set(staged) | set(conflicts))
-            result = {
-                "status": "conflicts" if conflicts else "prepared",
-                "staged_paths": staged,
-                "conflict_paths": conflicts,
-            }
+            with local_completion_git_context():
+                head = lineage_git(root, "rev-parse", "HEAD").strip()
+                bases = lineage_git(root, "merge-base", "--all", head, target).splitlines()
+                if len(bases) != 1:
+                    fail("target reconciliation requires an unambiguous merge base")
+                validate_reconciliation_paths(reconciliation_paths(root, bases[0], head)
+                                              | reconciliation_paths(root, bases[0], target))
+            pending = {"schema_version": 1, "cycle_id": record["cycle_id"], "attempt": uuid.uuid4().hex,
+                       "parents": [head, target], "conflicts": None}
+            record["pending_reconciliation"] = pending
+            save(path, record)
+            env = {**GIT_REPOSITORY_ENV, "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1"}
+            merged = git(root, "-c", "rerere.enabled=false", "merge", "--no-commit", "--no-ff",
+                         target, check=False, env=env)
+            if reconciliation_merge_parents(root) != [target]:
+                fail("target merge did not establish the planned parents")
+            result = reconciliation_progress(root, pending, args)
+            if merged.returncode and not result["conflict_count"]:
+                fail("target merge failed without conflicts")
+            pending["conflicts"] = result["conflict_paths"]
+            pending["merge_state"] = reconciliation_merge_state(root)
+            save(path, record)
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))
 
 
@@ -30529,7 +30893,7 @@ def parser():
     commit = commands.add_parser("gate-commit")
     commit.add_argument("--message", required=True)
     commit.add_argument("--gates", required=True, nargs="+", choices=GATES)
-    commit.add_argument("--paths", required=True, nargs="+")
+    commit.add_argument("--paths", nargs="+", default=[])
     commit.set_defaults(func=command_gate_commit)
     complete_local = commands.add_parser("complete-local")
     complete_local.add_argument("--cycle-id", help="retry an already completed local-only cycle in its native checkout")
@@ -30558,6 +30922,7 @@ def parser():
     final.set_defaults(func=command_final_push)
     reconcile = commands.add_parser("reconcile-target")
     reconcile.add_argument("--mode", choices=("preview", "prepare"), default="preview")
+    reconcile.add_argument("--details", action="store_true", help="include the bounded staged path inventory")
     reconcile.add_argument("--json", action="store_true", required=True)
     reconcile.set_defaults(func=command_reconcile_target)
     worktree_list = commands.add_parser("worktree-list")

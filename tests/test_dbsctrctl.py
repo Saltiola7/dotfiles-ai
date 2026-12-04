@@ -3914,7 +3914,7 @@ class DbsctrctlTest(unittest.TestCase):
             self.repo, "gate-commit", "--message", "change", "--gates", "domain",
             "--paths", "tracked.txt", ok=False,
         )
-        self.assertIn("update the applicability plan", result.stderr)
+        self.assertIn("dbsctrctl update-plan --plan <plan>", result.stderr)
         run(self.repo, "update-plan", "--plan", "-", input_text=json.dumps(plan))
         run(
             self.repo, "gate-commit", "--message", "change", "--gates", "domain",
@@ -4286,7 +4286,30 @@ class DbsctrctlTest(unittest.TestCase):
         self.assertEqual(prepared["staged_paths"], ["other.txt"])
         self.assertEqual(prepared["conflict_paths"], [])
         self.assertTrue((self.git_admin / "MERGE_HEAD").exists())
-        self.assertEqual(json.loads(self.record_path().read_text()), before)
+        after = json.loads(self.record_path().read_text())
+        pending = after.pop("pending_reconciliation")
+        self.assertEqual(pending["parents"], prepared["parents"])
+        self.assertEqual(after, before)
+        resumed = json.loads(run(
+            self.repo, "reconcile-target", "--mode", "preview", "--json").stdout)
+        self.assertEqual(resumed["status"], "prepared")
+        self.assertEqual(resumed["parents"], prepared["parents"])
+        (other / "other.txt").write_text("advanced after preparation\n")
+        subprocess.run(["git", "commit", "-am", "advance again"], cwd=other, check=True, capture_output=True)
+        subprocess.run(["git", "push"], cwd=other, check=True, capture_output=True)
+        result = run(self.repo, "reconcile-target", "--json", ok=False)
+        self.assertIn("target advanced", result.stderr)
+        self.assertIn("git merge --abort", result.stderr)
+        self.assertEqual((self.repo / "other.txt").read_text(), "upstream\n")
+        subprocess.run(["git", "merge", "--abort"], cwd=self.repo, check=True)
+        self.assertEqual(subprocess.check_output(["git", "status", "--porcelain"], cwd=self.repo), b"")
+        subprocess.run(["git", "merge", "--no-commit", "--no-ff", "@{upstream}"], cwd=self.repo,
+                       check=True, capture_output=True)
+        refused = run(self.repo, "reconcile-target", "--json", ok=False)
+        self.assertIn("not this cycle's prepared reconciliation", refused.stderr)
+        subprocess.run(["git", "merge", "--abort"], cwd=self.repo, check=True)
+        new = json.loads(run(self.repo, "reconcile-target", "--mode", "prepare", "--json").stdout)
+        self.assertNotEqual(new["parents"][1], prepared["parents"][1])
 
     def test_reconcile_large_inventory_and_upstream_template(self):
         other = self.start_remote_cycle()
@@ -4294,20 +4317,46 @@ class DbsctrctlTest(unittest.TestCase):
         self.record_gate("domain", paths=("tracked.txt",))
         run(self.repo, "gate-commit", "--message", "cycle", "--gates", "domain",
             "--paths", "tracked.txt")
-        names = [f"incoming-{i:04}.txt" for i in range(513)] + [".env.template"]
+        names = [f"incoming-{i:04}.txt" for i in range(513)] + [".env.template", "inherited.dvc"]
         for name in names:
             (other / name).write_text("PLACEHOLDER=\n" if name == ".env.template" else "upstream\n")
         subprocess.run(["git", "add", "--", *names], cwd=other, check=True)
         subprocess.run(["git", "commit", "-m", "advance"], cwd=other, check=True, capture_output=True)
         subprocess.run(["git", "push"], cwd=other, check=True, capture_output=True)
         result = json.loads(run(self.repo, "reconcile-target", "--mode", "prepare", "--json").stdout)
-        self.assertEqual(result["staged_paths"], sorted(names))
+        self.assertEqual(result["staged_count"], len(names))
+        self.assertLess(len(result["staged_paths"]), len(names))
+        detail = json.loads(run(self.repo, "reconcile-target", "--details", "--json").stdout)
+        self.assertEqual(detail["staged_paths"], sorted(names))
         self.assertEqual(result["conflict_paths"], [])
         self.record_gate("behavior", paths=(".env.template",))
         (self.repo / ".env.template").write_text("CHANGED=\n")
         result = run(self.repo, "record-evidence", "spec", "--authority", "template",
                      "--path", ".env.template", "--", sys.executable, "-c", "pass", ok=False)
         self.assertIn("refusing possible secret path", result.stderr)
+        (self.repo / ".env.template").write_text("PLACEHOLDER=\n")
+        for gate in ("spec", "contract", "test_driven_implementation", "refactor", "review_integrate"):
+            self.record_gate(gate)
+        run(self.repo, "gate-commit", "--message", "review candidate", "--gates", "review_integrate")
+        record = json.loads(self.record_path().read_text())
+        self.assertNotIn("pending_reconciliation", record)
+        review = record["evidence"]["items"][record["gates"]["review_integrate"]["evidence"]]
+        self.assertEqual(review["paths"], {})
+        self.assertEqual(review["reconciliation"]["parents"], detail["parents"])
+        core = runpy.run_path(str(SCRIPT))
+        commits = [entry["id"] for entry in record["commits"]]
+        base = record["git"]["head"]
+        merge = commits[-1]
+        target = detail["parents"][1]
+        self.assertEqual(core["validate_draft_reconciliation"](
+            self.repo, base, target, commits, [merge], merge, record=record), commits)
+        # The inherited pointer is deliberately invalid DVC metadata. It must
+        # never reach target parsing or native DVC.
+        core["require_completion_dvc"](self.repo, record, {"inherited.dvc"})
+        review["reconciliation"]["tree"] = "0" * 40
+        with self.assertRaisesRegex(RuntimeError, "differs from the reviewed parents or tree"):
+            core["validate_draft_reconciliation"](
+                self.repo, base, target, commits, [merge], merge, record=record)
 
     def test_template_provenance_refuses_index_symlink_and_other_secret_names(self):
         other = self.start_remote_cycle()
@@ -4376,6 +4425,23 @@ class DbsctrctlTest(unittest.TestCase):
         self.assertEqual(result["conflict_paths"], ["tracked.txt"])
         self.assertEqual(result["staged_paths"], ["tracked.txt"])
         self.assertTrue((self.git_admin / "MERGE_HEAD").exists())
+        for gate in ("behavior", "spec", "contract", "test_driven_implementation", "refactor"):
+            self.record_gate(gate)
+        (self.repo / "tracked.txt").write_text("upstream\n")
+        subprocess.run(["git", "add", "tracked.txt"], cwd=self.repo, check=True)
+        self.record_gate("review_integrate")
+        result = run(self.repo, "gate-commit", "--message", "undercovered resolution",
+                     "--gates", "review_integrate", ok=False)
+        self.assertIn("explicit Review/Integrate path coverage", result.stderr)
+        self.record_gate("review_integrate", paths=("tracked.txt",))
+        (self.repo / "new.txt").write_text("extra\n")
+        subprocess.run(["git", "add", "new.txt"], cwd=self.repo, check=True)
+        result = run(self.repo, "gate-commit", "--message", "changed candidate",
+                     "--gates", "review_integrate", "--paths", "tracked.txt", ok=False)
+        self.assertIn("fresh Review/Integrate", result.stderr)
+        self.record_gate("review_integrate", paths=("tracked.txt", "new.txt"))
+        run(self.repo, "gate-commit", "--message", "review resolution", "--gates", "review_integrate",
+            "--paths", "tracked.txt", "new.txt")
 
     def test_reconcile_target_supports_recorded_merge_and_repeated_advance(self):
         other = self.start_remote_cycle()
@@ -4949,7 +5015,7 @@ class DbsctrctlTest(unittest.TestCase):
         result = run(self.repo, "final-push", ok=False)
         self.assertIn("CHANGELOG", result.stderr)
 
-    def test_final_push_rejects_dirty_dvc_status(self):
+    def test_final_push_does_not_accept_free_text_dvc_proof(self):
         (self.repo / ".dvc").mkdir()
         (self.repo / ".dvc/config").write_text("[core]\n")
         subprocess.run(["git", "add", ".dvc/config"], cwd=self.repo, check=True)
@@ -4966,7 +5032,8 @@ class DbsctrctlTest(unittest.TestCase):
             "--evidence", "wrong", ok=False,
         )
         (self.repo / "docs/specs/test/CHANGELOG.md").write_text("completed\n")
-        (self.repo / "data.dvc").write_text("outs:\n- path: data\n")
+        (self.repo / "data.dvc").write_text(
+            "outs:\n- md5: 0123456789abcdef0123456789abcdef\n  size: 1\n  hash: md5\n  path: data\n")
         self.record_gate("domain", paths=("docs/specs/test/CHANGELOG.md", "data.dvc"))
         run(
             self.repo, "gate-commit", "--message", "cycle change", "--gates", "domain", "--paths",
@@ -4989,8 +5056,8 @@ class DbsctrctlTest(unittest.TestCase):
         dvc_log = Path(self.temp.name) / "dvc.log"
         env = {**isolated_env(), "PATH": f"{fake_bin}:{os.environ['PATH']}", "DVC_LOG": str(dvc_log)}
         result = run(self.repo, "final-push", ok=False, env=env)
-        self.assertIn("changed or missing", result.stderr)
-        self.assertEqual(dvc_log.read_text().splitlines(), ["<status>", "<data.dvc>"])
+        self.assertIn("remote_objects_not_verified", result.stderr)
+        self.assertFalse(dvc_log.exists())
 
     def test_final_push_ignores_dvc_for_unrelated_cycle(self):
         (self.repo / ".dvc").mkdir()

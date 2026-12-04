@@ -1,5 +1,97 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## FOLLOWUP-LANDING-003 — Reconcile receipt and amendment evidence
+
+Retain the receipt ancestry fix alongside #408's amendment evidence checks.
+The benchmark fixture pins the combined helper bytes. Source-only update to
+draft PR #406.
+
+## FOLLOWUP-LANDING-002 — Reconcile the receipt fix with `main`
+
+Preserve the declared-evidence preview and the follow-up template checks in
+the receipt fix. The CLI benchmark now pins the combined helper. Validation
+covers receipt ancestry, template provenance, declared invocations and the
+benchmark pin. Source-only update to draft PR #406.
+
+## FOLLOWUP-LANDING-001 — Verify follow-up receipts against the protected base
+
+A completed follow-up can record an exact-tree landing even when its published
+feature prefix was never on the protected branch. Preview and append use the
+registered PR and its observed protected base to check landing ancestry. The
+original cycle still owns only its recorded commits. Real-Git receipt tests
+cover a final follow-up, an earlier substantive delivery on the same PR, and
+an unrelated landing base. Source-only draft PR to `main`; no record migration
+or installed helper change.
+
+## AMENDMENT-EVIDENCE-COMPAT-001 — Update evidence reuse fixture
+
+The evidence-reuse regression now calls the shared amendment test helper
+with its current signature. Validated the originally failing test and
+the reconciled benchmark helper pin. Source-only follow-up to PR #408.
+
+## AMENDMENT-EVIDENCE-001 — Qualify selective amendment reuse
+
+Approved amendments to committed Discovery documents now have regression
+coverage for editorial, semantic, and validation-input changes. Equivalent
+bindings retain their original evidence IDs; a changed requirement or input
+requires revalidation of its dependency closure without discarding unrelated
+evidence. The reuse rules are unchanged. Stale-profile diagnostics name
+`dbsctrctl update-plan --plan <plan>`. Source-only draft PR.
+
+## FOLLOWUP-BASE-EVIDENCE-001-R1 — Repin the CLI benchmark helper digest
+
+CI repair 1 for PR #407: the CLI benchmark oracle pins the helper's SHA-256, so the
+smoke cohort reported `helper_oracle_unavailable` after the template provenance
+fix. `tests/benchmarks/fixtures/cli_workloads.json` now pins the merged helper;
+`tests/test_python_performance.py` passes directly (62 passed). The evidence
+sandbox cannot run the smoke cohort, so recorded evidence is a pin-equality check;
+native CI runs the suite. Follow-up draft PR update; installation is separate.
+
+## FOLLOWUP-BASE-EVIDENCE-001 — Verify the root template during a follow-up base merge
+
+A follow-up cycle's prepared default merge left `.env.template` provenance as
+`merge_in_progress`, so every evidence capture failed and the base update could
+not pass a gate. When the cycle is a follow-up and the pending parent equals its
+recorded observed default, the template is now accepted if index and working
+bytes equal the template blob of that default or the recorded upstream. Other
+parents, symlinks, changed bytes and non-follow-up merges keep their causes.
+Regressions cover unchanged, base-changed, unrelated-parent and non-follow-up
+cases. Known limit: a follow-up registered with a Discovery import commit
+still reports `recorded_target_not_descended`. Source-only draft PR into
+`main`; managed installation is a separate action.
+
+## EVIDENCE-INVOCATION-001 — Preview declared test commands
+
+`evidence-plan` shows a bounded, privacy-filtered argv for declared gates.
+Known Python/pytest arguments and committed input selectors stay visible;
+ambiguous arguments and private values are withheld. Exact execution still
+requires the approved declaration. A synthetic nested pytest project passed
+both directly and through evidence capture with the same configuration and
+`--confcutdir`. Source-only draft PR; managed rollout is separate.
+
+## RECONCILIATION-COMPAT-001 — Keep explicit-path merge commits
+
+Ordinary merges still use the full staged-path check at Gate Commit.
+Only a merge prepared by `reconcile-target` can omit inherited paths,
+and it requires fresh Review/Integrate evidence. External-completion
+regressions cover both routes and reject a recorded secondary parent
+outside the actual squash base. Plain and Initiative follow-up fixtures
+also verify recovery after the default branch advances. Source-only
+follow-up on draft PR #403.
+
+## RECONCILIATION-OWNERSHIP-001 — Attribute inherited merge paths
+
+`reconcile-target` recognizes its prepared merge, reports the exact parents
+and conflict paths, and summarizes large staged inventories (`--details`
+shows the bounded list). Review/Integrate evidence binds the resolved tree
+and both parents. Gate Commit and draft delivery use the same Git proof:
+inherited paths need no explicit arguments; resolutions and other edits do.
+Delivery skips inherited DVC pointers and rechecks approved, declared file
+objects on the selected remote without requiring an upload. Directory closure
+remains unverified. Regression coverage includes native Git reconciliation,
+external completion, and the pinned DVC runtime with a disposable local remote.
+Source-only draft PR into `main`; managed installation is a separate action.
+
 ## EVIDENCE-SANDBOX-DIAGNOSTICS-001 — Name why evidence output is withheld
 
 The first Linux consumer could not tell why an environment manager failed as

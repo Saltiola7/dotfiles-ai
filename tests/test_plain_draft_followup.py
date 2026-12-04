@@ -415,9 +415,10 @@ def test_plain_followup_reconciles_an_advanced_default_before_final_push(plain, 
     begin(case, follow_up_argv(case))
     core.command_reconcile_target(SimpleNamespace(mode="prepare", json=True))
     result = json.loads(capsys.readouterr().out)
-    assert result == {"status": "prepared", "staged_paths": ["accepted.txt"], "conflict_paths": []}
+    assert result["status"] == "prepared" and result["staged_count"] == 1
+    assert result["staged_paths"] == ["accepted.txt"] and result["conflict_paths"] == []
     (case.root / CHANGELOG).write_text("Corrective follow-up qualified.\n")
-    commit_and_close(case, sorted({CHANGELOG, *result["staged_paths"]}))
+    commit_and_close(case, [CHANGELOG])
     forbid(case, monkeypatch, "github_json")
     path, record = core.load(case.root)
     quiet(lambda: core.finish_push(case.root, path, record))

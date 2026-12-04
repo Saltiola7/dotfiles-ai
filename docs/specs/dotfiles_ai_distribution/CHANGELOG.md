@@ -1,5 +1,34 @@
 # dotfiles-ai Distribution Changelog
 
+## RRW-007L-RHEL-TARGET — Generic RHEL target (2026-12-04)
+
+Implements [features/rhel-target.md](features/rhel-target.md):
+- **Install and update:** `install/rhel.py` checks host prerequisites before any write, places
+  checksum-pinned chezmoi 2.69.4, clones the public source tracking `main`, writes the answers and
+  applies. Revision-pinned installs convert in place. `dotfiles-ai-update` follows `main`, and
+  `--rollback <full sha>` applies an earlier commit; both refuse local changes. Runbook:
+  `docs/RHEL_INSTALL.md`; skill: `dotfiles-ai-install`.
+- **Herdr:** stock Herdr 0.9.5 (the existing `linux_amd64_asset_*` pin) under the `herdr.service`
+  user unit, with paced agent resume. `dotfiles-ai-herdr-cutover` moves an existing install, with
+  `--rollback` and `--retire`.
+- **Retired on the RHEL target:** the `remote-herdr` controller, `remote-herdr-core`/herdr-core,
+  the custom `0.9.5+rrw.007k.1` build, the remote-herdr units, `remote-user-bootstrap`,
+  `remote-user-foundation`, `remote-agent-readiness`, and their tests and CI workflows.
+- **Shell:** `.bashrc`, `.bash_profile`, `.common_profile`, starship and atuin are no longer
+  managed there; the `00-dotfiles-ai-env.sh` and `10-dotfiles-ai-worktrunk.sh` drop-ins carry
+  tool paths and Worktrunk.
+- **Features:** new `personal_ai` (Codex CLI and OpenAI defaults, off by default; without it
+  the defaults are Vertex Claude). DKS, Hermes and the R&D worker are refused with a message
+  naming INT-109.
+- **OpenCode:** the built-in `google-vertex` provider uses `{env:GOOGLE_VERTEX_PROJECT}` and
+  `{env:GOOGLE_VERTEX_LOCATION}` when the machine exports them, else the local answers;
+  the live configuration drops `google-vertex-anthropic`.
+
+Validation: `tests/test_rhel_target.py`, the UBI 10 `tests/rhel_target_smoke.sh` in the
+`rhel-remote-user` workflow, and the owner's workspace cutover (76 of 76 exact sessions
+resumed, no duplicates). The owner deferred the INT-100 restart proof and `--retire` to
+post-delivery conditions.
+
 ## RRW-007L Discovery — Generic RHEL target (2026-12-03)
 
 Discovery only, no implementation. [features/rhel-target.md](features/rhel-target.md)
