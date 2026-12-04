@@ -1,5 +1,13 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## FOLLOWUP-ADVANCED-BASE-001-R1 — Reconcile with the follow-up landing fix
+
+Merged `main` at `99b47f09` (#406) into draft PR #410, keeping both changelog
+entries. The CLI benchmark pins the combined helper. The follow-up,
+reconciliation, post-delivery receipt and performance suites passed directly;
+recorded evidence is the sandbox-safe template subset with the pin check.
+Source-only update to draft PR #410.
+
 ## FOLLOWUP-ADVANCED-BASE-001 — Verify the template after the default advances
 
 PR #407 accepted a staged follow-up merge only when it equalled the default
