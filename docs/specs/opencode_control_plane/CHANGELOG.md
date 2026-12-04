@@ -1,5 +1,10 @@
 # OpenCode Control Plane Changelog
 
+## HELPER-BASE-INSPECTION-REFRESH-001 — Validate the helper on the updated base
+
+Integrate the landed recipe and producer changes into the existing helper PR.
+The permission change remains limited to the local comparison-commit lookup.
+
 ## HELPER-BASE-INSPECTION-001 — Allow General to identify the comparison commit
 
 The exact `git rev-parse origin/main` lookup is allowed. Fetch, commit,

@@ -36,14 +36,15 @@ def checked(relative):
     return json.loads(report.stdout)
 
 
-def test_consumer_initiative_records_delivered_prerequisites_and_readies_producer_and_provider():
+def test_consumer_initiative_records_delivered_prerequisites_and_readies_one_core_launcher():
     value = manifest(CONSUMER)
     report = checked(CONSUMER)
     assert report["initiative_id"] == "dbsctr-forgejo-consumer-auto"
     assert slices(value, "delivered") == [
-        "draft-followup-route", "forgejo-controller-consumer", "forgejo-guard"]
+        "draft-followup-route", "forgejo-ci-producer", "forgejo-controller-consumer",
+        "forgejo-guard", "forgejo-owner-provider"]
     assert report["ready_slices"] == slices(value, "ready") == [
-        "forgejo-ci-producer", "forgejo-owner-provider"]
+        "forgejo-ci-one-core"]
 
 
 def test_consumer_specification_states_the_controller_for_a_real_repository():
@@ -58,7 +59,8 @@ def test_parity_initiative_record_is_brought_up_to_date():
     value = manifest(PARITY)
     report = checked(PARITY)
     assert report["initiative_id"] == "dbsctr-auto-forge-parity"
-    assert report["ready_slices"] == slices(value, "ready") == ["github-auto-qualification"]
+    assert report["ready_slices"] == slices(value, "ready") == ["github-recipe-tooling"]
+    assert slices(value, "discovering") == ["github-auto-qualification"]
     assert slices(value, "deferred") == []
 
 
