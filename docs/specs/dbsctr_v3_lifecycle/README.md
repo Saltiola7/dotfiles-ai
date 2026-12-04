@@ -51,6 +51,47 @@ writer agent and committed applicability plan for each prepared Worktrunk
 checkout. The qualifier binds the running controller and writer source to
 the exact OpenCode v2 service.
 
+**Prepare an ordinary GitHub recipe offline.** In the enrolled checkout,
+prepare an owner-only (`0600`) JSON file outside version control. Example for
+one prepared slice (replace the paths, account, branch, cycle and digest):
+
+```json
+{
+  "schema_version": 1,
+  "authority_checkout": "/home/operator/src/example",
+  "manifest_path": "docs/initiatives/example/MANIFEST.json",
+  "github_account": "pilot",
+  "writer_agent": "build",
+  "slices": {
+    "first": {
+      "branch": "example-first", "cycle_id": "EXAMPLE-FIRST",
+      "context": "example", "risk": "critical",
+      "plan_path": "docs/initiatives/example/first.plan.json",
+      "plan_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    }
+  }
+}
+```
+
+From the authority checkout, compute the plan's raw-byte SHA-256 and put
+that value in `plan_digest`. Then install and inspect the recipe:
+
+```sh
+git show HEAD:docs/initiatives/example/first.plan.json | sha256sum
+dbsctrctl initiative-auto recipe-author --from "$HOME/private/example-recipe.json"
+dbsctrctl initiative-auto recipe-preview
+```
+
+Both commands check the local fetch and push origins, policy on the enrolled
+target branch, and manifest and plans at the authority checkout's HEAD.
+Compare `recipe_digest` across both reports; it identifies the normalized
+recipe Start reads. Review the manifest digest, target, account, eligible
+operator IDs and CI producers separately. Neither command contacts GitHub or
+issues a grant. Start still requires live verification and explicit approval.
+Authoring the same contents again is safe. A different recipe conflicts with
+the immutable `initiative-runtime.json` in common-Git custody: preview the
+installed recipe and reconcile the draft before retrying.
+
 The controller parks the exact first Build request in a fresh primary native
 session, registers Begin, and releases that request from the native inbox.
 The local-only GitHub enrollment rechecks the original grant immediately
