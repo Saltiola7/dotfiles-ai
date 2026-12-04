@@ -1,5 +1,11 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## DRAFT-MERGE-GUIDANCE-BASE-001 — Refresh the tested base
+
+Reconcile draft PR #413 with `main` after #412. The merge guidance is
+unchanged. Validate the combined publication and continuous-validation
+paths before rerunning required GitHub CI on the refreshed base.
+
 ## DRAFT-MERGE-GUIDANCE-001 — Show the next merge-observation command
 
 Final Push prints a read-only preview command on stderr after successful

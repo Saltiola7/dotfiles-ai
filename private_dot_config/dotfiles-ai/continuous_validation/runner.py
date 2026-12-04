@@ -7,14 +7,12 @@ Nothing in this module grants a DBSCTR or forge gate result.
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
 import fcntl
 import fnmatch
 import hashlib
 import json
 import math
 import os
-from pathlib import Path, PurePosixPath
 import re
 import selectors
 import shutil
@@ -25,7 +23,11 @@ import sys
 import tempfile
 import time
 import uuid
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath
+from typing import Any
 
 VERSION = "1"
 MAX_JSON = 1024 * 1024
@@ -44,7 +46,7 @@ ENROLLMENT_FIELDS = {
     "base", "state_dir", "feedback_enabled", "feedback_qualification", "feedback_qualification_receipt", "max_running",
     "max_expensive", "debounce_seconds", "max_debounce_seconds", "load_limit",
     "admission_timeout_seconds", "client", "checkpoints_enabled", "reviews_enabled",
-    "review_config", "review_feedback_enabled",
+    "review_config", "review_feedback_enabled", "admission_target",
 }
 CHECK_FIELDS = {"id", "class", "backend", "lane", "timeout_seconds", "cacheable", "configuration"}
 LANE_FIELDS = {"os", "architecture", "python", "tools", "dependencies"}
@@ -121,6 +123,10 @@ def no_alias(path):
     return path
 
 
+# Set by `generation.scratch`: while a generation command runs, every Git/child process uses this directory.
+GENERATION_SCRATCH: ContextVar[str | None] = ContextVar("generation_scratch", default=None)
+
+
 def git_environment(environment=None):
     # A caller's GIT_DIR/INDEX/OBJECT redirection must never retarget snapshot
     # mutations. Explicit synthetic identity is the only accepted Git override.
@@ -130,6 +136,9 @@ def git_environment(environment=None):
                 "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_DATE"}
     if environment is not None:
         clean.update({key: value for key, value in environment.items() if key in identity})
+    scratch = GENERATION_SCRATCH.get()
+    if scratch:
+        clean.update({"TMPDIR": scratch, "HOME": scratch})
     return {**clean, "GIT_OPTIONAL_LOCKS": "0", "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_CONFIG_GLOBAL": os.devnull, "GIT_NO_REPLACE_OBJECTS": "1"}
 
@@ -243,10 +252,21 @@ def repository_id(worktree):
     return hashlib.sha256(os.fsencode(Path(common).resolve())).hexdigest()
 
 
-def cycle_open(enrollment):
+# `dbsctrctl status` verifies the cycle's retained authority and can legitimately take several seconds
+# on a cycle with a large document closure. Exceeding the bound is still a closed (not open) answer.
+CYCLE_STATUS_TIMEOUT = 60
+
+
+def cycle_open(enrollment, binding=None):
+    """Openness by owner kind: the run authorization decides VM-resident runs (INT-099a),
+    the lifecycle CLI decides every other enrollment. Either way a failed check is closed."""
+    from . import run_authorization
+    decided = run_authorization.open_check(enrollment, binding=binding)
+    if decided is not None:
+        return decided
     try:
         result = subprocess.run(["dbsctrctl", "status"], cwd=enrollment["worktree"],
-                                capture_output=True, text=True, timeout=5)
+                                capture_output=True, text=True, timeout=CYCLE_STATUS_TIMEOUT)
     except (OSError, subprocess.SubprocessError):
         return False
     words = result.stdout.split()
@@ -311,6 +331,7 @@ def validate_enrollment(value):
     if not isinstance(value["adapter_digest"], str) or not DIGEST.fullmatch(value["adapter_digest"]) or hashlib.sha256(adapter.read_bytes()).hexdigest() != value["adapter_digest"]:
         raise ValidationError("adapter_identity_changed")
     value.setdefault("adapter_python", sys.executable)
+    admission_target(value)
     interpreter = Path(text(value["adapter_python"]))
     if not interpreter.is_absolute() or not interpreter.is_file() or not os.access(interpreter, os.X_OK):
         raise ValidationError("adapter_python_unavailable")
@@ -320,6 +341,9 @@ def validate_enrollment(value):
     config = value.setdefault("adapter_config", {})
     if not isinstance(config, dict) or len(canonical(config)) > 64 * 1024:
         raise ValidationError("invalid_adapter_config")
+    if "remote_engine" in config:
+        from . import remote_engine
+        remote_engine.validate_config(config, repository_id=value["repository_id"], worktree=root)
     for name, default, maximum in (("max_running", 2, 8), ("max_expensive", 1, 4)):
         value.setdefault(name, default)
         if type(value[name]) is not int or not 1 <= value[name] <= maximum:
@@ -757,20 +781,37 @@ def release_unused_observations(state, request_id):
             save_reservations(state, remaining)
 
 
-class Budget:
-    """Cross-process leases use kernel locks, never PID reuse as ownership proof."""
+LOCAL_TARGET = "local"
 
-    def __init__(self, root, max_running=2, max_expensive=1):
+
+def admission_target(enrollment):
+    """Resource an admitted run may occupy; enrollment-owned, never adapter input."""
+    return identifier(enrollment.get("admission_target", LOCAL_TARGET))
+
+
+class Budget:
+    """Cross-process leases use kernel locks, never PID reuse as ownership proof.
+
+    Entries carry the target they may occupy. An unknown completion refuses only
+    requests for its own target (or every target while it has none, a legacy
+    entry), but always stays in the inventory and is charged against the limits.
+    """
+
+    def __init__(self, root, max_running=2, max_expensive=1, target=LOCAL_TARGET):
         self.root = private_dir(Path(root))
         self.max_running = max_running
         self.max_expensive = max_expensive
+        self.target = identifier(target)
         self.index = self.root / "index.json"
 
-    def _read(self):
-        value = read_private(self.index) if self.index.exists() else {
-            "schema_version": 1, "entries": [],
-            "limits": {"max_running": self.max_running, "max_expensive": self.max_expensive}}
-        closed(value, {"schema_version", "entries", "limits"}, {"schema_version", "entries", "limits"})
+    @staticmethod
+    def check_inventory(value):
+        """Closed, bounded validation of a whole index; schema-1 live entries are target `local`."""
+        if (not isinstance(value, dict) or set(value) != {"schema_version", "entries", "limits"}
+                or len(canonical(value)) > MAX_JSON):
+            raise ValidationError("invalid_schema")
+        if type(value["schema_version"]) is not int or value["schema_version"] not in {1, 2}:
+            raise ValidationError("unsupported_schema")
         limits = value["limits"]
         if (not isinstance(limits, dict) or set(limits) != {"max_running", "max_expensive"}
                 or any(type(item) is not int or item < 1 for item in limits.values())
@@ -778,14 +819,39 @@ class Budget:
             raise ValidationError("admission_limits_invalid")
         if not isinstance(value["entries"], list) or len(value["entries"]) > 256:
             raise ValidationError("admission_inventory_invalid")
-        active = []
         for entry in value["entries"]:
-            closed(entry, {"token", "class", "state", "created"}, {"token", "class", "state", "created"})
+            if not isinstance(entry, dict) or set(entry) - {"token", "class", "state", "created", "target"} \
+                    or not {"token", "class", "state", "created"} <= set(entry):
+                raise ValidationError("admission_inventory_invalid")
             identifier(entry["token"])
             if entry["class"] not in {"cheap", "expensive"} or entry["state"] not in {"queued", "running", "unknown"} or type(entry["created"]) not in {int, float}:
                 raise ValidationError("admission_inventory_invalid")
+            if "target" in entry:
+                identifier(entry["target"])
+            elif entry["state"] == "unknown":
+                pass  # legacy-unscoped: no knowable target, fail closed for everyone
+            elif value["schema_version"] == 1:
+                entry["target"] = LOCAL_TARGET
+            else:
+                raise ValidationError("admission_inventory_invalid")
+        return value
+
+    def _read(self, *, refuse_unknown=True, cleanup=False):
+        """`cleanup` removes only the caller's own entry: no lease probing of others, no refusal."""
+        value: dict[str, Any] = read_private(self.index) if self.index.exists() else {
+            "schema_version": 2, "entries": [],
+            "limits": {"max_running": self.max_running, "max_expensive": self.max_expensive}}
+        self.check_inventory(value)
+        if cleanup:
+            value["schema_version"] = 2
+            return value
+        retained = []
+        for entry in value["entries"]:
             if entry["state"] == "unknown":
-                raise ValidationError("admission_completion_unknown")
+                if refuse_unknown and entry.get("target") in {None, self.target}:
+                    raise ValidationError("admission_completion_unknown")
+                retained.append(entry)  # charged and kept; never cleared or inferred terminal
+                continue
             lease = self.root / (entry["token"] + ".lease")
             if not lease.exists():
                 raise ValidationError("admission_lease_missing")
@@ -797,7 +863,7 @@ class Budget:
                 try:
                     fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
-                    active.append(entry)
+                    retained.append(entry)
                 else:
                     # A released controller lock does not prove its admitted
                     # subprocess or engine work stopped after a crash.
@@ -805,7 +871,8 @@ class Budget:
                         raise ValidationError("admission_completion_unknown")
             finally:
                 os.close(descriptor)
-        value["entries"] = active
+        value["schema_version"] = 2
+        value["entries"] = retained
         return value
 
     @contextmanager
@@ -821,7 +888,8 @@ class Budget:
         try:
             with locked(self.root / "index.lock"):
                 value = self._read()
-                value["entries"].append({"token": token, "class": kind, "state": "queued", "created": started})
+                value["entries"].append({"token": token, "class": kind, "state": "queued", "created": started,
+                                         "target": self.target})
                 write_private(self.index, value)
             while True:
                 if cancel():
@@ -830,7 +898,8 @@ class Budget:
                     raise Deferred("admission_deferred")
                 with locked(self.root / "index.lock"):
                     value = self._read()
-                    running = [entry for entry in value["entries"] if entry["state"] == "running"]
+                    # Unknown completions stay charged against both limits.
+                    running = [entry for entry in value["entries"] if entry["state"] in {"running", "unknown"}]
                     queued = [entry for entry in value["entries"] if entry["state"] == "queued"]
                     # Cheap work normally wins; aging retains progress for checkpoints.
                     queued.sort(key=lambda entry: (0 if entry["class"] == "cheap" or time.monotonic() - entry["created"] > 5 else 1, entry["created"]))
@@ -850,7 +919,7 @@ class Budget:
                 yield time.monotonic() - started
             except UncertainTermination:
                 with locked(self.root / "index.lock"):
-                    value = self._read()
+                    value = self._read(cleanup=True)
                     for entry in value["entries"]:
                         if entry["token"] == token:
                             entry["state"] = "unknown"
@@ -861,13 +930,141 @@ class Budget:
             try:
                 if not retain_unknown:
                     with locked(self.root / "index.lock"):
-                        value = self._read()
+                        # Cleanup removes only this slot and must not refuse on another entry's uncertainty.
+                        value = self._read(cleanup=True)
                         value["entries"] = [entry for entry in value["entries"] if entry["token"] != token]
                         write_private(self.index, value)
             finally:
                 os.close(descriptor)
                 if not retain_unknown:
                     lease.unlink(missing_ok=True)
+
+
+APPROVAL = "ANNOTATE {token} {target}"
+
+
+def _write_receipt(path, record):
+    """Receipts are retained history: an existing file may only be re-written with identical content."""
+    if path.exists() and read_private(path) != record:
+        raise ValidationError("receipt_collision")
+    write_private(path, record, directory_checked=True)
+
+
+def _expected_preimage(value, code):
+    if not isinstance(value, str) or DIGEST.fullmatch(value) is None:
+        raise ValidationError(code)
+    return value
+
+
+def admission_annotate(token, target, approval, *, expected_sha256, root=None, receipt_dir=None):
+    """Name the target of one legacy-unscoped unknown entry; never clears or reclassifies it.
+
+    The reviewed raw-index digest is checked inside the index lock before anything is written.
+    """
+    token, target = identifier(token), identifier(target)
+    if approval != APPROVAL.format(token=token, target=target):
+        raise ValidationError("annotation_approval_mismatch")
+    expected_sha256 = _expected_preimage(expected_sha256, "annotation_preimage_invalid")
+    root = Path(budget_root() if root is None else root)
+    receipts = Path(default_state_root() / "admission-annotations" if receipt_dir is None else receipt_dir)
+    index = no_alias(root / "index.json")
+    if not index.is_file():
+        raise ValidationError("annotation_index_invalid")
+    with locked(root / "index.lock"):
+        raw = index.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != expected_sha256:
+            raise ValidationError("annotation_preimage_changed")
+        value = read_private(index)
+        if (not isinstance(value, dict) or type(value.get("schema_version")) is not int
+                or value["schema_version"] not in {1, 2} or not isinstance(value.get("entries"), list)):
+            raise ValidationError("annotation_index_invalid")
+        matches = [entry for entry in value["entries"] if isinstance(entry, dict) and entry.get("token") == token]
+        if len(matches) != 1:
+            raise ValidationError("annotation_entry_unavailable")
+        entry = matches[0]
+        if entry.get("state") != "unknown":
+            raise ValidationError("annotation_entry_not_unknown")
+        if "target" in entry:
+            if entry["target"] == target:
+                return {"schema_version": 1, "status": "unchanged", "token": token, "target": target}
+            raise ValidationError("annotation_entry_already_scoped")
+        entry["target"] = target
+        Budget.check_inventory(json.loads(canonical(value)))
+        payload = private_record_bytes(value)
+        receipt = {"schema_version": 1, "kind": "cv-admission-annotation-v1", "token": token,
+                   "target": target, "before_sha256": hashlib.sha256(raw).hexdigest(),
+                   "before": raw.decode(), "after_sha256": hashlib.sha256(payload).hexdigest()}
+        private_dir(receipts)
+        path = receipts / f"{receipt['before_sha256'][:16]}-{token}.json"
+        # The receipt precedes the index write and records the intended post-image. An unapplied
+        # receipt is harmless: restore needs the current bytes to equal that post-image.
+        _write_receipt(path, receipt)
+        write_private(index, value)
+        if hashlib.sha256(index.read_bytes()).hexdigest() != receipt["after_sha256"]:
+            raise ValidationError("annotation_readback_mismatch")
+    return {"schema_version": 1, "status": "annotated", "token": token, "target": target, "receipt": str(path)}
+
+
+RESTORE_APPROVAL = "RESTORE {token} {target}"
+
+
+def admission_restore(receipt, approval, *, expected_sha256, root=None, receipt_dir=None):
+    """Return the index to the exact bytes recorded by one annotation receipt.
+
+    Under the same index lock it requires the current raw bytes to equal both the
+    reviewed digest and the receipt's post-image, so a newer claim is never overwritten.
+    Annotation and restore receipts are retained.
+    """
+    expected_sha256 = _expected_preimage(expected_sha256, "restore_preimage_invalid")
+    root = Path(budget_root() if root is None else root)
+    receipts = Path(default_state_root() / "admission-annotations" if receipt_dir is None else receipt_dir)
+    receipt = Path(receipt)
+    if receipt.is_symlink() or receipt.parent.resolve() != receipts.resolve():
+        raise ValidationError("restore_receipt_invalid")  # only retained receipts of this state root
+    try:
+        data = read_private(receipt)
+    except (OSError, ValidationError):
+        raise ValidationError("restore_receipt_invalid") from None
+    fields = {"schema_version", "kind", "token", "target", "before_sha256", "before", "after_sha256"}
+    if (not isinstance(data, dict) or set(data) != fields or data["kind"] != "cv-admission-annotation-v1"
+            or data["schema_version"] != 1 or not isinstance(data["before"], str)
+            or hashlib.sha256(data["before"].encode()).hexdigest() != data["before_sha256"]):
+        raise ValidationError("restore_receipt_invalid")
+    token, target = identifier(data["token"]), identifier(data["target"])
+    _expected_preimage(data["after_sha256"], "restore_receipt_invalid")
+    if approval != RESTORE_APPROVAL.format(token=token, target=target):
+        raise ValidationError("restore_approval_mismatch")
+    try:
+        prior = json.loads(data["before"])
+    except ValueError:
+        raise ValidationError("restore_receipt_invalid") from None
+    if private_record_bytes(prior) != data["before"].encode():
+        raise ValidationError("restore_receipt_invalid")  # only exactly reproducible bytes are restored
+    Budget.check_inventory(json.loads(canonical(prior)))
+    originals = [entry for entry in prior["entries"] if entry.get("token") == token]
+    if len(originals) != 1 or originals[0].get("state") != "unknown" or "target" in originals[0]:
+        raise ValidationError("restore_receipt_invalid")
+    index = no_alias(root / "index.json")
+    if not index.is_file():
+        raise ValidationError("restore_index_invalid")
+    with locked(root / "index.lock"):
+        current = index.read_bytes()
+        current_sha = hashlib.sha256(current).hexdigest()
+        if current_sha != expected_sha256 or current_sha != data["after_sha256"]:
+            raise ValidationError("restore_state_changed")
+        present = [entry for entry in read_private(index)["entries"] if entry.get("token") == token]
+        if len(present) != 1 or present[0].get("state") != "unknown" or present[0].get("target") != target:
+            raise ValidationError("restore_state_changed")
+        record = {"schema_version": 1, "kind": "cv-admission-restore-v1", "token": token, "target": target,
+                  "annotation_before_sha256": data["before_sha256"], "from_sha256": current_sha,
+                  "to_sha256": data["before_sha256"]}
+        private_dir(receipts)
+        path = receipts / f"{current_sha[:16]}-{token}-restore.json"
+        _write_receipt(path, record)
+        write_private(index, prior)
+        if hashlib.sha256(index.read_bytes()).hexdigest() != data["before_sha256"]:
+            raise ValidationError("restore_readback_mismatch")
+    return {"schema_version": 1, "status": "restored", "token": token, "target": target, "receipt": str(path)}
 
 
 def pressure(enrollment):
@@ -982,13 +1179,18 @@ def process(argv, payload, cwd, log_path, timeout, cancel=lambda: False):
                 raise UncertainTermination("termination_unconfirmed")
 
 
-def validate_manifest(value):
+def validate_manifest(value, *, enrollment=None):
     closed(value, {"schema_version", "adapter_id", "input_patterns", "checks"}, {"schema_version", "adapter_id", "input_patterns", "checks"})
     identifier(value["adapter_id"])
     validate_input_patterns(value["input_patterns"])
     if not isinstance(value["checks"], list) or not 1 <= len(value["checks"]) <= 256:
         raise ValidationError("invalid_checks")
     seen = set()
+    remote = None
+    if enrollment is not None and "remote_engine" in enrollment.get("adapter_config", {}):
+        from . import remote_engine
+        remote = remote_engine.validate_config(enrollment["adapter_config"],
+            repository_id=enrollment["repository_id"], worktree=enrollment["worktree"])
     for check in value["checks"]:
         closed(check, CHECK_FIELDS, CHECK_FIELDS)
         identifier(check["id"])
@@ -998,7 +1200,12 @@ def validate_manifest(value):
             raise ValidationError("invalid_check")
         seen.add(check["id"])
         closed(check["lane"], LANE_FIELDS, LANE_FIELDS)
-        if type(check["timeout_seconds"]) is not int or not 1 <= check["timeout_seconds"] <= 3600 or type(check["cacheable"]) is not bool or not isinstance(check["configuration"], dict):
+        if not isinstance(check["configuration"], dict):
+            raise ValidationError("invalid_check")
+        limit = 3600
+        if remote is not None:
+            limit = remote_engine.timeout_limit(remote, check)
+        if type(check["timeout_seconds"]) is not int or not 1 <= check["timeout_seconds"] <= limit or type(check["cacheable"]) is not bool:
             raise ValidationError("invalid_check")
         declaration = check["configuration"].get("test_identity")
         if declaration is not None and (not isinstance(declaration, str)
@@ -1008,9 +1215,69 @@ def validate_manifest(value):
 
 
 def adapter_call(enrollment, action, payload, root, state, cancel=lambda: False, timeout=60):
-    payload = {**payload, "config": enrollment["adapter_config"]}
-    return process([enrollment["adapter_python"], str(root / enrollment["adapter"]), action],
+    # Control permission belongs to the parent. Repository processes receive only
+    # the ordinary execution settings, including the preselected engine URI.
+    config = {key: value for key, value in enrollment["adapter_config"].items() if key != "remote_engine"}
+    payload = {**payload, "config": config}
+    # A remote enrollment's child is isolated: no import-path environment or user site.
+    isolated = ["-I"] if "remote_engine" in enrollment["adapter_config"] else []
+    return process([enrollment["adapter_python"], *isolated, str(root / enrollment["adapter"]), action],
                    payload, root, state / "logs" / (uuid.uuid4().hex + ".log"), timeout, cancel)
+
+
+def validate_adapter_result(result, check_id):
+    fields = {"schema_version", "check_id", "status", "exit_code", "runtime", "test_ids", "diagnostic_codes"}
+    closed(result, fields, fields)
+    if (result["check_id"] != check_id or not isinstance(result["status"], str)
+            or result["status"] not in {"passed", "failed", "unavailable", "interrupted"}
+            or not isinstance(result["runtime"], dict)):
+        raise ValidationError("invalid_check_result")
+    if {"remote_engine", "remote_execution"} & result["runtime"].keys():
+        raise ValidationError("reserved_remote_runtime")
+    if result["exit_code"] is not None and (type(result["exit_code"]) is not int or not 0 <= result["exit_code"] <= 255):
+        raise ValidationError("invalid_exit_code")
+    if result["status"] == "passed" and result["exit_code"] != 0:
+        raise ValidationError("invalid_pass")
+    for field in ("test_ids", "diagnostic_codes"):
+        if not isinstance(result[field], list) or len(result[field]) > 10000:
+            raise ValidationError("invalid_diagnostics")
+        for item in result[field]:
+            text(item, 1024)
+    if any(not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", item) for item in result["diagnostic_codes"]):
+        raise ValidationError("invalid_diagnostic_code")
+    return result
+
+
+def require_shared_generation(adapter_python):
+    from . import generation
+    return generation.require_shared_generation(adapter_python)
+
+
+def execute_adapter(enrollment, check, payload, root, state, cancel, execution):
+    """Own the one remote guard around the ordinary local adapter process tree."""
+    config = None
+    if check["backend"] == "dagger" and "remote_engine" in enrollment["adapter_config"]:
+        from . import remote_engine
+        config = remote_engine.validate_config(enrollment["adapter_config"],
+            repository_id=enrollment["repository_id"], worktree=enrollment["worktree"])
+    if config is None:
+        return validate_adapter_result(adapter_call(enrollment, "execute", payload, root, state,
+            cancel, check["timeout_seconds"]), check["id"])
+    # Parent and enrolled child must provably import one isolated generation.
+    from . import generation
+    shared = require_shared_generation(enrollment["adapter_python"])
+    # The owner kind selects the control transport (INT-096/097): the VM-resident owner invokes
+    # the installed host helper through sudo -n; every other receipt keeps the Mac bridge.
+    owner = (remote_engine.VmLocalOwnerControl(config, state / "remote-engine")
+             if remote_engine.owner_kind(config) == remote_engine.OWNER_KIND_VM_LOCAL
+             else remote_engine.OwnerControl(config, state / "remote-engine"))
+    with generation.hold_in_use(shared["id"]), remote_engine.remote_engine_session(
+            config, check, execution=execution, owner=owner,
+            cancel=cancel, remaining_seconds=check["timeout_seconds"]) as session:
+        result = validate_adapter_result(adapter_call(enrollment, "execute", payload, root, state,
+            session.cancel, session.work_timeout), check["id"])
+    return {**result, "runtime": {**result["runtime"], **session.runtime,
+                                  "generation": {"id": shared["id"], "files_sha256": shared["files_sha256"]}}}
 
 
 def event(state, value):
@@ -1273,9 +1540,9 @@ def prepare_selection(enrollment, state, *, detached_describe=False):
                     raise Interrupted("source_changed")
                 target.write_bytes(data)
                 target.chmod(0o555 if metadata["executable"] else 0o444)
-            manifest = validate_manifest(adapter_call(enrollment, "describe", {"schema_version": 1}, describe_root, state))
+            manifest = validate_manifest(adapter_call(enrollment, "describe", {"schema_version": 1}, describe_root, state), enrollment=enrollment)
     else:
-        manifest = validate_manifest(adapter_call(enrollment, "describe", {"schema_version": 1}, root, state))
+        manifest = validate_manifest(adapter_call(enrollment, "describe", {"schema_version": 1}, root, state), enrollment=enrollment)
     patterns = list(dict.fromkeys([*manifest["input_patterns"], enrollment["adapter"]]))
     snapshot = capture_snapshot(root, patterns, state, enrollment["base"])
     adapter = snapshot["files"].get(enrollment["adapter"], {})
@@ -1349,10 +1616,13 @@ def _run_request(request):
     request_id = identifier(request.get("request_id", uuid.uuid4().hex))
     enrollment_path = no_alias(Path(request["enrollment"]))
     enrollment_source_digest = digest(read_private(enrollment_path))
+    # The exact run binding a VM-resident authorization must carry (INT-099a): the enrollment
+    # as delivered and this request only. Expiry, removal or a change closes the run.
+    binding = {"enrollment_digest": enrollment_source_digest, "request_id": request_id}
     enrollment = load_enrollment(enrollment_path)
     if not enrollment["enabled"]:
         return {"schema_version": 1, "request_id": request_id, "status": "disabled", "observations": [], "pending_checks": []}
-    if not cycle_open(enrollment):
+    if not cycle_open(enrollment, binding=binding):
         raise ValidationError("enrolled_task_closed")
     state = private_dir(Path(enrollment["state_dir"]))
     records = private_dir(state / "observations")
@@ -1365,7 +1635,7 @@ def _run_request(request):
     expected_generation = generation_token(current)
     generation = 1 if expected_generation is None else expected_generation["generation"] + 1
     admitted = False
-    budget = Budget(budget_root(), enrollment["max_running"], enrollment["max_expensive"])
+    budget = Budget(budget_root(), enrollment["max_running"], enrollment["max_expensive"], admission_target(enrollment))
     event(state, {"type": "requested", "request_id": request_id, "trigger": request["trigger"]})
     def preparation_canceled():
         return (digest(read_private(enrollment_path)) != enrollment_source_digest
@@ -1394,8 +1664,10 @@ def _run_request(request):
                         or inventory(root, patterns, content=False) != source_signature
                         or git(root, "rev-parse", "HEAD").decode().strip() != snapshot["head"])
             if time.monotonic() - cancel_state["cycle_checked"] >= 5:
+                open_now = cycle_open(enrollment, binding=binding)
+                # Measured from the END of the check: a slow status never makes the next poll immediate.
                 cancel_state["cycle_checked"] = time.monotonic()
-                canceled = canceled or not cycle_open(enrollment)
+                canceled = canceled or not open_now
             cancel_state["canceled"] = canceled
             return canceled
         except (OSError, ValidationError):
@@ -1440,7 +1712,7 @@ def _run_request(request):
                         execution_seconds=sys.float_info.max)
         validate_observation(fallback)
         identities[check_id] = identity
-    if preparation_canceled() or not cycle_open(enrollment):
+    if preparation_canceled() or not cycle_open(enrollment, binding=binding):
         raise Interrupted("superseded")
     if (inventory(root, patterns) != snapshot["files"]
             or git(root, "rev-parse", "HEAD").decode().strip() != snapshot["head"]):
@@ -1504,31 +1776,25 @@ def _run_request(request):
                                 code = str(error)
                                 raise ValidationError(code if re.fullmatch(r"pr_agent_[a-z0-9_]{1,96}", code)
                                                       else "pr_agent_execution_unavailable") from None
+                            validate_adapter_result(result, check_id)
                         else:
-                            result = adapter_call(enrollment, "execute", {"schema_version": 1, "snapshot": snapshot["path"], "base": snapshot["base"], "trigger": request["trigger"], "check": check, "log_path": str(log_path)}, Path(snapshot["path"]), state, cancel, check["timeout_seconds"])
+                            execution = {"execution_id": observation_id, "repository_id": enrollment["repository_id"],
+                                         "request_id": request_id, "snapshot_id": snapshot["id"],
+                                         "manifest_digest": digest(manifest), "selection_digest": digest(selection),
+                                         "check_digest": digest(check), "check_id": check_id}
+                            result = execute_adapter(enrollment, check,
+                                {"schema_version": 1, "snapshot": snapshot["path"], "base": snapshot["base"],
+                                 "trigger": request["trigger"], "check": check, "log_path": str(log_path)},
+                                Path(snapshot["path"]), state, cancel, execution)
                     finally:
                         execution_seconds = time.monotonic() - execution_started
-                closed(result, {"schema_version", "check_id", "status", "exit_code", "runtime", "test_ids", "diagnostic_codes"}, {"schema_version", "check_id", "status", "exit_code", "runtime", "test_ids", "diagnostic_codes"})
-                if result["check_id"] != check_id or result["status"] not in {"passed", "failed", "unavailable", "interrupted"} or not isinstance(result["runtime"], dict):
-                    raise ValidationError("invalid_check_result")
-                if result["exit_code"] is not None and (type(result["exit_code"]) is not int or not 0 <= result["exit_code"] <= 255):
-                    raise ValidationError("invalid_exit_code")
-                if result["status"] == "passed" and result["exit_code"] != 0:
-                    raise ValidationError("invalid_pass")
-                for field in ("test_ids", "diagnostic_codes"):
-                    if not isinstance(result[field], list) or len(result[field]) > 10000:
-                        raise ValidationError("invalid_diagnostics")
-                    for item in result[field]:
-                        text(item, 1024)
-                if any(not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", item) for item in result["diagnostic_codes"]):
-                    raise ValidationError("invalid_diagnostic_code")
             declaration = check["configuration"].get("test_identity")
             receipt = result["runtime"].get("test_identity")
             if receipt is not None or declaration is not None and result["status"] in {"passed", "failed"}:
                 validate_test_identity(receipt, result["test_ids"], declaration, result["status"])
             if inventory(Path(snapshot["path"]), patterns) != snapshot["files"]:
                 raise ValidationError("snapshot_modified_by_check")
-            if (cancel() or not cycle_open(enrollment) or inventory(root, patterns) != snapshot["files"]
+            if (cancel() or not cycle_open(enrollment, binding=binding) or inventory(root, patterns) != snapshot["files"]
                     or git(root, "rev-parse", "HEAD").decode().strip() != snapshot["head"]):
                 raise Interrupted("superseded")
         except Deferred as error:
@@ -1556,7 +1822,7 @@ def _run_request(request):
         notify = (result["status"] in {"failed", "unavailable"}
                   or check_id == "pr-agent-review" and result["status"] == "passed"
                   and enrollment.get("review_feedback_enabled") is True)
-        if (notify and not cancel() and cycle_open(enrollment)
+        if (notify and not cancel() and cycle_open(enrollment, binding=binding)
                 and digest(read_private(enrollment_path)) == enrollment_source_digest
                 and read_private(current)["request_id"] == request_id
                 and inventory(root, patterns) == snapshot["files"]
@@ -1565,7 +1831,7 @@ def _run_request(request):
                 from . import feedback
                 candidate = json.loads(canonical(result))
                 candidate["feedback"] = feedback.deliver(enrollment, candidate, current_snapshot_id=snapshot["id"], state_dir=state,
-                    eligible=lambda: (not cancel() and cycle_open(enrollment)
+                    eligible=lambda: (not cancel() and cycle_open(enrollment, binding=binding)
                         and digest(read_private(enrollment_path)) == enrollment_source_digest
                         and read_private(current)["request_id"] == request_id
                         and inventory(root, patterns) == snapshot["files"]
@@ -1603,7 +1869,8 @@ def run_request(request):
     enrollment = load_enrollment(Path(request["enrollment"]))
     if not enrollment["enabled"]:
         return _run_request(request)
-    if not cycle_open(enrollment):
+    if not cycle_open(enrollment, binding={"enrollment_digest": digest(read_private(Path(request["enrollment"]))),
+                                           "request_id": request["request_id"]}):
         raise ValidationError("enrolled_task_closed")
     state = private_dir(Path(enrollment["state_dir"]))
     requests = private_dir(state / "requests")
@@ -1743,7 +2010,7 @@ def watch(enrollment_path, once=False):
     if not enrollment["enabled"]:
         return {"schema_version": 1, "status": "disabled"}
     state = private_dir(Path(enrollment["state_dir"]))
-    manifest = validate_manifest(adapter_call(enrollment, "describe", {"schema_version": 1}, Path(enrollment["worktree"]), state))
+    manifest = validate_manifest(adapter_call(enrollment, "describe", {"schema_version": 1}, Path(enrollment["worktree"]), state), enrollment=enrollment)
     patterns = [*manifest["input_patterns"], enrollment["adapter"]]
     previous = None
     first_change = last_change = None
@@ -1867,7 +2134,7 @@ def validate_observation(value, *, legacy=False):
 
 
 RUNTIME_MEASUREMENTS = {"cache", "cache_metrics", "cache_counters", "metrics", "resource_metrics",
-                        "dagger_cache_metrics", "artifacts", "termination_signal", "test_identity", "advisory_review"}
+                        "dagger_cache_metrics", "artifacts", "termination_signal", "test_identity", "advisory_review", "remote_execution"}
 
 
 def comparison_runtime(observation):
@@ -1982,6 +2249,25 @@ def main(argv=None):
     command = commands.add_parser("compare")
     command.add_argument("--experiment", required=True)
     command.add_argument("--json", action="store_true")
+    command = commands.add_parser("admission-annotate")
+    for name in ("token", "target", "approval", "expected-index-sha256"):
+        command.add_argument("--" + name, required=True)
+    command = commands.add_parser("admission-restore")
+    for name in ("receipt", "approval", "expected-index-sha256"):
+        command.add_argument("--" + name, required=True)
+    command = commands.add_parser("generation-install")
+    command.add_argument("--source", required=True)
+    command.add_argument("--python", required=True)
+    command.add_argument("--requirements-file")
+    command.add_argument("--uv")
+    command.add_argument("--extra-requirement", action="append", default=[])
+    command = commands.add_parser("generation-verify")
+    command.add_argument("--id", required=True)
+    command = commands.add_parser("generation-retire")
+    command.add_argument("--id", required=True)
+    command.add_argument("--confirm", required=True)
+    for name in ("generation-install", "generation-verify", "generation-retire"):
+        commands.choices[name].add_argument("--scratch")
     args = parser.parse_args(argv)
     try:
         if args.operation == "enroll":
@@ -1997,6 +2283,23 @@ def main(argv=None):
             result = worker(Path(args.enrollment))
         elif args.operation == "compare":
             result = compare(read_private(Path(args.experiment)))
+        elif args.operation == "admission-annotate":
+            result = admission_annotate(args.token, args.target, args.approval,
+                                        expected_sha256=args.expected_index_sha256)
+        elif args.operation == "admission-restore":
+            result = admission_restore(args.receipt, args.approval, expected_sha256=args.expected_index_sha256)
+        elif args.operation.startswith("generation-"):
+            from . import generation
+            with generation.scratch(args.scratch) if args.scratch is not None else nullcontext():
+                if args.operation == "generation-install":
+                    result = generation.install(
+                        Path(args.source), python=Path(args.python), extra_requirements=args.extra_requirement,
+                        requirements_file=Path(args.requirements_file) if args.requirements_file else None,
+                        uv=args.uv)
+                elif args.operation == "generation-verify":
+                    result = generation.verify(args.id)
+                else:
+                    result = generation.retire(args.id, confirm_id=args.confirm)
         elif not args.enrollment:
             result = {"schema_version": 1, "status": "disabled", "enabled": False}
         elif args.operation == "status":
@@ -2010,7 +2313,7 @@ def main(argv=None):
             write_private(Path(args.enrollment), value)
             result = {"schema_version": 1, "status": "disabled", "enabled": False, "cancellation_requested": True}
         print(json.dumps(result, sort_keys=True))
-        return 0 if result.get("status") in {"disabled", "stopped", "enrolled", "passed", "not_selected"} or args.operation == "compare" else 1 if result.get("status") == "failed" else 2
+        return 0 if result.get("status") in {"disabled", "stopped", "enrolled", "passed", "not_selected", "annotated", "unchanged", "restored", "installed", "verified", "retired"} or args.operation == "compare" else 1 if result.get("status") == "failed" else 2
     except (ValidationError, OSError, ValueError) as error:
         code = str(error) if isinstance(error, ValidationError) else "input_unavailable"
         print(json.dumps({"schema_version": 1, "status": "unavailable", "error_code": code, "advisory": True}))
