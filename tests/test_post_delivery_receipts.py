@@ -250,7 +250,7 @@ def later_cycle(ws, monkeypatch, *, authority="hosted-check", code=0, finish=Tru
 
 
 def post(ws, *extra):
-    return ["complete-external", "--post-delivery", "--cycle-id", "cycle-1", "--pr-number", str(NUMBER),
+    return ["complete-external", "--post-delivery", "--cycle-id", ws.path.stem, "--pr-number", str(NUMBER),
             "--expected-head", ws.pr_head, "--expected-merge", ws.merge, *extra]
 
 
@@ -409,6 +409,87 @@ def test_a_clean_base_refresh_is_verified(delivered):
     assert report["landing"]["head"] == delivered.pr_head and report["landing"]["merge"] == delivered.merge
     assert report["landing"]["refresh"] == {"base_parent": delivered.new_base}
     assert report["landing"]["target_head"] == delivered.merge and report["recordable"] is True
+
+
+def test_followup_landing_requires_the_retained_prefix_on_the_first_parent_chain(delivered):
+    # Exercise the Git proof independently of the lifecycle writes in the CLI test.
+    ws = delivered
+    _, record = ws.core.load(ws.root)
+    tree = real("rev-parse", "HEAD^{tree}", cwd=ws.root)
+    prefix = real("commit-tree", tree, "-p", ws.base, "-m", "Published feature", cwd=ws.root)
+    ws.tree = tree
+    record["delivery"]["follow_up"] = {"schema_version": 1, "number": NUMBER,
+                                       "published_head": prefix, "observed_base": ws.base}
+    record["git"]["head"] = prefix
+    for first_parent, expected in ((prefix, "verified"), (ws.base, "unavailable")):
+        ws.head = real("commit-tree", tree, "-p", first_parent, "-m", "Follow-up", cwd=ws.root)
+        land(ws, parents=(ws.base, ws.head))
+        args = ws.core.parser().parse_args(post(ws, "--preview"))
+        original = {"cycle_base": prefix, "recorded_commits": [ws.head]}
+        landing, _ = ws.core.post_delivery_landing(ws.root, record, args, original)
+        assert landing["status"] == expected
+        if expected == "unavailable":
+            assert landing["reason"] == "retained_source_unavailable"
+        else:
+            # Matching source and native PR metadata are insufficient if the
+            # protected branch no longer descends from its observation.
+            foreign = real("commit-tree", tree, "-m", "Unrelated root", cwd=ws.root)
+            land(ws, parents=(foreign,))
+            args = ws.core.parser().parse_args(post(ws, "--preview"))
+            with pytest.raises(RuntimeError, match="outside the protected base lineage"):
+                ws.core.post_delivery_landing(ws.root, record, args, original)
+
+
+def test_followup_receipt_distinguishes_published_prefix_from_protected_base(delivered, monkeypatch):
+    ws = delivered
+    deliver(ws, deferred=())
+    prefix = ws.head
+    prior_record = ws.path.read_bytes()
+    feature = real("branch", "--show-current", cwd=ws.root)
+    real("update-ref", f"refs/remotes/origin/{feature}", prefix, cwd=ws.root)
+    real("branch", "--set-upstream-to", f"origin/{feature}", cwd=ws.root)
+    pull = ws.native.pull
+    pull.update(state="open", draft=True, merged=False)
+    pull["head"]["sha"] = prefix
+    monkeypatch.setattr(ws.core, "github_remote_head", lambda _root, _url, ref, _env: [pull["head"]["sha"], ref])
+    def publish_tip(*_):
+        pull["head"]["sha"] = real("rev-parse", "HEAD", cwd=ws.root)
+
+    monkeypatch.setattr(ws.core, "push_github_branch", publish_tip)
+    plan = ws.fixture.plan_path("draft_pr")
+    assert ws.invoke("begin", "--cycle-id", "cycle-2", "--context", "test", "--risk", "critical",
+                     "--delivery-intent", "draft_pr", "--plan", str(plan), "--base-branch", "main",
+                     "--github-account", external.ACCOUNT, "--github-repository", external.REPOSITORY,
+                     "--expected-repository", external.REPOSITORY, "--follow-up-pr", str(NUMBER),
+                     "--expected-plan-digest", hashlib.sha256(plan.read_bytes()).hexdigest()) == 0, ws.capsys.readouterr().err
+    ws.capsys.readouterr()
+    changelog = "docs/specs/test/CHANGELOG.md"
+    (ws.root / changelog).write_text("Follow-up correction.\n")
+    gates = required_gates(ws)
+    for gate in gates:
+        evidence(ws, gate, paths=[changelog])
+    ws.core.command_gate_commit(ws.core.parser().parse_args([
+        "gate-commit", "--message", "Follow-up correction", "--gates", *gates, "--paths", changelog]))
+    reviews(ws)
+    assert ws.invoke("final-push") == 0, ws.capsys.readouterr().err
+    ws.capsys.readouterr()
+    ws.head = pull["head"]["sha"]
+    ws.tree = real("rev-parse", "HEAD^{tree}", cwd=ws.root)
+    pull.update(state="closed", merged=True)
+    land(ws, parents=(ws.base, ws.head))
+    assert preview(ws)["landing"]["reason"] == "head_changed_beyond_base_refresh"
+    assert ws.path.read_bytes() == prior_record
+    ws.path = ws.path.with_name("cycle-2.json")
+
+    report = preview(ws)
+    assert report["recordable"] and report["landing"]["proof"] == "unchanged_head"
+    assert report["landing"]["merge_parent"] == ws.base
+    assert report["original"]["cycle_base"] == prefix
+    assert report["original"]["recorded_commits"] == [ws.head]
+    receipt = append(ws, report["receipt_digest"])
+    assert receipt["cycle_id"] == "cycle-2" and receipt["digest"] == report["receipt_digest"]
+    write_record(ws, lambda r: r["delivery"]["follow_up"].update(number=NUMBER + 1))
+    assert "follow-up pull request does not match" in rejected(ws, "--preview")
 
 
 @pytest.mark.parametrize("change, reason", [
