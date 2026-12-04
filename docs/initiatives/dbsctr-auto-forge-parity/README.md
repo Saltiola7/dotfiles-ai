@@ -90,7 +90,7 @@ with the Forgejo consumer work, under the operator-identity reading in the
 | `initiative-continuation` | `delivery-preference`, `forgejo-merge` | One exact grant and two dependent slices delivered through protected private Forgejo. Close the originating session and restart the controller before the second launch. Verify durable dispatch and material drift handling. |
 | `ci-recovery-and-tally` | `initiative-continuation`, `forgejo-ci` | One shared repair for qualified source or infrastructure failures, fenced rechecks and actionable stall evidence, and one read-only text and JSON tally. |
 | `auto-qualification` | `forgejo-merge`, `ci-recovery-and-tally` | Qualify the current installed release on private Forgejo and native Linux. Verify protected continuation, one shared attempt for a qualified repair class, fresh CI, and private status readback. |
-| `github-auto-qualification` | `auto-qualification` | Approved to run in parallel with the [Forgejo consumer Initiative](../dbsctr-forgejo-consumer-auto/README.md). Verify installed Auto on separately enrolled protected GitHub targets under the operator-identity reading. |
+| `github-auto-qualification` | `auto-qualification` | Pilot `dotfiles-ai` with the local controller and the personal operator identity. Recipe and policy tooling, installed readiness and a grant for the [two-slice restart proof](#personal-github-pilot) are still needed. This work can proceed in parallel with the [Forgejo consumer Initiative](../dbsctr-forgejo-consumer-auto/README.md). |
 
 Work on the preference and Forgejo adapter is independent at the contract level.
 Build must serialize edits to shared lifecycle entry points and tests. A
@@ -101,12 +101,81 @@ Tempo changes, a mandatory Forgejo upgrade and promotion of Dagger to a required
 check are outside this Initiative. Provider qualification verifies whatever
 required CI the target has already approved.
 
+## Personal GitHub pilot
+
+`github-auto-qualification` remains in Discovery. The installed restart proof
+above is for the Forgejo fixture. The GitHub managed composition is source
+evidence: it reads an owner-only recipe, previews Start, resumes the private
+journal and guards ordinary protected rebase delivery. The [checked-in coordinator
+configuration](../../../.github/dbsctr-integration.json) is disabled, not evidence
+of live enrollment. Neither source tests nor reconciliation of an already admitted
+PR proves a first launch after restart.
+
+**Missing before a live grant:**
+
+- Supported local tooling to author and validate the private GitHub recipe and
+  preview the canonical recipe digest that Start will bind. The preview must
+  show which repository, target, actor, policy, writer, controller and CI plan
+  it selects, without recording a token or creating a grant.
+- Fresh readback of the installed writer and local controller fingerprints and
+  their exact enrollment: personal `dotfiles-ai`, protected `main`, requester
+  and merge actor, control root and active repository policy. Verify hosted
+  authentication independently of the invoking worktree: the local authenticated
+  owner supplies the personal operator's repository-limited, fine-grained credential
+  (contents and PR write, necessary reads, no administration). Build gets only
+  its activation reference; no operator token reaches Build or GitHub Actions,
+  including through a repository secret.
+- Read GitHub's effective rules and required checks. Preserve the [existing
+  Actions workflow](../../../.github/workflows/test.yml) (`test (3.14)` on PRs)
+  and the full native required check plan. Changed candidates must trigger fresh
+  checks from the expected producers. Strict current-base, check and applicable
+  review rules must bind administrators too; no bypass. Forgejo's `local/ci`
+  cannot substitute for GitHub Actions.
+
+**Installed acceptance still to demonstrate:**
+
+1. Preview one expiring grant for exactly two reviewed slices, A and B, with B
+   depending on A. Show their actual IDs, committed scope and plan digests,
+   feature refs, recipe and enrollment bindings, expiry, allowed operations
+   (launch, admit, ordinary merge) and repair budget. Preserve explicit
+   zero-repair grants; offer a shared repair only for a class already qualified
+   on this target. Preview is read-only; approval of the exact preview
+   authorizes the run. Extending its scope requires new approval.
+2. Land A through a ready PR. Verify native green checks for its exact head,
+   tested candidate and current base, the protected rebase merge and A's source
+   inclusion on `main`. B must still be unstarted.
+3. Close the originating conversation **and restart the local controller before
+   B starts**. With the conversation still closed, recover the same grant and
+   journal, recheck authority and A's protected landing, and launch B exactly
+   once in its own checkout on a base containing that landing. A repeated wakeup
+   must resolve to the same activation and first Build request.
+4. Require B's own fresh native green checks and ordinary protected landing.
+   From a fresh independent session, read both GitHub PR head and merge IDs,
+   current check attempts and expected post-merge runs. Verify source
+   correspondence on the protected ref for both and compare with the two
+   deliveries in the journal tally. This readback appends nothing; appending
+   a landing receipt requires a separate exact preview and approval.
+
+Recheck the grant, enrollment, protections and candidate before each effect.
+Reject evidence for a stale candidate or the wrong PR head; a landing-receipt
+refusal on an unrelated cycle does not demonstrate this pilot. Red, ambiguous
+or missing results stop advancement. For an unknown dispatch, publication or merge, retain
+the reservation and reconcile from authoritative readback without a second
+launch, PR or merge.
+
+Draft PR remains the shared default. Any pilot-only Auto activation must be
+separately approved, target-scoped and reversible. Discovery authorizes no
+installation, enrollment, preference change, grant, publication, merge or receipt
+append. Work-organization enrollment is a later independent decision under
+its own identity and policy, not an effect of personal qualification.
+
 ## Build handoff
 
 - **Risk.** Preference behavior is elevated. Any live unattended publication
   or protected-base merge is critical.
 - **Delivery intent.** Review and test managed source in a linked checkout.
-  Qualify remote actions separately in protected fixture repositories.
+  Qualify remote actions separately on the protected Forgejo fixture and the
+  personal GitHub pilot, each under its own approval.
 - **Validation.** Reuse the workflow policy, Initiative registration, provider
   adapter, coordinator, and CI repair test suites. Native fixture evidence is
   required for production claims about forge behavior, CI, restart recovery,

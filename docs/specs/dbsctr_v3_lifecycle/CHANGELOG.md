@@ -1,5 +1,10 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## EVIDENCE-HOST-OWNER-BASE-002 — Refresh after GitHub recipe tooling
+
+Reconcile PR #418 with `main` after #421. Keep both changelog histories
+and the existing host ownership check.
+
 ## EVIDENCE-HOST-OWNER-BASE-001 — Refresh sandbox ownership PR
 
 Reconcile PR #418 with the updated validation runner on `main`. The
@@ -9,6 +14,15 @@ host ownership check and its documentation are unchanged.
 
 The lifecycle profile distinguishes the host launcher’s root-ownership
 check from the overflow UID visible inside the evidence namespace.
+
+## GITHUB-RECIPE-TOOLING-001 — Author and preview a private pilot recipe
+
+`initiative-auto recipe-author` validates the local checkout and its committed
+policy, manifest and plans before installing an owner-only recipe.
+`recipe-preview` reports its Start digest and eligible actors offline. A
+conflicting existing recipe is preserved. Offline Git and CLI tests cover
+success and refusal. Draft delivery targets `main`; no pilot enrollment or
+grant is created.
 
 ## RECORDED-EVIDENCE-INVOCATION-001 — Retain approved pytest arguments
 
