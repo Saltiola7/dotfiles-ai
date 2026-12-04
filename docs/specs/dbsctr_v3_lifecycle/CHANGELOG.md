@@ -1,12 +1,15 @@
 # Changelog — DBSCTR V3 Lifecycle
 
-## FOLLOWUP-ADVANCED-BASE-001-R2 — Reconcile with the continuous-validation runner update
+## FOLLOWUP-ADVANCED-BASE-001-R2 — Reconcile with #404 and #409
 
-Merged `main` at `28651c3c` (#404) into draft PR #410 without conflicts; the
-helper is unchanged, so the CLI benchmark pin stays valid. Recorded evidence is
-the template subset with the pin check. The continuous-validation suites passed
-directly (156): inside the evidence sandbox, root-owned parents appear as an
-unmapped user, so their private-directory check fails (failed record kept).
+Merged `main` at `28651c3c` (#404) without conflicts, then at `fbf47e04` (#409)
+after Final Push found another advance, keeping both changelog entries and
+repinning the CLI benchmark to the combined helper. Recorded evidence is the
+template subset with the pin check. The continuous-validation suites (156) and
+the follow-up, reconciliation, Initiative approval, plain follow-up, Worktrunk
+registration and performance suites (254) passed directly. Inside the evidence
+sandbox root-owned parents appear as an unmapped user, so the
+continuous-validation private-directory check fails there (failed record kept).
 Source-only update to draft PR #410.
 
 ## FOLLOWUP-ADVANCED-BASE-001-R1 — Reconcile with the follow-up landing fix
