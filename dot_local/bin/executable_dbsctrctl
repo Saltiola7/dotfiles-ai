@@ -5747,9 +5747,9 @@ def initiative_section_blob(root, revision, name):
     return match[1].decode(), match[2].decode()
 
 
-def initiative_section_bytes(root, blob):
+def initiative_section_bytes(root, blob, limit=4 * 1024 * 1024):
     size = inspect_git_bytes(root, "cat-file", "-s", blob)
-    if not size.strip().isdigit() or int(size) > 4 * 1024 * 1024:
+    if not size.strip().isdigit() or int(size) > limit:
         fail("Initiative section document exceeds the byte bound")
     return inspect_git_bytes(root, "cat-file", "blob", blob)
 
@@ -26505,7 +26505,96 @@ def initiative_managed_service(root):
         ci_reader=ci_reader or runtime.provider.observe_ci, repair_route=repair_route), runtime.operator_identity
 
 
+def github_recipe_review(runtime, recipe):
+    """Resolve the local target's committed policy; Start still verifies live enrollment."""
+    from dataclasses import asdict
+    from integration_coordinator.controller import parse_config
+
+    if recipe.github_account is None:
+        fail("GitHub recipe required")
+    checkout = runtime._authority_checkout(recipe)
+    selected = runtime._selected()
+    nested = selected["coordinator"]
+    identity = {"provider": "github", "origin": "https://github.com", "repository": nested["remote_repository"]}
+    require_repository_home(checkout, identity)
+    revision = inspect_git_bytes(checkout, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+
+    def committed(path, limit):
+        mode, oid = initiative_section_blob(checkout, revision, path)
+        file = checkout / path
+        if mode != "100644" or file.resolve(strict=True) != file or not file.is_file():
+            fail("recipe requires a committed regular file")
+        raw = initiative_section_bytes(checkout, oid, limit)
+        with file.open("rb") as stream:
+            if stream.read(limit + 1) != raw:
+                fail("recipe material differs from its committed contents")
+        return raw
+
+    manifest, _, contexts, slices, _, manifest_digest = read_initiative_manifest(
+        recipe.manifest_path, raw=committed(recipe.manifest_path, 1024 * 1024), auto_waiting=True)
+    require_repository_home(checkout, manifest["coordinator_repository"])
+    for item in recipe.slices:
+        if slices[item.slice_id]["context"] != item.context:
+            fail("recipe slice context differs from the committed manifest")
+        require_repository_home(checkout, contexts[item.context]["repository"])
+        raw = committed(item.plan_path, 256 * 1024)
+        if (hashlib.sha256(raw).hexdigest() != item.plan_digest
+                or not isinstance(json.loads(raw.decode("utf-8"), object_pairs_hook=no_duplicate_keys), dict)):
+            fail("recipe applicability plan mismatch")
+    _, blob = initiative_section_blob(checkout, nested["target_ref"], nested["policy_path"])
+    config = parse_config(initiative_section_bytes(checkout, blob))
+    enrollment = config.enrollment
+    plan = config.check_plan
+    if (not config.initiative_local or enrollment is None or plan is None
+            or enrollment.repository != nested["remote_repository"]
+            or nested["target_ref"] != "refs/heads/" + enrollment.default_branch
+            or nested["control_ref"] != "refs/heads/" + enrollment.control_branch
+            or nested["policy_digest"] != enrollment.policy_digest
+            or not set(config.requester_ids).intersection(enrollment.mutator_user_ids)):
+        fail("local GitHub enrollment mismatch")
+    controller, writer = runtime.running_identities()
+    return {"source": "offline", "recipe_digest": recipe.digest, "github_account": recipe.github_account,
+            "authority_checkout": str(checkout), "manifest_path": recipe.manifest_path,
+            "authority_commit": revision, "manifest_digest": manifest_digest,
+            "slice_plans": [asdict(item) for item in recipe.slices],
+            "repository": enrollment.repository, "repository_id": enrollment.repository_id,
+            "target_ref": nested["target_ref"], "control_ref": nested["control_ref"], "root_oid": enrollment.root_oid,
+            "requester_ids": config.requester_ids, "mutator_user_ids": enrollment.mutator_user_ids,
+            "eligible_operator_ids": sorted(set(config.requester_ids).intersection(enrollment.mutator_user_ids)),
+            "mutator_app_ids": enrollment.mutator_app_ids, "policy_digest": selected["policy_digest"],
+            "enrollment_digest": selected["enrollment_digest"], "repository_policy_digest": enrollment.policy_digest,
+            "policy_path": nested["policy_path"], "policy_blob": blob,
+            "writer_agent": recipe.writer_agent, "writer_digest": writer, "controller_digest": controller,
+            "ci_plan_digest": plan.digest, "producers": [
+                {**asdict(item.binding), "workflow_digest": item.workflow_digest} for item in plan.producers],
+            "codeql": asdict(plan.codeql) if plan.codeql else None,
+            "ci_policy": asdict(recipe.ci_policy) if recipe.ci_policy else None, "repair_policy": recipe.repair_policy}
+
+
+def command_github_recipe(args):
+    runtime = ManagedInitiativeRuntime(root_dir())
+    from integration_coordinator.initiative_service import parse_recipe, read_recipe
+
+    if args.initiative_action == "recipe-author":
+        raw = pr_review_private_bytes(args.source, runtime.owner.MAX_PRIVATE_BYTES)
+        document = json.loads(raw, object_pairs_hook=runtime.owner.no_duplicates)
+        recipe = parse_recipe(document)
+        review = github_recipe_review(runtime, recipe)
+        runtime.custody._write(runtime.custody.directory / "initiative-runtime.json",
+                               runtime.owner.canonical(document))
+    else:
+        review = github_recipe_review(runtime, read_recipe(runtime.custody))
+    print(json.dumps(review, sort_keys=True))
+
+
 def command_initiative_auto(args):
+    if args.initiative_action in {"recipe-author", "recipe-preview"}:
+        try:
+            with local_completion_git_context():
+                command_github_recipe(args)
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError, RecursionError, subprocess.SubprocessError):
+            fail("offline GitHub recipe or local enrollment is invalid or unavailable")
+        return
     if args.initiative_action == "status":
         owner = integration_lifecycle_owner()
         from integration_coordinator.initiative_service import read_status
@@ -30894,6 +30983,9 @@ def parser():
     draft.set_defaults(func=command_draft_worker_batch)
     initiative_auto = commands.add_parser("initiative-auto", help="operate the enrolled private Initiative runtime")
     auto_actions = initiative_auto.add_subparsers(dest="initiative_action", required=True)
+    author = auto_actions.add_parser("recipe-author", help="validate and install an owner-only GitHub recipe offline")
+    author.add_argument("--from", dest="source", type=Path, required=True, help="owner-only (0600) GitHub recipe JSON")
+    auto_actions.add_parser("recipe-preview", help="validate the installed GitHub recipe and preview its local bindings")
     auto_start = auto_actions.add_parser("start", help="review and authorize one closed Initiative scope")
     auto_start.add_argument("--slice", action="append", required=True)
     auto_start.add_argument("--expires-at", required=True)
@@ -31175,7 +31267,7 @@ def main():
         if args.command == "record-evidence" and sys.platform != "linux":
             print("dbsctrctl: record-evidence requires Linux checkout isolation", file=sys.stderr)
             return 1
-        if (args.command == "initiative-auto" and args.initiative_action != "status") or (
+        if (args.command == "initiative-auto" and args.initiative_action in {"start", "resume"}) or (
                 args.command == "begin" and getattr(args, "forge_credential_source", None) == "systemd"):
             credential_scope.enter_context(_forgejo_systemd_scope())
         if args.command in {"validate", "forgejo-profile-preview", "forgejo-profile-apply"}:
