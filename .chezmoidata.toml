@@ -58,7 +58,6 @@ theme = "catppuccin"
 tab_bar_mode = ""
 
 [dotfiles_ai.herdr]
-runtime = "tui"
 theme = "catppuccin"
 agent_panel_sort = "priority"
 host_enabled = false
@@ -75,9 +74,10 @@ linux_amd64_asset_url = "https://github.com/herdrdev/herdr/releases/download/v0.
 linux_amd64_asset_sha256 = "14d9e8bc8b4a9e0118d77c32266f76d461f09b40342eb23752960bd89f59929d"
 linux_arm64_asset_url = "https://github.com/herdrdev/herdr/releases/download/v0.9.5/herdr-linux-aarch64"
 linux_arm64_asset_sha256 = "17d7536f2da50859523680ef279dffcac8e4a235f4e46fe8da6c2ec44141897c"
-remote_linux_amd64_version = "0.9.5+rrw.007k.1"
-remote_linux_amd64_asset_url = "https://github.com/Saltiola7/dotfiles-ai/releases/download/herdr-0.9.5%2Brrw.007k.1/herdr-x86_64-unknown-linux-musl"
-remote_linux_amd64_asset_sha256 = "6d7e395e204a54cea5257a9b397caf34aac7cd53e47a8778861c852252996cd9"
+
+# Optional on the RHEL target (INT-097): Codex CLI and personal providers.
+[dotfiles_ai.personal_ai]
+enabled = false
 
 [dotfiles_ai.hermes]
 enabled = false
@@ -94,12 +94,6 @@ server_enabled = false
 [dotfiles_ai.tailscale]
 enabled = false
 ssh = false
-
-[dotfiles_ai.herdr_core]
-version = "0.1.18"
-archive_url = "https://releases.herdr.dev/core/0.1.18/herdr-core-linux-x86_64.tar.gz"
-archive_sha256 = "5b2f97cb4b2a9d7a6b2cc5942628203ed9fbb7cc0c2b4b09ad8a6f5648e246b7"
-binary_sha256 = "baa9d208d6400556a6e379152455fe1301e0e1acdbc114ff60b79d64425179cf"
 
 [dotfiles_ai.remote_workspace]
 enabled = false

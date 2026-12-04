@@ -270,7 +270,7 @@ def test_remote_activation_instructions_and_smoke_preserve_owner_boundary():
     instructions = (ROOT / 'docs/specs/dotfiles_ai_distribution/features/remote-worktrunk-policy.md').read_text()
     assert 'RRW-007E successor' in instructions
     assert 'Other configured roots retain mandatory UUID identity' in instructions
-    smoke = (ROOT / 'tests/remote_user_environment_smoke.sh').read_text()
+    smoke = (ROOT / 'tests/rhel_target_smoke.sh').read_text()
     assert 'remote Worktrunk default apply activation qualification passed' in smoke
     assert 'install -m 0600 "$proposal"' not in smoke
     workflow = (ROOT / '.github/workflows/rhel-remote-user.yml').read_text()

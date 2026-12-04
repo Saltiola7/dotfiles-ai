@@ -47,6 +47,11 @@ if prefect is not None and "prefect_local" in mcp["servers"]:
         sys.exit("OpenCode MCP prefect_local conflicts with managed entry; original left unchanged")
 local["mcp"] = mcp
 config = merge(local, managed)
+{{ if .dotfiles_ai.remote_user_environment.enabled -}}
+# RHEL target (INT-107): the built-in google-vertex provider replaces the old entry outright.
+if isinstance(config.get("provider"), dict):
+    config["provider"].pop("google-vertex-anthropic", None)
+{{ end -}}
 # Retire the managed prompt injector while preserving unrelated native plugins.
 plugins = config.get("plugin")
 if isinstance(plugins, list):

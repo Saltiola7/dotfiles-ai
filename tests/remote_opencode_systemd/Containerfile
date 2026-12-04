@@ -18,9 +18,9 @@ COPY dot_local/bin/executable_opencode.tmpl dot_local/bin/executable_opencode-in
 COPY dot_local/share/dotfiles-ai/opencode-shared-client.py /opt/f01/source/dot_local/share/dotfiles-ai/
 COPY private_dot_config/systemd/user/opencode-shared.service /opt/f01/source/private_dot_config/systemd/user/opencode-shared.service
 COPY run_onchange_after_install-01-remote-opencode.sh.tmpl run_after_install-04-remote-opencode-service.sh.tmpl /opt/f01/source/
-# Reuse the public checksum-verified chezmoi bootstrap, without applying the
-# unrelated full foundation (Codex, Herdr, cloud clients, shells, and MCPs).
-COPY dot_local/bin/executable_remote-user-bootstrap /opt/f01/bootstrap.py
+# Reuse the public RHEL installer's checksum-verified chezmoi download, without
+# running the installer itself.
+COPY install/rhel.py /opt/f01/rhel.py
 COPY tests/remote_opencode_systemd/boot-smoke.sh tests/remote_opencode_systemd/verify-user.py /opt/f01/
 RUN chmod 0755 /opt/f01/boot-smoke.sh \
     && install -d -m 0700 /var/lib/f01

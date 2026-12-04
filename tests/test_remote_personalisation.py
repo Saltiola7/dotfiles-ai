@@ -27,39 +27,6 @@ def render(path, *, remote=True, options=None, os_name='linux', arch='amd64'):
         input=(ROOT / path).read_text(), text=True, capture_output=True, check=True).stdout
 
 
-def foundation(tmp_path, monkeypatch, config=''):
-    home = tmp_path / 'home'
-    home.mkdir()
-    monkeypatch.setenv('HOME', str(home))
-    monkeypatch.delenv('DOTFILES_AI_SOURCE', raising=False)
-    monkeypatch.delenv('DOTFILES_AI_CONFIG', raising=False)
-    loader = importlib.machinery.SourceFileLoader('personal_foundation',
-        str(ROOT / 'dot_local/bin/executable_remote-user-foundation'))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    assert spec is not None
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
-    module.SOURCE.mkdir(parents=True)
-    (module.SOURCE / '.chezmoidata.toml').write_bytes((ROOT / '.chezmoidata.toml').read_bytes())
-    module.CONFIG.parent.mkdir(parents=True)
-    module.CONFIG.write_text(config)
-    module.CONFIG.chmod(0o600)
-    return module
-
-
-@pytest.mark.parametrize('flag', ['onepassword', 'prefect_mcp', 'pm_kernel', 'jfrog_cli', 'history_projection'])
-def test_foundation_accepts_supported_user_flags(tmp_path, monkeypatch, flag):
-    core = foundation(tmp_path, monkeypatch, f'[data.dotfiles_ai.{flag}]\nenabled = true\n')
-    assert core.configuration()[flag]['enabled'] is True
-
-
-@pytest.mark.parametrize('flag', ['knowledge_store', 'hermes', 'rnd'])
-def test_foundation_rejects_unavailable_remote_features(tmp_path, monkeypatch, flag):
-    core = foundation(tmp_path, monkeypatch, f'[data.dotfiles_ai.{flag}]\nenabled = true\n')
-    with pytest.raises(RuntimeError, match='unavailable'):
-        core.configuration()
-
-
 def test_remote_tools_are_pinned_and_checksum_verified():
     script = render('run_after_install-02-remote-tools.sh.tmpl')
     assert 'latest' not in script
@@ -178,12 +145,12 @@ def test_remote_herdr_skill_and_integration_are_selected():
 
 
 @pytest.mark.parametrize(('os_name', 'arch', 'remote', 'version'), [
-    ('linux', 'amd64', True, '0.9.5+rrw.007k.1'),
+    ('linux', 'amd64', True, '0.9.5'),
     ('linux', 'amd64', False, '0.9.5'),
     ('linux', 'arm64', True, '0.9.5'),
     ('darwin', 'arm64', False, '0.9.5'),
 ])
-def test_herdr_skill_hook_uses_downstream_pin_only_on_managed_linux_amd64(os_name, arch, remote, version):
+def test_herdr_skill_hook_uses_stock_pin_on_every_target(os_name, arch, remote, version):
     script = render('run_onchange_after_install-herdr-skill.sh.tmpl', remote=remote,
                     options={'linux_workstation': {'enabled': not remote and os_name == 'linux'}},
                     os_name=os_name, arch=arch)
@@ -234,87 +201,6 @@ def test_prefect_dependency_keeps_existing_runtime_owner():
     assert 'uv_version="0.13.6"' in render('run_after_install-02-remote-tools.sh.tmpl')
 
 
-def test_supported_flag_handoff_is_machine_readable():
-    result = subprocess.run([str(ROOT / 'dot_local/bin/executable_remote-user-foundation'),
-        'supported-flags'], text=True, capture_output=True, check=True)
-    assert json.loads(result.stdout) == {
-        'onepassword': 'dotfiles_ai.onepassword.enabled',
-        'prefect_mcp': 'dotfiles_ai.prefect_mcp.enabled',
-        'pm_kernel': 'dotfiles_ai.pm_kernel.enabled',
-        'jfrog_cli': 'dotfiles_ai.jfrog_cli.enabled',
-        'history_projection': 'dotfiles_ai.history_projection.enabled',
-        'opencode.vertex_project': 'dotfiles_ai.opencode.vertex_project',
-    }
-
-
-@pytest.mark.parametrize('value', ['"true"', '1', '[]'])
-def test_flag_types_are_not_silently_coerced(tmp_path, monkeypatch, value):
-    core = foundation(tmp_path, monkeypatch, f'[data.dotfiles_ai.prefect_mcp]\nenabled = {value}\n')
-    with pytest.raises(RuntimeError, match='flag is invalid'):
-        core.configuration()
-
-
-def test_local_data_cannot_override_release_checksums(tmp_path, monkeypatch):
-    core = foundation(tmp_path, monkeypatch,
-        '[data.dotfiles_ai.remote_user_environment]\nmise_sha256 = "unverified"\n')
-    with pytest.raises(RuntimeError, match='pins cannot be overridden'):
-        core.configuration()
-
-
-@pytest.mark.parametrize('config', [
-    'data = false\n',
-    '[data.dotfiles_ai]\nopencode = false\n',
-    '[data.dotfiles_ai]\nworkspaces = false\n',
-    '[data.dotfiles_ai.workspaces]\nschema_version = true\n',
-    '[data.dotfiles_ai.workspaces]\nroot = 1\n',
-    '[data.dotfiles_ai.workspaces]\nroot = "relative/worktrees"\n',
-    '[data.dotfiles_ai.workspaces]\nroot = "/outside/worktrees"\n',
-])
-def test_malformed_configuration_is_rejected_before_apply(tmp_path, monkeypatch, config):
-    core = foundation(tmp_path, monkeypatch, config)
-    with pytest.raises(RuntimeError, match='foundation'):
-        core.configuration()
-
-
-def test_worktree_root_precondition_preserves_existing_policy(tmp_path, monkeypatch):
-    core = foundation(tmp_path, monkeypatch)
-    root = core.HOME / '.local/state/custom-worktrees'
-    core.CONFIG.write_text('[data.dotfiles_ai.workspaces]\nschema_version = 1\n'
-                           f'root = "{root}"\n')
-    assert core.configuration()['workspaces']['root'] == str(root)
-    assert not root.exists()
-    root.parent.mkdir(parents=True)
-    root.symlink_to(tmp_path, target_is_directory=True)
-    with pytest.raises(RuntimeError, match='foundation path is unsafe'):
-        core.configuration()
-
-
-def test_apply_records_failure_until_tool_bytes_are_verified(tmp_path, monkeypatch):
-    core = foundation(tmp_path, monkeypatch)
-    data = core.configuration()
-    binaries = core.HOME / '.local/bin'
-    binaries.mkdir(parents=True)
-    content = b'#!/bin/sh\nexit 0\n'
-    for key in ('mise_sha256', 'gh_binary_sha256', 'uv_binary_sha256'):
-        data['remote_user_environment'][key] = hashlib.sha256(content).hexdigest()
-    data['herdr_core']['binary_sha256'] = hashlib.sha256(content).hexdigest()
-    monkeypatch.setattr(core, 'configuration', lambda: data)
-    revision = 'a' * 40
-    monkeypatch.setattr(core, 'git', lambda *args, **kwargs:
-        subprocess.CompletedProcess(args, 0, stdout=revision if args == ('rev-parse', revision) else ''))
-    monkeypatch.setattr(core, 'command', lambda *args, **kwargs:
-        subprocess.CompletedProcess(args, 0, stdout=''))
-    with pytest.raises(SystemExit, match='foundation apply failed'):
-        core.apply(revision)
-    assert core.read_state()['state'] == 'failed_retryable'
-    for name in ('mise', 'gh', 'uv', 'herdr-core'):
-        (binaries / name).write_bytes(content)
-        (binaries / name).chmod(0o755)
-    core.apply(revision)
-    assert core.read_state()['state'] == 'foundation_ready'
-    assert core.read_state()['attempt'] == 2
-
-
 @pytest.mark.parametrize('flag', ['knowledge_store', 'hermes', 'rnd'])
 def test_direct_render_rejects_unavailable_features_before_apply(flag):
     with pytest.raises(subprocess.CalledProcessError):
@@ -339,42 +225,6 @@ def test_prefect_remote_managed_closure_contains_runtime_and_config():
     assert 'install-managed-dvc.sh' in managed
     assert not any(path.startswith('.config/dotfiles-ai/runtime/dvc/')
                    and path != '.config/dotfiles-ai/runtime/dvc/requirements.txt' for path in managed)
-
-
-@pytest.mark.parametrize('tool', ['mise', 'gh', 'uv', 'herdr-core'])
-def test_integrity_detects_remote_tool_tampering(tmp_path, monkeypatch, tool):
-    core = foundation(tmp_path, monkeypatch)
-    data = core.configuration()
-    binaries = core.HOME / '.local/bin'
-    binaries.mkdir(parents=True)
-    for name in ('codex', 'gcloud', 'op', 'opencode', 'remote-agent-readiness', 'herdr', 'wt', 'mise', 'gh', 'uv', 'herdr-core'):
-        path = binaries / name
-        path.write_text('#!/bin/sh\nexit 0\n')
-        path.chmod(0o755)
-    data['remote_user_environment']['mise_sha256'] = hashlib.sha256((binaries / 'mise').read_bytes()).hexdigest()
-    data['remote_user_environment']['gh_binary_sha256'] = hashlib.sha256((binaries / 'gh').read_bytes()).hexdigest()
-    data['remote_user_environment']['uv_binary_sha256'] = hashlib.sha256((binaries / 'uv').read_bytes()).hexdigest()
-    data['herdr_core']['binary_sha256'] = hashlib.sha256((binaries / 'herdr-core').read_bytes()).hexdigest()
-    monkeypatch.setattr(core, 'configuration', lambda: data)
-    revision = 'a' * 40
-    monkeypatch.setattr(core, 'git', lambda *args, **kwargs:
-        subprocess.CompletedProcess(args, 0, stdout=revision if args == ('rev-parse', 'HEAD') else ''))
-    config = core.HOME / '.config/opencode/opencode.json'
-    config.parent.mkdir(parents=True)
-    config.write_text('{}')
-    def command(*args, **kwargs):
-        output = ' R install-02-remote-tools.sh\n R install-03-remote-mise.sh\n R install-04-remote-opencode-service.sh\n R install-05-remote-herdr-runtime.sh\n R update-codex.sh\n R update-opencode.sh\n R zz-remote-worktree-activation.sh\n'
-        if '--version' in args:
-            output = {'codex': 'codex-cli 0.151.0', 'herdr': 'herdr 0.9.5',
-                      'wt': 'wt v0.80.0', 'opencode': 'opencode v2.2.5'}[Path(args[0]).name]
-        return subprocess.CompletedProcess(args, 0, stdout=output)
-    monkeypatch.setattr(core, 'command', command)
-    state = {'state': 'foundation_ready', 'revision': revision,
-             'desired_revision': revision, 'managed_targets': []}
-    assert core.validate_integrity(state) == binaries / 'remote-agent-readiness'
-    (binaries / tool).write_text('#!/bin/sh\nexit 42\n')
-    with pytest.raises(RuntimeError, match='Herdr core integrity changed' if tool == 'herdr-core' else 'remote tool integrity changed'):
-        core.validate_integrity(state)
 
 
 def test_shell_dropins_do_not_transfer_bashrc_ownership(tmp_path):

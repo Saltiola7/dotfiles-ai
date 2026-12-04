@@ -65,7 +65,7 @@ def test_discovery_delegates_docs_not_implementation():
         body = (OC / "agents" / f"{name}.md").read_text()
         for boundary in ('"*": deny', '"docs/**": allow', "bash: deny", "task: deny", "external_directory: deny"):
             assert boundary in body
-    ignored = (ROOT / ".chezmoiignore").read_text().split('{{ if not .dotfiles_ai.opencode.vertex_project }}', 1)[1].split('{{ end }}', 1)[0]
+    ignored = (ROOT / ".chezmoiignore").read_text().split('{{ if not (or .dotfiles_ai.opencode.vertex_project (and .dotfiles_ai.remote_user_environment.enabled (env "GOOGLE_VERTEX_PROJECT"))) }}', 1)[1].split('{{ end }}', 1)[0]
     assert '.config/opencode/agents/discovery-writer-vertex.md' in ignored
 
 

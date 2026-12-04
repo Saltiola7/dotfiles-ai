@@ -1,0 +1,480 @@
+"""Generic RHEL target (RRW-007L, docs/specs/dotfiles_ai_distribution/features/rhel-target.md).
+
+Renders, the user-run installer, the update command, the Herdr service script and the
+cutover command, all against stubs: no network, no systemd, no real home.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tomllib
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+GIT = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+       "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid", "GIT_CONFIG_GLOBAL": "/dev/null"}
+
+
+def rhel_data(**dotfiles_ai):
+    data = tomllib.loads((ROOT / ".chezmoidata.toml").read_text())
+    data["chezmoi"] = {"os": "linux", "arch": "amd64"}
+    data["dotfiles_ai"]["remote_user_environment"]["enabled"] = True
+    data["dotfiles_ai"]["linux_workstation"]["enabled"] = False
+    for table, values in dotfiles_ai.items():
+        data["dotfiles_ai"].setdefault(table, {}).update(values)
+    return data
+
+
+def render(data, *arguments, template=None, env=None, check=True):
+    base = {k: v for k, v in os.environ.items() if not k.startswith("GOOGLE_VERTEX_")}
+    return subprocess.run(
+        ["chezmoi", "-S", str(ROOT), "--config", "/dev/null", "--config-format", "toml",
+         "--override-data", json.dumps(data), *arguments],
+        input=template, text=True, capture_output=True, check=check, env={**base, **(env or {})})
+
+
+def managed(data, env=None):
+    return set(render(data, "managed", "--include", "files,scripts,symlinks", env=env).stdout.splitlines())
+
+
+def opencode_config(data, env=None):
+    template = (ROOT / ".chezmoitemplates/opencode.json.tmpl").read_text()
+    return json.loads(render(data, "execute-template", template=template, env=env).stdout)
+
+
+MACHINE = {"GOOGLE_VERTEX_PROJECT": "demo-project", "GOOGLE_VERTEX_LOCATION": "global"}
+
+
+# --- Rendering -----------------------------------------------------------------------------
+
+def test_rhel_target_adds_drop_ins_and_leaves_shell_files_to_personal_dotfiles():
+    targets = managed(rhel_data())
+    for path in (".bashrc", ".bash_profile", ".common_profile", ".config/starship.toml",
+                 ".config/atuin/config.toml", "install-starship.sh", "install-atuin.sh",
+                 "install-bash-preexec.sh"):
+        assert path not in targets, path
+    for path in (".bashrc.d/00-dotfiles-ai-env.sh", ".bashrc.d/00-dotfiles-ai-mise.sh",
+                 ".bashrc.d/10-dotfiles-ai-worktrunk.sh"):
+        assert path in targets, path
+    env = (ROOT / "dot_bashrc.d/00-dotfiles-ai-env.sh").read_text()
+    assert "UV_PYTHON_DOWNLOADS=never" in env and '"$HOME/.local/share/mise/shims"' in env
+
+
+def test_rhel_target_installs_stock_herdr_service_and_retires_the_controller():
+    targets = managed(rhel_data())
+    for path in (".config/systemd/user/herdr.service", "install-05-herdr-service.sh",
+                 ".local/bin/dotfiles-ai-update", ".local/bin/dotfiles-ai-herdr-cutover"):
+        assert path in targets, path
+    for path in (".local/bin/remote-herdr", ".local/bin/remote-herdr-core", ".local/bin/remote-user-bootstrap",
+                 ".local/bin/remote-user-foundation", ".local/bin/remote-agent-readiness",
+                 ".local/bin/herdr-server-owner", ".local/bin/herdr-opencode-restore",
+                 ".config/systemd/user/remote-herdr-tui.service", ".config/dotfiles-ai/herdr-core.json",
+                 ".config/dotfiles-ai/herdr-runtime.json"):
+        assert path not in targets, path
+    assert not any(path.startswith("install/") for path in targets)
+    pins = tomllib.loads((ROOT / ".chezmoidata.toml").read_text())["dotfiles_ai"]
+    assert "herdr_core" not in pins and "runtime" not in pins["herdr"]
+    assert not any(key.startswith("remote_linux_amd64") for key in pins["herdr"])
+
+
+def test_rhel_commands_are_not_rendered_on_other_targets():
+    data = rhel_data()
+    data["dotfiles_ai"]["remote_user_environment"]["enabled"] = False
+    data["dotfiles_ai"]["linux_workstation"]["enabled"] = True
+    targets = managed(data)
+    for path in (".config/systemd/user/herdr.service", ".local/bin/dotfiles-ai-update",
+                 ".local/bin/dotfiles-ai-herdr-cutover", ".bashrc.d/00-dotfiles-ai-env.sh"):
+        assert path not in targets, path
+
+
+def test_herdr_unit_and_config_resume_agents_without_a_client():
+    unit = (ROOT / "private_dot_config/systemd/user/herdr.service").read_text()
+    assert "ExecStart=%h/.local/bin/herdr server" in unit
+    assert "Environment=PATH=%h/.local/bin:" in unit and "HERDR_CONFIG_PATH=%h/.config/herdr/config.toml" in unit
+    assert "Restart=on-failure" in unit and "KillMode=mixed" in unit and "WantedBy=default.target" in unit
+    template = (ROOT / "private_dot_config/herdr/config.toml.tmpl").read_text()
+    config = tomllib.loads(render(rhel_data(), "execute-template", template=template).stdout)
+    assert config["session"] == {"resume_agents_on_restore": True, "startup_per_agent_delay_ms": 250}
+
+
+def test_google_vertex_follows_the_machine_environment():
+    config = opencode_config(rhel_data(opencode={"vertex_project": ""}), env=MACHINE)
+    provider = config["provider"]
+    assert "google-vertex-anthropic" not in provider
+    assert provider["google-vertex"]["options"]["project"] == "{env:GOOGLE_VERTEX_PROJECT}"
+    assert provider["google-vertex"]["options"]["location"] == "{env:GOOGLE_VERTEX_LOCATION}"
+    key = provider["google-vertex"]["options"]["googleAuthOptions"]["keyFilename"]
+    assert key.endswith("/.config/gcloud-vertex/application_default_credentials.json")
+    targets = managed(rhel_data(opencode={"vertex_project": ""}), env=MACHINE)
+    assert {".config/opencode/agents/build-claude.md", ".local/bin/vertex-reauth"} <= targets
+    reauth = render(rhel_data(opencode={"vertex_project": ""}), "execute-template", env=MACHINE,
+                    template=(ROOT / "dot_local/bin/executable_vertex-reauth.tmpl").read_text()).stdout
+    assert 'PROJECT=${GOOGLE_VERTEX_PROJECT:-""}' in reauth
+
+
+def test_google_vertex_uses_local_answers_or_is_omitted():
+    local = opencode_config(rhel_data(opencode={"vertex_project": "personal-project", "vertex_location": "europe-west4"}))
+    assert local["provider"]["google-vertex"]["options"]["project"] == "personal-project"
+    assert local["provider"]["google-vertex"]["options"]["location"] == "europe-west4"
+    neither = opencode_config(rhel_data(opencode={"vertex_project": ""}))
+    assert not {"google-vertex", "google-vertex-anthropic"} & set(neither["provider"])
+    assert ".config/opencode/agents/build-claude.md" not in managed(rhel_data(opencode={"vertex_project": ""}))
+
+
+def test_other_targets_keep_their_vertex_provider_unchanged():
+    data = rhel_data(opencode={"vertex_project": "personal-project"})
+    data["dotfiles_ai"]["remote_user_environment"]["enabled"] = False
+    data["chezmoi"] = {"os": "darwin", "arch": "arm64"}
+    provider = opencode_config(data, env=MACHINE)["provider"]
+    assert provider["google-vertex-anthropic"]["options"]["project"] == "personal-project"
+    assert "google-vertex" not in provider
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_personal_ai_gates_codex_and_openai_defaults(enabled):
+    data = rhel_data(personal_ai={"enabled": enabled})
+    targets = managed(data, env=MACHINE)
+    assert (".local/bin/codex" in targets) is enabled
+    assert ("install-codex.sh" in targets) is enabled
+    assert (".config/dotfiles-ai/codex-managed/config.toml" in targets) is enabled
+    config = opencode_config(data, env=MACHINE)
+    if enabled:
+        assert config["model"].startswith("openai/") and config["agent"]["build"]["model"].startswith("openai/")
+    else:
+        assert config["model"] == "google-vertex/claude-opus-5-5@default"
+        assert config["small_model"] == "google-vertex/claude-sonnet-5-5@default"
+        assert config["agent"]["build"]["model"] == "google-vertex/claude-opus-5-5@default"
+
+
+@pytest.mark.parametrize("table", ["knowledge_store", "hermes", "rnd"])
+def test_dks_hermes_and_rnd_are_refused_with_the_follow_up(table):
+    result = render(rhel_data(**{table: {"enabled": True}}), "managed", check=False)
+    assert result.returncode != 0
+    assert "INT-109" in result.stderr
+
+
+def test_no_company_values_in_rhel_sources():
+    patterns = ("m" + "gm", "seo" + "-data-science", "enterprise" + "-seo", "ai-tools" + "-d52b")
+    # The render embeds the test machine's own home directory; only source values matter.
+    texts = [repr(opencode_config(rhel_data(), env=MACHINE)).replace(str(Path.home()), "~")]
+    for relative in ("install/rhel.py", "docs/RHEL_INSTALL.md", ".chezmoidata.toml",
+                     "dot_local/bin/executable_dotfiles-ai-update", "run_after_install-05-herdr-service.sh.tmpl",
+                     "dot_local/bin/executable_dotfiles-ai-herdr-cutover.tmpl",
+                     "private_dot_config/systemd/user/herdr.service", "config.remote-user.example.toml",
+                     "dot_agents/skills/dotfiles-ai-install/SKILL.md",
+                     "docs/specs/dotfiles_ai_distribution/features/rhel-target.md"):
+        texts.append((ROOT / relative).read_text())
+    for text in texts:
+        for pattern in patterns:
+            assert pattern not in text.lower().replace("demo-project", ""), pattern
+
+
+@pytest.mark.parametrize("remote", [True, False])
+def test_live_opencode_config_drops_the_old_vertex_entry_only_on_rhel(remote):
+    data = rhel_data(opencode={"vertex_project": "local-project"})
+    data["dotfiles_ai"]["remote_user_environment"]["enabled"] = remote
+    script = render(data, "execute-template", env=MACHINE,
+                    template=(ROOT / "private_dot_config/opencode/modify_private_opencode.json.tmpl").read_text()).stdout
+    live = {"provider": {"google-vertex-anthropic": {"options": {"project": "old"}}, "local-only": {"name": "kept"}},
+            "theme": "kept"}
+    result = subprocess.run([sys.executable, "-"], input=script.replace("sys.stdin.read()", repr(json.dumps(live))),
+                            text=True, capture_output=True, check=True)
+    config = json.loads(result.stdout)
+    assert config["provider"]["local-only"] == {"name": "kept"} and config["theme"] == "kept"
+    assert ("google-vertex-anthropic" in config["provider"]) is not remote
+    assert ("google-vertex" in config["provider"]) is remote
+
+
+# --- Installer -----------------------------------------------------------------------------
+
+@pytest.fixture
+def installer(monkeypatch):
+    spec = importlib.util.spec_from_file_location("rhel_install", ROOT / "install/rhel.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", "-C", str(cwd), *args], text=True, capture_output=True, check=True,
+                          env={**os.environ, **GIT}).stdout.strip()
+
+
+@pytest.fixture
+def public(tmp_path):
+    repo = tmp_path / "public"
+    repo.mkdir()
+    git(repo, "init", "-q", "--initial-branch=main")
+    (repo / "README.md").write_text("one\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "one")
+    return repo
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    path = tmp_path / "home"
+    path.mkdir()
+    monkeypatch.setenv("HOME", str(path))
+    for key, value in GIT.items():
+        monkeypatch.setenv(key, value)
+    return path
+
+
+def fake_chezmoi(home, calls):
+    binary = home / ".local/bin/chezmoi"
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    binary.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> {calls}\n")
+    binary.chmod(0o755)
+    return binary
+
+
+def test_missing_prerequisites_stop_before_any_write(installer, home, tmp_path, monkeypatch, capsys):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "systemctl").write_text("#!/bin/sh\nexit 0\n")
+    (bin_dir / "loginctl").write_text("#!/bin/sh\necho no\n")
+    for tool in ("systemctl", "loginctl"):
+        (bin_dir / tool).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
+    unsafe = tmp_path / "bwrap"
+    unsafe.write_text("")
+    unsafe.chmod(0o775)  # group-writable: refused whoever owns it (CI runs as root)
+    monkeypatch.setattr(installer, "BWRAP", unsafe)
+    assert installer.main(["--feature", "pm-kernel"]) == 2
+    err = capsys.readouterr().err
+    assert "bubblewrap" in err and "linger" in err and "nothing was written" in err
+    assert list(home.iterdir()) == []
+
+
+@pytest.mark.parametrize("name,reason", [("dks", "retired"), ("hermes", "INT-109"), ("rnd", "INT-109"),
+                                         ("unknown", "unknown feature")])
+def test_refused_and_unknown_features(installer, home, capsys, name, reason):
+    assert installer.main(["--feature", name]) == 1
+    assert reason in capsys.readouterr().err
+    assert list(home.iterdir()) == []
+
+
+def test_changed_chezmoi_download_installs_nothing(installer, home, monkeypatch):
+    class Response:
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def read(self): return b"not the pinned archive"
+    monkeypatch.setattr(installer.urllib.request, "urlopen", lambda *a, **k: Response())
+    with pytest.raises(installer.InstallError, match="SHA-256"):
+        installer.install_chezmoi(home)
+    assert not (home / ".local/bin/chezmoi").exists()
+
+
+def test_fresh_install_clones_main_writes_answers_and_applies(installer, home, public, tmp_path, monkeypatch, capsys):
+    calls = tmp_path / "calls"
+    monkeypatch.setattr(installer, "PUBLIC_SOURCE", str(public))
+    monkeypatch.setattr(installer, "missing_prerequisites", lambda features: [])
+    monkeypatch.setattr(installer, "install_chezmoi", lambda base: fake_chezmoi(base, calls))
+    assert installer.main(["--feature", "personal-ai", "--feature", "pm-kernel"]) == 0
+    source = home / ".local/share/chezmoi-dotfiles-ai"
+    assert git(source, "symbolic-ref", "--short", "HEAD") == "main"
+    config_path = home / ".config/dotfiles-ai/chezmoi.toml"
+    assert oct(config_path.stat().st_mode & 0o777) == "0o600"
+    config = tomllib.loads(config_path.read_text())
+    data = config["data"]["dotfiles_ai"]
+    assert config["sourceDir"] == str(source)
+    assert data["remote_user_environment"]["enabled"] is True
+    assert data["personal_ai"]["enabled"] is True and data["pm_kernel"] == {"enabled": True, "postgres_enabled": True}
+    assert data["onepassword"]["enabled"] is False and data["jfrog_cli"]["enabled"] is False
+    for directory in (".local/state/worktrees", ".cache/dotfiles-ai/dvc"):
+        assert oct((home / directory).stat().st_mode & 0o777) == "0o700"
+    assert calls.read_text().splitlines() == [f"--config {config_path} apply"]
+    out = capsys.readouterr().out
+    assert "source: cloned, tracking main" in out and "shell: no ~/.bashrc" in out
+    before = config_path.read_bytes()
+    assert installer.main([]) == 0
+    assert config_path.read_bytes() == before
+    assert "config: existing answers kept" in capsys.readouterr().out
+
+
+def test_revision_pinned_install_converts_in_place(installer, home, public, tmp_path, monkeypatch, capsys):
+    source = home / ".local/share/chezmoi-dotfiles-ai"
+    subprocess.run(["git", "clone", "-q", str(public), str(source)], check=True)
+    old = git(source, "rev-parse", "HEAD")
+    git(source, "checkout", "-q", "--detach", old)
+    (public / "README.md").write_text("two\n")
+    git(public, "commit", "-q", "-am", "two")
+    config_path = home / ".config/dotfiles-ai/chezmoi.toml"
+    config_path.parent.mkdir(parents=True)
+    original = 'sourceDir = "x"\n[data.dotfiles_ai.herdr]\nruntime = "tui"\n[data.dotfiles_ai.herdr_core]\nversion = "0.1.18"\n'
+    config_path.write_text(original)
+    (home / ".bashrc").write_text("for f in ~/.bashrc.d/*; do . $f; done\n")
+    monkeypatch.setattr(installer, "PUBLIC_SOURCE", str(public))
+    monkeypatch.setattr(installer, "missing_prerequisites", lambda features: [])
+    monkeypatch.setattr(installer, "install_chezmoi", lambda base: fake_chezmoi(base, tmp_path / "calls"))
+    assert installer.main([]) == 0
+    assert git(source, "symbolic-ref", "--short", "HEAD") == "main"
+    assert git(source, "rev-parse", "HEAD") == git(public, "rev-parse", "HEAD")
+    assert config_path.read_text() == original
+    out = capsys.readouterr().out
+    assert "converted from a pinned revision to main" in out
+    assert "herdr.runtime is ignored" in out and "herdr_core is ignored" in out
+    assert "shell:" not in out
+
+
+def test_changed_source_checkout_is_refused_unchanged(installer, home, public, tmp_path, monkeypatch, capsys):
+    source = home / ".local/share/chezmoi-dotfiles-ai"
+    subprocess.run(["git", "clone", "-q", str(public), str(source)], check=True)
+    (source / "README.md").write_text("local edit\n")
+    monkeypatch.setattr(installer, "PUBLIC_SOURCE", str(public))
+    monkeypatch.setattr(installer, "missing_prerequisites", lambda features: [])
+    monkeypatch.setattr(installer, "install_chezmoi", lambda base: fake_chezmoi(base, tmp_path / "calls"))
+    assert installer.main([]) == 1
+    assert "local changes" in capsys.readouterr().err
+    assert (source / "README.md").read_text() == "local edit\n"
+    assert not (home / ".config/dotfiles-ai/chezmoi.toml").exists()
+
+
+# --- Update command ------------------------------------------------------------------------
+
+@pytest.fixture
+def updatable(home, public, tmp_path):
+    source = home / ".local/share/chezmoi-dotfiles-ai"
+    subprocess.run(["git", "clone", "-q", str(public), str(source)], check=True)
+    first = git(source, "rev-parse", "HEAD")
+    (public / "README.md").write_text("two\n")
+    git(public, "commit", "-q", "-am", "two")
+    git(source, "pull", "-q", "--ff-only")
+    config = home / ".config/dotfiles-ai/chezmoi.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text(f'sourceDir = "{source}"\n')
+    calls = tmp_path / "calls"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "chezmoi").write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> {calls}\n")
+    (bin_dir / "chezmoi").chmod(0o755)
+
+    def update(*args):
+        return subprocess.run([sys.executable, str(ROOT / "dot_local/bin/executable_dotfiles-ai-update"), *args],
+                              text=True, capture_output=True,
+                              env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(home)})
+    return source, first, calls, update, config
+
+
+def test_update_wraps_chezmoi_update(updatable):
+    source, _, calls, update, config = updatable
+    result = update()
+    assert result.returncode == 0, result.stderr
+    assert calls.read_text().splitlines() == [f"--config {config} update"]
+
+
+def test_update_refuses_local_changes(updatable):
+    source, _, calls, update, _ = updatable
+    (source / "new-file").write_text("x")
+    result = update()
+    assert result.returncode == 1 and "local changes" in result.stderr
+    assert not calls.exists()
+
+
+def test_rollback_then_update_returns_to_main(updatable):
+    source, first, calls, update, config = updatable
+    assert update("--rollback", first[:7]).returncode == 1
+    assert update("--rollback", "f" * 40).returncode == 1
+    result = update("--rollback", first)
+    assert result.returncode == 0, result.stderr
+    assert git(source, "rev-parse", "HEAD") == first
+    assert subprocess.run(["git", "-C", str(source), "symbolic-ref", "-q", "HEAD"]).returncode != 0
+    assert update().returncode == 0
+    assert git(source, "symbolic-ref", "--short", "HEAD") == "main"
+    assert calls.read_text().splitlines() == [f"--config {config} apply", f"--config {config} update"]
+
+
+# --- Herdr service script and cutover ------------------------------------------------------
+
+def herdr_fixture(tmp_path, running=False):
+    fake = tmp_path / "herdr-release"
+    fake.write_text("#!/bin/sh\n[ \"$1\" = --version ] && { echo 'herdr 0.9.5'; exit 0; }\n"
+                    f"[ \"$1\" = status ] && {{ echo '{{\"running\": {str(running).lower()}}}'; exit 0; }}\nexit 0\n")
+    fake.chmod(0o755)
+    digest = hashlib.sha256(fake.read_bytes()).hexdigest()
+    data = rhel_data(herdr={"version": "0.9.5", "linux_amd64_asset_url": f"file://{fake}",
+                            "linux_amd64_asset_sha256": digest})
+    return data, digest
+
+
+def stub_bin(tmp_path, retired_enabled=False):
+    bin_dir = tmp_path / "stub"
+    bin_dir.mkdir()
+    calls = tmp_path / "systemctl.calls"
+    enabled = "remote-herdr-tui.service" if retired_enabled else "none"
+    (bin_dir / "systemctl").write_text(
+        "#!/bin/sh\n"
+        f"printf '%s\\n' \"$*\" >> {calls}\n"
+        'case "$*" in\n'
+        f"  *'is-enabled --quiet {enabled}') exit 0 ;;\n"
+        "  *is-enabled*|*is-active*) exit 1 ;;\n"
+        "esac\nexit 0\n")
+    (bin_dir / "systemctl").chmod(0o755)
+    (bin_dir / "uname").write_text('#!/bin/sh\n[ "$1" = -s ] && echo Linux || echo x86_64\n')
+    (bin_dir / "uname").chmod(0o755)
+    return bin_dir, calls
+
+
+def run_service_script(data, tmp_path, bin_dir):
+    script = render(data, "execute-template",
+                    template=(ROOT / "run_after_install-05-herdr-service.sh.tmpl").read_text()).stdout
+    subprocess.run(["bash", "-n"], input=script, text=True, check=True)
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    return home, subprocess.run(["/bin/bash"], input=script, text=True, capture_output=True,
+                                env={"HOME": str(home), "PATH": f"{bin_dir}:/usr/bin:/bin",
+                                     "TMPDIR": os.environ.get("TMPDIR", "/tmp")})
+
+
+def test_service_script_waits_while_the_retired_runtime_is_in_use(tmp_path):
+    data, _ = herdr_fixture(tmp_path)
+    bin_dir, calls = stub_bin(tmp_path, retired_enabled=True)
+    home, result = run_service_script(data, tmp_path, bin_dir)
+    assert result.returncode == 0, result.stderr
+    assert "dotfiles-ai-herdr-cutover" in result.stderr
+    assert not (home / ".local/bin/herdr").exists()
+    assert not any("herdr.service" in line for line in calls.read_text().splitlines())
+
+
+def test_service_script_installs_stock_herdr_and_starts_the_unit(tmp_path):
+    data, digest = herdr_fixture(tmp_path)
+    bin_dir, calls = stub_bin(tmp_path)
+    home, result = run_service_script(data, tmp_path, bin_dir)
+    assert result.returncode == 0, result.stderr
+    assert hashlib.sha256((home / ".local/bin/herdr").read_bytes()).hexdigest() == digest
+    lines = calls.read_text().splitlines()
+    assert "--user enable --quiet herdr.service" in lines and "--user start herdr.service" in lines
+
+
+def test_service_script_never_starts_beside_a_foreign_server(tmp_path):
+    data, _ = herdr_fixture(tmp_path, running=True)
+    bin_dir, calls = stub_bin(tmp_path)
+    _, result = run_service_script(data, tmp_path, bin_dir)
+    assert result.returncode == 0
+    assert "runs outside herdr.service" in result.stderr
+    assert "--user start herdr.service" not in calls.read_text().splitlines()
+
+
+def test_cutover_rollback_and_retire_refuse_unsafe_states(tmp_path):
+    script = render(rhel_data(), "execute-template",
+                    template=(ROOT / "dot_local/bin/executable_dotfiles-ai-herdr-cutover.tmpl").read_text()).stdout
+    subprocess.run(["bash", "-n"], input=script, text=True, check=True)
+    path = tmp_path / "cutover"
+    path.write_text(script)
+    bin_dir, calls = stub_bin(tmp_path)
+    home = tmp_path / "home"
+    (home / ".local/state/dotfiles-ai/herdr-runtime").mkdir(parents=True)
+    env = {"HOME": str(home), "PATH": f"{bin_dir}:/usr/bin:/bin", "TMPDIR": os.environ.get("TMPDIR", "/tmp")}
+    for args, message in ((["--rollback"], "rollback is unavailable"), (["--retire"], "nothing was deleted"),
+                          ([], "herdr.service is not installed"), (["--bogus"], "usage")):
+        result = subprocess.run(["/bin/bash", str(path), *args], text=True, capture_output=True, env=env)
+        assert result.returncode == 1 and message in result.stderr, (args, result.stderr)
+    assert (home / ".local/state/dotfiles-ai/herdr-runtime").is_dir()

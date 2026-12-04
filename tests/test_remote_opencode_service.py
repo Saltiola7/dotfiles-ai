@@ -138,8 +138,8 @@ def native_fixture():
 
 
 def test_userland_service_fixture_keeps_reaping_parent(tmp_path):
-    smoke = (ROOT / 'tests/remote_user_environment_smoke.sh').read_text()
-    stub = smoke.split('cat >"$DOTFILES_AI_SYSTEMCTL" <<\'EOF\'\n', 1)[1].split('\nEOF', 1)[0]
+    smoke = (ROOT / 'tests/rhel_target_smoke.sh').read_text()
+    stub = smoke.split('cat >"$DOTFILES_AI_SYSTEMCTL" <<\'STUB\'\n', 1)[1].split('\nSTUB', 1)[0]
     assert 'wait "$service_pid"' in stub
     binary = tmp_path / '.local/bin'
     binary.mkdir(parents=True)

@@ -1,0 +1,122 @@
+#!/bin/bash
+# Move one user from the retired remote-herdr runtime to stock Herdr under herdr.service
+# (RRW-007L, INT-096, INT-100). Pause saved Herdr machines on every client first.
+#
+#   dotfiles-ai-herdr-cutover            # graceful stop of the old runtime, then herdr.service
+#   dotfiles-ai-herdr-cutover --rollback # back to the retained old runtime (before --retire)
+#   dotfiles-ai-herdr-cutover --retire   # after a verified restart: delete the old runtime
+#
+# Reports counts only. Never deletes anything except the explicit retired list in --retire.
+set -euo pipefail
+
+version={{ .dotfiles_ai.herdr.version | quote }}
+url={{ .dotfiles_ai.herdr.linux_amd64_asset_url | quote }}
+sha256={{ .dotfiles_ai.herdr.linux_amd64_asset_sha256 | quote }}
+target="$HOME/.local/bin/herdr"
+retained="$HOME/.local/share/dotfiles-ai/herdr-retained"
+old_units=(remote-herdr-restore.timer remote-herdr-restore.service remote-herdr-tui.service)
+sc() { systemctl --user "$@"; }
+die() { echo "dotfiles-ai-herdr-cutover: $*" >&2; exit 1; }
+
+counts() {  # counts LABEL TRIES
+    local label=$1 tries=$2 i
+    for i in $(seq 1 "$tries"); do
+        if HERDR_CONFIG_PATH="$HOME/.config/herdr/config.toml" "$target" api snapshot >"$retained/snapshot.json" 2>/dev/null; then
+            python3 -I - "$retained/snapshot.json" "$label" <<'PY' && return 0
+import collections, json, sys
+s = json.load(open(sys.argv[1]))["result"]["snapshot"]
+agents = s.get("agents", [])
+refs = collections.Counter((a.get("agent_session") or {}).get("value") for a in agents if a.get("agent_session"))
+print(f"{sys.argv[2]}: workspaces {len(s.get('workspaces', []))}, tabs {len(s.get('tabs', []))}, panes {len(s.get('panes', []))}, "
+      f"agent panes {len(agents)}, with exact session {sum(refs.values())}, duplicate sessions {sum(1 for n in refs.values() if n > 1)}")
+PY
+        fi
+        sleep 1
+    done
+    return 1
+}
+
+install_stock() {
+    local tmp
+    tmp=$(mktemp -d)
+    curl -fsSL --retry 3 --retry-all-errors --connect-timeout 10 --max-time 180 "$url" -o "$tmp/herdr"
+    printf '%s  %s\n' "$sha256" "$tmp/herdr" | sha256sum --check --status || { rm -rf "$tmp"; die "Herdr download does not match the pinned SHA-256"; }
+    install -m 0755 "$tmp/herdr" "$target.new"
+    rm -rf "$tmp"
+    [[ $("$target.new" --version) == "herdr $version" ]] || { rm -f "$target.new"; die "managed Herdr version mismatch"; }
+    mv -f "$target.new" "$target"
+}
+
+cutover() {
+    [[ -f "$HOME/.config/systemd/user/herdr.service" ]] || die "herdr.service is not installed; run dotfiles-ai-update first"
+    sc is-active --quiet herdr.service && die "herdr.service is already active; nothing to do"
+    mkdir -p "$retained"
+    if [[ -x $target && ! -e "$retained/herdr" ]] && ! printf '%s  %s\n' "$sha256" "$target" | sha256sum --check --status; then
+        cp -p "$target" "$retained/herdr"
+    fi
+    counts before 1 || echo "before: the old runtime did not answer; continuing"
+    for unit in "${old_units[@]}"; do
+        sc disable --now --quiet "$unit" 2>/dev/null || true
+    done
+    for unit in "${old_units[@]}"; do
+        sc is-active --quiet "$unit" && die "$unit is still active; nothing else was changed"
+    done
+    printf '%s  %s\n' "$sha256" "$target" | sha256sum --check --status || install_stock
+    sc daemon-reload
+    sc enable --now --quiet herdr.service
+    HERDR_CONFIG_PATH="$HOME/.config/herdr/config.toml" "$target" integration install opencode >/dev/null
+    counts after 60 || die "herdr.service did not answer within 60 seconds; see 'journalctl --user -u herdr.service'"
+    echo "dotfiles-ai-herdr-cutover: herdr.service active; verify a restart, then run --retire (or --rollback)"
+}
+
+rollback() {
+    [[ -x "$retained/herdr" ]] || die "no retained runtime binary; rollback is unavailable after --retire"
+    [[ -f "$HOME/.config/systemd/user/remote-herdr-tui.service" ]] || die "the retained remote-herdr units are gone"
+    sc disable --now --quiet herdr.service 2>/dev/null || true
+    sc is-active --quiet herdr.service && die "herdr.service is still active"
+    cp -p "$retained/herdr" "$target.new" && mv -f "$target.new" "$target"
+    sc daemon-reload
+    sc enable --now --quiet remote-herdr-tui.service
+    if [[ -f "$HOME/.config/systemd/user/remote-herdr-restore.timer" ]]; then
+        sc enable --now --quiet remote-herdr-restore.timer
+    fi
+    echo "dotfiles-ai-herdr-cutover: rolled back to the retained remote-herdr runtime"
+}
+
+retire() {
+    sc is-active --quiet herdr.service || die "herdr.service is not active; nothing was deleted"
+    for unit in "${old_units[@]}"; do
+        sc is-active --quiet "$unit" && die "$unit is active; nothing was deleted"
+    done
+    local removed=0 path
+    for path in \
+        "$HOME/.config/systemd/user/remote-herdr-tui.service" \
+        "$HOME/.config/systemd/user/remote-herdr-restore.service" \
+        "$HOME/.config/systemd/user/remote-herdr-restore.timer" \
+        "$HOME/.local/bin/remote-herdr" "$HOME/.local/bin/remote-herdr-core" \
+        "$HOME/.local/bin/herdr-core" "$HOME/.local/bin/hc" \
+        "$HOME/.local/bin/remote-user-bootstrap" "$HOME/.local/bin/remote-user-foundation" \
+        "$HOME/.local/bin/remote-agent-readiness" \
+        "$HOME/.local/bin/herdr-server-owner" "$HOME/.local/bin/herdr-opencode-restore" \
+        "$HOME/.config/dotfiles-ai/herdr-core.json" "$HOME/.config/dotfiles-ai/herdr-runtime.json" \
+        "$HOME/.local/share/dotfiles-ai/remote-herdr" \
+        "$HOME/.local/state/dotfiles-ai/herdr-runtime" "$HOME/.local/state/dotfiles-ai/herdr-core" \
+        "$HOME/.local/state/dotfiles-ai/remote-user-foundation.json" \
+        "$HOME/.local/state/dotfiles-ai/remote-user-foundation.json.lock" \
+        "$HOME/.local/share/herdr-core" "$HOME/.local/state/herdr-core" \
+        "$retained"; do
+        if [[ -e $path || -L $path ]]; then
+            rm -rf -- "$path"
+            removed=$((removed + 1))
+        fi
+    done
+    sc daemon-reload
+    echo "dotfiles-ai-herdr-cutover: removed $removed retired paths"
+}
+
+case "${1:-}" in
+    "") cutover ;;
+    --rollback) rollback ;;
+    --retire) retire ;;
+    *) die "usage: dotfiles-ai-herdr-cutover [--rollback|--retire]" ;;
+esac

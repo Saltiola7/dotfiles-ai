@@ -302,16 +302,16 @@ def test_guards_enumerate_exactly_the_qualified_worktrunk_versions():
 
 
 def test_every_qualified_worktrunk_version_is_pinned_on_a_host():
-    # The guards accept exactly what the installer, CI, the remote-user
-    # foundation and the macOS bundle hook require, so no host loses its version.
+    # The guards accept exactly what the installer, CI, the RHEL target's guest-tools
+    # installer and the macOS bundle hook require, so no host loses its version.
     installer = (ROOT / "run_onchange_after_install-00-workstation-tools.sh.tmpl").read_text()
     workflow = (ROOT / ".github/workflows/test.yml").read_text()
-    foundation = (ROOT / "dot_local/bin/executable_remote-user-foundation").read_text()
+    guest_tools = (ROOT / "run_onchange_after_install-guest-development-tools.sh.tmpl").read_text()
     bundle = (ROOT / "run_onchange_before_install-opencode.sh.tmpl").read_text()
     pinned = {"wt v" + re.search(r"(?m)^version=(\S+)$", installer).group(1)}
     pinned.update("wt v" + json.loads(axis)[0] for axis in
                   re.findall(r"(?m)^        worktrunk-version: (\[[^\n]*\])\s*$", workflow))
-    pinned.add(re.search(r'"wt": "(wt v[0-9.]+)"', foundation).group(1))
+    pinned.add(re.search(r"(?m)--version\)\" = '(wt v[0-9.]+)'$", guest_tools).group(1))
     pinned.add(re.search(r"(?m)^expected='(wt v[0-9.]+)'$", bundle).group(1))
     assert pinned == set(QUALIFIED_VERSIONS)
 
