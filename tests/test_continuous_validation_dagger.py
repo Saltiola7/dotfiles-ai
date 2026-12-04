@@ -536,3 +536,40 @@ def test_private_cli_identity_failure_never_executes(backend, job, tmp_path, mon
     assert result["status"] == "unavailable"
     if problem != "missing_hash":
         assert result["diagnostic_codes"] == ["dagger_cli_identity_mismatch"]
+
+
+def test_declared_telemetry_endpoint_is_the_only_otel_value(backend, monkeypatch):
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "PRIVATE_INHERITED")
+    monkeypatch.setenv("TRACEPARENT", "PRIVATE_PARENT")
+    endpoint = "unix:///run/fixture/o/operator/otlp.sock"
+    with backend._connection_environment("/fixture/dagger", "unix:///fixture.sock", endpoint):
+        otel = {key: value for key, value in backend.os.environ.items() if key.startswith("OTEL_")}
+        assert otel == {"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": endpoint,
+                        "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT": endpoint,
+                        "OTEL_EXPORTER_OTLP_PROTOCOL": "grpc"}
+        assert "TRACEPARENT" not in backend.os.environ
+    with backend._connection_environment("/fixture/dagger", "unix:///fixture.sock"):
+        assert not [key for key in backend.os.environ if key.startswith("OTEL_")]
+
+
+@pytest.mark.parametrize("endpoint", ["http://127.0.0.1:4317", "unix://relative.sock", "unix:///a/../b.sock",
+                                      "unix:///a/b.sock\n", "unix:///", 7, ""])
+def test_invalid_telemetry_endpoint_refuses(backend, endpoint):
+    with pytest.raises(backend._Unavailable, match="telemetry_endpoint_invalid"):
+        with backend._connection_environment("/fixture/dagger", "unix:///fixture.sock", endpoint):
+            pass
+
+
+def test_check_configuration_may_declare_telemetry_endpoint(backend, job, sdk):
+    _, environments = sdk
+    job["check"]["configuration"]["telemetry_endpoint"] = "unix:///run/fixture/otlp.sock"
+    assert run(backend, job, enabled=True)["status"] == "passed"
+    assert environments[0]["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] == "unix:///run/fixture/otlp.sock"
+
+
+def test_invalid_declared_endpoint_is_unavailable_before_connection(backend, job, sdk):
+    _, environments = sdk
+    job["check"]["configuration"]["telemetry_endpoint"] = "http://127.0.0.1:4317"
+    result = run(backend, job, enabled=True)
+    assert result["status"] == "unavailable" and result["diagnostic_codes"] == ["telemetry_endpoint_invalid"]
+    assert environments == []

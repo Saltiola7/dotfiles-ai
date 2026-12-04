@@ -1,5 +1,11 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## LIFECYCLE-CLI-DIAGNOSTICS-BASE-001 — Refresh the tested base
+
+Reconcile draft PR #409 with `main` after #404. No conflicts or changes to
+the CLI fix. Validate the combined Begin and continuous-validation paths;
+required GitHub CI reruns against the refreshed base.
+
 ## LIFECYCLE-CLI-DIAGNOSTICS-COMPAT-001 — Exercise stale plan preflight
 
 Run the stale-plan test through preflight so it reaches the plan digest
