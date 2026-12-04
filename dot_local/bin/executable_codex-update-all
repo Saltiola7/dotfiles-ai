@@ -272,14 +272,18 @@ def validate_release(value):
     }
 
 
-def fetch_release(opener=urllib.request.urlopen):
-    request = urllib.request.Request(ENDPOINT, headers={"Accept": "application/vnd.github+json"})
+def release_metadata(url, opener):
+    request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json"})
     try:
         with opener(request, timeout=30) as response:
             raw = response.read(MAX_METADATA + 1)
     except (OSError, urllib.error.URLError):
         raise UpdateError("metadata_unavailable")
-    return validate_release(parse_json(raw))
+    return parse_json(raw)
+
+
+def fetch_release(opener=urllib.request.urlopen):
+    return validate_release(release_metadata(ENDPOINT, opener))
 
 
 class RedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -452,6 +456,10 @@ def lock_generation(value, require_platform=True):
         "schema_version", "channel", "release", "tag", "platform", "binary_sha256",
         "target_count", "targets_digest", "assets", "validator_revision",
     }
+    if isinstance(value, dict) and "helper_sha256" in value:
+        required.add("helper_sha256")
+        if not DIGEST.fullmatch(value["helper_sha256"]):
+            raise UpdateError("validation_failed")
     if not isinstance(value, dict) or set(value) != required:
         raise UpdateError("validation_failed")
     semver(value["release"])
@@ -482,9 +490,7 @@ def read_lock(root=None):
     if not os.path.lexists(path):
         return None
     value = parse_json(read_regular(path, MAX_METADATA))
-    if not isinstance(value, dict) or set(value) != {
-            "schema_version", "channel", "release", "tag", "platform", "binary_sha256",
-            "target_count", "targets_digest", "assets", "validator_revision", "previous"}:
+    if not isinstance(value, dict) or "previous" not in value:
         raise UpdateError("validation_failed")
     previous = value.pop("previous")
     lock_generation(value)
@@ -523,6 +529,56 @@ def reject_candidate(candidate, reason, root=None):
     })
 
 
+def needs_code_mode(lock):
+    # 0.172.0 is the first qualified ARM64 CLI/helper pair in this contract.
+    return lock["platform"] == "linux-aarch64" and semver(lock["release"]) >= (0, 172, 0)
+
+
+def install_code_mode(lock, binary):
+    member = "codex-code-mode-host-aarch64-unknown-linux-musl"
+    name = member + ".tar.gz"
+    tag = lock["tag"]
+    metadata = release_metadata(f"https://api.github.com/repos/openai/codex/releases/tags/{tag}",
+                                urllib.request.urlopen)
+    if validate_release(metadata) != candidate_from_lock(lock):
+        raise UpdateError("candidate_invalid")
+    matches = [asset for asset in metadata["assets"] if asset.get("name") == name]
+    if len(matches) != 1:
+        raise UpdateError("candidate_invalid")
+    asset = validate_asset(matches[0], name)
+    if asset["url"] != f"https://github.com/openai/codex/releases/download/{tag}/{name}":
+        raise UpdateError("candidate_invalid")
+    directory = binary.parent / ("codex-runtime-" + lock["binary_sha256"])
+    private_directory(directory)
+    with tempfile.TemporaryDirectory(dir=directory) as temporary:
+        archive = Path(temporary) / name
+        staged = Path(temporary) / "codex-code-mode-host"
+        download(asset, archive)
+        extract(archive, staged, member)
+        if b"--listen" not in run([str(staged), "--help"], maximum=65536):
+            raise UpdateError("validation_failed")
+        checksum = file_digest(staged)
+        if lock.get("helper_sha256", checksum) != checksum:
+            raise UpdateError("candidate_invalid")
+        os.replace(staged, directory / staged.name)
+        fsync_directory(directory)
+        fsync_directory(directory.parent)
+    lock["helper_sha256"] = checksum
+
+
+def helper_healthy(lock, binary):
+    if not needs_code_mode(lock):
+        return True
+    directory = binary.parent / ("codex-runtime-" + lock["binary_sha256"])
+    helper = directory / "codex-code-mode-host"
+    parent = directory.lstat()
+    info = helper.lstat()
+    return (stat.S_ISDIR(parent.st_mode) and stat.S_IMODE(parent.st_mode) == 0o700
+            and parent.st_uid == os.getuid() and stat.S_ISREG(info.st_mode)
+            and info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700
+            and file_digest(helper) == lock.get("helper_sha256"))
+
+
 def healthy(lock, binary=None):
     if lock is None:
         return False
@@ -531,7 +587,7 @@ def healthy(lock, binary=None):
         metadata = binary.stat(follow_symlinks=False)
         return (not binary.is_symlink() and stat.S_ISREG(metadata.st_mode)
                 and metadata.st_uid == os.getuid() and stat.S_IMODE(metadata.st_mode) == 0o700
-                and os.access(binary, os.X_OK)
+                and os.access(binary, os.X_OK) and helper_healthy(lock, binary)
                 and file_digest(binary) == lock["binary_sha256"]
                 and run([str(binary), "--version"], maximum=4096).decode().strip()
                 == f"codex-cli {lock['release']}")
@@ -605,6 +661,10 @@ def stage(candidate, root=None, binary=None, target_count=1, targets_digest=None
     archive.unlink()
     validate_binary(staged, candidate["release"], os.environ.get("CODEX_HOME"))
     new = generation(candidate, platform_name, file_digest(staged), target_count, targets_digest)
+    if needs_code_mode(new):
+        if current and current["release"] == new["release"] and "helper_sha256" in current:
+            new["helper_sha256"] = current["helper_sha256"]
+        install_code_mode(new, binary)
     new["previous"] = None if current is None else {key: value for key, value in current.items() if key != "previous"}
     atomic_json(candidate_lock, new)
     return "staged"
@@ -892,6 +952,12 @@ def local_update():
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         recover(root, binary)
         current = read_lock(root)
+        if current and needs_code_mode(current) and "helper_sha256" not in current:
+            # Repair the installed generation even when stable has moved on.
+            if binary.is_symlink() or file_digest(binary) != current["binary_sha256"]:
+                raise UpdateError("validation_failed")
+            install_code_mode(current, binary)
+            atomic_json(root / "release-lock.json", current)
         was_healthy = healthy(current, binary)
         candidate = None
         try:
