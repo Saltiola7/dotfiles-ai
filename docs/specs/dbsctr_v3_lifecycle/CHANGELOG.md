@@ -1,5 +1,14 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## LIFECYCLE-CLI-DIAGNOSTICS-001 — Clarify Begin and timeout errors
+
+`record-evidence --timeout` shows the inclusive 1–600 second range.
+Begin identifies missing and malformed registration pins by option name.
+`begin --json` explicitly selects the existing single-object stdout result;
+approval notices stay on stderr and preflight digests keep their existing
+shape. Regression checks cover parsing and registration routes. Source-only
+draft PR; managed rollout is separate.
+
 ## AMENDMENT-EVIDENCE-COMPAT-001 — Update evidence reuse fixture
 
 The evidence-reuse regression now calls the shared amendment test helper

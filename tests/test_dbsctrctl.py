@@ -24,6 +24,32 @@ from pathlib import Path
 SCRIPT = Path(__file__).parents[1] / "dot_local/bin/executable_dbsctrctl"
 
 
+class EvidenceTimeoutTest(unittest.TestCase):
+    def test_timeout_help_and_refusal_are_bounded(self):
+        help_text = subprocess.check_output(
+            [sys.executable, str(SCRIPT), "record-evidence", "--help"], text=True)
+        self.assertIn("--timeout SECONDS", help_text)
+        self.assertIn("1–600", help_text)
+        self.assertLess(len(help_text), 1500)
+        for value in ("0", "601", "synthetic-invalid"):
+            with self.subTest(value=value):
+                result = subprocess.run(
+                    [sys.executable, str(SCRIPT), "record-evidence", "domain",
+                     "--authority", "fixture", "--timeout", value, "--", sys.executable, "-V"],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("1–600", result.stderr)
+                self.assertLess(len(result.stderr), 1024)
+                self.assertNotIn("synthetic-invalid", result.stderr)
+                self.assertFalse(result.stdout)
+        parse = runpy.run_path(str(SCRIPT))["parser"]().parse_args
+        for options, expected in (([], 600), (["--timeout", "1"], 1), (["--timeout", "600"], 600)):
+            args = parse(["record-evidence", "domain", "--authority", "fixture", *options,
+                          "--", sys.executable, "-V"])
+            self.assertEqual(args.timeout, expected)
+
+
 class WorkflowFeedbackTest(unittest.TestCase):
     def setUp(self):
         loader = importlib.machinery.SourceFileLoader("workflow_feedback", str(SCRIPT))

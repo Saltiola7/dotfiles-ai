@@ -15,6 +15,42 @@ class Operator(io.StringIO):
         return True
 
 
+@pytest.mark.parametrize(("option", "value"), [
+    ("--initiative-slice", None),
+    ("--initiative-manifest", "invalid-manifest"),
+    ("--initiative-digest", "invalid-digest"),
+    ("--initiative-slice", "invalid/slice"),
+    ("--expected-plan-digest", None),
+    ("--expected-plan-digest", "invalid-plan"),
+    ("--expected-repository", None),
+    ("--expected-repository", "invalid-repository"),
+    ("--expected-launch-digest", None),
+    ("--expected-launch-digest", "invalid-launch"),
+])
+def test_begin_names_missing_or_malformed_pin(initiative, option, value):
+    _, target, path, argv, _, _ = initiative
+    before = git(target, "show-ref")
+    index = argv.index(option)
+    modified = [*argv[:index], *([option, value] if value is not None else []), *argv[index + 2:]]
+    result = harness.run(target, *modified, "--json", "--approval", "agent-confirmed", ok=False)
+    assert option in result.stderr
+    if value is not None:
+        assert value not in result.stderr
+    assert not result.stdout and not path.exists()
+    assert git(target, "show-ref") == before
+
+
+def test_initiative_begin_json_preserves_preflight_and_separates_notice(initiative):
+    _, target, path, argv, prepared, _ = initiative
+    preview = harness.run(target, *argv[:-2], "--preflight", "--json")
+    assert json.loads(preview.stdout) == prepared
+    assert not path.exists()
+    result = harness.run(target, *argv, "--approval", "agent-confirmed", "--json")
+    assert json.loads(result.stdout)["cycle_id"] == "cycle-1"
+    assert "Approval: agent-confirmed" in result.stderr
+    assert path.exists()
+
+
 @pytest.fixture
 def initiative(fixture, monkeypatch, capsys):
     manifest = fixture.write_initiative()
@@ -164,10 +200,14 @@ def test_agent_approval_rechecks_target_after_initial_preflight(initiative, fixt
     assert not path.exists()
 
 
-def test_agent_approval_requires_exact_digest(initiative):
+@pytest.mark.parametrize(("pin", "message"), [
+    ([], "begin requires --expected-launch-digest"),
+    (["--expected-launch-digest", "0" * 64], "launch plan changed"),
+])
+def test_agent_approval_requires_exact_digest(initiative, pin, message):
     core, _, path, argv, _, _ = initiative
-    with pytest.raises(RuntimeError, match="changed"):
-        core.command_begin(core.parser().parse_args([*argv[:-2], "--approval", "agent-confirmed"]))
+    with pytest.raises(RuntimeError, match=message):
+        core.command_begin(core.parser().parse_args([*argv[:-2], *pin, "--approval", "agent-confirmed"]))
     assert not path.exists()
 
 
