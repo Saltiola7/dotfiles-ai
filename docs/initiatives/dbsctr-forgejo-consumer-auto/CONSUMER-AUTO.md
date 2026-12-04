@@ -5,9 +5,12 @@
 The [parity Initiative](../dbsctr-auto-forge-parity/README.md) proved Auto on a
 disposable Forgejo fixture. Its server guard, CI producer and owner-side
 provider ran as private fixture scripts that live in no repository. This
-Initiative makes them maintained programs and enrolls one real consumer
-repository, so the personal `Auto` preference can select it. GitHub
-qualification runs under the same identity reading.
+Initiative makes them maintained programs and qualifies one real consumer.
+Manual protected delivery and the consumer's committed `.forgejo/ci.json`
+are established. Guard, producer, provider and controller **source** have
+landed. The real-target guard and the managed workstation route have not
+passed enrollment or qualification. Draft PR remains the default. The
+[personal GitHub pilot](../dbsctr-auto-forge-parity/README.md) is independent.
 
 | Bounded context | Home | Owns | Reads |
 | --- | --- | --- | --- |
@@ -100,11 +103,14 @@ Production deltas:
    the guard on the native merge path: for one candidate that satisfies native
    protection, it requests the merge without a grant and requires the guard's
    own denial. The install record states dispatch as unverified until that
-   step's record exists. Enrollment refuses without it. Forgejo refuses a
-   merge that its own protection does not admit before any hook runs, so the
-   step records the target's rule, relaxes exactly the fields that would
-   refuse that one candidate, and restores the rule and compares every field
-   afterwards.
+   step's record exists. Enrollment refuses without it. On the real target,
+   use a current candidate with independent green `local/ci` that the
+   operator has explicitly approved for this test, including the possibility
+   of an unexpected ordinary landing. Keep **all** native protection in force.
+   A denial by native protection before the hook runs is inconclusive. Require
+   the guard's own missing-grant denial and an unchanged protected tip.
+   An uncertain response or changed tip stops the test for native readback;
+   never retry blindly or rewrite the target to reset a test.
 8. **Removal.** A removal command restores the recorded original state: it
    removes the wrapper and the private state and leaves generated hooks
    unchanged, verified against the recorded digests.
@@ -144,7 +150,17 @@ fixed size and time limits, and its single-attempt assumption with the
 consumer's own validation and limits from the check plan.
 
 The validation process receives neither the credential directory nor any token;
-only the posting step reads the CI credential.
+only the trusted producer uses the CI credential for identity and status. For
+this consumer the exact definition is serial
+`/usr/bin/python3 -B -m unittest discover -s tests`, from the repository root.
+Pin the committed definition's digest, including its timeout. The managed
+launcher must run the unmodified argv on **one workstation CPU**. The worker
+and its descendants must be unable to widen affinity. A native check
+demonstrated `CPUAffinity=` with `SystemCallFilter=~sched_setaffinity`;
+`AllowedCPUs=` alone did not establish that bound. Verify effective affinity
+from inside the installed credential-free worker. If the bound cannot be
+enforced, do not start validation or post a passing status. There is no
+server-side runner or required Dagger job.
 
 Four details settle its interfaces:
 
@@ -240,9 +256,9 @@ read from the pinned Forgejo version's source and observed on the fixture.
 
 ## Controller for a real repository
 
-The maintained controller in the integration coordinator package still
-describes the fixture. A consumer recipe adapts it without changing the
-fixture recipes, which keep working for tests and retained evidence.
+The delivered controller in the integration coordinator package accepts a
+consumer recipe. The original fixture recipes remain available for tests and
+retained evidence.
 
 | Concern | Fixture today | Consumer |
 | --- | --- | --- |
@@ -272,35 +288,72 @@ consent.
 
 | Item | Required state |
 | --- | --- |
-| Protection | Default branch protected; the required status from the check plan; protection applies to administrators; merge whitelist off, or naming the operator; no direct push, force push or deletion; no separate pull-request approval |
-| Identities | Operator publishes and merges. The CI account produces the status only. |
+| Protection | Current base and independent green `local/ci` required; protection applies to administrators; merge whitelist off, or naming the operator; no direct push, force push or deletion; no second human review required on this consumer |
+| Installed bytes | Verify the loaded controller, producer with the one-core launcher, and owner-side provider against reviewed artifacts; include the guard/writer in target attestation. A package on disk or a preview is insufficient. |
+| Identities | Verify the ordinary operator actor, independent status creator and read-only comparison broker separately. A successful manual PR does not enroll its interactive credential for Auto. |
 | Credentials | Two systemd user credentials enrolled by the operator: the operator's repository-scoped write token and the CI account's status token. The recipe carries their paths only. |
 | Guard | Installed, dispatch health verified, digest recorded in the recipe |
 | Policy | A repository delivery table in the private policy: exact repository, target, requester and merge identities, check plan, source pin and finite bounds |
-| Preference | Unchanged until qualification passes |
+| Preference | Shared Draft PR default. A scoped qualification run needs exact authority; enrollment and source installation do not select Auto for other work. |
+
+The managed producer calls `GET /api/v1/user` before posting and verifies
+the returned CI account ID; that read needs `read:user` in addition to
+authority to publish and read back the selected repository's native status.
+The owner-side provider uses the same endpoint to verify its own actor. On
+the pinned Forgejo version a repository-restricted PAT cannot add `read:user`
+([native scope limits](../../specs/dbsctr_v3_lifecycle/features/forgejo-support.md#authentication-and-transport)).
+Verify a supported identity proof **and** the effective repository boundary
+for each role before enrolling. If the chosen credential form cannot satisfy
+both, report the incompatibility; do not silently broaden it, skip identity
+checks, share the actor token with CI or promote the read-only broker.
+
+The operator separately confirms retirement of the earlier fixture credentials
+through their native owner. Revocation is unconfirmed; that is a custody
+follow-up, not evidence of disclosure or permission to reuse them.
 
 ## GitHub qualification
 
-GitHub uses its existing managed launch, ordinary protected rebase delivery
-and delivery receipt format. The hosted coordinator runs with the operator's
-fine-grained credential stored as a repository secret by the operator.
-Qualification proves, on each enrolled repository, that the credential causes
-required checks on changed candidates and post-merge workflows, that required
-checks still gate its merges, and that a two-slice grant delivers with the
-originating conversation closed and the coordinator restarted.
+GitHub uses the local managed controller and its existing ordinary protected
+rebase delivery and receipt format. The first pilot is `dotfiles-ai` under
+the personal operator account. The operator enrolls the dedicated fine-grained
+credential in the local authenticated owner; GitHub Actions runs native CI
+and does not receive the controller credential as a repository secret. Build
+workers do not receive it. Before offering a live grant, provide a supported
+local recipe writer and digest preview that bind the selected repository,
+target, actor, policy, controller, writer, and CI authority without recording
+credential values. Use the existing private recipe and receipt contracts.
 
-The operator's work-organization repository follows the same contract under the
-work identity. Its author is the operator, who decides its enrollment. Preflight
-verifies its protection and CI like any GitHub target.
+Qualification proves, on each enrolled repository, that changed candidates
+trigger all required checks, that protection holds a red or stale candidate,
+and that ordinary protected delivery triggers the expected post-merge
+workflows. Close the originating conversation, restart the local controller
+on the same grant and journal, and verify that the previously unstarted
+dependent slice starts once. Read both verified landings from a fresh session.
+Keep the shared Draft PR default. Any qualification-only Auto activation
+must be confined to the exact enrolled target and be reversible.
+
+Work-organization enrollment is a later decision after personal pilot evidence.
+It needs its own identity, repository policy, protections, CI and approval.
 
 ## Qualification and preference
 
-1. Run installed Auto on the consumer with one bounded grant and the
-   zero-repair default.
-2. Verify the delivery receipt: native protection, expected inclusion, ordered
-   parents and the tested tree. Read the tally from a fresh session.
-3. Only then set `delivery_preference = "auto"` in the private configuration
-   and activate the policy.
+1. Deliver and install the one-core launcher and verify the managed programs.
+   Prepare operator-enrolled roles, protection, the committed CI definition
+   and the exact repository policy. Approve the preview before installing the
+   real guard. Prove dispatch under the unchanged rule as described above.
+2. Only after those enrollment checks, preview one target-scoped qualification
+   with one bounded zero-repair grant. If the controller needs an activated
+   Auto preference to run, confine it to this exact target and approval. If
+   this cannot be done while other work stays Draft PR, stop before activation.
+3. For the approved landing, require the same ordinary actor, current base,
+   head, tested tree, unexpired exact grant and independently produced green
+   `local/ci`. Verify the native merge, ordered parents, tested tree and
+   protected inclusion; read the receipt and tally from a fresh session.
+4. End the qualification-only activation and verify the prior policy. A
+   standing personal preference needs a separate operator decision after
+   acceptance. On failure, reconcile any unknown effect, stop further
+   mutations and use the approved owned removal/rollback if needed; leave
+   protections and manual protected delivery intact.
 
 ## Acceptance
 
@@ -321,7 +374,7 @@ verifies its protection and CI like any GitHub target.
 | The producer runs for one candidate | Validation passes | The native status and the execution receipt both name that exact head, base and tree |
 | The work-organization repository | The operator selects it | GitHub qualification applies under the work identity, with that repository's own protection and CI evidence |
 | One bounded grant on the enrolled consumer | Auto delivers one slice | The receipt shows verified inclusion, and the tally is readable with no writes |
-| Qualification has not passed | The preference is read | Auto is not selected for that repository |
+| Qualification has not passed | The standing preference is read outside an exact, approved qualification run | The consumer remains on Draft PR |
 | A grant carrying the fixture marker, under a consumer recipe | Merge preconditions are evaluated | It is refused; a grant with the activation identity is accepted |
 | A consumer binding on the standard HTTPS port | The recipe is parsed | It is accepted; any version other than the pinned one is refused |
 | Protection that requires no approval | Merge preconditions are evaluated | The recorded operator approval of the run is the review and the merge may proceed |
