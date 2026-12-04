@@ -14,12 +14,12 @@ from test_dbsctr_forgejo_completion import cycle, ready as local_ready
 
 
 def register_policy(initiative, capsys, *, program=None, runtime=False, inputs=("tracked.txt",),
-                    evidence_policy=None):
+                    evidence_policy=None, authority="fixture"):
     core, target, path, argv, _, plan_path = initiative
     program = program or [sys.executable, "-c", "print('passed')"]
     receipt = core.initiative_receipt(target / "docs/initiatives/test/MANIFEST.json", "slice-a", target)
     plan = json.loads(plan_path.read_text())
-    declaration = {"authority": "fixture", "argv": program, "inputs": list(inputs),
+    declaration = {"authority": authority, "argv": program, "inputs": list(inputs),
                    "environment": ["PROJECT_MODE"], "toolchain_paths": [], "scope_complete": True}
     if runtime:
         declaration["runtime"] = {"probe_argv": program, "probe_timeout_seconds": 5, "max_age_seconds": 3600}
@@ -37,9 +37,66 @@ def register_policy(initiative, capsys, *, program=None, runtime=False, inputs=(
     return core, target, path, program
 
 
-def capture(core, program):
-    args = core.parser().parse_args(["record-evidence", "domain", "--authority", "fixture", "--", *program])
+def capture(core, program, authority="fixture"):
+    args = core.parser().parse_args(["record-evidence", "domain", "--authority", authority, "--", *program])
     return core.command_record_evidence(args)
+
+
+@pytest.mark.parametrize("label", [
+    "a" * 31,
+    "legacy validation",
+    "Synthetic-project-validation-authority",
+    "Synthetic_project_validation_authority",
+    "-".join(["a" * 31] * 3 + ["b" * 30, "c"]),
+])
+def test_authority_label_is_preserved_through_plan_and_capture(initiative, capsys, label):
+    core, _, path, program = register_policy(initiative, capsys, authority=label)
+    capture(core, program, label)
+    record = json.loads(path.read_text())
+    gate = record["gates"]["domain"]
+    assert gate["result"] == "passed"
+    assert record["evidence"]["items"][gate["evidence"]]["authority"] == label
+
+
+@pytest.mark.parametrize(("label", "rule"), [
+    ("a" * 32, "opaque token"),
+    ("synthetic--project-validation-authority", "opaque token"),
+    ("a" * 32 + "-validator", "opaque token"),
+    ("ghp_SyntheticCredentialShapedValue12345", "secret pattern"),
+    ("Bearer synthetic", "secret pattern"),
+    ("-".join(["a" * 31] * 4 + ["b"]), "128 UTF-8 bytes"),
+    ("", "empty"),
+    ("validation\nlabel", "control character"),
+    ("validation\udcfflabel", "UTF-8"),
+])
+def test_authority_label_rejected_before_plan_or_capture(initiative, capsys, monkeypatch, label, rule):
+    core, _, path, *_ = initiative
+    plan_rule = "invalid evidence policy encoding" if rule == "UTF-8" else rf"policy authority.*{rule}"
+    with pytest.raises(RuntimeError, match=plan_rule) as plan_error:
+        register_policy(initiative, capsys, authority=label)
+    assert not path.exists()
+    core, _, path, program = register_policy(initiative, capsys)
+    before = path.read_bytes()
+
+    def unexpected_sandbox(*_args, **_kwargs):
+        pytest.fail("a rejected authority label must not reach the sandbox")
+
+    monkeypatch.setattr(core, "evidence_sandbox_filter", unexpected_sandbox)
+    with pytest.raises(RuntimeError, match=rf"^authority.*{rule}") as capture_error:
+        capture(core, program, label)
+    assert path.read_bytes() == before
+    if label:
+        assert label not in str(plan_error.value)
+        assert label not in str(capture_error.value)
+
+
+def test_structured_authority_label_requires_exact_approved_spelling(initiative, capsys):
+    label = "Synthetic-project-validation-authority"
+    core, _, path, program = register_policy(initiative, capsys, authority=label)
+    with pytest.raises(RuntimeError, match="invocation_mismatch"):
+        capture(core, program, label.lower())
+    record = json.loads(path.read_text())
+    assert not record["evidence"].get("bindings")
 
 
 @pytest.mark.parametrize("attached", [False, True])
