@@ -1,5 +1,13 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## offline-tracker-review — Qualify offline tracker upkeep
+
+Bind approved tracker descriptions to committed source and exercise guarded
+updates, replay, and issue and board capability selection with fake adapters.
+Local validation passed 374 tests, including the public-tree check. Scoped
+typing passed. The feature Gate Commit is `f9e2f778`. Delivery is a draft PR
+targeting `main`. This cycle has no release or deployment.
+
 ## Offline engineering ticket upkeep
 
 - Defined Discovery-approved description ownership and added a source-only
