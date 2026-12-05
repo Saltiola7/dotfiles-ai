@@ -22,7 +22,8 @@ PARTITIONS = 4
 MAX_BYTES = 32 * 1024 * 1024
 MAX_NODEID = 4 * 1024 * 1024
 MAX_SUBTESTS = 100_000
-AUTHORITIES = ("tests/ci_shard.py", ".github/workflows/test.yml")
+ALLOCATION = "tests/ci_shard_allocation.json"
+AUTHORITIES = ("tests/ci_shard.py", ".github/workflows/test.yml", ALLOCATION)
 IDENTITY_FIELDS = {
     "repository", "commit", "tree", "run_id", "attempt", "python_version",
     "worktrunk_version", "authority",
@@ -43,15 +44,12 @@ class ExecutionCounts(NamedTuple):
 
 
 def partition(nodeid: str) -> int:
-    """Keep module fixtures together and isolate the two measured heavy modules."""
+    """Keep module fixtures together and spread unmeasured modules across all shards."""
     identifiers([nodeid])
     module = nodeid.split("::", 1)[0]
-    if module == "tests/test_initiative_authority_amendment.py":
-        return 0
-    if module == "tests/test_lineage_recovery.py":
-        return 1
-    return 2 + int.from_bytes(hashlib.sha256(module.encode()).digest(), "big") % 2
-
+    if module in MODULE_SHARDS:
+        return MODULE_SHARDS[module]
+    return hashlib.sha256(module.encode()).digest()[-1] % PARTITIONS
 
 def identifiers(value: object) -> list[str]:
     if not isinstance(value, list) or not 0 < len(value) <= 100_000:
@@ -92,6 +90,23 @@ def unique_object(pairs: list[tuple[str, object]]) -> dict:
             raise ValueError("duplicate JSON field")
         value[key] = item
     return value
+
+
+def load_allocation() -> dict[str, int]:
+    path = Path(__file__).with_name(Path(ALLOCATION).name)
+    allocation = json.loads(read_bounded(path), object_pairs_hook=unique_object)
+    if not isinstance(allocation, dict):
+        raise ValueError("invalid shard allocation")
+    modules = identifiers(list(allocation))
+    if (any("::" in module for module in modules)
+            or any(type(shard) is not int or shard not in range(PARTITIONS)
+                   for shard in allocation.values())
+            or set(allocation.values()) != set(range(PARTITIONS))):
+        raise ValueError("invalid shard allocation")
+    return allocation
+
+
+MODULE_SHARDS = load_allocation()
 
 
 def check_identity(value: dict) -> None:
