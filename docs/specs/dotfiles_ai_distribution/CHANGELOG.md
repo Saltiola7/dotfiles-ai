@@ -1,5 +1,11 @@
 # dotfiles-ai Distribution Changelog
 
+## OMARCHY-GUEST-DVC-001 — Managed DVC on Try Omarchy
+
+The ARM64 Try Omarchy example opts into the existing locked DVC installer.
+Existing private configs retain their previous selection. See the
+[guest instructions](../../OMARCHY_TRY.md) for opt-in and rollback.
+
 ## RRW-007L-RHEL-TARGET — Generic RHEL target (2026-12-04)
 
 Implements [features/rhel-target.md](features/rhel-target.md):
