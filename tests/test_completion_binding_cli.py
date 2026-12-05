@@ -738,6 +738,115 @@ def runtime_bound(initiative, capsys):
     return registered
 
 
+def systemd_policy(initiative, capsys, unit):
+    core, target, _, _, _, _ = initiative
+    receipt = core.initiative_receipt(target / "docs/initiatives/test/MANIFEST.json", "slice-a", target)
+    program = [sys.executable, "-c",
+               "import errno, os, socket; assert 'DBSCTR_EVIDENCE_OUTPUT' not in os.environ; "
+               "\ntry: socket.socket(socket.AF_UNIX)\n"
+               "except OSError as error: assert error.errno == errno.EPERM\n"
+               "else: raise AssertionError('Unix socket permitted')"]
+    policy = {"schema_version": 1,
+              "requirements": {name: {"revision": "1", "depends_on": [], "gates": ["domain"]}
+                               for name in receipt["requirements"]},
+              "gates": {"domain": {"authority": "fixture", "argv": program, "inputs": ["tracked.txt"],
+                                   "environment": [], "toolchain_paths": [], "scope_complete": True,
+                                   "runtime": {"systemd_user_service": unit, "probe_timeout_seconds": 3,
+                                               "max_age_seconds": 30}}}}
+    return register_policy(initiative, capsys, program=program, evidence_policy=policy)
+
+
+@pytest.mark.parametrize("unit", ["*.service", "dbsctr-fixture.socket", "--host.service"])
+def test_systemd_runtime_requires_literal_service_name(initiative, capsys, unit):
+    _, _, path, *_ = initiative
+    with pytest.raises(RuntimeError, match="invalid evidence systemd user service"):
+        systemd_policy(initiative, capsys, unit)
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("case", [
+    "verified", "wrong_unit", "inactive", "unavailable", "malformed", "restart", "expired_capture", "stale",
+])
+def test_systemd_runtime_requires_target_and_fresh_activation(initiative, capsys, monkeypatch, case):
+    unit = "dbsctr-fixture.service"
+    core, root, path, program = systemd_policy(initiative, capsys, unit)
+    calls = []
+    monotonic = core.time.monotonic
+
+    def observe(command, *, cwd, env, timeout):
+        assert command == ["/usr/bin/systemctl", "--user", "--no-pager", "show",
+                           "--property=Id,LoadState,ActiveState,InvocationID", "--", unit]
+        assert cwd == "/" and "DBUS_SESSION_BUS_ADDRESS" not in env and 0 < timeout <= 3
+        calls.append(command)
+        observed_unit = "different.service" if case == "wrong_unit" else unit
+        active = "inactive" if case == "inactive" else "active"
+        activation = ("b" if len(calls) >= (2 if case == "restart" else 4) else "a") * 32
+        if case == "malformed":
+            activation = "0" * 32
+        if case == "expired_capture" and len(calls) == 2:
+            monkeypatch.setattr(core.time, "monotonic", lambda: monotonic() + 31)
+        return subprocess.CompletedProcess(command, int(case == "unavailable"),
+            f"Id={observed_unit}\nLoadState=loaded\nActiveState={active}\nInvocationID={activation}\n",
+            "PRIVATE_OBSERVER_DIAGNOSTIC")
+
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/untrusted/bus")
+    monkeypatch.setattr(core, "_forgejo_run", observe)
+    if case in {"verified", "stale"}:
+        capture(core, program)
+        assert len(calls) == 2
+        record = core.read_cycle_record(root, path)
+        assert record["gates"]["domain"]["result"] == "passed"
+        if case == "stale":
+            from datetime import timedelta
+
+            clock = core.datetime
+
+            class Later(clock):
+                @classmethod
+                def now(cls, tz=None):
+                    return clock.now(tz) + timedelta(seconds=31)
+
+            monkeypatch.setattr(core, "datetime", Later)
+            decision = core.evidence_binding_applicability(root, record, "domain", allow_runtime=True)
+            assert decision["reason_code"] == "runtime_acceptance_stale" and len(calls) == 2
+        else:
+            decision = core.evidence_binding_applicability(root, record, "domain", allow_runtime=True)
+            assert decision["runtime_status"] == "passed" and len(calls) == 3
+            decision = core.evidence_binding_applicability(root, record, "domain", allow_runtime=True)
+            assert decision["reason_code"] == "runtime_identity_changed" and len(calls) == 4
+    else:
+        with pytest.raises(RuntimeError, match="host_observation_unavailable"):
+            capture(core, program)
+        record = core.read_cycle_record(root, path)
+        assert record["gates"]["domain"]["result"] == "unavailable"
+        assert not record["evidence"].get("bindings")
+        assert len(calls) == (2 if case in {"restart", "expired_capture"} else 1)
+    output = capsys.readouterr()
+    assert "PRIVATE_OBSERVER_DIAGNOSTIC" not in output.out + output.err
+
+
+def test_native_systemd_runtime_rechecks_disposable_service(initiative, capsys):
+    import os
+    import uuid
+
+    if os.environ.get("DBSCTR_TEST_SYSTEMD_USER") != "1":
+        pytest.skip("disposable systemd user-service qualification not selected")
+    unit = f"dbsctr-observation-fixture-{uuid.uuid4().hex}.service"
+    core, root, path, program = systemd_policy(initiative, capsys, unit)
+    subprocess.run(["systemd-run", "--user", "--quiet", "--unit", unit, "--property=Type=exec",
+                    "--property=RuntimeMaxSec=60", "/usr/bin/sleep", "60"], check=True, timeout=10)
+    try:
+        capture(core, program)
+        record = core.read_cycle_record(root, path)
+        decision = core.evidence_binding_applicability(root, record, "domain", allow_runtime=True)
+        assert decision["runtime_status"] == "passed"
+        subprocess.run(["systemctl", "--user", "restart", unit], check=True, timeout=10)
+        decision = core.evidence_binding_applicability(root, record, "domain", allow_runtime=True)
+        assert decision["reason_code"] == "runtime_identity_changed"
+    finally:
+        subprocess.run(["systemctl", "--user", "stop", unit], check=True, timeout=10)
+
+
 def test_runtime_applicability_deduplicates_probe_without_reexecuting_acceptance(runtime_bound, monkeypatch):
     core, target, path, _ = runtime_bound
     before = path.read_bytes()
