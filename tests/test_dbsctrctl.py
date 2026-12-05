@@ -50,6 +50,26 @@ class EvidenceTimeoutTest(unittest.TestCase):
             self.assertEqual(args.timeout, expected)
 
 
+class EvidenceBackendOwnershipTest(unittest.TestCase):
+    def test_host_ownership_and_mode_are_required_before_namespace_launch(self):
+        sandbox_arguments = runpy.run_path(str(SCRIPT))["evidence_sandbox_arguments"]
+        scratch = Path("/synthetic/scratch")
+        with mock.patch.object(sys, "platform", "linux"), mock.patch.object(Path, "stat") as stat:
+            stat.return_value = SimpleNamespace(st_uid=0, st_mode=0o755)
+            argv = sandbox_arguments(scratch)
+            stat.assert_called_once_with()
+            self.assertEqual(argv[0], "/usr/bin/bwrap")
+            self.assertIn("--unshare-user", argv)
+            for owner, mode in ((1000, 0o755), (0, 0o4755), (0, 0o2755), (0, 0o775), (0, 0o757)):
+                with self.subTest(owner=owner, mode=oct(mode)):
+                    stat.return_value = SimpleNamespace(st_uid=owner, st_mode=mode)
+                    with self.assertRaisesRegex(RuntimeError, "isolation backend unavailable"):
+                        sandbox_arguments(scratch)
+            stat.side_effect = OSError("synthetic stat failure")
+            with self.assertRaisesRegex(RuntimeError, "isolation backend unavailable"):
+                sandbox_arguments(scratch)
+
+
 class WorkflowFeedbackTest(unittest.TestCase):
     def setUp(self):
         loader = importlib.machinery.SourceFileLoader("workflow_feedback", str(SCRIPT))

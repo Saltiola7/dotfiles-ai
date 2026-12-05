@@ -1,5 +1,17 @@
 # OpenCode Control Plane Changelog
 
+## HELPER-BASE-INSPECTION-REFRESH-001 — Validate the helper on the updated base
+
+Integrate the landed recipe and producer changes into the existing helper PR.
+The permission change remains limited to the local comparison-commit lookup.
+
+## HELPER-BASE-INSPECTION-001 — Allow General to identify the comparison commit
+
+The exact `git rev-parse origin/main` lookup is allowed. Fetch, commit,
+worktree creation and cycle registration remain denied. A disposable native
+Build session delegates these commands to General against both rendered and
+projected configurations. Draft delivery to `main`; no service restart required.
+
 ## MODEL-ROUTES-001 — Shared planning and worker defaults
 
 Ship native Plan and Build model/variant defaults in the managed config and

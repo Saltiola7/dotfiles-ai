@@ -14,13 +14,15 @@ The operator approved the context ownership below and this plan:
 - Local checks supply required CI. No hosted runner and no required Dagger
   check.
 - The guard is built as maintained code. The stale-base risk is not accepted.
-- The work-organization repository joins as a slice. The operator authors it and
-  decides its enrollment.
+- Work-organization enrollment is a later decision after the independent
+  personal GitHub pilot; neither is needed for Forgejo.
 - A lifecycle gap is fixed first: a plain draft PR cycle gets a corrective
   follow-up route. Delivered.
 - The controller is adapted to a real repository as its own slice. Delivered.
-- The owner-side provider is ready: its interfaces are settled in the
-  specification, with the findings of the dispatch verification on the fixture.
+- The [owner-side provider (#399)](https://github.com/Saltiola7/dotfiles-ai/pull/399)
+  and [local CI producer (#400)](https://github.com/Saltiola7/dotfiles-ai/pull/400)
+  landed on `main`. Their source delivery is recorded; installation and real
+  consumer qualification are still pending.
 - Credentials are systemd user credentials, enrolled from a terminal. The
   read-only broker stays read-only.
 - The consumer needs no separate pull-request approval; the operator's
@@ -55,6 +57,12 @@ denial, and the same merge with one exact grant landed with the expected
 parents and tree. Reading the pinned version's source for it settled the
 provider's interfaces. No real repository was ever enrolled, and the personal
 preference was never set.
+
+On the real consumer, ordinary protected delivery works and the validation
+definition is committed. A guard preview installed no hook. A manual one-core
+run and independent native `local/ci` do not qualify the managed launcher,
+install the producer/provider, or verify dispatch on that target. Retain the
+Draft PR default while those steps are outstanding.
 
 ## Context ownership
 
@@ -94,9 +102,10 @@ The [manifest](MANIFEST.json) records requirements, ownership and dependencies.
 | `forgejo-guard` | Git Hosting | none | Maintained guard source and installer; 31 cases and the new cases pass; preview writes nothing; approved install writes only the wrapper and private configuration; a merge without a grant draws the guard's denial; removal restores the recorded state |
 | `forgejo-controller-consumer` | DBSCTR Lifecycle | none | Grants without the fixture marker, the standard HTTPS port, a managed provider name, a policy-aware review; the controller runs as a transient user service holding two credentials, and nothing reaches a Build process |
 | `forgejo-ci-producer` | DBSCTR Lifecycle | none | Managed producer publishes the exact candidate's status with an execution receipt; the worker environment holds no credential |
+| `forgejo-ci-one-core` | DBSCTR Lifecycle | `forgejo-ci-producer` | Follow-up to delivered source: the managed launcher enforces one CPU for the credential-free worker and descendants, runs the exact committed argv, and refuses to run if enforcement is unavailable. |
 | `forgejo-owner-provider` | DBSCTR Lifecycle | `forgejo-controller-consumer` | Managed provider keeps the fixture operations; a production grant carries the activation identity and a fixture grant is refused; server objects, credential handoff, server trust, merge permission, pull request identity, grant submission and refusal evidence follow the specification |
-| `forgejo-consumer-enrollment` | Dotfiles AI Distribution | controller, producer, provider | One consumer enrolled: protection binding administrators, required status, identities, guard digest, policy table |
-| `forgejo-consumer-qualification` | DBSCTR Lifecycle | enrollment | One bounded grant delivers one slice with a verified receipt; the tally is readable; the preference is set afterwards |
+| `forgejo-consumer-enrollment` | Dotfiles AI Distribution | guard, controller, producer, one-core launcher, provider | Loaded bytes and actual worker verified; scoped credentials and policy, ordinary actor and independent CI verified; real guard denies a natively eligible merge without a grant under unchanged protection. |
+| `forgejo-consumer-qualification` | DBSCTR Lifecycle | enrollment | One approved grant admits the exact tested landing with independent green `local/ci`; fresh receipt/tally readback and rollback verified. Standing Auto remains a separate decision. |
 | `draft-followup-route` | DBSCTR Lifecycle | none | Delivered: a plain draft PR cycle registers a corrective follow-up on its published head; preflight reports without registering; other combinations keep their refusal |
 | `work-repository-auto` | DBSCTR Lifecycle | GitHub Auto qualification in the parity Initiative | The work-organization repository enrolled under the work identity with its own protection and CI evidence |
 
@@ -104,10 +113,9 @@ GitHub qualification stays in the parity Initiative as
 `github-auto-qualification`, under the identity reading in the
 [specification](CONSUMER-AUTO.md#github-qualification).
 
-The first three slices touch disjoint files in two repositories and may proceed
-in any order. One controller keeps one active candidate per target. Enrollment
-is marked `discovering` until its dependencies are delivered; it is then
-promoted in the manifest.
+One controller keeps one active candidate per target. Enrollment stays
+`discovering`: the check definition exists, but installed enforcement, identity
+and dispatch on the real target still need evidence.
 
 ## Decisions
 
@@ -115,7 +123,7 @@ promoted in the manifest.
 | --- | --- |
 | Order | Forgejo consumer first. GitHub in parallel. |
 | Identity | The operator's own account publishes and merges, through a dedicated narrow credential, only where protection binds administrators. A separate CI account produces the status. |
-| Required CI | The consumer's project-selected validation, run locally and published as the native status |
+| Required CI | The committed serial unittest argv, enforced on one workstation core and published as native `local/ci` by the separate CI account. No CI runner on the forge host and no required Dagger job. |
 | Stale-base race | Closed by the server guard, as in the fixture. Not accepted as a risk. |
 | Work repository | In this Initiative as its own slice. The operator authors it and decides. It waits for GitHub Auto qualification. |
 | Lifecycle gap | `draft-followup-route`, delivered. |
@@ -127,39 +135,35 @@ promoted in the manifest.
 
 ## Delegation handoff
 
-Ready now, each in its own checkout:
+Source delivered:
 
 - `forgejo-guard`: delivered in public dotfiles: the guard
   source, its harness and the setup entry point. Off-limits: backup and
   topology files.
 - `forgejo-controller-consumer`: delivered. It settled the controller package,
   the recipe parser and the service start.
-- `forgejo-ci-producer`: a dotfiles-ai checkout, in parallel with the
-  provider slice; its files do not overlap.
-  Writable paths are disjoint files under the integration coordinator package
-  and their tests. The lifecycle changelog and shared entry points are shared
-  resources, so Gate Commits that touch them are serialized.
-- `forgejo-owner-provider`: a dotfiles-ai checkout, in parallel with the
-  producer slice. It implements the settled bridge contract and the provider
-  interfaces in the specification.
-  Writable paths are disjoint files under the integration coordinator package
-  and their tests. The lifecycle changelog and shared entry points are shared
-  resources, so Gate Commits that touch them are serialized.
-- `github-auto-qualification`: a dotfiles-ai checkout after its receipt.
+- `forgejo-ci-producer`: runs the committed check definition against the exact
+  candidate and publishes status as the independent CI account.
+- `forgejo-owner-provider`: implements the owner-side bridge and fixed grant
+  writer transport defined in the specification.
 
 Wait for evidence:
 
-- `forgejo-consumer-enrollment` starts when the three source slices are merged
-  and installed.
+- `forgejo-ci-one-core` is ready for managed launcher implementation; a successful
+  manual run does not deliver it.
+- `forgejo-consumer-enrollment` needs approved installs and readback of
+  exact bytes, a check plan pinned to the consumer's committed `.forgejo/ci.json`,
+  deliberately enrolled identities (including CI self-identification),
+  repository policy and a real-target missing-grant denial without weakening
+  protection. See [consumer enrollment](CONSUMER-AUTO.md#consumer-enrollment).
 - `forgejo-consumer-qualification` starts when enrollment is verified.
+- `github-auto-qualification` needs the local recipe tooling and exact pilot
+  enrollment in the parity Initiative.
 - `work-repository-auto` starts when the operator selects it and GitHub Auto
   qualification is delivered.
 
-One file is shared by the producer and provider slices: the committed-document
-test, `tests/test_forgejo_consumer_initiative.py`, pins the manifest's slice
-states and follows the imported record. Each cycle updates it to the record it
-imports, with the same text, so the second delivery merges cleanly; Gate Commits
-that touch it are serialized.
+The committed-document test, `tests/test_forgejo_consumer_initiative.py`, pins
+the delivered source slices separately from pending consumer enrollment.
 
 One primary owns every slice, because the slices share one grant, one journal
 and one target. Helpers may research read-only.

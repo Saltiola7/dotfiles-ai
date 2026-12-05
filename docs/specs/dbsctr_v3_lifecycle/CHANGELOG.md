@@ -1,5 +1,10 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## FOLLOWUP-READBACK-002 — Reconcile the readback fix with the accepted base
+
+Keep the bounded PR readback and single-push behavior alongside the updated
+evidence profile and Forgejo worker controls.
+
 ## FOLLOWUP-READBACK-001 — Verify a lagging follow-up PR after push
 
 Final Push rereads an open follow-up PR when its head still shows the approved
@@ -7,6 +12,44 @@ prefix but Git confirms the owned tip. The same check applies after a lost push
 reply. Ref drift, another PR head, missing proof or an exhausted read budget
 still leaves delivery unconfirmed. Local Git fixtures cover these cases and
 check that no push is replayed. Source-only draft PR to `main`.
+
+## EVIDENCE-HOST-OWNER-BASE-004 — Refresh after helper inspection update
+
+Reconcile PR #418 with `main` after #420. The evidence backend and host
+ownership check are unchanged.
+
+## EVIDENCE-HOST-OWNER-BASE-003 — Refresh after Forgejo CI confinement
+
+Reconcile PR #418 with `main` after #419 and preserve both changelog
+histories. The host ownership check is unchanged.
+
+## EVIDENCE-HOST-OWNER-BASE-002 — Refresh after GitHub recipe tooling
+
+Reconcile PR #418 with `main` after #421. Keep both changelog histories
+and the existing host ownership check.
+
+## EVIDENCE-HOST-OWNER-BASE-001 — Refresh sandbox ownership PR
+
+Reconcile PR #418 with the updated validation runner on `main`. The
+host ownership check and its documentation are unchanged.
+
+## EVIDENCE-HOST-OWNER-001 — Document sandbox ownership checks
+
+The lifecycle profile distinguishes the host launcher’s root-ownership
+check from the overflow UID visible inside the evidence namespace.
+
+## FORGEJO-CI-ONE-CORE-REFRESH-001 — Reconcile the recipe tooling landing
+
+Keep both source changes and validate the combined initiative assertions and
+worker and recipe tests before updating the existing pull request.
+
+## FORGEJO-CI-ONE-CORE-001 — Confine the workstation CI worker
+
+The managed Forgejo producer verifies a singleton CPU mask and an inherited
+affinity-change denial before executing the committed validation command.
+Worker tests exercise the serial unittest command and its child. Missing
+confinement leaves validation unavailable. Source delivery targets a draft PR;
+installed producer identity and consumer enrollment require separate evidence.
 
 ## GITHUB-RECIPE-TOOLING-001 — Author and preview a private pilot recipe
 

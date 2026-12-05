@@ -75,6 +75,59 @@ def test_worker_sees_checkout_and_no_host_credentials(tmp_path, monkeypatch, exi
     assert producer.validate(work, definition, int(datetime.now(timezone.utc).timestamp()) + 10) == conclusion
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux affinity and seccomp")
+def test_one_core_worker_executes_serial_definition_and_bounds_descendants(tmp_path):
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    allowed = os.sched_getaffinity(0)
+    probe = f"""
+import errno, os
+assert os.sched_getaffinity(0) == {{{min(allowed)}}}
+try:
+    os.sched_setaffinity(0, {allowed!r})
+except OSError as exc:
+    assert exc.errno == errno.EPERM
+else:
+    raise AssertionError("affinity change permitted")
+"""
+    argv = ["/usr/bin/python3", "-B", "-m", "unittest", "discover", "-s", "tests"]
+    (tests / "probe.py").write_text(probe)
+    (tests / "test_bound.py").write_text(f"""
+import pathlib, runpy, subprocess, sys, unittest
+
+class Bound(unittest.TestCase):
+    def test_bound(self):
+        cmdline = pathlib.Path('/proc/self/cmdline').read_bytes().split(b'\\0')[:-1]
+        self.assertEqual(cmdline, {[os.fsencode(arg) for arg in argv]!r})
+        runpy.run_path("tests/probe.py")
+        subprocess.run([sys.executable, "tests/probe.py"], check=True)
+        pathlib.Path('verified').touch()
+""")
+    worker = ["/usr/bin/python3", "-I", "-S", "-c", producer._ONE_CORE_WORKER]
+    result = subprocess.run([*worker, *argv], cwd=tmp_path, env={"PATH": "/usr/bin:/bin"},
+                            stdout=subprocess.PIPE, timeout=10, check=True)
+    assert result.stdout == b"ready"
+    assert (tmp_path / "verified").exists()
+    # Inherited seccomp prevents a nested launch from establishing its initial mask.
+    refused = subprocess.run([*worker, *worker, "/usr/bin/touch", "unexpected"], cwd=tmp_path,
+                             env={"PATH": "/usr/bin:/bin"}, capture_output=True, timeout=10)
+    assert refused.returncode != 0
+    assert not (tmp_path / "unexpected").exists()
+    if Path("/usr/bin/bwrap").is_file():
+        (tmp_path / "verified").unlink()
+        assert producer.validate(tmp_path, producer.Definition(".", tuple(argv), 5), deadline()) == "success"
+        assert (tmp_path / "verified").is_file()
+
+
+@pytest.mark.skipif(not Path("/usr/bin/bwrap").is_file(), reason="Linux bubblewrap required")
+def test_clean_launcher_exit_without_enforcement_is_unavailable(tmp_path, monkeypatch):
+    monkeypatch.setattr(producer, "_ONE_CORE_WORKER", "raise SystemExit(0)")
+    definition = producer.Definition(".", ("/usr/bin/touch", "unexpected"), 5)
+    with pytest.raises(core.Unavailable, match="forgejo_ci_worker_unavailable"):
+        producer.validate(tmp_path, definition, deadline())
+    assert not (tmp_path / "unexpected").exists()
+
+
 class Publisher:
     def __init__(self, binding):
         self.binding = binding
