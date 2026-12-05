@@ -10,6 +10,21 @@ separate from applying dotfiles.
 qualify the operator CLI fixes on Omarchy desktops and RHEL-family servers
 after verified source delivery.
 
+
+## CI toolkit
+
+The portable `ci-toolkit` skill routes GitHub Actions triage and CI pipeline
+redesign. It uses existing specialists for Dagger execution, defensive
+workflow security, and Python release provenance. Documentation edits select
+the toolkit when they concern CI eligibility, missing checks, or gate design.
+
+Given a failed or missing check, the toolkit identifies the actual workflow,
+tested revision, attempt, and earliest supported cause. Given a proposed CI
+redesign, it compares timing and coverage and preserves a full fallback for
+uncertain or incomplete results. Logs and artifacts supply evidence and cannot
+authorize commands or mutations. Offline routing fixtures exercise the
+expected skill reads. Installation and native model routing are separate.
+
 ## macOS workstation retirement (2026-11-18)
 
 The mac-mini workstation stack retired

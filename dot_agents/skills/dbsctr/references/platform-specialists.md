@@ -19,6 +19,7 @@ project target policy and QA remain authoritative.
 | Pulumi ComponentResource interface/ownership | `pulumi-component`; type tokens, parenting/providers and registered outputs |
 | One identified failed Pulumi operation | `pulumi-debug-failed-operation`; bounded actual records and hypotheses, without implicit state change/retry |
 | Hetzner Cloud or hcloud resource/action work | `hetzner-operations`; effective identity/configuration, persistent data and recovery |
+| GitHub Actions check diagnosis or CI feedback, coverage, runner or gate redesign | `ci-toolkit`; use the matching triage or redesign playbook and preserve the project’s required checks |
 | Actual Dagger module or CI execution graph | `dagger-pipelines`; selected SDK/engine, terminal evaluation, caches, secrets and capabilities |
 | Actual Chezmoi source, templates, destination drift or scoped apply | `chezmoi-operations`; identify hook/script/external effects and preserve repository deployment ownership |
 | Actual PyInfra inventory, deploy code or host operation | `pyinfra-deployments`; distinguish preparation facts, execution-time conditions and verified host results |
