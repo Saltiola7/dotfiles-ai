@@ -1,0 +1,21 @@
+#!/bin/bash
+set -euo pipefail
+
+# Herdr {{ .dotfiles_ai.herdr.version }} supplies the matching OpenCode integration.
+herdr={{ .dotfiles_ai.herdr.executable | quote }}
+case "$herdr" in "~/"*) herdr="$HOME/${herdr#\~/}" ;; esac
+package=Saltiola7/dotfiles/herdr-plugins/session-parker
+ref=c939547bd05fe6518e22dc009ed63d27863dfce4
+
+# Herdr owns the registry. Keep local development links and explicit disables.
+installed=$("$herdr" plugin list --plugin herdr-session-parker --json | jq -r '
+    .result.plugins[] |
+    if .source.kind == "local" or .enabled == false then "keep"
+    else "\(.source.owner)/\(.source.repo)/\(.source.subdir)@\(.source.resolved_commit)" end')
+case "$installed" in
+    keep|"$package@$ref") ;;
+    ""|"$package@"*) "$herdr" plugin install "$package" --ref "$ref" --yes ;;
+    *) echo "Session Parker is installed from another source: $installed" >&2; exit 1 ;;
+esac
+
+"$herdr" integration install opencode

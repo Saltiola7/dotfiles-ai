@@ -6,6 +6,9 @@ uv.lock
 .config/dotfiles-ai/runtime/dvc/requirements.in
 {{ $linux := eq .chezmoi.os "linux" }}
 {{ $workstation := and $linux .dotfiles_ai.linux_workstation.enabled }}
+{{ if not (and $workstation (not .dotfiles_ai.remote_user_environment.enabled)) }}
+install-herdr-session-parker.sh
+{{ end }}
 {{ $guestDVC := and $workstation (eq .chezmoi.arch "arm64") (not .dotfiles_ai.remote_user_environment.enabled) (not .dotfiles_ai.headless_server.enabled) (eq .dotfiles_ai.try_omarchy.managed_dvc true) }}
 {{ if not (or (eq .chezmoi.os "darwin") (and $linux .dotfiles_ai.remote_user_environment.enabled) $guestDVC) }}
 install-managed-dvc.sh

@@ -470,6 +470,12 @@ Omarchy shell configuration and disables guest VMs in the example. It does not
 use the [RHEL target](#rhel-target).
 Authenticate providers separately on the laptop.
 
+In Herdr, press `Ctrl+B`, then `i` to park an idle OpenCode pane. Its tab
+keeps a marker with the conversation title and session ID. Press `Ctrl+B`,
+then `u` in the marker to resume. The workstation installs the pinned
+[Session Parker plugin](https://github.com/Saltiola7/dotfiles/tree/c939547bd05fe6518e22dc009ed63d27863dfce4/herdr-plugins/session-parker)
+and Herdr's OpenCode integration; existing local plugin links and bookmarks are preserved.
+
 On Omarchy (including Try Omarchy), the workstation profile also ensures that
 `openai-codex-desktop`, the ChatGPT desktop app with Codex, is installed.
 It uses Omarchy's pacman helper; repeat applies skip an installed package,
