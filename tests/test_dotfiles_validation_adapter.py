@@ -115,3 +115,7 @@ def test_portable_junit_export_uses_per_observation_directory(snapshot, tmp_path
         "trigger": "checkpoint", "check": check, "config": config, "log_path": str(tmp_path / "portable.log")})
     assert result["status"] == "passed"
     assert result["runtime"]["test_identity"]["case_count"] == 1
+
+
+def test_controlled_selector_qualification():
+    pytest.fail("controlled selector qualification failure")
