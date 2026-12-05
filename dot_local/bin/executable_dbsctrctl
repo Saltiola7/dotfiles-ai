@@ -151,6 +151,7 @@ class DVCCommandUnavailable(RuntimeError):
 
 LOCAL_COMPLETION_GIT: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
     "local_completion_git", default=None)
+UNBOUND_NATIVE_WRITE = contextvars.ContextVar("unbound_native_write", default=False)
 INITIATIVE_PUBLICATION_DEADLINE = contextvars.ContextVar("initiative_publication_deadline", default=None)
 FORGEJO_SYSTEMD_LOCATOR: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "forgejo_systemd_locator", default=None)
@@ -172,9 +173,10 @@ def git_environment(environment):
 
 
 @contextlib.contextmanager
-def local_completion_git_context():
+def local_completion_git_context(*, scratch_parent=None):
     """Keep completion reads offline and suppress configured command execution."""
-    with tempfile.TemporaryDirectory(prefix="dbsctr-local-read-") as directory:
+    with tempfile.TemporaryDirectory(prefix="dbsctr-local-read-", dir=scratch_parent or
+                                     (LOCAL_COMPLETION_GIT.get() or {}).get("HOME")) as directory:
         environment = _forgejo_environment(Path(directory))
         environment.update(GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1",
                            GIT_OPTIONAL_LOCKS="0", GIT_ALLOW_PROTOCOL="")
@@ -3275,6 +3277,13 @@ def read_cycle_record(root, path, label="Cycle Record", *, historical=False, max
     if "completion_reconciliation" in record:
         with local_completion_git_context():
             validate_completion_reconciliation(root, record)
+    if ((native and record.get("state") == "retired" and record["execution"]["origin"] == "registered"
+         and record.get("worktree", {}).get("created_by_dbsctr") is False)
+            or isinstance(record.get("retirement"), dict) and "schema_version" in record["retirement"]):
+        try:
+            verify_empty_retirement(root, record)
+        except (RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            fail("invalid native empty retirement custody")
     validate_record_evidence_bindings(root, record)
     if isinstance(record.get("delivery"), dict) and "follow_up" in record["delivery"]:
         validate_follow_up(root, record)
@@ -3667,6 +3676,8 @@ def load(root, *, bindings=True):
         fail("active DBSCTR record is missing")
     record = read_cycle_record(root, path)
     if native_workspace_execution(record):
+        if UNBOUND_NATIVE_WRITE.get() and record["execution"]["origin"] == "registered":
+            fail("native cycle appeared after mutation selection; retry against its exact checkout")
         verify_native_workspace_backup(root, record)
         if not record_worktree_matches(root, record, root):
             fail("native workspace checkout identity changed")
@@ -3702,13 +3713,23 @@ def is_v32(record):
 
 
 @contextlib.contextmanager
-def target_lock(root, record):
+def target_lock(root, record, *, strict=False):
     target = record.get("delivery", {}).get("lock_id")
     if not target:
         target = delivery_lock_id(record["git"]["remote"].get("push_url"), record["git"]["upstream"])
     path = cycle_dir(root) / "locks" / f"{target}.lock"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a+", encoding="utf-8") as handle:
+    if strict:
+        empty_require(isinstance(target, str) and re.fullmatch(r"[0-9a-f]{24}", target), "custody_changed")
+        managed_directory(root, path.parent, create=True)
+        handle = os.fdopen(os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600), "r+")
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle = path.open("a+", encoding="utf-8")
+    with handle:
+        if strict:
+            item = os.fstat(handle.fileno())
+            empty_require(stat.S_ISREG(item.st_mode) and item.st_uid == os.getuid()
+                          and item.st_nlink == 1 and not item.st_mode & 0o022, "custody_changed")
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -8143,6 +8164,10 @@ def require_registration_available(root, cycle_id):
         if index >= 10000:
             fail("active cycle inventory exceeds its bound")
         existing = read_cycle_record(root, candidate, historical=True)
+        meta = existing.get("retirement") or {}
+        if (meta.get("schema_version") == 1 and meta["pointer_status"] in {"pending", "conflict"}
+                and native_git_directory(root, existing) == git_dir(root).resolve()):
+            fail("empty retirement pointer reconciliation is pending")
         if existing.get("state") not in {"active", "finalizing"}:
             continue
         if native_workspace_execution(existing):
@@ -8155,7 +8180,7 @@ def require_registration_available(root, cycle_id):
 
 
 @contextlib.contextmanager
-def registration_lock(root, args):
+def registration_lock(root, args, *, timeout=2):
     require_native_checkout(root, args, clean=False)
     if not isinstance(args.cycle_id, str) or not OPAQUE_ID.fullmatch(args.cycle_id):
         fail("cycle ID must be a bounded simple filename")
@@ -8163,7 +8188,7 @@ def registration_lock(root, args):
     # Short registration transaction locks, not runtime writer leases or tool admission.
     with contextlib.ExitStack() as stack:
         for key in sorted({checkout, args.cycle_id}):
-            stack.enter_context(evidence_lock(root, key, timeout=2))
+            stack.enter_context(evidence_lock(root, key, timeout=timeout))
         yield
 
 
@@ -9303,86 +9328,544 @@ def cycle_retirement_reason(value):
     return normalized
 
 
+class EmptyRetirementBlocked(RuntimeError):
+    """A bounded public reason, never an input value or native error."""
+
+
+def empty_require(condition, code):
+    if not condition:
+        raise EmptyRetirementBlocked(code)
+
+
+def empty_identity(path):
+    value = path.lstat()
+    empty_require(stat.S_ISDIR(value.st_mode) and value.st_uid == os.getuid()
+                  and not value.st_mode & 0o022 and path == path.resolve(), "custody_changed")
+    return [str(path), value.st_dev, value.st_ino]
+
+
+def empty_stamp(item):
+    return [item.st_dev, item.st_ino, item.st_uid, item.st_gid, item.st_mode,
+            item.st_nlink, item.st_size, item.st_ctime_ns, item.st_mtime_ns]
+
+
+def empty_file(name, limit, *, directory=None, object_format=None, keep=False):
+    """Read a single regular file without following the final name, including on recheck."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(name, flags, dir_fd=directory), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        empty_require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                      and info.st_nlink == 1 and not info.st_mode & 0o7022 and info.st_size <= limit,
+                      "unclassified_file")
+        digest = hashlib.new(object_format or "sha256")
+        if object_format:
+            digest.update(f"blob {info.st_size}\0".encode("ascii"))
+        contents = bytearray()
+        remaining = info.st_size
+        while remaining:
+            chunk = stream.read(min(remaining, 1024 * 1024))
+            empty_require(chunk, "inventory_changed")
+            digest.update(chunk)
+            if keep:
+                contents.extend(chunk)
+            remaining -= len(chunk)
+        stamp = empty_stamp(info)
+        empty_require(not stream.read(1) and empty_stamp(os.fstat(stream.fileno())) == stamp
+                      and empty_stamp(os.stat(name, dir_fd=directory, follow_symlinks=False)) == stamp,
+                      "inventory_changed")
+    return stamp, digest.hexdigest(), bytes(contents)
+
+
+def empty_birth_plan(record):
+    # Compare complete birth shapes. Unknown writers, receipts, progress and enrollments retain work.
+    required = {"schema_version", "method_revision", "created_at", "cycle_id", "context", "risk", "delivery_intent",
+                "engineering_profile", "applicability_plan", "git", "worktree", "delivery", "state",
+                "commits", "gates", "evidence", "metrics", "artifact_reviews", "runtime", "execution",
+                "preservation_policy"}
+    empty_require(required <= record.keys() <= required | {"completion_contract"}
+                  and type(record["schema_version"]) is int and record["schema_version"] == 5
+                  and native_workspace_execution(record) and record["execution"]["origin"] == "registered"
+                  and record["state"] == "active" and record["commits"] == [] and external_timestamp(record["created_at"])
+                  and record["delivery_intent"] in {"local", "merge", "release", "deploy", "draft_pr"}
+                  and isinstance(record["context"], str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", record["context"])
+                  and record["risk"] in RISK_RANK and record["preservation_policy"] is None
+                  and record["runtime"] == {"adapters": {}}
+                  and record["worktree"]["created_by_dbsctr"] is False, "registration_not_pristine")
+    birth_metrics = dict.fromkeys(("gate_failure_count", "gate_reopen_count", "remediation_round_count"), 0)
+    plan = record["applicability_plan"]
+    empty_require(set(plan) == {"profile", "gates"} and set(plan["gates"]) == set(GATES)
+                  and plan["profile"] in {f"docs/specs/{record['context']}/{name}.md" for name in ("README", "PROFILE")}
+                  and set(record["git"]) == {"head", "branch", "upstream", "dirty_paths", "pre_cycle_ahead_commits", "remote"}
+                  and set(record["worktree"]) == {"id", "branch", "git_dir", "locator", "base_commit", "created_by_dbsctr"}
+                  and set(record["engineering_profile"]) == {"path", "blob"}
+                  and record["engineering_profile"]["path"] == plan["profile"]
+                  and record["git"]["dirty_paths"] == record["git"]["pre_cycle_ahead_commits"] == []
+                  and amendment_bytes(record["metrics"]) == amendment_bytes(birth_metrics)
+                  and amendment_bytes(record["evidence"]) == amendment_bytes({"version": 1, "items": {}})
+                  and record["artifact_reviews"] == {key: {"result": "pending", "reason": None, "reviewed_at": None}
+                                                     for key in ARTIFACTS}, "registration_not_pristine")
+    gates = {}
+    for name, item in plan["gates"].items():
+        required_gate = item.get("applicability") == "required"
+        empty_require((required_gate and set(item) == {"applicability"}) or (
+            name not in MANDATORY_GATES and item.get("applicability") == "not_applicable"
+            and set(item) == {"applicability", "reason"} and isinstance(item["reason"], str)
+            and item["reason"].strip()), "registration_not_pristine")
+        gates[name] = {**item, "result": "pending" if required_gate else "not_run"}
+    empty_require(record["gates"] == gates, "registration_not_pristine")
+    if "completion_contract" in record:
+        plan = {**plan, "completion": record["completion_contract"]}
+        plan_completion(record["delivery_intent"], plan)
+    delivery = record["delivery"]
+    fields = {"upstream", "remote", "branch", "lock_id"}
+    draft = record["delivery_intent"] == "draft_pr"
+    empty_require(isinstance(delivery.get("lock_id"), str) and re.fullmatch(r"[0-9a-f]{24}", delivery["lock_id"])
+                  and set(delivery) == fields | ({"base_branch", "base_head", "github"} if draft
+                                             else {"protected_base_branch"})
+                  and (not draft or (delivery["base_head"] == record["git"]["head"]
+                                     and delivery["branch"] == record["git"]["branch"]
+                                     and set(delivery["github"]) == {"host", "account", "repository"}
+                                     and delivery["github"]["host"] == "github.com")), "registration_not_pristine")
+    return plan
+
+
+def empty_dvc(root, pointers, local_config, marker):
+    """Qualify code-only single-output pointers locally; never start DVC in the target checkout."""
+    import runpy
+    empty_require(bool(pointers) and local_config is not None
+                  and (root / ".dvc/config").is_file()
+                  and not any(key.startswith("DVC_") and key != "DVC_NO_ANALYTICS" for key in os.environ),
+                  "dvc_disposition_unavailable")
+    # The managed bootstrap owns cache path, ancestor, device and repository policy rules.
+    name = "executable_worktree-dvc-setup" if Path(__file__).name.startswith("executable_") else "worktree-dvc-setup"
+    bootstrap = runpy.run_path(str(Path(__file__).resolve().with_name(name)))
+    cache = bootstrap["policy_cache"](primary_worktree(root))
+    empty_require(cache is not None and bootstrap["checked_cache"](cache) == cache
+                  and bootstrap["device"](root) == bootstrap["device"](cache)
+                  and not any(path_within(cache, Path(row["worktree"])) or path_within(Path(row["worktree"]), cache)
+                              for row in git_worktrees(root))
+                  and local_config == os.fsencode(f"[cache]\n    type = reflink\n    dir = {cache}\n")
+                  and marker in (None, b""), "dvc_disposition_unavailable")
+    scratch = Path(LOCAL_COMPLETION_GIT.get()["HOME"])
+    runtime = json.loads(removal_run(scratch, ["dvc", "--check-runtime"]), object_pairs_hook=no_duplicate_keys)
+    empty_require(runtime == {"dvc": "3.67.1", "dvc_data": "3.18.3", "dvc_gs": "3.1.0", "backend": "gs"},
+                  "dvc_disposition_unavailable")
+    outputs = set()
+    for target, raw in pointers.items():
+        output = parse_preservation_output(root, target, raw)["path"]
+        empty_require(output not in outputs and not os.path.lexists(root / output), "materialized_dvc_output")
+        outputs.add(output)
+
+
+def empty_checkout_files(root, plan):
+    """Compare actual regular-file Git blob identities to both index and HEAD, including ignored files."""
+    obj_format = lineage_git(root, "rev-parse", "--show-object-format").strip()
+    empty_require(obj_format in {"sha1", "sha256"} and not lineage_git(root, "rev-parse", "--shared-index-path").strip(),
+                  "unsupported_index")
+    sparse = git(root, "config", "--bool", "--get", "core.sparseCheckout", check=False)
+    empty_require(sparse.returncode == 1 or sparse.returncode == 0 and sparse.stdout.strip() == "false",
+                  "unsupported_index")
+    tree = {}
+    for entry in lineage_git(root, "ls-tree", "-rz", "HEAD").split("\0")[:-1]:
+        spec, name = entry.split("\t", 1)
+        mode, kind, oid = spec.split()
+        empty_require(kind == "blob" and mode in {"100644", "100755"} and "\n" not in name
+                      and name not in tree, "unsupported_tree")
+        tree[name] = mode, oid
+    empty_require(len(tree) <= 10000, "inventory_bound")
+    index = {}
+    for entry in lineage_git(root, "ls-files", "--stage", "-v", "-z").split("\0")[:-1]:
+        spec, name = entry.split("\t", 1)
+        flag, mode, oid, stage = spec.split()
+        empty_require(flag == "H" and stage == "0" and name not in index, "unsupported_index")
+        index[name] = mode, oid
+    empty_require(tree == index, "index_changed")
+    allowed_dirs = {p.as_posix() for name in tree for p in PurePosixPath(name).parents}
+    ignored = set(filter(None, lineage_git(root, "ls-files", "--others", "--ignored",
+                                           "--exclude-standard", "-z").split("\0")))
+    plans = {n for n in ignored if re.fullmatch(r"\.dbsctr/plans/[\w.-]+\.json", n, re.ASCII)}
+    config, marker = ".dvc/config.local", ".dvc/tmp/btime"
+    empty_require(len(plans) <= 1 and ignored <= plans | {config, marker}, "unclassified_file")
+    for n in ignored:
+        allowed_dirs.update(p.as_posix() for p in PurePosixPath(n).parents)
+    seen, directories, bootstrap, pointers, entries = set(), set(), {}, {}, []
+    remaining = 1024 ** 3
+    def onerror(error):
+        raise error
+    for parent, subs, names, fd in os.fwalk(root, onerror=onerror, follow_symlinks=False):
+        relative = PurePosixPath(Path(parent).relative_to(root))
+        item = os.fstat(fd)
+        empty_require(len(entries) + len(subs) + len(names) <= 10000
+                      and relative.as_posix() in allowed_dirs and item.st_uid == os.getuid()
+                      and not item.st_mode & 0o022 and item.st_dev == root.stat().st_dev
+                      and (item.st_dev, item.st_ino) not in directories, "unclassified_directory")
+        directories.add((item.st_dev, item.st_ino))
+        entries.append((relative.as_posix(), empty_stamp(item)))
+        for sub in subs:
+            empty_require((relative / sub).as_posix() in allowed_dirs and sub != ".git"
+                          and stat.S_ISDIR(os.stat(sub, dir_fd=fd, follow_symlinks=False).st_mode),
+                          "unclassified_directory")
+        for child in names:
+            name = (relative / child).as_posix()
+            empty_require(len(os.fsencode(name)) <= 4096, "inventory_bound")
+            empty_require(name in tree or name in ignored or name == ".git", "unclassified_file")
+            is_pointer = name.endswith(".dvc")
+            small = name in ignored or is_pointer or name == ".git"
+            limit = min(remaining, 256 * 1024 if small else remaining)
+            stamp, digest, raw = empty_file(child, limit, directory=fd,
+                                           object_format=obj_format if name in tree else None, keep=small)
+            remaining -= stamp[6]
+            entries.append((name, stamp, digest))
+            if name in tree:
+                mode = "100755" if stamp[4] & stat.S_IXUSR else "100644"
+                empty_require(tree[name] == (mode, digest), "tracked_file_changed")
+                seen.add(name)
+                if is_pointer:
+                    pointers[name] = raw
+            elif name in ignored:
+                bootstrap[name] = raw
+    empty_require(seen == tree.keys() and bootstrap.keys() == ignored, "inventory_changed")
+    for name in plans:
+        empty_require(amendment_bytes(json.loads(bootstrap[name], object_pairs_hook=no_duplicate_keys))
+                      == amendment_bytes(plan), "registration_plan_changed")
+    empty_require(not any(PurePosixPath(n).name in {"Dvcfile", "dvc.yaml", "dvc.lock"} or
+                          ".dvc" in PurePosixPath(n).parts[:-1] and not n.startswith(".dvc/") for n in tree),
+                  "dvc_disposition_unavailable")
+    if pointers or (root / ".dvc").exists() or {config, marker}.intersection(ignored):
+        empty_dvc(root, pointers, bootstrap.get(config), bootstrap.get(marker))
+    manifest = amendment_bytes(sorted(entries))
+    empty_require(len(manifest) <= 8 * 1024 * 1024, "inventory_bound")
+    return amendment_hash(manifest)
+
+
+def empty_pointer_observation(root, pointer):
+    empty_require(safe_directory(common_git_dir(root).resolve(), pointer.parent), "pointer_conflict")
+    if not os.path.lexists(pointer):
+        return None
+    stamp, digest, raw = empty_file(pointer, 512, keep=True)
+    identifier = raw.decode("ascii").removesuffix("\n")
+    empty_require(OPAQUE_ID.fullmatch(identifier) and raw == (identifier + "\n").encode(), "pointer_conflict")
+    return {"stamp": stamp, "sha256": digest, "cycle_id": identifier}
+
+
+def empty_check_writers(root, cycle):
+    """Recognize same-user CLI writers; absence is not proof that old clients cannot write."""
+    for proc in proc_numbered(Path("/proc"), 8192):
+        try:
+            if int(proc.name) == os.getpid() or proc.stat().st_uid != os.getuid():
+                continue
+            comm = proc_bytes(proc / "comm", 256).strip()
+            if not (comm.startswith(b"python") or b"dbsctrctl" in comm):
+                continue
+            argv = proc_bytes(proc / "cmdline", 128 * 1024).split(b"\0")
+            for index, arg in enumerate(argv[:6]):
+                if os.path.basename(arg) not in (b"dbsctrctl", b"executable_dbsctrctl") or index + 1 >= len(argv):
+                    continue
+                cmd = os.fsdecode(argv[index + 1])
+                if cmd in CONTINUATION_READ_COMMANDS:
+                    break
+                if cmd == "cycle-retire" and b"--preview" in argv:
+                    break
+                if b"--cycle-id" in argv and os.fsencode(cycle) not in argv:
+                    break
+                if Path(os.readlink(proc / "cwd")).is_relative_to(root):
+                    raise EmptyRetirementBlocked("cycle_writer_active")
+                break
+        except (FileNotFoundError, ProcessLookupError):
+            # A process which exited while being observed is not a live writer.
+            continue
+
+
+def empty_private_work(root, cycle, digest):
+    directory = cycle_dir(root)
+    for folder in ("preservation", "graphify"):
+        empty_require(not os.path.lexists(directory / folder / cycle), "private_work_present")
+    birth = directory / "integration/links/birth"
+    if safe_directory(common_git_dir(root).resolve(), birth):
+        empty_require(not os.path.lexists(birth / (cycle + ".json")), "registration_enrolled")
+    evidence = directory / "evidence" / cycle
+    if os.path.lexists(evidence):
+        empty_require(managed_directory(root, evidence)
+                      and not (set(inventory_children(evidence, 10000)) - {evidence / "empty-retirement"}),
+                      "private_work_present")
+        journal = evidence / "empty-retirement"
+        if os.path.lexists(journal):
+            empty_require(managed_directory(root, journal), "private_work_present")
+            for target in inventory_children(journal, 128):
+                before, approved = empty_receipt_paths(root, cycle, target.name)
+                preview = target / "preview.json"
+                empty_require(managed_directory(root, target), "private_work_present")
+                contents = set(inventory_children(target, 4))
+                if not contents and target.name == digest:
+                    continue  # Interrupted before publishing the first preview.
+                empty_require(preview in contents <= {before, approved, preview} and preview.stat().st_size <= 65536,
+                              "private_work_present")
+                stored = amendment_json(root, preview)
+                empty_require(set(stored) == {"cycle_id", "reason", "disposition", "common", "record", "admin",
+                                              "checkout", "branch", "head", "before_sha256", "pointer", "index", "inventory"}
+                              and continuation_digest(stored) == target.name and stored["cycle_id"] == cycle
+                              and stored["common"] == empty_identity(common_git_dir(root).resolve()), "invalid_retirement_proof")
+                # A prepared write is not retirement. Only its original approved
+                # snapshot may resume it. Older read-only previews are harmless.
+                empty_require(target.name == digest or not (os.path.lexists(before) or os.path.lexists(approved)),
+                              "prepared_intent_changed")
+
+
+def empty_snapshot(root, path, record, reason):
+    plan = empty_birth_plan(record)
+    cycle, wt, state = record["cycle_id"], record["worktree"], record["git"]
+    common, admin = common_git_dir(root).resolve(), git_dir(root).resolve()
+    empty_require(record_worktree_matches(root, record, root, bindings=False) and admin != common
+                  and wt["id"] == worktree_id(root) and wt["branch"] == state["branch"]
+                  and state["upstream"] == record["delivery"]["upstream"] == upstream(root)
+                  and state["remote"] == remote_destination(root, state["upstream"])
+                  and record["engineering_profile"]["blob"] == lineage_git(
+                      root, "rev-parse", "--verify", "HEAD:" + plan["profile"]).strip()
+                  and wt["locator"] == {"root": "cycle_worktree", "path": "."}
+                  and wt["base_commit"] == state["head"] == lineage_git(root, "rev-parse", "HEAD").strip()
+                  and wt["branch"] not in {"main", "master", record["delivery"].get("base_branch"),
+                                           record["delivery"].get("protected_base_branch")}, "checkout_changed")
+    for ref in ("HEAD", "refs/heads/" + wt["branch"]):
+        history = lineage_git(root, "reflog", "show", "--format=%H", ref).splitlines()
+        empty_require(bool(history) and set(history) == {state["head"]}, "checkout_history_changed")
+    inventory = inventory_repository(root)
+    records, unknown = inventory_cycles(inventory)
+    owners = [value["id"] for (kind, bound), value, name in records
+              if name == wt["branch"] or bound == str(admin if kind == "admin" else root) or value["id"] == cycle]
+    empty_require(not unknown and owners == [cycle], "ambiguous_ownership")
+    pointer = active_path(root)
+    observation = empty_pointer_observation(root, pointer)
+    empty_require(observation is not None and observation["cycle_id"] == cycle
+                  and not any(os.path.lexists(p) for p in (legacy_active_path(root), legacy_cycle_dir(root) / "active")
+                              if p != pointer), "pointer_conflict")
+    # Reject other pointers claiming this ID (including retained per-worktree legacy pointers).
+    roots = [cycle_dir(root) / "worktrees", common / "worktrees"]
+    for base in roots:
+        for owner in inventory_children(base, 10000):
+            candidate = owner / ("active" if base == roots[0] else "dbsctr/active")
+            if candidate != pointer and os.path.lexists(candidate):
+                empty_require(empty_pointer_observation(root, candidate)["cycle_id"] != cycle, "pointer_conflict")
+    empty_require(not any(os.path.lexists(admin / name) for name in (
+        "index.lock", "HEAD.lock", "MERGE_HEAD", "MERGE_AUTOSTASH", "CHERRY_PICK_HEAD", "REVERT_HEAD",
+        "REBASE_HEAD", "BISECT_START", "rebase-apply", "rebase-merge", "sequencer"))
+        and not any(os.path.lexists(common / name) for name in
+                    ("packed-refs.lock", "config.lock", "refs/heads/" + wt["branch"] + ".lock")),
+        "git_operation_active")
+    empty_check_writers(root, cycle)
+    raw = amendment_read(root, path)
+    empty_require(json.loads(raw, object_pairs_hook=no_duplicate_keys) == record, "record_changed")
+    proof = {"cycle_id": cycle, "reason": reason, "disposition": "empty", "common": empty_identity(common),
+             "record": empty_stamp(path.lstat()), "admin": empty_identity(admin), "checkout": empty_identity(root),
+             "branch": wt["branch"], "head": state["head"], "before_sha256": amendment_hash(raw), "pointer": observation,
+             "index": list(empty_file(admin / "index", 8 * 1024 * 1024)[:2]), "inventory": empty_checkout_files(root, plan)}
+    empty_private_work(root, cycle, continuation_digest(proof))
+    return proof, raw
+
+
+def empty_receipt_paths(root, cycle, digest):
+    empty_require(isinstance(cycle, str) and OPAQUE_ID.fullmatch(cycle) and isinstance(digest, str)
+                  and re.fullmatch(r"[0-9a-f]{64}", digest), "invalid_retirement_proof")
+    directory = cycle_dir(root) / "evidence" / cycle / "empty-retirement" / digest
+    return directory / "before.json", directory / "approval.json"
+
+
+def empty_terminal(root, original, approval, digest, pointer_status):
+    proof = approval["preview"]
+    cycle = original["cycle_id"]
+    before, _ = empty_receipt_paths(root, cycle, digest)
+    empty_require(set(approval) == {"preview", "confirmed_at", "approval_method"}
+                  and external_timestamp(approval["confirmed_at"])
+                  and approval["approval_method"] in {"interactive_cli", "agent_confirmed"}
+                  and proof["cycle_id"] == cycle and proof["disposition"] == "empty"
+                  and cycle_retirement_reason(proof["reason"]) == proof["reason"]
+                  and proof["common"] == empty_identity(common_git_dir(root).resolve())
+                  and continuation_digest(proof) == digest
+                  and pointer_status in {"pending", "cleared", "absent", "conflict"}, "invalid_retirement_proof")
+    meta = {"schema_version": 1, "state": "retired", "disposition": "empty", "reason": proof["reason"],
+            "superseded_by": None, "state_digest": digest, "before_sha256": proof["before_sha256"],
+            "record_backup": before.relative_to(common_git_dir(root)).as_posix(), "confirmed_at": approval["confirmed_at"],
+            "approval_method": approval["approval_method"], "writers_quiescent_asserted": True,
+            "worktree_removed": False, "pointer_status": pointer_status}
+    return {**original, "state": "retired", "retired_at": meta["confirmed_at"], "retirement": meta}
+
+
+def verify_empty_retirement(root, record):
+    meta = record["retirement"]
+    digest = meta["state_digest"]
+    before, approved = empty_receipt_paths(root, record["cycle_id"], digest)
+    raw, approval = amendment_read(root, before), amendment_json(root, approved)
+    original = json.loads(raw, object_pairs_hook=no_duplicate_keys)
+    empty_birth_plan(original)
+    expected = empty_terminal(root, original, approval, digest, meta["pointer_status"])
+    empty_require(amendment_bytes(amendment_json(root, before.with_name("preview.json"))) == amendment_bytes(approval["preview"])
+                  and amendment_hash(raw) == approval["preview"]["before_sha256"]
+                  and amendment_bytes(expected) == amendment_bytes(record), "invalid_retirement_proof")
+    empty_pointer_receipt(root, record)
+    return approval
+
+
+def empty_pointer_receipt(root, record):
+    meta = record["retirement"]
+    before, _ = empty_receipt_paths(root, record["cycle_id"], meta["state_digest"])
+    path = before.with_name("pointer.json")
+    sealed = None
+    if os.path.lexists(path):
+        receipt = amendment_json(root, path)
+        sealed = receipt.get("pointer_status")
+        empty_require(sealed in {"cleared", "absent"} and receipt == {
+            "state_digest": meta["state_digest"], "pointer_status": sealed}, "invalid_retirement_proof")
+    empty_require(meta["pointer_status"] not in {"cleared", "absent"} or sealed == meta["pointer_status"],
+                  "invalid_retirement_proof")
+    return path, sealed
+
+
+def empty_result(cycle, status, digest=None, reason=None):
+    actions = {"preview": "confirm_empty_retirement_and_writer_quiescence", "retired": "retain_checkout",
+               "already_retired": "retain_checkout", "blocked": "inspect_and_request_fresh_preview",
+               "recovery_required": "inspect_pointer_and_retry_original_digest"}
+    return {"schema_version": 1, "cycle_id": cycle, "status": status, "state_digest": digest,
+            "reasons": [reason] if reason else [], "next_action": actions[status]}
+
+
+def empty_reconcile_pointer(root, path, record, proof, *, write):
+    cycle, meta = record["cycle_id"], record["retirement"]
+    pointer = cycle_dir(root) / "worktrees" / record["worktree"]["id"] / "active"
+    try:
+        observed = empty_pointer_observation(root, pointer)
+    except (RuntimeError, OSError, ValueError, TypeError):
+        observed = {}  # Unreadable/unsafe is a conflict, never absence.
+    prior = meta["pointer_status"]
+    receipt_path, sealed = empty_pointer_receipt(root, record)
+    if sealed:
+        # A lost reply (or an edited pointer_status) can never reopen a
+        # positively recorded release or authorize unlinking a later pointer.
+        now_status = sealed if observed is None else "conflict"
+    elif observed is None:
+        now_status = prior if prior in {"absent", "cleared"} else "absent"
+    elif observed != proof["pointer"] or prior in {"cleared", "absent"}:
+        now_status = "conflict"
+    else:
+        now_status = "pending"
+        if write:
+            empty_require(empty_pointer_observation(root, pointer) == observed, "pointer_conflict")
+            pointer.unlink()
+            fsync_directory(pointer.parent)
+            now_status = "cleared"
+    if write and now_status != prior and prior not in {"cleared", "absent"}:
+        if now_status in {"cleared", "absent"}:
+            fsync_directory(pointer.parent)
+            amendment_write_once(root, receipt_path, amendment_bytes({
+                "state_digest": meta["state_digest"], "pointer_status": now_status}))
+        record["retirement"] = {**meta, "pointer_status": now_status}
+        private_json(path, record, strict=True)
+    if now_status in {"pending", "conflict"} or not write and prior in {"pending", "conflict"}:
+        return empty_result(cycle, "recovery_required", meta["state_digest"], "pointer_" + now_status)
+    return empty_result(cycle, "already_retired", meta["state_digest"])
+
+
+def empty_retire_step(root, args, reason, *, write=False):
+    cycle = args.cycle_id
+    path = cycle_dir(root) / "cycles" / (cycle + ".json")
+    # Do not acquire/create per-ID coordination files for missing or foreign records.
+    peek = json.loads(amendment_read(root, path), object_pairs_hook=no_duplicate_keys)
+    empty_require(peek.get("cycle_id") == cycle and peek.get("schema_version") == 5
+                  and native_workspace_execution(peek) and peek["execution"]["origin"] == "registered"
+                  and native_git_directory(root, peek) == git_dir(root).resolve(), "original_linked_checkout_required")
+    selection = argparse.Namespace(cycle_id=cycle, base_branch=None)
+    with (evidence_lock(root, "local-mutation-" + cycle, timeout=0), registration_lock(root, selection, timeout=0),
+          contextlib.ExitStack() as locks):
+        record = read_cycle_record(root, path, historical=True)
+        empty_require(record.get("cycle_id") == cycle, "custody_changed")
+        # An older Final Push can already own the feature lock before our
+        # writer fence exists. Use its exact lock and refuse instead of waiting.
+        locks.enter_context(target_lock(root, record, strict=True))
+        meta = record.get("retirement")
+        if meta is not None:
+            empty_require(isinstance(meta, dict) and meta.get("schema_version") == 1
+                          and meta.get("disposition") == "empty", "registration_not_pristine")
+            proof = verify_empty_retirement(root, record)["preview"]
+            empty_require(proof["admin"] == empty_identity(git_dir(root).resolve())
+                          and proof["checkout"] == empty_identity(root)
+                          and proof["reason"] == reason and (args.preview or args.expected_state == meta["state_digest"]),
+                          "retirement_selection_changed")
+            if write and meta["pointer_status"] in {"pending", "conflict"}:
+                empty_require(record_worktree_matches(root, record, root, bindings=False)
+                              and lineage_git(root, "rev-parse", "HEAD").strip() == proof["head"], "checkout_changed")
+                empty_check_writers(root, cycle)
+            return empty_reconcile_pointer(root, path, record, proof, write=write)
+        proof, raw = empty_snapshot(root, path, record, reason)
+        digest = continuation_digest(proof)
+        before, approved = empty_receipt_paths(root, cycle, digest)
+        preview = before.with_name("preview.json")
+        if args.preview:
+            amendment_write_once(root, preview, amendment_bytes(proof))
+        if not args.preview:
+            empty_require(digest == args.expected_state and amendment_read(root, preview) == amendment_bytes(proof),
+                          "preview_changed")
+        if not write:
+            return empty_result(cycle, "preview", digest)
+        amendment_write_once(root, before, raw)
+        method = "agent_confirmed" if args.approval == "agent-confirmed" else "interactive_cli"
+        if os.path.lexists(approved):
+            approval = amendment_json(root, approved)
+            empty_require(approval["preview"] == proof and approval["approval_method"] == method, "prepared_intent_changed")
+        else:
+            approval = {"preview": proof, "confirmed_at": now(), "approval_method": method}
+            amendment_write_once(root, approved, amendment_bytes(approval))
+        empty_require(empty_snapshot(root, path, record, reason) == (proof, raw), "preview_changed")
+        record = empty_terminal(root, record, approval, digest, "pending")
+        private_json(path, record, strict=True)
+        result = empty_reconcile_pointer(root, path, record, proof, write=True)
+        return result if result["status"] == "recovery_required" else empty_result(cycle, "retired", digest)
+
+
 def command_cycle_retire(args):
-    root = root_dir()
-    cycle_id = improvement_id(args.cycle_id, "cycle ID")
-    if improvement_id(args.confirm, "confirmation") != cycle_id:
-        fail("cycle confirmation does not match")
-    reason = cycle_retirement_reason(args.reason)
-    path = cycle_dir(root) / "cycles" / f"{cycle_id}.json"
-    if not path.is_file() or path.is_symlink():
-        fail("cycle record is missing")
-
-    with evidence_lock(root, cycle_id):
-        record = read_cycle_record(root, path)
-        retirement = record.get("retirement")
-        retrying = (record.get("state") == "active" and isinstance(retirement, dict)
-                    and retirement.get("state") == "removing_worktree")
-        if record.get("state") != "active" or retirement is not None and not retrying:
-            fail("only an active unretired cycle can be retired")
-        if record.get("cycle_id") != cycle_id:
-            fail("cycle record identity mismatch")
-        details = record.get("worktree", {})
-        if details.get("created_by_dbsctr") is not True:
-            fail("retirement only removes DBSCTR-created worktrees")
-        worktree = record_worktree(root, record)
-        branch_name = details.get("branch")
-        expected_branch = f"dbsctr/{record['context']}/{cycle_id}"
-        if branch_name != expected_branch or worktree.resolve() == root.resolve():
-            fail("invalid cycle retirement worktree")
-        pointer = cycle_dir(root) / "worktrees" / details.get("id", "") / "active"
-        if pointer.exists() and (not pointer.is_file() or pointer.is_symlink()
-                                 or pointer.read_text(encoding="utf-8").strip() != cycle_id):
-            fail("cycle active pointer identity changed")
-        if not pointer.exists() and not (retrying and not worktree.is_dir()):
-            fail("cycle active pointer is missing")
-        marker = {
-            "state": "removing_worktree", "disposition": args.disposition,
-            "reason": reason, "branch": branch_name,
-        }
-        if retrying:
-            if any(retirement.get(name) != value for name, value in marker.items()):
-                fail("cycle retirement retry changed")
-        elif not worktree.is_dir():
-            fail("cycle retirement worktree is missing")
-
-        if worktree.is_dir():
-            if status_paths(worktree):
-                fail("refusing to retire a dirty cycle worktree")
-            if branch(worktree) != branch_name or not record_worktree_matches(root, record, worktree):
-                fail("cycle retirement worktree identity changed")
-            head = git(worktree, "rev-parse", "HEAD").stdout.strip()
-            commits = [entry["id"] for entry in record.get("commits", [])]
-            if args.disposition == "empty":
-                if commits or head != record.get("git", {}).get("head"):
-                    fail("empty retirement requires an unchanged cycle baseline")
-            elif args.disposition == "integrated":
-                if not commits:
-                    fail("integrated retirement requires recorded Gate Commits")
-                remote, target_branch = remote_for_upstream(worktree, record["git"]["upstream"])
-                if not remote or not target_branch:
-                    fail("cycle delivery target is unavailable")
-                git(worktree, "fetch", remote, target_branch)
-                target = f"refs/remotes/{remote}/{target_branch}"
-                if (any(git(worktree, "merge-base", "--is-ancestor", commit, target,
-                            check=False).returncode for commit in commits)
-                        or git(worktree, "merge-base", "--is-ancestor", head, target,
-                               check=False).returncode):
-                    fail("cycle work is not integrated into its delivery target")
-            record["retirement"] = {**marker, "head": head, "started_at": now()}
-            save(path, record)
-            git(root, "worktree", "remove", str(worktree))
-        elif not retrying:
-            fail("cycle retirement worktree is missing")
-
-        pointer.unlink(missing_ok=True)
-        record["state"] = "retired"
-        record["retired_at"] = now()
-        record["retirement"] = {**record["retirement"], "state": "retired",
-                                "retired_at": record["retired_at"]}
-        save(path, record)
-    print(json.dumps({"cycle_id": cycle_id, "state": "retired",
-                      "disposition": args.disposition, "branch": branch_name}, sort_keys=True))
+    cycle = args.cycle_id if OPAQUE_ID.fullmatch(args.cycle_id) else None
+    try:
+        if args.confirm is not None:
+            print("dbsctrctl: --confirm retirement is retired; use --preview, then --expected-state and --approval",
+                  file=sys.stderr)
+        empty_require(sys.platform == "linux" and cycle and args.confirm is None and args.disposition == "empty",
+                      "unsupported_selection")
+        empty_require((args.preview and args.expected_state is None and args.approval is None) or
+                      (not args.preview and re.fullmatch(r"[0-9a-f]{64}", args.expected_state or "")),
+                      "invalid_approval")
+        reason = cycle_retirement_reason(args.reason)
+        empty_require(reason.isprintable(), "invalid_reason")
+        args.approval = args.approval or "interactive"
+        root = Path(inspect_git_bytes(Path.cwd(), "rev-parse", "--show-toplevel").decode().strip()).resolve()
+        common = Path(inspect_git_bytes(root, "rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip())
+        scratch = Path(os.environ.get("TMPDIR") or "/tmp")
+        empty_require(scratch == scratch.resolve(strict=True) and scratch.is_dir()
+                      and not scratch.is_relative_to(root) and not scratch.is_relative_to(common),
+                      "external_scratch_required")
+        if os.path.lexists(root / ".dvc"):
+            empty_identity(root / ".dvc")
+        if os.path.lexists(root / ".dvc/config.local"):
+            cfg = configparser.ConfigParser(interpolation=None)
+            cfg.read_string(empty_file(root / ".dvc/config.local", 65536, keep=True)[2].decode())
+            configured = Path(cfg["cache"]["dir"].strip('"'))
+            empty_require(not scratch.is_relative_to((root / ".dvc" / configured).resolve()), "external_scratch_required")
+        with local_completion_git_context(scratch_parent=scratch), inventory_budget(120):
+            empty_require(root != primary_worktree(root).resolve(), "original_linked_checkout_required")
+            report = empty_retire_step(root, args, reason, write=not args.preview and args.approval == "agent-confirmed")
+        if not args.preview and args.approval == "interactive":
+            empty_require(sys.stdin.isatty(), "interactive_confirmation_required")
+            print(f"Retire empty {cycle}: {reason}. Keep checkout and branch. Confirm writers/jobs stopped "
+                  f"and incompatible writers excluded. Type RETIRE {cycle} {args.expected_state}: ",
+                  file=sys.stderr, end="", flush=True)
+            empty_require(sys.stdin.readline(512).rstrip("\r\n") == f"RETIRE {cycle} {args.expected_state}",
+                          "confirmation_declined")
+            with local_completion_git_context(scratch_parent=scratch), inventory_budget(120):
+                report = empty_retire_step(root, args, reason, write=True)
+    except EmptyRetirementBlocked as error:
+        report = empty_result(cycle, "blocked", reason=str(error))
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, configparser.Error,
+            OverflowError, RecursionError, subprocess.SubprocessError):
+        report = empty_result(cycle, "blocked", reason="retirement_evidence_unavailable")
+    print(json.dumps(report, sort_keys=True))
+    if report["status"] in {"blocked", "recovery_required"}:
+        raise SystemExit(1 if report["status"] == "blocked" else 75)
 
 
 def command_cycle_retire_worktree(args):
@@ -10615,6 +11098,10 @@ def command_status(args):
                              if "evidence_policy" in record["applicability_plan"] else {})}}
         if native:
             record = {**record, "historical_runtime": record.get("runtime", {}), "runtime": {"adapters": {}}}
+        if record.get("retirement", {}).get("schema_version") == 1:
+            summary = empty_reconcile_pointer(root, None, record, verify_empty_retirement(root, record)["preview"],
+                                              write=False)
+            record = {**record, "retirement": summary}
         if record.get("initiative_amendments"):
             entries = record["initiative_amendments"]
             record = {key: value for key, value in record.items()
@@ -12277,14 +12764,25 @@ def local_dispatch_selection(args):
     execution = record.get("execution") if isinstance(record, dict) else None
     return ((root, pointer, path, record) if isinstance(record, dict) and (
         local_only_cycle(record) or isinstance(execution, dict) and execution.get("mode") == "native_workspace"
-        and record.get("initiative") is not None) else None)
+        and (record.get("initiative") is not None or (record.get("schema_version") == 5
+             and execution.get("origin") == "registered" and args.command not in CONTINUATION_READ_COMMANDS
+             and args.command not in {"begin", "start", "workspace-adopt", "workspace-recover-orphan"}))) else None)
 
 
 @contextlib.contextmanager
 def local_cli_mutation_guard(args, selected):
-    """Serialize native Initiative writers with amendment; legacy admission unchanged."""
+    """Fence registered native writers with amendment/retirement without admitting new work."""
     if selected is None:
-        yield
+        # A registration can appear after a no-pointer dispatch. Never let a command
+        # then load and write that newly active record without its mutation lock.
+        token = UNBOUND_NATIVE_WRITE.set(not getattr(args, "cycle_id", None) and args.command in {
+            "review-artifact", "set-gate", "set-applicability", "raise-risk", "update-plan", "approve-exception",
+            "record-evidence", "reference-evidence", "record-dvc-push", "graphify-check", "phase-span",
+            "gate-commit", "reconcile-target", "final-push", "complete-external", "validate"})
+        try:
+            yield
+        finally:
+            UNBOUND_NATIVE_WRITE.reset(token)
         return
     root, pointer, path, before = selected
     before = read_cycle_record(root, path, historical=True)
@@ -12296,13 +12794,24 @@ def local_cli_mutation_guard(args, selected):
         return
     with evidence_lock(root, "local-mutation-" + before["cycle_id"], timeout=1), contextlib.ExitStack() as guards:
         record = read_cycle_record(root, path, historical=True)
-        if (not native_workspace_execution(record) or record["delivery"] != before["delivery"]
+        plain = not local_only_cycle(before) and before.get("initiative") is None
+        if plain:
+            if (record.get("state") == "retired" or record.get("execution") != before["execution"]
+                    or record["worktree"] != before["worktree"]
+                    or not getattr(args, "cycle_id", None)
+                    and (not pointer.exists() or active_pointer_id(root, pointer) != before["cycle_id"])):
+                fail("native cycle mutation binding changed")
+        elif (not native_workspace_execution(record) or record["delivery"] != before["delivery"]
                 or record["worktree"] != before["worktree"]
                 or (args.command != "complete-external" and (
                     not pointer.exists() or active_pointer_id(root, pointer) != record["cycle_id"]))
                 or not record_worktree_matches(root, record, root, bindings=False)):
             fail("local-only mutation binding changed")
         lineage_pending_guard(root, record)
+        if plain:
+            # After the shared recovery check, the command owns finalizing/explicit-ID admission.
+            yield
+            return
         approval = record.get("initiative_approval", {})
         if approval.get("method") == "initiative_auto":
             owner = integration_lifecycle_owner()
@@ -12940,6 +13449,9 @@ def workspace_remove_check(root):
         return {"schema_version": 2, "eligible": False,
                 "reasons": ["unpublished_local_completion"],
                 "state_digest": None, "reservation_id": None}
+    if any(record.get("retirement", {}).get("schema_version") == 1 for record in records):
+        return {"schema_version": 2, "eligible": False, "reasons": ["retained_empty_registration"],
+                "state_digest": None, "reservation_id": None}
     if not selected:
         return legacy_workspace_remove_check(root)
     result = {"schema_version": 2, "eligible": False, "reasons": [],
@@ -13165,6 +13677,8 @@ def legacy_workspace_remove_check(root, *, strict=False, immediate=False):
             if not matches:
                 continue
             related.append(record["cycle_id"])
+            if record.get("retirement", {}).get("schema_version") == 1:
+                return {"schema_version": 1, "eligible": False, "reasons": ["retained_empty_registration"]}
             if not strict and record.get("external_completion", {}).get("proof") == "rebased_commits":
                 reasons.append("git_default_unavailable")
             if local_only_cycle(record):
@@ -21547,7 +22061,10 @@ def preservation_declaration(root, head, name):
 
 
 def preservation_declared_output(root, head, target):
-    metadata = preservation_committed_bytes(root, head, target)
+    return parse_preservation_output(root, target, preservation_committed_bytes(root, head, target))
+
+
+def parse_preservation_output(root, target, metadata):
     lines = metadata.decode().splitlines()
     fields = {}
     if not lines or lines[0] != "outs:":
@@ -29276,8 +29793,16 @@ def merge_publication_status(root, args):
     observations = [{key: item.get(key) for key in keys} for item in post_delivery_chain(root, args.cycle_id)
                     if item["kind"] == "merge_observation"]
     publication, completion = record.get("publication"), record.get("merge_completion")
+    extra = {}
+    if record.get("retirement", {}).get("schema_version") == 1:
+        proof = verify_empty_retirement(root, record)["preview"]
+        summary = empty_reconcile_pointer(root, path, record, proof, write=False)
+        if summary["status"] == "already_retired":
+            summary["status"] = "retired"
+        extra["retirement"] = summary
     if not args.json:
         print(f"{args.cycle_id} {record.get('state')} observations={len(observations)}"
+              + (f" retirement={extra['retirement']['status']}" if extra else "")
               + (f" latest={observations[-1]['digest']}" if observations else ""))
         return
     print(json.dumps({"schema_version": 1, "mode": "stored_publication", "cycle_id": args.cycle_id,
@@ -29288,7 +29813,7 @@ def merge_publication_status(root, args):
                       "published_at": publication["published_at"] if publication else record.get("completed_at"),
                       "merged_at": (completion or {}).get("merged_at") or (observations[-1]["native"].get("merged_at")
                                                                     if observations else None),
-                      "completed_at": record.get("completed_at")}, sort_keys=True))
+                      "completed_at": record.get("completed_at"), **extra}, sort_keys=True))
 
 
 def command_complete_external(args):
@@ -31122,7 +31647,11 @@ def parser():
     cleanup.set_defaults(func=command_cleanup)
     retire = commands.add_parser("cycle-retire")
     retire.add_argument("--cycle-id", required=True)
-    retire.add_argument("--confirm", required=True)
+    retire.add_argument("--confirm", help="retired selection; use a digest-bound preview instead")
+    retire.add_argument("--preview", action="store_true")
+    retire.add_argument("--expected-state")
+    retire.add_argument("--approval", choices=("interactive", "agent-confirmed"))
+    retire.add_argument("--json", action="store_true")
     retire.add_argument("--disposition", required=True,
                         choices=("empty", "integrated", "superseded"))
     retire.add_argument("--reason", required=True)
@@ -31249,7 +31778,7 @@ def main():
             # Advisory queue mutation owns private locks, not formal gate locks.
             args.func(args)
             return 0
-        if args.command in {"initiative-amend", "lineage-recover", "initiative-auto", "draft-worker-batch"}:
+        if args.command in {"initiative-amend", "lineage-recover", "initiative-auto", "draft-worker-batch", "cycle-retire"}:
             # This command owns offline admission, locks and bounded error output.
             # No generic telemetry, continuation transport or credential discovery.
             args.func(args)
