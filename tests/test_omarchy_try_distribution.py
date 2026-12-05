@@ -191,6 +191,55 @@ def test_chatgpt_package_is_only_managed_on_omarchy_workstations(os_name, distro
     assert ("install-omarchy-chatgpt-desktop.sh" in scripts) == expected
 
 
+@pytest.mark.parametrize("profile,os_name,enabled", [
+    ("omarchy", "linux", True), ("omarchy-try", "linux", True),
+    ("remote-user", "linux", False), ("headless-server", "linux", False),
+    ("", "linux", False), ("", "darwin", False),
+])
+def test_session_parker_hook_and_keybindings_share_a_profile(profile, os_name, enabled):
+    data = profile_data(profile, os_name)
+    scripts = chezmoi("managed", "--include=scripts", data=data).splitlines()
+    assert ("install-herdr-session-parker.sh" in scripts) is enabled
+    config = tomllib.loads(chezmoi("execute-template", data=data, template=(
+        ROOT / "private_dot_config/herdr/config.toml.tmpl").read_text()))
+    bindings = {b["key"]: b["command"] for b in config.get("keys", {}).get("command", [])
+                if b["type"] == "plugin_action"}
+    assert bindings == ({"prefix+i": "herdr-session-parker.park-current-pane",
+                         "prefix+u": "herdr-session-parker.resume-current"} if enabled else {})
+
+
+@pytest.mark.parametrize("source,enabled,install,success", [
+    (None, True, True, True), ("pinned", True, False, True),
+    ("old", True, True, True), ("old", False, False, True),
+    ("local", True, False, True), ("other", True, False, False),
+])
+def test_session_parker_installer_respects_existing_owner(tmp_path, source, enabled, install, success):
+    pin = "c939547bd05fe6518e22dc009ed63d27863dfce4"
+    package = "Saltiola7/dotfiles/herdr-plugins/session-parker"
+    plugin = {"kind": "github", "owner": "Saltiola7", "repo": "dotfiles",
+              "subdir": "herdr-plugins/session-parker", "resolved_commit": pin if source == "pinned" else "prior"}
+    if source == "local":
+        plugin = {"kind": "local"}
+    elif source == "other":
+        plugin["repo"] = "other"
+    calls = tmp_path / "calls"
+    binary = tmp_path / "herdr"
+    executable(binary, '#!/bin/bash\nif [[ $1:$2 == plugin:list ]]; then echo "$INSTALLED"; '
+                       'else echo "$*" >> "$CALLS"; fi\n')
+    data = configured()
+    data["dotfiles_ai"]["herdr"]["executable"] = str(binary)
+    script = render("run_onchange_after_install-herdr-session-parker.sh.tmpl", data)
+    result = subprocess.run(["bash"], input=script, text=True, capture_output=True, env={
+        "PATH": os.environ["PATH"], "HOME": str(tmp_path), "CALLS": str(calls),
+        "INSTALLED": json.dumps({"result": {"plugins": [{"source": plugin, "enabled": enabled}] if source else []}}),
+    })
+    assert (result.returncode == 0) is success, result.stderr
+    expected = [f"plugin install {package} --ref {pin} --yes"] if install else []
+    if success:
+        expected.append("integration install opencode")
+    assert (calls.read_text().splitlines() if calls.exists() else []) == expected
+
+
 @pytest.mark.parametrize("arch", ["arm64", "amd64"])
 def test_native_profile_owns_ai_only_and_installs_worktrunk_before_consumers(arch):
     managed = set(chezmoi("managed", data=configured(arch)).splitlines())
