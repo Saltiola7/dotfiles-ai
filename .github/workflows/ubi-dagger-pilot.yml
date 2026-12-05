@@ -1,0 +1,27 @@
+name: UBI and Dagger measurement pilot
+on:
+  push:
+    branches: [pilot/ubi-dagger-x86-20261205]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Compare identical validation across four lanes
+        run: bash pilot/run.sh
+      - name: Retain benchmark evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ubi-dagger-pilot-evidence
+          path: |
+            pilot-results/
+            !pilot-results/**/fixture/
+            !pilot-results/**/fixture/**
+          retention-days: 7
+          if-no-files-found: error
