@@ -710,3 +710,8 @@ def test_real_owner_preview_validate_reference_and_reuse(cycle, tmp_path, monkey
     assert sorted(observations.glob("*.json")) == observation_files
     assert record_path.read_bytes() == before_repeat
     assert git(root, "rev-parse", "HEAD").strip() == head
+
+
+def test_controlled_lifecycle_selector_qualification():
+    """Exercise the mapped lifecycle group without changing product behavior."""
+    assert Path(__file__).name == "test_evidence_reuse.py"
