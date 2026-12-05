@@ -6,6 +6,12 @@ on:
   pull_request:
 
   workflow_dispatch:
+    inputs:
+      cache-mode:
+        description: uv dependency and Python cache mode
+        type: choice
+        options: [cold, warm]
+        required: true
   schedule:
     - cron: "17 9 * * 1"
 
@@ -29,7 +35,7 @@ jobs:
       fail-fast: false
       matrix:
         # Every lane retains the complete collection across four partitions.
-        python-version: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["3.12", "3.13", "3.14", "3.15"]' || '["3.14"]') }}
+        python-version: ${{ fromJSON((github.event_name == 'schedule') && '["3.12", "3.13", "3.14", "3.15"]' || '["3.14"]') }}
         worktrunk-version: ["0.83.0"]
         shard: [0, 1, 2, 3]
     steps:
@@ -42,8 +48,8 @@ jobs:
           package-manager-cache: false
       - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e  # v10.3.2
         with:
-          enable-cache: true
-          cache-python: true
+          enable-cache: ${{ inputs.cache-mode != 'cold' }}
+          cache-python: ${{ inputs.cache-mode != 'cold' }}
       - name: Install selected Python with retry
         env:
           EXPECTED_PYTHON: ${{ matrix.python-version }}
@@ -199,14 +205,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["3.12", "3.13", "3.14", "3.15"]' || '["3.14"]') }}
+        python-version: ${{ fromJSON((github.event_name == 'schedule') && '["3.12", "3.13", "3.14", "3.15"]' || '["3.14"]') }}
         worktrunk-version: ["0.83.0"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e  # v10.3.2
         with:
-          enable-cache: true
-          cache-python: true
+          enable-cache: ${{ inputs.cache-mode != 'cold' }}
+          cache-python: ${{ inputs.cache-mode != 'cold' }}
       - name: Install selected Python with retry
         env:
           EXPECTED_PYTHON: ${{ matrix.python-version }}
