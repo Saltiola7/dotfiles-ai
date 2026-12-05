@@ -1,5 +1,11 @@
 # dotfiles-ai Distribution Changelog
 
+## CI-TOOLKIT-001 — CI triage and redesign guidance
+
+Add portable GitHub Actions triage and CI redesign playbooks with cross-project
+offline routing fixtures. Source delivery targets a protected PR to main.
+Installation and live model selection are outside this delivery.
+
 ## OMARCHY-GUEST-DVC-001 — Managed DVC on Try Omarchy
 
 The ARM64 Try Omarchy example opts into the existing locked DVC installer.
