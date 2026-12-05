@@ -67,7 +67,7 @@ for trial in cold warm-edit; do
     if test "$lane" = native; then
       mkdir "$work/native-$trial" "$work/native-home-$trial"
       cp -a "$snap/." "$work/native-$trial"
-      timed "$lane-$trial" env -i HOME="$work/native-home-$trial" PATH="$PATH" UV_CACHE_DIR="$work/cache/$lane" bash "$work/workload.sh" "$work/native-$trial" "$dest"
+      timed "$lane-$trial" env -i HOME="$work/native-home-$trial" PATH="$PATH" UV_CACHE_DIR="$work/cache/$lane" PILOT_BASETEMP="$work/b-$trial" bash "$work/workload.sh" "$work/native-$trial" "$dest"
     else
       timed "$lane-$trial" docker run --rm --pull=never --platform linux/amd64 \
         --mount "type=bind,src=$snap,dst=/source,readonly" \
