@@ -12792,27 +12792,26 @@ def local_cli_mutation_guard(args, selected):
             local_only_cycle(before) and args.command in {"final-push", "reconcile-target"}):
         yield
         return
-    if not local_only_cycle(before) and before.get("initiative") is None:
-        # Plain registrations share one writer fence with empty retirement. Existing
-        # commands still own their admission (including finalizing/explicit-ID recovery).
-        with evidence_lock(root, "local-mutation-" + before["cycle_id"], timeout=1):
-            current = read_cycle_record(root, path, historical=True)
-            if (current.get("state") == "retired" or current.get("execution") != before["execution"]
-                    or current["worktree"] != before["worktree"]
+    with evidence_lock(root, "local-mutation-" + before["cycle_id"], timeout=1), contextlib.ExitStack() as guards:
+        record = read_cycle_record(root, path, historical=True)
+        plain = not local_only_cycle(before) and before.get("initiative") is None
+        if plain:
+            if (record.get("state") == "retired" or record.get("execution") != before["execution"]
+                    or record["worktree"] != before["worktree"]
                     or not getattr(args, "cycle_id", None)
                     and (not pointer.exists() or active_pointer_id(root, pointer) != before["cycle_id"])):
                 fail("native cycle mutation binding changed")
-            yield
-        return
-    with evidence_lock(root, "local-mutation-" + before["cycle_id"], timeout=1), contextlib.ExitStack() as guards:
-        record = read_cycle_record(root, path, historical=True)
-        if (not native_workspace_execution(record) or record["delivery"] != before["delivery"]
+        elif (not native_workspace_execution(record) or record["delivery"] != before["delivery"]
                 or record["worktree"] != before["worktree"]
                 or (args.command != "complete-external" and (
                     not pointer.exists() or active_pointer_id(root, pointer) != record["cycle_id"]))
                 or not record_worktree_matches(root, record, root, bindings=False)):
             fail("local-only mutation binding changed")
         lineage_pending_guard(root, record)
+        if plain:
+            # After the shared recovery check, the command owns finalizing/explicit-ID admission.
+            yield
+            return
         approval = record.get("initiative_approval", {})
         if approval.get("method") == "initiative_auto":
             owner = integration_lifecycle_owner()

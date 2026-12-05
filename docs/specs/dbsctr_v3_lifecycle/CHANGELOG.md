@@ -1,5 +1,10 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## NATIVE-EMPTY-002 — Keep pending lineage recovery ahead of record writes
+
+Plain native writers now check for interrupted lineage recovery under the same
+lock as retirement. A recovery preview alone still allows work to proceed.
+
 ## NATIVE-EMPTY-001 — Retire an unused registration without removing its checkout
 
 On Linux, `cycle-retire --disposition empty --preview` proves a plain native

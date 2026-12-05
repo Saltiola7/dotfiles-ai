@@ -173,6 +173,18 @@ def test_unbound_writer_cannot_adopt_a_registration_created_after_dispatch(empty
     assert empty.path.read_bytes() == empty.original
 
 
+def test_plain_writer_waits_for_prepared_lineage_recovery(empty, core):
+    plan = core.lineage_location(empty.root, "cycle-1", "a" * 64, "plan.json")
+    core.lineage_write_once(empty.root, plan, b"{}\n")
+    review = ("review-artifact", "README", "--result", "unchanged", "--reason", "Reviewed")
+    run(empty.root, *review)  # A preview alone has not started recovery.
+    before = empty.path.read_bytes()
+    core.lineage_write_once(empty.root, plan.with_name("before.json"), before)
+    blocked = run(empty.root, *review, ok=False)
+    assert "prepared lineage recovery requires reconciliation" in blocked.stderr
+    assert empty.path.read_bytes() == before and empty.pointer.read_bytes() == b"cycle-1\n"
+
+
 @pytest.mark.parametrize("empty", ["draft"], indirect=True)
 def test_verified_merge_birth_contract_is_not_delivery(empty):
     commit_selection = json.loads(empty.original)["completion_contract"]
