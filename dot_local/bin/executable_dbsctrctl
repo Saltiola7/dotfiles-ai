@@ -7347,9 +7347,16 @@ def validate_evidence_policy(value, gates, requirement_ids=None):
         if name in {"deploy", "operate"} and runtime is None:
             fail("runtime gate requires an identity capture and probe declaration")
         if "runtime" in declaration:
-            initiative_fields(runtime, {"probe_argv", "probe_timeout_seconds", "max_age_seconds"},
-                              "evidence policy runtime")
-            evidence_policy_argv(runtime["probe_argv"])
+            if isinstance(runtime, dict) and "systemd_user_service" in runtime:
+                initiative_fields(runtime, {"systemd_user_service", "probe_timeout_seconds", "max_age_seconds"},
+                                  "evidence policy runtime")
+                unit = runtime["systemd_user_service"]
+                if not isinstance(unit, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:@-]{0,246}\.service", unit):
+                    fail("invalid evidence systemd user service")
+            else:
+                initiative_fields(runtime, {"probe_argv", "probe_timeout_seconds", "max_age_seconds"},
+                                  "evidence policy runtime")
+                evidence_policy_argv(runtime["probe_argv"])
             if (type(runtime["probe_timeout_seconds"]) is not int or not 1 <= runtime["probe_timeout_seconds"] <= 60
                     or type(runtime["max_age_seconds"]) is not int or not 1 <= runtime["max_age_seconds"] < 2**31):
                 fail("invalid evidence policy runtime bounds")
@@ -7766,12 +7773,58 @@ def _evidence_binding_snapshot(root, declaration, key, cycle_id, baseline):
                             "values_hmac": evidence_binding_hmac(key, "environment", cycle_id, environment)}}
 
 
+def evidence_runtime_command(runtime):
+    if "systemd_user_service" not in runtime:
+        return runtime["probe_argv"]
+    return ["/usr/bin/systemctl", "--user", "--no-pager", "show",
+            "--property=Id,LoadState,ActiveState,InvocationID", "--", runtime["systemd_user_service"]]
+
+
+def evidence_systemd_observation(runtime, timeout):
+    command = evidence_runtime_command(runtime)
+    try:
+        binary = Path(command[0]).resolve(strict=True).stat()
+        if (sys.platform != "linux" or not stat.S_ISREG(binary.st_mode)
+                or binary.st_uid != 0 or binary.st_mode & 0o6022):
+            fail("systemd observation backend unavailable")
+        uid = os.getuid()
+        result = _forgejo_run(command, cwd="/", env={
+            "LANG": "C", "XDG_RUNTIME_DIR": f"/run/user/{uid}",
+        }, timeout=timeout)
+        properties = {}
+        for line in result.stdout.splitlines():
+            key, separator, value = line.partition("=")
+            if not separator or key in properties:
+                fail("invalid systemd observation")
+            properties[key] = value
+        invocation = properties.pop("InvocationID", "")
+        if (result.returncode or properties != {"Id": runtime["systemd_user_service"],
+                "LoadState": "loaded", "ActiveState": "active"}
+                or not re.fullmatch(r"[0-9a-f]{32}", invocation) or invocation == "0" * 32):
+            fail("invalid systemd observation")
+        machine = Path("/etc/machine-id").read_text(encoding="ascii").strip()
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+        if not re.fullmatch(r"[0-9a-f]{32}", machine) or not re.fullmatch(
+                r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", boot):
+            fail("systemd observation host identity unavailable")
+        return {
+            "schema_version": 1,
+            "artifact_digest": continuation_digest(invocation),
+            "configuration_digest": continuation_digest(command[:-1]),
+            "target_digest": continuation_digest([machine, uid, properties["Id"]]),
+            "environment_digest": continuation_digest(boot),
+        }
+    except (RuntimeError, OSError, UnicodeError, subprocess.SubprocessError):
+        fail("systemd user service observation unavailable")
+
+
 def evidence_runtime_probe(root, record, declaration, snapshot, cache):
     runtime = declaration["runtime"]
     if local_only_cycle(record):
         fail("runtime probing unavailable for local-only completion")
+    command = evidence_runtime_command(runtime)
     identity = continuation_digest({"policy": continuation_digest(effective_evidence_policy(record)),
-                                   "argv": runtime["probe_argv"], "snapshot": snapshot})
+                                   "argv": command, "snapshot": snapshot})
     if identity in cache:
         cached = cache[identity]
         if cached["result"] != "passed":
@@ -7784,30 +7837,34 @@ def evidence_runtime_probe(root, record, declaration, snapshot, cache):
         fail("runtime probe budget unavailable; partition validation")
     cache["count"] = count + 1
     observation = {"schema_version": 1, "cycle_id": record["cycle_id"], "kind": "runtime_probe",
-                   "command_digest": continuation_digest(runtime["probe_argv"]),
+                   "command_digest": continuation_digest(command),
                    "inputs_digest": continuation_digest(snapshot), "result": "unavailable", "identity": None}
     try:
-        directory = cycle_dir(root) / "evidence" / record["cycle_id"]
-        managed_directory(root, directory)
-        with tempfile.TemporaryDirectory(prefix=".binding-probe-", dir=directory) as temporary:
-            output = Path(temporary) / "identity.json"
-            descriptor = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            os.close(descriptor)
-            environment = dict(os.environ)
-            environment["DBSCTR_EVIDENCE_OUTPUT"] = str(output)
-            result = _forgejo_run(runtime["probe_argv"], cwd=root, env=environment,
-                                  timeout=min(runtime["probe_timeout_seconds"], remaining))
-            observation["exit_code"] = result.returncode
-            if result.returncode != 0:
-                observation["result"] = "failed"
-                fail("runtime identity probe failed")
-            observation["identity"] = evidence_runtime_output(output)
-            comparison_key = evidence_binding_key(root, record["cycle_id"])
-            after = evidence_binding_snapshot(root, declaration, comparison_key, cycle_id=record["cycle_id"],
-                baseline=record["git"]["head"], profile=record["engineering_profile"]["path"])
-            if after != snapshot or time.monotonic() > deadline:
-                fail("runtime probe inputs changed")
-            observation["result"] = "passed"
+        timeout = min(runtime["probe_timeout_seconds"], remaining)
+        if "systemd_user_service" in runtime:
+            observation["identity"] = evidence_systemd_observation(runtime, timeout)
+            observation["exit_code"] = 0
+        else:
+            directory = cycle_dir(root) / "evidence" / record["cycle_id"]
+            managed_directory(root, directory)
+            with tempfile.TemporaryDirectory(prefix=".binding-probe-", dir=directory) as temporary:
+                output = Path(temporary) / "identity.json"
+                descriptor = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                os.close(descriptor)
+                environment = dict(os.environ)
+                environment["DBSCTR_EVIDENCE_OUTPUT"] = str(output)
+                result = _forgejo_run(command, cwd=root, env=environment, timeout=timeout)
+                observation["exit_code"] = result.returncode
+                if result.returncode != 0:
+                    observation["result"] = "failed"
+                    fail("runtime identity probe failed")
+                observation["identity"] = evidence_runtime_output(output)
+        comparison_key = evidence_binding_key(root, record["cycle_id"])
+        after = evidence_binding_snapshot(root, declaration, comparison_key, cycle_id=record["cycle_id"],
+            baseline=record["git"]["head"], profile=record["engineering_profile"]["path"])
+        if after != snapshot or time.monotonic() > deadline:
+            fail("runtime probe inputs changed")
+        observation["result"] = "passed"
     except (RuntimeError, OSError, ValueError, UnicodeError, subprocess.SubprocessError):
         observation["observed_at"] = now()
         observation["reference"] = {"schema_version": 1, "sha256": write_sidecar(root, record["cycle_id"], evidence_binding_bytes(observation))}
@@ -7848,6 +7905,10 @@ def evidence_binding_applicability(root, record, gate_name, *, allow_runtime=Fal
                     return {"disposition": "unavailable", "reason_code": "offline_runtime_probe_unavailable"}
                 return {**result, "runtime_status": "not_evaluated"}
             observed = evidence_runtime_probe(root, record, declaration, snapshot, probe_cache if probe_cache is not None else {})
+            if "systemd_user_service" in declaration["runtime"]:
+                age = (datetime.now(timezone.utc) - validated).total_seconds()
+                if not 0 <= age <= declaration["runtime"]["max_age_seconds"]:
+                    return {"disposition": "rerun_required", "reason_code": "runtime_acceptance_stale"}
             if observed != payload["runtime"]["identity"]:
                 return {"disposition": "rerun_required", "reason_code": "runtime_identity_changed"}
             result["runtime_status"] = "passed"
@@ -20899,7 +20960,9 @@ def command_record_evidence(args):
         declaration = policy["gates"].get(args.gate) if policy else None
         binding_before, binding_after, runtime_identity, output_path = None, None, None, None
         binding_error, child_environment = None, None
-        runtime_capture = False
+        runtime = declaration.get("runtime") if declaration else None
+        host_observation = runtime is not None and "systemd_user_service" in runtime
+        observed_before = observation_started = None
         if declaration:
             child_environment = dict(os.environ)
             child_environment.pop("DBSCTR_EVIDENCE_OUTPUT", None)
@@ -20910,10 +20973,9 @@ def command_record_evidence(args):
                     comparison_key = evidence_binding_key(root, record["cycle_id"], create=True)
                     binding_before = evidence_binding_snapshot(root, declaration, comparison_key, cycle_id=record["cycle_id"],
                         baseline=record["git"]["head"], profile=record["engineering_profile"]["path"])
-                    if "runtime" in declaration:
+                    if runtime is not None:
                         if local_only_cycle(record):
                             fail("runtime capture requires an online qualified cycle")
-                        runtime_capture = True
                 except (RuntimeError, OSError, ValueError, KeyError, UnicodeError):
                     binding_error = "input_capture_unavailable"
         sandbox_error, sandbox_reason, missing_authority = None, None, False
@@ -20937,7 +20999,7 @@ def command_record_evidence(args):
                                          TMPDIR=str(scratch / "tmp"))
                 (scratch / "tmp").mkdir()
                 child_environment.pop("DBSCTR_EVIDENCE_OUTPUT", None)
-                if runtime_capture:
+                if runtime is not None and not host_observation:
                     output_path = scratch / "runtime.json"
                     output_path.touch(mode=0o600, exist_ok=False)
                     child_environment["DBSCTR_EVIDENCE_OUTPUT"] = str(output_path)
@@ -20971,6 +21033,13 @@ def command_record_evidence(args):
                 sandbox_reason = error.reason
             except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired):
                 sandbox_error = "checkout_isolation_unavailable"
+        if host_observation and not (binding_error or sandbox_error or missing_authority):
+            observation_started = time.monotonic()
+            try:
+                observed_before = evidence_systemd_observation(
+                    runtime, min(runtime["probe_timeout_seconds"], runtime["max_age_seconds"]))
+            except RuntimeError:
+                binding_error = "host_observation_unavailable"
         started, observed, cutoff, start_error = now(), 0, None, False
         raw = bytearray()
         try:
@@ -21044,6 +21113,20 @@ def command_record_evidence(args):
                     runtime_identity = evidence_runtime_output(output_path)
             except (RuntimeError, OSError, ValueError, KeyError, UnicodeError):
                 binding_error = "binding_verification_unavailable"
+        if host_observation and result == "passed" and binding_error is None:
+            remaining = runtime["max_age_seconds"] - (time.monotonic() - observation_started)
+            try:
+                if remaining <= 0:
+                    fail("systemd observation window expired")
+                runtime_identity = evidence_systemd_observation(runtime, min(runtime["probe_timeout_seconds"], remaining))
+                if runtime_identity != observed_before or time.monotonic() - observation_started > runtime["max_age_seconds"]:
+                    fail("systemd observation changed or expired")
+            except RuntimeError:
+                binding_error = "host_observation_unavailable"
+        if host_observation and binding_error:
+            result = "unavailable"
+        if host_observation:
+            finished = now()
         if result == "passed":
             incomplete = [name for name in GATES[:GATES.index(args.gate)] if not disposed(record["gates"][name])]
             if incomplete:
@@ -21075,6 +21158,8 @@ def command_record_evidence(args):
                 record["evidence"].setdefault("bindings", {})[evidence_id] = reference
             except (RuntimeError, OSError, ValueError, UnicodeError):
                 binding_error = "binding_custody_unavailable"
+                if host_observation:
+                    result = envelope["result"] = envelope["summary"] = "unavailable"
         apply_gate_result(record, args.gate, result, evidence_id)
         if amendment_read(root, path) != admitted_bytes:
             # Keep a privately owned original execution even when a foreign writer
@@ -27955,7 +28040,7 @@ def validate_completion_applicability(root, before, plan):
                 if (decision.get("runtime_status") != "passed"
                         or not 0 <= (verified - validated).total_seconds() <= declaration["runtime"]["max_age_seconds"]
                         or not any(observation.get("identity") == binding["runtime"]["identity"]
-                                   and observation.get("command_digest") == continuation_digest(declaration["runtime"]["probe_argv"])
+                                   and observation.get("command_digest") == continuation_digest(evidence_runtime_command(declaration["runtime"]))
                                    and observation.get("inputs_digest") == snapshot_digest
                                    and external_timestamp(observation.get("observed_at"))
                                    and validated <= datetime.fromisoformat(observation["observed_at"].replace("Z", "+00:00")) <= verified

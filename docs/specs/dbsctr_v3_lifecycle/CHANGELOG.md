@@ -5,6 +5,37 @@
 - Defined Discovery-approved description ownership and added a source-only
   coordinator with synthetic reconciliation, fallback, and capacity evidence.
 
+## EVIDENCE-HOST-OBSERVATION-001 — Verify systemd service activation
+
+An approved evidence gate can name one local systemd user service. The
+controller checks its activation around validation and again for runtime
+reuse; the validator's socket isolation is unchanged.
+
+## EVIDENCE-HOST-OWNER-BASE-004 — Refresh after helper inspection update
+
+Reconcile PR #418 with `main` after #420. The evidence backend and host
+ownership check are unchanged.
+
+## EVIDENCE-HOST-OWNER-BASE-003 — Refresh after Forgejo CI confinement
+
+Reconcile PR #418 with `main` after #419 and preserve both changelog
+histories. The host ownership check is unchanged.
+
+## EVIDENCE-HOST-OWNER-BASE-002 — Refresh after GitHub recipe tooling
+
+Reconcile PR #418 with `main` after #421. Keep both changelog histories
+and the existing host ownership check.
+
+## EVIDENCE-HOST-OWNER-BASE-001 — Refresh sandbox ownership PR
+
+Reconcile PR #418 with the updated validation runner on `main`. The
+host ownership check and its documentation are unchanged.
+
+## EVIDENCE-HOST-OWNER-001 — Document sandbox ownership checks
+
+The lifecycle profile distinguishes the host launcher’s root-ownership
+check from the overflow UID visible inside the evidence namespace.
+
 ## FORGEJO-CI-ONE-CORE-REFRESH-001 — Reconcile the recipe tooling landing
 
 Keep both source changes and validate the combined initiative assertions and

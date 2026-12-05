@@ -5,8 +5,8 @@
   "state": "ready",
   "coordinator_repository": "Saltiola7/dotfiles-ai",
   "statements": [
-    {"id":"INT-001","kind":"decision","text":"Preserve host socket isolation and qualify bounded, fresh target-bound read-only observations.","disposition":"open","artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"]},
-    {"id":"INT-002","kind":"constraint","text":"Document namespace UID behavior and use host-side owner verification.","disposition":"open","artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"]},
+    {"id":"INT-001","kind":"decision","text":"Preserve host socket isolation and qualify bounded, fresh target-bound read-only observations.","disposition":"ready","artifacts":["docs/specs/dbsctr_v3_lifecycle/features/evidence-host-observation.md"]},
+    {"id":"INT-002","kind":"constraint","text":"Document namespace UID behavior and use host-side owner verification.","disposition":"ready","artifacts":["docs/specs/dbsctr_v3_lifecycle/features/evidence-host-owner.md"]},
     {"id":"INT-003","kind":"requirement","text":"Admit safe authority labels and name a rejecting rule without echoing the input.","disposition":"ready","artifacts":["docs/specs/dbsctr_v3_lifecycle/features/evidence-authority-labels.md"]},
     {"id":"INT-004","kind":"requirement","text":"Bound timeout and missing-pin diagnostics and make Begin JSON selection consistent.","disposition":"ready","artifacts":["docs/specs/dbsctr_v3_lifecycle/features/lifecycle-cli-diagnostics.md"]},
     {"id":"INT-005","kind":"requirement","text":"Guide exact-cycle merge observation according to the draft delivery contract.","disposition":"ready","artifacts":["docs/specs/dbsctr_v3_lifecycle/features/draft-merge-guidance.md"]},
@@ -52,8 +52,9 @@
     {"id":"draft-merge-guidance","context":"dbsctr_v3_lifecycle","state":"delivered","execution_owner":"build","requirements":["INT-005"],"depends_on":["lifecycle-cli-diagnostics"],"artifacts":["docs/specs/dbsctr_v3_lifecycle/PROFILE.md","docs/initiatives/dbsctr-workflow-convergence/CORE-SOURCE.plan.json","docs/initiatives/lifecycle-tooling-reconciliation/README.md"],"release_group":"draft-merge-guidance-source"},
     {"id":"evidence-authority-labels","context":"dbsctr_v3_lifecycle","state":"delivered","execution_owner":"build","requirements":["INT-003"],"depends_on":["draft-merge-guidance"],"artifacts":["docs/specs/dbsctr_v3_lifecycle/PROFILE.md","docs/initiatives/dbsctr-workflow-convergence/CORE-SOURCE.plan.json","docs/initiatives/lifecycle-tooling-reconciliation/README.md"],"release_group":"evidence-authority-source"},
     {"id":"evidence-platform-diagnostic","context":"dbsctr_v3_lifecycle","state":"delivered","execution_owner":"build","requirements":["INT-011"],"depends_on":["evidence-authority-labels"],"artifacts":["docs/specs/dbsctr_v3_lifecycle/PROFILE.md","docs/initiatives/dbsctr-workflow-convergence/CORE-SOURCE.plan.json","docs/initiatives/lifecycle-tooling-reconciliation/README.md"],"release_group":"evidence-platform-source"},
-    {"id":"recorded-evidence-invocation","context":"dbsctr_v3_lifecycle","state":"ready","execution_owner":"build","requirements":["INT-009"],"depends_on":["evidence-platform-diagnostic","evidence-invocation"],"artifacts":["docs/specs/dbsctr_v3_lifecycle/PROFILE.md","docs/initiatives/dbsctr-workflow-convergence/CORE-SOURCE.plan.json","docs/initiatives/lifecycle-tooling-reconciliation/README.md"],"release_group":"recorded-evidence-invocation-source"},
-    {"id":"evidence-usability","context":"dbsctr_v3_lifecycle","state":"captured","execution_owner":"build","requirements":["INT-001","INT-002"],"depends_on":["recorded-evidence-invocation"],"artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"],"release_group":"followups"},
+    {"id":"recorded-evidence-invocation","context":"dbsctr_v3_lifecycle","state":"delivered","execution_owner":"build","requirements":["INT-009"],"depends_on":["evidence-platform-diagnostic","evidence-invocation"],"artifacts":["docs/specs/dbsctr_v3_lifecycle/PROFILE.md","docs/initiatives/dbsctr-workflow-convergence/CORE-SOURCE.plan.json","docs/initiatives/lifecycle-tooling-reconciliation/README.md"],"release_group":"recorded-evidence-invocation-source"},
+    {"id":"evidence-host-owner","context":"dbsctr_v3_lifecycle","state":"delivered","execution_owner":"build","requirements":["INT-002"],"depends_on":["recorded-evidence-invocation"],"artifacts":["docs/specs/dbsctr_v3_lifecycle/PROFILE.md","docs/initiatives/dbsctr-workflow-convergence/CORE-SOURCE.plan.json","docs/initiatives/lifecycle-tooling-reconciliation/README.md"],"release_group":"evidence-host-owner-source"},
+    {"id":"evidence-host-observation","context":"dbsctr_v3_lifecycle","state":"ready","execution_owner":"build","requirements":["INT-001"],"depends_on":["evidence-host-owner"],"artifacts":["docs/specs/dbsctr_v3_lifecycle/PROFILE.md","docs/initiatives/dbsctr-workflow-convergence/CORE-SOURCE.plan.json","docs/initiatives/lifecycle-tooling-reconciliation/README.md"],"release_group":"evidence-host-observation-source"},
     {"id":"cold-worktree-cache","context":"dotfiles_ai_distribution","state":"captured","execution_owner":"build","requirements":["INT-012"],"depends_on":[],"artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"],"release_group":"followups"},
     {"id":"managed-tui-diagnostics","context":"dotfiles_ai_distribution","state":"discovering","execution_owner":"discovery","requirements":["INT-013","INT-014","INT-018","INT-019"],"depends_on":[],"artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"],"release_group":"followups"},
     {"id":"opencode-launch-diagnostics","context":"opencode_control_plane","state":"discovering","execution_owner":"discovery","requirements":["INT-015","INT-016"],"depends_on":[],"artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"],"release_group":"followups"}
@@ -66,7 +67,9 @@
     {"id":"draft-merge-guidance-source","members":["draft-merge-guidance"],"state":"delivered"},
     {"id":"evidence-authority-source","members":["evidence-authority-labels"],"state":"delivered"},
     {"id":"evidence-platform-source","members":["evidence-platform-diagnostic"],"state":"delivered"},
-    {"id":"recorded-evidence-invocation-source","members":["recorded-evidence-invocation"],"state":"ready"},
-    {"id":"followups","members":["evidence-usability","cold-worktree-cache","managed-tui-diagnostics","opencode-launch-diagnostics"],"state":"planning"}
+    {"id":"recorded-evidence-invocation-source","members":["recorded-evidence-invocation"],"state":"delivered"},
+    {"id":"evidence-host-owner-source","members":["evidence-host-owner"],"state":"delivered"},
+    {"id":"evidence-host-observation-source","members":["evidence-host-observation"],"state":"ready"},
+    {"id":"followups","members":["cold-worktree-cache","managed-tui-diagnostics","opencode-launch-diagnostics"],"state":"planning"}
   ]
 }

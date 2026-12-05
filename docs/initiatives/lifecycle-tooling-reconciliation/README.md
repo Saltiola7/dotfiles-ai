@@ -14,9 +14,13 @@ PR #403 (`8e53ab70`).
 [evidence authority labels](../../specs/dbsctr_v3_lifecycle/features/evidence-authority-labels.md)
 (INT-003) landed in PR #414 (`903167eb`).
 [evidence platform diagnostic](../../specs/dbsctr_v3_lifecycle/features/evidence-platform-diagnostic.md)
-(INT-011) landed in PR #415 (`062c9688`). Next is
+(INT-011) landed in PR #415 (`062c9688`).
 [recorded evidence invocation](../../specs/dbsctr_v3_lifecycle/features/recorded-evidence-invocation.md)
-(INT-009). Use synthetic repositories and fixtures throughout. Runtime
+(INT-009) landed in PR #416 (`b46e2381`).
+[evidence host ownership](../../specs/dbsctr_v3_lifecycle/features/evidence-host-owner.md)
+(INT-002) landed in PR #418 (`43bd9b7a`). Next is
+[evidence host observation](../../specs/dbsctr_v3_lifecycle/features/evidence-host-observation.md)
+(INT-001). Use synthetic repositories and fixtures throughout. Runtime
 records, client identities, consumer coordinates and operational logs
 stay in private custody.
 
