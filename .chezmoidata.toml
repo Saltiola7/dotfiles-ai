@@ -107,6 +107,9 @@ account = ""
 [dotfiles_ai.linux_workstation]
 enabled = false
 
+[dotfiles_ai.try_omarchy]
+managed_dvc = false
+
 # Optional Arch (Omarchy) attack-surface toolchain; strap pin and curated set
 # live in run_onchange_after_install-blackarch-toolchain.sh.tmpl.
 [dotfiles_ai.blackarch]

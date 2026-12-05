@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import pty
 import pwd
+import shutil
 import stat
 import subprocess
 import sys
@@ -55,6 +56,123 @@ def render(path, data=None):
     result = chezmoi("execute-template", data=data, template=(ROOT / path).read_text())
     subprocess.run(["bash", "-n"], input=result, text=True, check=True)
     return result
+
+
+DVC_RUNTIME = ".config/dotfiles-ai/runtime"
+DVC_LOCK = f"{DVC_RUNTIME}/dvc/requirements.txt"
+DVC_HOOK = "install-managed-dvc.sh"
+DVC_WRAPPER = ".local/bin/managed-dvc"
+DVC_TARGETS = {DVC_RUNTIME, f"{DVC_RUNTIME}/dvc", DVC_LOCK, DVC_HOOK, DVC_WRAPPER}
+PREFECT_DIR = f"{DVC_RUNTIME}/prefect-mcp"
+PREFECT_TARGETS = {PREFECT_DIR, *(f"{PREFECT_DIR}/{name}" for name in ("pyproject.toml", "server.py", "uv.lock"))}
+
+
+def profile_data(profile, os_name="linux", arch="arm64"):
+    name = f"config.{profile}.example.toml" if profile else "config.example.toml"
+    data = tomllib.loads((ROOT / name).read_text())["data"]
+    data["chezmoi"] = {"os": os_name, "arch": arch}
+    return data
+
+
+@pytest.mark.parametrize("profile,os_name,arch,prefect,qualifies,baseline", [
+    ("omarchy-try", "linux", "arm64", False, True, {DVC_WRAPPER}),
+    ("omarchy", "linux", "arm64", True, True, {DVC_WRAPPER}),
+    ("omarchy-try", "linux", "amd64", False, False, {DVC_WRAPPER}),
+    ("omarchy-try", "darwin", "arm64", False, False, DVC_TARGETS | PREFECT_TARGETS),
+    ("omarchy-try", "freebsd", "arm64", False, False, (DVC_TARGETS - {DVC_HOOK}) | PREFECT_TARGETS),
+    ("", "linux", "arm64", False, False, {DVC_WRAPPER}),
+    ("headless-server", "linux", "arm64", False, False, set()),
+    ("remote-user", "linux", "amd64", False, False, DVC_TARGETS),
+    ("remote-user", "linux", "arm64", True, False, DVC_TARGETS | PREFECT_TARGETS | {f"{PREFECT_DIR}/.python-version"}),
+])
+def test_guest_dvc_opt_in_changes_only_the_qualified_projection(profile, os_name, arch, prefect, qualifies, baseline):
+    data = profile_data(profile, os_name, arch)
+    defaults = tomllib.loads((ROOT / ".chezmoidata.toml").read_text())["dotfiles_ai"]
+    assert defaults["try_omarchy"]["managed_dvc"] is False
+    settings = data["dotfiles_ai"]
+    assert settings.get("try_omarchy", defaults["try_omarchy"])["managed_dvc"] is (profile == "omarchy-try")
+    settings["prefect_mcp"] = {"enabled": prefect}
+    settings["try_omarchy"] = {"managed_dvc": False}
+    before = set(chezmoi("managed", data=data).splitlines())
+    assert {p for p in before if p == DVC_RUNTIME or p.startswith(DVC_RUNTIME + "/")
+            or p in (DVC_WRAPPER, DVC_HOOK)} == baseline
+    settings["try_omarchy"]["managed_dvc"] = True
+    after = set(chezmoi("managed", data=data).splitlines())
+    if qualifies:
+        assert DVC_WRAPPER in before
+        assert after - before == {DVC_RUNTIME, f"{DVC_RUNTIME}/dvc", DVC_LOCK, DVC_HOOK}
+        assert not before - after
+    else:
+        assert after == before
+
+
+def test_guest_dvc_opt_in_rejects_workstation_with_headless_role():
+    data = profile_data("omarchy-try")
+    data["dotfiles_ai"]["headless_server"] = {"enabled": True}
+    with pytest.raises(subprocess.CalledProcessError) as error:
+        chezmoi("managed", data=data)
+    assert "Headless server role requires exclusive Linux ARM64 native ownership" in error.value.stderr
+
+
+def test_offline_guest_install_repeat_and_rollback(tmp_path):
+    cache = os.environ.get("MANAGED_DVC_TEST_UV_CACHE")
+    if not cache:
+        pytest.skip("native guest offline dependency cache not selected")
+    assert sys.platform == "linux" and os.uname().machine == "aarch64"
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    scratch_cache = tmp_path / "uv-cache"
+    shutil.copytree(cache, scratch_cache, symlinks=True)
+    env = {"HOME": str(home), "PATH": os.environ["PATH"], "UV_OFFLINE": "1",
+           "UV_CACHE_DIR": str(scratch_cache), "UV_PYTHON_DOWNLOADS": "never"}
+    data = profile_data("omarchy-try")
+
+    def project(*args):
+        return subprocess.run([
+            "chezmoi", "-S", str(ROOT), "--config", "/dev/null", "--config-format", "toml",
+            "--persistent-state", str(tmp_path / "state.boltdb"), "--override-data", json.dumps(data),
+            *args], env=env, cwd=home, capture_output=True, text=True, check=True, timeout=180).stdout
+
+    lock, wrapper = home / DVC_LOCK, home / DVC_WRAPPER
+    wrapper.parent.mkdir(parents=True)
+    executable(wrapper, "#!/bin/sh\nexit 78\n")
+    backup = tmp_path / "saved-wrapper"
+    shutil.copy2(wrapper, backup)
+    venvs = lock.parent / "venvs"
+    prior = venvs / ("0" * 64)
+    prior.mkdir(parents=True)
+    sentinel = prior / "preserve"
+    sentinel.write_text("preexisting")
+    source_lock = ROOT / f"private_dot_config/dotfiles-ai/runtime/dvc/{lock.name}"
+    digest = hashlib.sha256(source_lock.read_bytes()).hexdigest()
+    generation = venvs / digest
+    assert not generation.exists() and not lock.exists()
+    data["dotfiles_ai"]["try_omarchy"]["managed_dvc"] = False
+    before = set(project("managed").splitlines())
+    data["dotfiles_ai"]["try_omarchy"]["managed_dvc"] = True
+    script = project("cat", str(home / DVC_HOOK))
+    subprocess.run(["bash", "-n"], input=script, text=True, check=True)
+    project("apply", "--force", str(wrapper), str(lock), str(home / DVC_HOOK))
+    assert lock.read_bytes() == source_lock.read_bytes()
+    marker = generation / ".managed-lock-sha256"
+    assert marker.read_text() == digest + "\n"
+    installed = generation.stat()
+    # --force overrides conflict prompts, but not chezmoi's onchange cache.
+    # Execute the projected hook a second time to exercise installer reuse.
+    subprocess.run(["bash"], input=script, text=True, cwd=home, env=env, check=True, timeout=120)
+    assert installed.st_ino == generation.stat().st_ino
+    assert marker.read_text() == digest + "\n"
+    result = subprocess.check_output([wrapper, "--check-runtime"], text=True, env=env, cwd=home, timeout=60)
+    assert json.loads(result) == {"dvc": "3.67.1", "dvc_data": "3.18.3", "dvc_gs": "3.1.0", "backend": "gs"}
+    data["dotfiles_ai"]["try_omarchy"]["managed_dvc"] = False
+    assert set(project("managed").splitlines()) == before
+    assert lock.is_file() and set(venvs.iterdir()) == {prior, generation}
+    shutil.copy2(backup, wrapper)
+    lock.unlink()
+    shutil.rmtree(generation)
+    assert wrapper.read_bytes() == backup.read_bytes() and wrapper.stat().st_mode == backup.stat().st_mode
+    assert not lock.exists() and set(venvs.iterdir()) == {prior}
+    assert sentinel.read_text() == "preexisting"
 
 
 @pytest.mark.parametrize("os_name,distro,workstation,remote,expected", [

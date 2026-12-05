@@ -9,6 +9,9 @@ root = "/var/lib/dotfiles-ai/you"
 [data.dotfiles_ai.linux_workstation]
 enabled = true
 
+[data.dotfiles_ai.try_omarchy]
+managed_dvc = true
+
 # New worktrees use this home-filesystem root. The setup command creates it
 # and ~/.cache/dotfiles-ai/dvc when they are missing. Any other first apply
 # needs both to exist: a declared root must exist to render. An explicit apply
