@@ -68,7 +68,8 @@ def receipts(tmp_path, core):
         "repository": "example/project", "commit": "a" * 40, "tree": "b" * 40,
         "run_id": "123456", "attempt": "1", "python_version": "3.14",
         "worktrunk_version": "0.83.0",
-        "authority": {"tests/ci_shard.py": "c" * 64, ".github/workflows/test.yml": "d" * 64},
+        "authority": {"tests/ci_shard.py": "c" * 64, ".github/workflows/test.yml": "d" * 64,
+                      "tests/ci_shard_allocation.json": "e" * 64},
     }
     nodes = [
         "tests/test_initiative_authority_amendment.py::test_existing_setup_skip",
@@ -99,14 +100,14 @@ def receipts(tmp_path, core):
     return tmp_path, identity, manifests, nodes
 
 
-def test_module_assignment_preserves_affinity_and_reserved_heavy_modules(core):
+def test_module_assignment_preserves_affinity_and_measured_allocation(core):
     for suffix in ("test_one", "TestCase::test_two[one::two]", "test_unicode[雪]"):
-        assert core.partition(f"tests/test_initiative_authority_amendment.py::{suffix}") == 0
-        assert core.partition(f"tests/test_lineage_recovery.py::{suffix}") == 1
+        assert core.partition(f"tests/test_initiative_authority_amendment.py::{suffix}") == 3
+        assert core.partition(f"tests/test_lineage_recovery.py::{suffix}") == 3
     allocations = {
         core.partition(f"tests/test_sample_{index}.py::test_one") for index in range(30)
     }
-    assert allocations == {2, 3}
+    assert allocations == {0, 1, 2, 3}
     for index in range(30):
         module = f"tests/test_sample_{index}.py"
         assert core.partition(module + "::test_one") == core.partition(module + "::TestCase::test_two[雪]")
@@ -163,7 +164,8 @@ def test_native_worker_failure_blocks_even_complete_receipts(core, receipts, wor
     ("repository", "example/other"), ("commit", "e" * 40), ("tree", "f" * 40),
     ("run_id", "123455"), ("attempt", "2"), ("python_version", "3.13"),
     ("worktrunk_version", "0.80.0"),
-    ("authority", {"tests/ci_shard.py": "0" * 64, ".github/workflows/test.yml": "d" * 64}),
+    ("authority", {"tests/ci_shard.py": "0" * 64, ".github/workflows/test.yml": "d" * 64,
+                      "tests/ci_shard_allocation.json": "e" * 64}),
 ])
 def test_stale_or_wrong_lane_identity_refuses(core, receipts, field, value):
     root, expected, manifests, _ = receipts
@@ -273,7 +275,7 @@ def test_complete_union_cannot_launder_wrong_partition_assignment(core, receipts
 @pytest.mark.parametrize("change", ["failure", "error", "missing_id", "duplicate_id", "wrong_id", "lost_skip", "invented_skip", "invalid_xml"])
 def test_junit_must_match_exact_attempts_and_skips(core, receipts, change):
     root, expected, _, _ = receipts
-    path = artifact(root, expected, 1) / "junit.xml"
+    path = artifact(root, expected, 3) / "junit.xml"
     document = ET.parse(path)
     case = document.find(".//testcase")
     assert case is not None, "Synthetic JUnit must contain a testcase to corrupt"
@@ -382,6 +384,7 @@ def native_checkout(tmp_path):
     (repository / "tests").mkdir(parents=True)
     (repository / ".github/workflows").mkdir(parents=True)
     shutil.copyfile(ROOT / "tests/ci_shard.py", repository / "tests/ci_shard.py")
+    shutil.copyfile(ROOT / "tests/ci_shard_allocation.json", repository / "tests/ci_shard_allocation.json")
     shutil.copyfile(ROOT / ".github/workflows/test.yml", repository / ".github/workflows/test.yml")
     (repository / "pyproject.toml").write_text('[tool.pytest.ini_options]\ntestpaths = ["tests"]\n')
     (repository / "tests/test_initiative_authority_amendment.py").write_text(
@@ -482,7 +485,7 @@ def test_native_test_or_collection_failure_never_qualifies(native_checkout, fail
         results.append(result.returncode)
         receipt = json.loads((output / "manifest.json").read_text())
         assert receipt["exit_code"] == result.returncode
-    assert results[0] != 0
+    assert results[3] != 0
     # Even an incorrect provider-success claim cannot launder actual red receipts.
     verified, _ = invoke("verify", workers_result="success")
     assert verified.returncode != 0
@@ -708,13 +711,13 @@ def test_native_failed_subtest_never_qualifies_even_when_parent_passes(native_ch
                    '    with subtests.test(msg="failure"):\n        assert False\n')
     (repository / "tests/test_initiative_authority_amendment.py").write_text(content)
     commit()
-    result, output = invoke("run", shard=0)
+    result, output = invoke("run", shard=3)
     assert result.returncode != 0
     receipt = json.loads((output / "manifest.json").read_text())
     assert any(c["outcome"] == "failed" for c in receipt["subtests"])
     if kind == "unittest":
         assert next(r for r in receipt["reports"] if r["when"] == "call")["outcome"] == "passed"
-    for shard in range(1, 4):
+    for shard in range(3):
         other, _ = invoke("run", shard=shard)
         assert other.returncode == 0, other.stdout + other.stderr
     # No native result can be manufactured from these failed worker receipts.
@@ -722,8 +725,11 @@ def test_native_failed_subtest_never_qualifies_even_when_parent_passes(native_ch
     assert verified.returncode != 0
     # A forged successful exit and ordinary parent cannot conceal the failed child.
     receipt["exit_code"] = 0
-    for report in receipt["reports"]:
-        report["outcome"] = "passed"
+    receipt["reports"] = [
+        {"nodeid": nodeid, "when": phase, "outcome": "passed"}
+        for nodeid in receipt["selected"]
+        for phase in ("setup", "call", "teardown")
+    ]
     (output / "manifest.json").write_text(json.dumps(receipt))
     with pytest.raises(ValueError, match="failed or invalid subtest occurrence"):
         core.verify(evidence, receipt["identity"], "success")
