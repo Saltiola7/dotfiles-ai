@@ -628,7 +628,7 @@ def test_selected_pr_followup_readies_exact_head_and_legacy_preserves_draft(
     monkeypatch.setattr(core, "git", lambda *_args: SimpleNamespace(stdout="b" * 40))
     pull = {"number": 3, "html_url": "https://github.com/owner/repo/pull/3", "draft": True, "node_id": "PR_fixture"}
     calls: list[object] = []
-    def observe(*args: object):
+    def observe(*args: object, **_kwargs: object):
         assert args[-1] == "b" * 40
         return {"observed_base": "a" * 40}, dict(pull)
     def mutation(*args: object) -> dict[str, object]:

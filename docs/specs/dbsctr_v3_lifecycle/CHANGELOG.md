@@ -1,5 +1,18 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## FOLLOWUP-READBACK-002 — Reconcile the readback fix with the accepted base
+
+Keep the bounded PR readback and single-push behavior alongside the updated
+evidence profile and Forgejo worker controls.
+
+## FOLLOWUP-READBACK-001 — Verify a lagging follow-up PR after push
+
+Final Push rereads an open follow-up PR when its head still shows the approved
+prefix but Git confirms the owned tip. The same check applies after a lost push
+reply. Ref drift, another PR head, missing proof or an exhausted read budget
+still leaves delivery unconfirmed. Local Git fixtures cover these cases and
+check that no push is replayed. Source-only draft PR to `main`.
+
 ## EVIDENCE-HOST-OWNER-BASE-004 — Refresh after helper inspection update
 
 Reconcile PR #418 with `main` after #420. The evidence backend and host

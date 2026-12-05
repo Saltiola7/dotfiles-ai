@@ -5279,8 +5279,8 @@ def normalize_begin_delivery(root, args, delivery_branch):
     args.github_repository = repository
 
 
-def observe_follow_up(root, env, account, repository, number, feature, target, expected_head):
-    """Read one existing same-repository PR and its independently observed target."""
+def read_follow_up_pull(root, env, account, repository, number, feature, target):
+    """Read and validate one existing same-repository PR without trusting its head."""
     actor = external_github(root, env, "user")
     pull = external_github(root, env, f"repos/{repository}/pulls/{number}")
     if (not isinstance(actor, dict) or str(actor.get("login", "")).casefold() != account.casefold()
@@ -5295,6 +5295,33 @@ def observe_follow_up(root, env, account, repository, number, feature, target, e
                 or not isinstance(value.get("repo"), dict)
                 or str(value["repo"].get("full_name", "")).casefold() != repository.casefold()):
             fail("follow-up native repository or branch mismatch")
+    return pull
+
+
+def observe_follow_up(root, env, account, repository, number, feature, target, expected_head, *, readback=None):
+    """Require the exact PR head and independently observe its target."""
+    args = root, env, account, repository, number, feature, target
+    pull = read_follow_up_pull(*args)
+    if (readback is not None and pull["head"].get("sha") != expected_head
+            and pull["head"].get("sha") == readback["published_feature_head"]):
+        # Only after the Git ref reached our tip: allow the PR view to catch up.
+        # Share one bounded budget across Git/gh rereads, within any outer fence.
+        budget = INITIATIVE_PUBLICATION_DEADLINE.set(time.monotonic() + initiative_publication_timeout(8))
+        try:
+            url = github_remote_url(root, readback["remote"], repository)
+            ref = "refs/heads/" + feature
+            for delay in (0.25, 0.5, 1):
+                time.sleep(initiative_publication_timeout(delay))
+                tip = github_remote_head(root, url, ref, env)
+                if tip != [expected_head, ref]:
+                    fail("follow-up feature ref changed during readback")
+                pull = read_follow_up_pull(*args)
+                if pull["head"].get("sha") != readback["published_feature_head"]:
+                    break
+        except subprocess.TimeoutExpired:
+            fail("follow-up PR readback timed out")
+        finally:
+            INITIATIVE_PUBLICATION_DEADLINE.reset(budget)
     if pull["head"].get("sha") != expected_head:
         fail("follow-up published head changed")
     current = external_github(root, env, f"repos/{repository}/git/ref/heads/" + quote(target, safe=""))
@@ -23773,7 +23800,7 @@ def deliver_draft_pr(root, record, env=None):
         expected_head = git(root, "rev-parse", "HEAD").stdout.strip()
         _, pull = observe_follow_up(
             root, env, github["account"], github["repository"], follow_up["number"],
-            delivery["branch"], delivery["base_branch"], expected_head)
+            delivery["branch"], delivery["base_branch"], expected_head, readback=delivery)
         if mode == "pr":
             pull = integration_ready_pull(root, record, env, follow_up["number"], expected_head)
         return {"number": pull["number"], "url": pull["html_url"], "draft": pull["draft"],
@@ -29433,7 +29460,7 @@ def observe_published_draft(root, record, binding, remote_url, env, head, target
         fail("published draft feature ref changed")
     observation, pull = observe_follow_up(
         root, env, delivery["github"]["account"], delivery["github"]["repository"],
-        binding["number"], delivery["branch"], delivery["base_branch"], head)
+        binding["number"], delivery["branch"], delivery["base_branch"], head, readback=delivery)
     if not pull["draft"] or observation["observed_base"] != target:
         fail("published draft state or default changed")
     return {"number": pull["number"], "url": pull["html_url"], "draft": True,
@@ -29586,12 +29613,13 @@ def finish_push(root, path, record):
                 head = git(root, "rev-parse", "HEAD").stdout.strip()
                 if not existing or existing[0] not in {follow_up["published_head"], head}:
                     fail("follow-up feature head changed remotely")
+                already_pushed = existing[0] == head
                 observation, _ = observe_follow_up(
                     root, delivery_env, delivery["github"]["account"], delivery["github"]["repository"],
-                    follow_up["number"], remote_branch, base_branch, existing[0])
+                    follow_up["number"], remote_branch, base_branch, existing[0],
+                    readback=delivery if already_pushed else None)
                 if observation["observed_base"] != target_head:
                     fail("follow-up default changed before push")
-                already_pushed = existing[0] == head
             if existing and git(root, "merge-base", "--is-ancestor", existing[0], "HEAD", check=False).returncode:
                 fail("feature branch changed remotely; normal push would not be safe")
         if record["delivery_intent"] == "draft_pr":
