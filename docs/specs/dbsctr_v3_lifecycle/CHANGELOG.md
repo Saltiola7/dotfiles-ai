@@ -1,5 +1,16 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## Offline engineering ticket upkeep
+
+- Defined Discovery-approved description ownership and added a source-only
+  coordinator with synthetic reconciliation, fallback, and capacity evidence.
+
+## EVIDENCE-HOST-OBSERVATION-001 — Verify systemd service activation
+
+An approved evidence gate can name one local systemd user service. The
+controller checks its activation around validation and again for runtime
+reuse; the validator's socket isolation is unchanged.
+
 ## EVIDENCE-HOST-OWNER-BASE-004 — Refresh after helper inspection update
 
 Reconcile PR #418 with `main` after #420. The evidence backend and host
