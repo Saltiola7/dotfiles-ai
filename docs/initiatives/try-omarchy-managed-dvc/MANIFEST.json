@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "id": "try-omarchy-managed-dvc",
+  "title": "Project the managed DVC runtime on an explicitly selected Try Omarchy guest",
+  "state": "ready",
+  "coordinator_repository": "Saltiola7/dotfiles-ai",
+  "statements": [
+    {
+      "id": "INT-001", "kind": "requirement", "disposition": "ready",
+      "text": "Select only the opted-in Try Omarchy ARM Linux workstation; preserve existing target sets on all other profiles.",
+      "artifacts": ["docs/initiatives/try-omarchy-managed-dvc/README.md"]
+    },
+    {
+      "id": "INT-002", "kind": "constraint", "disposition": "ready",
+      "text": "Reuse the existing hash-verified lock, installer and qualified GCS wrapper without hydrating data or changing global or repository state.",
+      "artifacts": ["docs/initiatives/try-omarchy-managed-dvc/README.md"]
+    },
+    {
+      "id": "INT-003", "kind": "requirement", "disposition": "ready",
+      "text": "Prove projection, native installation, repeatability and recovery in disposable state; exact host deployment needs separate approval.",
+      "artifacts": ["docs/initiatives/try-omarchy-managed-dvc/README.md"]
+    }
+  ],
+  "contexts": [{"id": "dotfiles_ai_distribution", "repository": "Saltiola7/dotfiles-ai", "status": "approved", "depends_on": []}],
+  "slices": [{
+    "id": "guest-runtime", "context": "dotfiles_ai_distribution", "state": "ready", "execution_owner": "build",
+    "requirements": ["INT-001", "INT-002", "INT-003"], "depends_on": [], "release_group": "guest-distribution",
+    "artifacts": ["docs/initiatives/try-omarchy-managed-dvc/README.md", "docs/specs/dotfiles_ai_distribution/PROFILE.md"]
+  }],
+  "release_groups": [{"id": "guest-distribution", "members": ["guest-runtime"], "state": "ready"}]
+}
