@@ -207,6 +207,33 @@
       "text": "Preview one bounded two-slice grant. After A's verified protected landing, close the originating conversation and restart the controller before its first launch of B. Use the same grant and journal to launch B exactly once from that landing. Independently read back the required green GitHub checks and both protected landings from a fresh session; stop or reconcile uncertain effects without duplication. An unrelated receipt refusal is not proof; any landing-receipt append needs separate approval.",
       "disposition": "open",
       "artifacts": ["docs/initiatives/dbsctr-auto-forge-parity/README.md", "docs/initiatives/dbsctr-auto-forge-parity/INITIATIVE-AUTO.md"]
+    },
+    {
+      "id": "INT-030",
+      "kind": "requirement",
+      "text": "Allow one opt-in private preference to reuse an explicitly approved Discovery scope across covered ordinary local or Draft PR slice launches without managed Auto enrollment.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/dbsctr-auto-forge-parity/DISCOVERY-APPROVAL-REUSE.md"
+      ]
+    },
+    {
+      "id": "INT-031",
+      "kind": "constraint",
+      "text": "Require retained exact user authority and fresh ordinary preflight, preserve validation and hosted permissions, and refuse missing, mismatched or materially changed scope.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/dbsctr-auto-forge-parity/DISCOVERY-APPROVAL-REUSE.md"
+      ]
+    },
+    {
+      "id": "INT-032",
+      "kind": "requirement",
+      "text": "Qualify two disposable repositories, including base advance, changed scope, wrong or missing authority, default isolation and explicit ordinary Draft PR, without publishing or merging.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/dbsctr-auto-forge-parity/DISCOVERY-APPROVAL-REUSE.md"
+      ]
     }
   ],
   "contexts": [
@@ -313,6 +340,25 @@
       "depends_on": ["github-recipe-tooling"],
       "artifacts": ["docs/initiatives/dbsctr-auto-forge-parity/README.md", "docs/initiatives/dbsctr-auto-forge-parity/INITIATIVE-AUTO.md", "docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md", "docs/specs/dbsctr_v3_lifecycle/PROFILE.md"],
       "release_group": "github-qualification"
+    },
+    {
+      "id": "discovery-approval-reuse",
+      "context": "dbsctr_v3_lifecycle",
+      "state": "ready",
+      "execution_owner": "build",
+      "requirements": [
+        "INT-030",
+        "INT-031",
+        "INT-032"
+      ],
+      "depends_on": [
+        "auto-qualification"
+      ],
+      "artifacts": [
+        "docs/initiatives/dbsctr-auto-forge-parity/DISCOVERY-APPROVAL-REUSE.md",
+        "docs/specs/dbsctr_v3_lifecycle/PROFILE.md"
+      ],
+      "release_group": "discovery-approval"
     }
   ],
   "release_groups": [
@@ -324,6 +370,13 @@
     {
       "id": "github-qualification",
       "members": ["github-recipe-tooling", "github-auto-qualification"],
+      "state": "planning"
+    },
+    {
+      "id": "discovery-approval",
+      "members": [
+        "discovery-approval-reuse"
+      ],
       "state": "planning"
     }
   ]

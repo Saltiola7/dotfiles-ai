@@ -86,6 +86,22 @@ a rollback, the next plain update returns to `main`.
 To change features later, edit the `enabled` keys in
 `~/.config/dotfiles-ai/chezmoi.toml`, then run `dotfiles-ai-update`.
 
+### Idle-stop integration
+
+The watchdog only reports. Read the latest per-user report with
+`python3 -I ~/.local/share/dotfiles-ai/remote-agent-watchdog.py`.
+Save any drafts and close retained or unverified clients yourself before an idle-stop
+test. A missing/stale report, or one showing a pending client, isn't clearance.
+
+Leave `remote_user_environment.idle_hold` off until the host owner has migrated
+the manual and sequence hold writers and provisioned the per-user runtime paths.
+Set it to `true` in the local answers to select the OpenCode server plugin. Its
+separate service enrollment, fixed-port override, hold expiry and rollback order
+are in the [runtime contract](specs/dotfiles_ai_distribution/features/remote-agent-idle.md).
+Reapply does not restart a healthy service. Coordinate adoption of new service
+environment settings with the owner. Restore conservative host accounting before
+turning off the producer; keep sessions, holds and credentials intact.
+
 ## 6. Herdr
 
 `herdr.service` runs your Herdr server and starts at boot. Attach with `herdr`

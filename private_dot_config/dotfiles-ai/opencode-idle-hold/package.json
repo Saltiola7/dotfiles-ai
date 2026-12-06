@@ -1,0 +1,5 @@
+{
+  "name": "dotfiles-ai-opencode-idle-hold",
+  "type": "module",
+  "exports": "./index.ts"
+}

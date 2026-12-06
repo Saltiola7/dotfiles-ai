@@ -9,6 +9,17 @@ in a new approved online cycle. Record both gates against the new activation.
 Completion must recheck it within five minutes; if a binding expires, capture
 fresh evidence before completing. Keep the host observations private.
 
+## DISCOVERY-APPROVAL-REUSE-FOLLOWUP-001
+
+Include Discovery approval reuse in the parity manifest's expected ready slices.
+
+## DISCOVERY-APPROVAL-REUSE-001 — Reuse approved Discovery scope
+
+- Accept a retained operator approval during a fresh ordinary local or Draft PR
+  launch when the user opts in and the exact committed scope still matches.
+- Keep the current comparison-base proof, normal validation and separate
+  delivery authorities. Preserve derived provenance in the Cycle Record.
+
 ## First-consumer service qualification
 
 The [consumer plan](../../initiatives/lifecycle-tooling-reconciliation/CONSUMER-OPERATE.plan.json)

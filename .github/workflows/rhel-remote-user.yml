@@ -32,7 +32,15 @@ on:
       - "tests/test_codex_runtime_state.py"
       - "tests/test_remote_mise.py"
       - "tests/test_remote_opencode_service.py"
+      - "tests/test_remote_agent_hold.py"
+      - "tests/test_remote_agent_watchdog.py"
       - "private_dot_config/systemd/user/opencode-shared.service"
+      - "dot_local/share/dotfiles-ai/opencode-shared-server.py"
+      - "dot_local/share/dotfiles-ai/remote-agent-hold.py"
+      - "dot_local/share/dotfiles-ai/remote-agent-watchdog.py"
+      - "private_dot_config/systemd/user/opencode-client-watchdog.service"
+      - "private_dot_config/dotfiles-ai/opencode-idle-hold/**"
+      - "private_dot_config/opencode/modify_private_opencode.json.tmpl"
       - "run_after_install-04-remote-opencode-service.sh.tmpl"
       - "tests/fixtures/remote-mise-native.lock"
       - "tests/test_remote_workflow_policy.py"
@@ -86,4 +94,5 @@ jobs:
       - name: Check the RHEL target renders, installer and update command
         run: >-
           PATH="/home/you/.local/bin:$PATH" uv run --frozen --group test pytest
-          tests/test_rhel_target.py tests/test_remote_user_environment.py -q
+          tests/test_rhel_target.py tests/test_remote_user_environment.py
+          tests/test_remote_agent_hold.py tests/test_remote_agent_watchdog.py -q

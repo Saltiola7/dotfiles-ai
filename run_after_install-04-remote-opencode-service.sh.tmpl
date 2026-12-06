@@ -1,5 +1,6 @@
 #!/bin/bash
 # unit: {{ include "private_dot_config/systemd/user/opencode-shared.service" | sha256sum }}
+# observer: {{ include "private_dot_config/systemd/user/opencode-client-watchdog.service" | sha256sum }}
 set -euo pipefail
 {{ if not .dotfiles_ai.remote_user_environment.enabled -}}
 exit 0
@@ -9,6 +10,7 @@ export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
 systemctl --user daemon-reload
 systemctl --user enable opencode-shared.service
+systemctl --user enable --now opencode-client-watchdog.service
 service_ready() {
     python3 - "$HOME/.local/bin/opencode" <<'PY'
 import json, os, pathlib, stat, subprocess, sys

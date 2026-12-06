@@ -1,5 +1,19 @@
 # dotfiles-ai Distribution Changelog
 
+## OCIDLE-RUNTIME-001 — Retain disconnected clients and protect active work
+
+The RHEL shared service stages a stable per-user port without restarting a
+healthy predecessor. Its watchdog reports a confirmed missing endpoint after ten
+continuous minutes and leaves the client and its drafts with the owner. An
+opt-in OpenCode plugin renews a ten-minute hold during work; the presenter
+preserves concurrent manual and sequence deadlines.
+
+Isolated tests cover socket and process identity, incomplete observations and
+writer coexistence. A disposable systemd boot verified same-session reattachment,
+a quiet shell, a silent provider wait across a heartbeat, and a client that stayed
+alive after the retained report. Source targets `main` by draft PR. The managed
+user install and site activation follow the [RHEL runbook](../../RHEL_INSTALL.md#idle-stop-integration).
+
 ## CI-REBALANCE-FOLLOWUP-001 — Reconcile the four-shard PR
 
 Reconcile the published rebalance with protected main without changing its
