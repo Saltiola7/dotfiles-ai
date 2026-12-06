@@ -16,6 +16,10 @@ the native binary and keeps normal remote XDG routing. Native OpenCode owns its
 private discovery registration/password, database and API. Loopback is explicit;
 no public listener, forwarded port, second daemon, watchdog or private API is added.
 
+The [remote agent idle successor](remote-agent-idle.md) specifies a stable
+per-user port and a user-level client watchdog. The dynamic port and startup
+rules here describe the installed predecessor until that successor is qualified.
+
 Systemd owns the foreground process with `Restart=on-failure`, a three-second
 delay and a five-start/60-second limit. Repeated startup failures stop visibly;
 do not hide them by resetting limits or replacing native state automatically.
