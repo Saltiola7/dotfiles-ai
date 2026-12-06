@@ -1,0 +1,16 @@
+---
+name: dependency-upgrade
+description: Replace a dependency, toolchain, or runtime pin without leaving a permanent old-version CI lane. Use for upgrade PRs, dependency update runbooks, compatibility-matrix reviews, and audits of duplicated full test suites across lockfiles or version pins.
+---
+
+# Dependency upgrade
+
+An upgrade replaces the active pin. It does not create a permanent support promise for the previous version. Keep one active profile per genuinely shipped component/target. Document independently shipped targets and intentional platform/runtime support separately from temporary package migrations.
+
+1. **Map the real consumers.** Read repository instructions and update runbook. Trace direct and transitive pins, lockfiles, installers, checksums, images, runtime validators, deployment profiles, caches and docs. Read CI workflows, reusable workflows and scripts that expand or replace the matrix. Inventory each full suite by component, platform, runtime profile, dependency pin and trigger. Shards are parts of one suite, not duplicate lanes. Note any unverified deployment, scheduler or check.
+2. **Plan the replacement.** Record the old and new pins, owners of every affected target, behavior changes, promotion criteria, migration of existing state, and a rollback artifact or revert. If a shipped target still runs the old version, plan its migration before declaring retirement; do not qualify that target by repeating the full suite on an unrelated platform.
+3. **Qualify the new pin.** Run the full suite on the new locked profile plus focused native, contract or upgrade tests where the dependency matters. Use comparable prior green evidence for the old baseline by default; repeat old-vs-new checks only for an explicit question. A necessary transition lane must list scope, owner, expiration and deletion task; prefer an isolated/manual run. Keep full coverage, coherent artifact receipts, and existing required checks.
+4. **Cut over and retire together.** Update all affected locks/pins, install and validation paths, workflow inputs, compatible runtime evidence and docs. Remove old runtime branches, fixture assumptions, duplicate jobs and stale cache paths after cutover; keep tests of migrating existing data if still relevant. Check required status names, branch protections and consumers before removing or renaming any job. Preserve them until separately authorized migration where needed; never synthesize green or bypass checks. Coordinate with current owners and avoid changing their active candidates.
+5. **Verify and report.** Compare before/after job inventories and verify that the selected suite covers each intended test with fresh evidence. State what still ships the old pin, what was removed, and what is blocked. Report runner-job savings separately from observed wall-time savings. If regression occurs, restore the known-good pin/artifact or follow the documented rollback, not an evergreen dual-version lane.
+
+For a repo guard, prefer checking actual expanded workflow declarations for duplicate full-suite dependency pins per same shipped target/profile. Exclude sharding, distinct deployed components, and focused tests. Surface unparsed dynamic routing as unknown. Start report-only, prove fixtures catch duplicate and allowed cases, then separately authorize enforcement.

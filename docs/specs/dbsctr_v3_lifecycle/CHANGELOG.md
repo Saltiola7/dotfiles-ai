@@ -9,6 +9,11 @@ in a new approved online cycle. Record both gates against the new activation.
 Completion must recheck it within five minutes; if a binding expires, capture
 fresh evidence before completing. Keep the host observations private.
 
+On RHEL, the installed controller matched the reviewed checksum and the
+validator could not create a Unix socket. Both completion observations
+matched the same post-boot activation. The dependency-lane audit in #441
+changed neither gate's declared inputs.
+
 ## DISCOVERY-APPROVAL-REUSE-FOLLOWUP-001
 
 Include Discovery approval reuse in the parity manifest's expected ready slices.

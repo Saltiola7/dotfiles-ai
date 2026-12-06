@@ -1,5 +1,14 @@
 # dotfiles-ai Distribution Changelog
 
+## DEPENDENCY-LANE-AUDIT-001 — Document upgrades and report duplicate CI lanes
+
+Add the canonical dependency-upgrade skill, update runbook, and report-only
+dependency lane audit. The advisory workflow checks the declared full-suite
+matrix without replacing or changing existing required validation. Local
+qualification passed the 27 focused cases, four-event matrix audit, skill
+validator, and byte-for-byte disposable chezmoi render. No exception or live
+installation. Intended delivery is one draft PR into protected `main`.
+
 ## OCIDLE-RUNTIME-001 — Retain disconnected clients and protect active work
 
 The RHEL shared service stages a stable per-user port without restarting a

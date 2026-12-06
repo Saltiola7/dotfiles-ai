@@ -1,0 +1,4 @@
+interface:
+  display_name: "Dependency Upgrade"
+  short_description: "Upgrade pins without duplicating full CI"
+  default_prompt: "Use $dependency-upgrade to replace a dependency pin and audit CI for obsolete version lanes."
