@@ -16,6 +16,7 @@ import tempfile
 
 def run(args, cwd):
     is_dvc = args[0] == "dvc"
+    pointer_proof = args[:2] == ["dvc", "--check-cold-directory-pointer"]
     if is_dvc:
         helper = Path(__file__).resolve().with_name(
             "executable_managed-dvc" if Path(__file__).name.startswith("executable_") else "managed-dvc")
@@ -25,7 +26,7 @@ def run(args, cwd):
                                 env={**os.environ, "DVC_NO_ANALYTICS": "1"} if is_dvc else None)
     except (OSError, subprocess.SubprocessError):
         raise ValueError("dvc_command_unavailable" if is_dvc else "native_command_unavailable") from None
-    if result.returncode:
+    if result.returncode or (pointer_proof and result.stderr):
         if is_dvc:
             category = result.stderr.strip().removeprefix("managed-dvc: ")
             if result.returncode == 78 and category in {
@@ -105,13 +106,68 @@ def independent_state(metadata):
             raise ValueError("mutable DVC state must be independent, not aliased")
 
 
+def absent_output(root, name):
+    if not isinstance(name, str) or not name or any(ord(char) < 32 for char in name):
+        return False
+    path = Path(name)
+    if (not path.parts or path.is_absolute() or path.as_posix() != name.removesuffix("/")
+            or any(part in {"..", ".git", ".dvc"} for part in path.parts)):
+        return False
+    current = root
+    for part in path.parts:
+        current = current / part
+        try:
+            mode = current.lstat().st_mode
+        except FileNotFoundError:
+            return True
+        if not stat.S_ISDIR(mode):
+            return False
+    return False
+
+
+def cold_directory_pointer(root, changes, deleted):
+    """Prove the one HEAD-only directory is an intact pointer skipped by DVC's walker."""
+    if set(changes) != {"deleted"} or not isinstance(changes["deleted"], list) or len(changes["deleted"]) != 1:
+        raise ValueError()
+    name = changes["deleted"][0]
+    if not absent_output(root, name) or not name.endswith("/"):
+        raise ValueError()
+    pointer = name[:-1] + ".dvc"
+    target = root / pointer
+    if not target.is_file() or target.is_symlink() or target.stat().st_size > 65536:
+        raise ValueError()
+    git = ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"]
+    head = run([*git, "rev-parse", "--verify", "HEAD"], root)
+    if run([*git, "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none"], root):
+        raise ValueError()
+    metadata = [":(glob)**/" + pattern for pattern in
+                ("*.dvc", "dvc.yaml", "dvc.lock", "Dvcfile", ".dvcignore", ".gitignore")]
+    metadata.append(".dvc/config")
+    # Include ignored untracked stage files. A sparse/assume-unchanged index
+    # cannot establish a clean checkout from ordinary status.
+    if run([*git, "ls-files", "--others", "-z", "--", *metadata], root):
+        raise ValueError()
+    entries = run([*git, "ls-files", "-v", "-z"], root).split("\0")
+    if any(entry and not entry.startswith("H ") for entry in entries):
+        raise ValueError()
+    blob = run([*git, "hash-object", "--no-filters", "--", pointer], root)
+    tracked = run([*git, "--literal-pathspecs", "ls-tree", "--format=%(objectmode) %(objectname)", head, "--", pointer], root)
+    if tracked != f"100644 {blob}" or run([*git, "rev-parse", "--verify", ":" + pointer], root) != blob:
+        raise ValueError()
+    declared = json.loads(run(["dvc", "--check-cold-directory-pointer", head, pointer], root))
+    absent = sorted(path.removesuffix("/") for path in [name, *deleted])
+    if not isinstance(declared, list) or len(set(absent)) != len(absent) or sorted(declared) != absent:
+        raise ValueError()
+    return head, pointer, absent
+
+
 def unchanged_outputs(root):
     raw = run(["dvc", "data", "status", "--json"], root)
     try:
         value = json.loads(raw)
         if (not isinstance(value, dict) or set(value) - {
                 "committed", "uncommitted", "unchanged", "not_in_cache", "untracked"}
-                or value.get("committed") or value.get("untracked")):
+                or value.get("untracked")):
             raise ValueError()
         changes = value.get("uncommitted", {})
         if not isinstance(changes, dict) or set(changes) - {"deleted"}:
@@ -125,10 +181,15 @@ def unchanged_outputs(root):
             if not isinstance(names, list) or len(names) > 10000:
                 raise ValueError()
             for name in names:
-                if (not isinstance(name, str) or not name or Path(name).is_absolute()
-                        or ".." in Path(name).parts or os.path.lexists(root / name)):
+                if not absent_output(root, name):
                     raise ValueError()
-    except (ValueError, TypeError):
+        committed = value.get("committed", {})
+        if committed:
+            deleted = changes.get("deleted", [])
+            if value.get("unchanged") or not set(value.get("not_in_cache", [])).issubset(deleted):
+                raise ValueError()
+            return cold_directory_pointer(root, committed, deleted)
+    except (ValueError, TypeError, OSError):
         raise ValueError("dirty or unclassifiable outputs require explicit preservation before cache redirection") from None
 
 
@@ -225,10 +286,12 @@ def configure(root, cache, *, check=False):
         return
     if current != cache and current.exists() and any(current.iterdir()):
         raise ValueError("existing cached data requires explicit migration; nothing was moved")
-    unchanged_outputs(root)
+    cold_pointer = unchanged_outputs(root)
     qualify_reflink(root, cache)
     if policy_cache(root) != expected:
         raise ValueError("workflow policy changed before configuration")
+    if cold_pointer and unchanged_outputs(root) != cold_pointer:
+        raise ValueError("DVC status changed before cache redirection")
     # Set strict linking first: a later failure cannot enable a copying fallback.
     run(["dvc", "config", "--local", "cache.type", "reflink"], root)
     run(["dvc", "cache", "dir", "--local", str(cache)], root)

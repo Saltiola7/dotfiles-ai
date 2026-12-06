@@ -30,7 +30,8 @@ EARLY = "Check publication and instruction contracts"
 VERIFY = "Verify complete lane coverage"
 WORKER = r"Full suite \((3\.(?:12|13|14|15)), partition ([0-3])\)"
 SUMMARY = r"test \((3\.(?:12|13|14|15))\)"
-ARTIFACT = r"pytest-(3\.(?:12|13|14|15))-(0\.(?:80|81)\.0)-([0-3])"
+ARTIFACT = r"pytest-(3\.(?:12|13|14|15))-(0\.(?:80|81|83)\.0)-([0-3])"
+ALLOCATION = "tests/ci_shard_allocation.json"
 NON_PR_EVENTS = ("push", "schedule", "workflow_dispatch")
 
 
@@ -346,8 +347,10 @@ def nodeids(items):
     return items
 
 
-def partition_for(node):
+def partition_for(node, allocation=None):
     module = node.split("::", 1)[0]
+    if allocation is not None:
+        return allocation.get(module, hashlib.sha256(module.encode()).digest()[-1] % 4)
     if module == "tests/test_initiative_authority_amendment.py":
         return 0
     if module == "tests/test_lineage_recovery.py":
@@ -430,11 +433,20 @@ def partition_group(root, name, run, tested):
             or value.get("collection_complete") is not True):
         raise ValueError("unrelated or incomplete partition")
     authority = identity.get("authority")
-    if (not isinstance(authority, dict) or set(authority) != {"tests/ci_shard.py", ".github/workflows/test.yml"}
+    required = {"tests/ci_shard.py", ".github/workflows/test.yml"}
+    if (not isinstance(authority, dict) or set(authority) not in (required, required | {ALLOCATION})
             or not all(map(digest, authority.values()))):
         raise ValueError("invalid partition authority")
+    allocation = None
+    if ALLOCATION in authority:
+        # The comparison checkout is trusted. A different historical allocation
+        # has no local authority, so comparison reports its evidence unavailable.
+        raw = read_bounded(Path(__file__).resolve().parents[1], ALLOCATION, PARTITION_BYTES)
+        if hashlib.sha256(raw).hexdigest() != authority[ALLOCATION]:
+            raise ValueError("partition allocation differs from comparison checkout")
+        allocation = json.loads(raw)
     collected, selected = nodeids(value.get("collected")), nodeids(value.get("selected"))
-    if selected != [node for node in collected if partition_for(node) == int(shard)]:
+    if selected != [node for node in collected if partition_for(node, allocation) == int(shard)]:
         raise ValueError("partition selection does not match collection")
     # A manifest retains the selected group even if the worker did not finish
     # executing it. JUnit must independently account for the complete group

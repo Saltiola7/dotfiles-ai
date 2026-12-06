@@ -482,10 +482,10 @@ jobs:
               save("source.json", provenance)
               items = artifacts(run_id)
               for shard in range(4):
-                  name = f"pytest-3.14-0.81.0-{shard}"
-                  matches = [item for item in items if item.get("name") == name]
+                  names = {f"pytest-3.14-{version}-{shard}" for version in ("0.80.0", "0.81.0", "0.83.0")}
+                  matches = [item for item in items if item.get("name") in names]
                   if len(matches) == 1:
-                      retain(matches[0], root / "partitions" / name, ("manifest.json", "junit.xml"))
+                      retain(matches[0], root / "partitions" / matches[0]["name"], ("manifest.json", "junit.xml"))
               head = provenance["head"]
               if provenance["tested_oid"]:
                   query = urlencode(dict(event="pull_request", status="completed", head_sha=head, per_page=10))
