@@ -73,6 +73,57 @@ def test_document_rejects_preference_binding_from_another_policy(policy, storage
         policy.validate_document(fresh, storage_home)
 
 
+def test_reuse_discovery_approval_preserves_delivery_and_activation(policy, storage_home, monkeypatch):
+    monkeypatch.setattr(policy, 'worktrunk_version', lambda: 'wt v0.80.0')
+    options = {'schema_version': 1, 'delivery_preference': 'auto'}
+    original = render_policy(policy, storage_home, monkeypatch, None, options=options)
+    saved = policy.snapshot(original, storage_home)
+    previous = original
+    for preference in (True, False, None):
+        configured = dict(options)
+        if preference is not None:
+            configured['reuse_discovery_approval'] = preference
+        fresh = render_policy(policy, storage_home, monkeypatch, previous, options=configured)
+        assert {key: value for key, value in fresh.items() if key != 'reuse_discovery_approval'} == original
+        if preference is not None:
+            fields = {'schema_version': 1, 'value': preference}
+            payload = {**fields, 'policy_digest': original['policy_digest']}
+            digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+            assert fresh['reuse_discovery_approval'] == {**fields, 'digest': digest}
+            assert fresh['reuse_discovery_approval']['value'] is preference
+        policy.verify_snapshot(fresh, saved, storage_home)
+        previous = fresh
+    assert previous == original
+
+
+@pytest.mark.parametrize('value', [None, 0, 1, 'true', 'false', [], {}])
+def test_render_rejects_non_boolean_discovery_reuse(policy, storage_home, monkeypatch, value):
+    options = {'schema_version': 1, 'reuse_discovery_approval': value}
+    with pytest.raises(ValueError):
+        render_policy(policy, storage_home, monkeypatch, None, options=options)
+
+
+@pytest.mark.parametrize('change', [
+    {'schema_version': True}, {'schema_version': 2}, {'value': 1}, {'value': 'true'},
+    {'value': False}, {'digest': 'a' * 64}, {'extra': True},
+])
+def test_document_rejects_invalid_discovery_reuse_binding(policy, storage_home, monkeypatch, change):
+    options = {'schema_version': 1, 'reuse_discovery_approval': True}
+    document = render_policy(policy, storage_home, monkeypatch, None, options=options)
+    document['reuse_discovery_approval'].update(change)
+    with pytest.raises(ValueError):
+        policy.validate_document(document, storage_home)
+
+
+def test_document_rejects_discovery_reuse_binding_from_another_policy(policy, storage_home, monkeypatch):
+    options = {'schema_version': 1, 'reuse_discovery_approval': True}
+    original = render_policy(policy, storage_home, monkeypatch, None, options=options)
+    fresh = render_policy(policy, storage_home, monkeypatch, original, options=options, commit='c' * 40)
+    fresh['reuse_discovery_approval'] = original['reuse_discovery_approval']
+    with pytest.raises(ValueError):
+        policy.validate_document(fresh, storage_home)
+
+
 def test_legacy_bridge_is_bounded_transitive_and_fixed_point(policy, storage_home, monkeypatch):
     old = policy.resolve(None, storage_home)
     old['source_commit'] = 'a' * 40

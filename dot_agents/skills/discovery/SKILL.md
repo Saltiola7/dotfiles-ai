@@ -96,6 +96,17 @@ the operator enters `BEGIN CYCLE_ID LAUNCH_DIGEST` in their own terminal.
 The CLI rechecks authority before registering; changed state requires renewed
 approval. Agents must not synthesize terminal consent or create a pseudo-terminal.
 General continuation and native shell permission are not plan-specific approval.
+
+For an opted-in user, eligible ordinary local and Draft PR slices can use a
+retained exact Discovery approval. Build prepares `begin --preflight
+--review-discovery` for each selected scope. Review the bounded set with
+`dbsctrctl discovery-approval --preflight --launch-preview FILE`, repeating
+`--launch-preview` for each slice. The operator confirms the reviewed
+`--expected-scope-digest` once in their own terminal and retains the returned
+approval digest. Each covered slice uses that digest with `begin
+--discovery-approval` and a freshly validated launch. If authority is missing
+or the material scope changes, use the current explicit approval procedure.
+Existing gates and separate hosted delivery permissions apply.
 The custom child-session launcher is retired. Continue the registered cycle with
 its explicit checkout as the operation target; do not infer that changing shell
 cwd retargets a session. If native tools cannot access it, retain work and report
