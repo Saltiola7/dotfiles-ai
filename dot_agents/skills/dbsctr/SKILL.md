@@ -64,6 +64,14 @@ The default terminal path still accepts `BEGIN CYCLE_ID LAUNCH_DIGEST` from the
 operator. Never synthesize that input, create a pseudo-terminal, or treat general
 continuation or shell permission as plan-specific approval. The CLI rechecks
 authority before mutation; changed state requires fresh preflight and approval.
+When an opted-in operator supplies the retained approval from the Discovery
+scope review, use `--discovery-approval DIGEST` on both ordinary Begin preflight
+and registration with the fresh `--expected-launch-digest`. A current-base
+advance can reuse approval when the committed material and planned import
+still match. A changed scope, unsupported launch or unavailable approval
+returns to explicit review. Record the resulting derived approval and run the
+existing lifecycle and delivery checks.
+
 Resume an already registered matching cycle without renewed registration consent.
 Local same-repository Discovery does not need its own published upstream or
 separate documentation PR for draft delivery.

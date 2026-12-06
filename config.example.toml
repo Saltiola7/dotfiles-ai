@@ -18,6 +18,8 @@ persistentState = "/Users/you/.config/dotfiles-ai/chezmoi.boltdb"
 # schema_version = 1
 # New Initiative launches default to Draft PR. Auto requires qualified delivery and approval.
 # delivery_preference = "auto"
+# Reuse an exact approved Discovery scope for covered ordinary Initiative launches. Default false.
+# reuse_discovery_approval = true
 # root = "~/Worktrees"
 # cache_root = "~/.cache/dotfiles-ai/dvc"
 # [data.dotfiles_ai.workspaces.naming]
