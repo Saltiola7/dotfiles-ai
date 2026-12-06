@@ -1,6 +1,7 @@
 # Remote OpenCode: stable attachment and bounded activity
 
-**Status: specified, not shipped.** The distribution owns the user service, managed launcher,
+**Status: numeric holds and the report-only watchdog shipped; the idle-observation
+extension below is proposed and default-off.** The distribution owns the user service, managed launcher,
 user-level orphan watchdog and OpenCode activity plugin on the generic RHEL target. The host
 owner decides whether to consume a hold or stop the guest. The [Engineering Profile](../PROFILE.md),
 [Product Intent](../PRODUCT.md) and [boot service contract](remote-opencode-service.md) apply.
@@ -103,6 +104,60 @@ reconciles activity on runtime transitions and at most one in-flight sample, wit
 minute heartbeat for missed events. Loaded locations are enumerated before checking
 their shell registries; empty global active-session and job lists alone are not enough.
 
+## Proposed follow-up: distinguish verified idle from loss of observation
+
+**Proposed for separate Build approval; off by default.** The numeric-only release
+leaves the last expiry untouched on both `idle` and `unknown`. In a disposable
+2.3.2 session the presenter returned `unknown` while a local provider was still
+waiting and `idle` after it finished. The file contents, inode and timestamps
+were identical. The watchdog proves attachment, not that the activity reader
+completed its latest observation. An expired deadline is not that proof.
+
+Keep the existing per-UID request, atomic presenter and cap. No new privileged
+endpoint, polling service, credential or alternate writer. An upgraded producer
+may emit the following **additional idle-only form** when the host has explicitly
+enrolled it (`DOTFILES_AI_IDLE_OBSERVATION_V1=1` in addition to the existing
+hold settings). Legacy hosts and unenrolled users keep the numeric-only protocol.
+
+| Observation or writer action | Contents of this UID's request |
+|---|---|
+| Any unexpired manual, sequence or agent hold | The same single numeric maximum expiry as today. A busy sample must publish the hold; it never publishes idle. |
+| Complete authenticated idle snapshot across all protected locations, no unexpired hold, unchanged server generation | Atomically publish `idle-v1 GENERATION OBSERVED_MS` followed by one newline. This is an observation, never a positive keep-awake lease. |
+| Incomplete/failed observation, replaced service, or interrupted publication | No fresh idle marker. Invalidate an earlier marker when possible under the same lock; preserve unexpired deadlines. A crash cannot refresh an old marker. |
+| Manual or sequence set/cancel | Update only its own source. Never create an idle observation or advance its timestamp. Without a hold, zero grants no idle clearance. |
+
+`GENERATION` is the first 32 lowercase hex digits of SHA-256 of the NUL-separated
+ASCII fields `opencode-idle-v1`, Linux boot UUID, UID, service PID, and service
+start ticks (field 22 of `/proc/PID/stat`). Integers use canonical unsigned
+decimal. `OBSERVED_MS` is the monotonic time in whole milliseconds **at the
+start** of the observation, at most 16 decimal digits. The entire line is at
+most 64 bytes. Bind the authenticated service to that process instance before
+and after sampling. The digest is a generation identifier, not an authentication
+secret. The host computes the expected identity independently.
+
+Serialize publication and deadline changes. An earlier idle sample that finishes
+late must not reinstate clearance after a newer busy or unknown observation, or
+overwrite a concurrently renewed hold. All participating commands must understand the
+marker as *no future deadline*, including migration and recovery. Only a
+successful idle sample can mint it. Do not enable emission alongside an old
+writer or a reader that removes expired slots. Restore conservative host
+accounting before rolling back the producer. Retain active leases, user data
+and the no-signal disposition. Operators own enrollment and site qualification.
+
+**Qualification:** on native OpenCode, interrupt only the observer's access
+while a synthetic provider remains blocked; compare with a settled observation.
+Use an injected clock to expire the former hold. Verify distinct outcomes,
+the same boot's `CLOCK_MONOTONIC` time base as the consumer, the 90-second
+maximum observation age, future timestamps, service reuse/replacement,
+interrupted writes and manual/sequence cancellation racing a refresh. The
+legacy numeric path, CLI return contracts and quiet-work renewals must still pass.
+No live clients, terminals or power actions belong in these checks.
+
+**Text equivalent of the protocol:** a numeric deadline protects work. An idle
+marker is limited to its own UID, current enrolled service generation and a
+single fresh observation. It does not establish process role, draft safety or
+host-wide inactivity and cannot override any independent host signal.
+
 ## Qualification and recovery
 
 - Test with a fake clock and synthetic same-user clients: reconnect on the same port; two users with
@@ -132,9 +187,10 @@ their shell registries; empty global active-session and job lists alone are not 
 | State and interaction | Required: the state/action table above distinguishes a parked client from a quiet, active turn. |
 | Boundary and data/trust | Required: user service → user plugin/presenter → bounded host request. Only the user-level watchdog addresses an owned client; power belongs to the host. |
 | Dependency/deployment | Required: prove the user signal before the host discounts UI CPU; reverse that order on rollback. |
-| Schema and quantitative | Not applicable: the host record stays compatible; measurements are acceptance evidence, not predictions. |
+| Schema | Required: the observation/writer table distinguishes the existing numeric deadline from the proposed, enrolled-only idle record. |
+| Quantitative | Not applicable: age and duration limits are acceptance boundaries, not measured trends. |
 
-**Text equivalent:** A managed client can reconnect to its user's service. Only a confirmed,
-recoverable orphan is closed. Live work renews a bounded hold, idle work does not, and the
-host keeps its conservative policy until the signal is proven. Owner: distribution maintainer;
+**Text equivalent:** A managed client can reconnect to its user's service. A confirmed orphan
+is reported and retained for its owner. Live work renews a bounded hold. Only a successful idle
+observation may publish the proposed idle record. Owner: distribution maintainer;
 source: this contract and the remote boot service. Revisit on runtime, launcher or hold-protocol changes.
