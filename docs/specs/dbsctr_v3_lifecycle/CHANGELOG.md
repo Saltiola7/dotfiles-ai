@@ -1,5 +1,14 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## offline-tracker-readback — Qualify issue readback
+
+Add source-only Jira, GitHub and Forgejo readback and a default-off Forgejo
+GET-only proof. The eleven-file feature Gate Commit is `af87f968`.
+Local validation passed 293 focused tests, including the public-tree check,
+and scoped typing passed. The historical one-shot proof does not enable
+writes, boards or production routing. Intended delivery is a draft PR into
+`main`; no release or deployment.
+
 ## DISCOVERY-APPROVAL-REUSE-FOLLOWUP-001
 
 Include Discovery approval reuse in the parity manifest's expected ready slices.
