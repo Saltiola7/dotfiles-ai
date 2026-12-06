@@ -16,7 +16,7 @@
     {"id":"INT-009","kind":"requirement","text":"Retain safe structural evidence argv while preserving privacy and historic redactions.","disposition":"ready","artifacts":["docs/specs/dbsctr_v3_lifecycle/features/recorded-evidence-invocation.md"]},
     {"id":"INT-010","kind":"requirement","text":"Show approved gate invocations and qualify a synthetic nested test environment against its CI authority.","disposition":"ready","artifacts":["docs/specs/dbsctr_v3_lifecycle/features/declared-evidence-invocation.md"]},
     {"id":"INT-011","kind":"requirement","text":"Diagnose unsupported evidence platforms before capture.","disposition":"ready","artifacts":["docs/specs/dbsctr_v3_lifecycle/features/evidence-platform-diagnostic.md"]},
-    {"id":"INT-012","kind":"requirement","text":"Admit provably never-hydrated outputs during clean linked-checkout cache bootstrap.","disposition":"open","artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"]},
+    {"id":"INT-012","kind":"requirement","text":"Admit the independently verified cold tracked-pointer case without admitting real deletions, present data or ambiguous status.","disposition":"ready","artifacts":["docs/specs/dotfiles_ai_distribution/features/cold-checkout-pointer-discovery.md","docs/specs/dotfiles_ai_distribution/features/workflow-storage-policy.md"]},
     {"id":"INT-013","kind":"risk","text":"Diagnose a pending held TUI rebuild and qualify exact same-run recovery without duplicate starts.","disposition":"open","artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"]},
     {"id":"INT-014","kind":"requirement","text":"Document the managed OpenCode wrapper for resuming shared-service sessions.","disposition":"open","artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"]},
     {"id":"INT-015","kind":"risk","text":"Diagnose effective builder permissions; retain deliberate Discovery writer restrictions.","disposition":"open","artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"]},
@@ -55,7 +55,7 @@
     {"id":"recorded-evidence-invocation","context":"dbsctr_v3_lifecycle","state":"delivered","execution_owner":"build","requirements":["INT-009"],"depends_on":["evidence-platform-diagnostic","evidence-invocation"],"artifacts":["docs/specs/dbsctr_v3_lifecycle/PROFILE.md","docs/initiatives/dbsctr-workflow-convergence/CORE-SOURCE.plan.json","docs/initiatives/lifecycle-tooling-reconciliation/README.md"],"release_group":"recorded-evidence-invocation-source"},
     {"id":"evidence-host-owner","context":"dbsctr_v3_lifecycle","state":"delivered","execution_owner":"build","requirements":["INT-002"],"depends_on":["recorded-evidence-invocation"],"artifacts":["docs/specs/dbsctr_v3_lifecycle/PROFILE.md","docs/initiatives/dbsctr-workflow-convergence/CORE-SOURCE.plan.json","docs/initiatives/lifecycle-tooling-reconciliation/README.md"],"release_group":"evidence-host-owner-source"},
     {"id":"evidence-host-observation","context":"dbsctr_v3_lifecycle","state":"ready","execution_owner":"build","requirements":["INT-001"],"depends_on":["evidence-host-owner"],"artifacts":["docs/specs/dbsctr_v3_lifecycle/PROFILE.md","docs/initiatives/dbsctr-workflow-convergence/CORE-SOURCE.plan.json","docs/initiatives/lifecycle-tooling-reconciliation/README.md"],"release_group":"evidence-host-observation-source"},
-    {"id":"cold-worktree-cache","context":"dotfiles_ai_distribution","state":"captured","execution_owner":"build","requirements":["INT-012"],"depends_on":[],"artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"],"release_group":"followups"},
+    {"id":"cold-worktree-cache","context":"dotfiles_ai_distribution","state":"ready","execution_owner":"build","requirements":["INT-012"],"depends_on":[],"artifacts":["docs/specs/dotfiles_ai_distribution/features/cold-checkout-pointer-discovery.md","docs/specs/dotfiles_ai_distribution/features/workflow-storage-policy.md","docs/specs/dotfiles_ai_distribution/PROFILE.md","docs/initiatives/dbsctr-workflow-convergence/DISTRIBUTION-SOURCE.plan.json"],"release_group":"cold-cache-source"},
     {"id":"managed-tui-diagnostics","context":"dotfiles_ai_distribution","state":"discovering","execution_owner":"discovery","requirements":["INT-013","INT-014","INT-018","INT-019"],"depends_on":[],"artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"],"release_group":"followups"},
     {"id":"opencode-launch-diagnostics","context":"opencode_control_plane","state":"discovering","execution_owner":"discovery","requirements":["INT-015","INT-016"],"depends_on":[],"artifacts":["docs/initiatives/lifecycle-tooling-reconciliation/README.md"],"release_group":"followups"}
   ],
@@ -70,6 +70,7 @@
     {"id":"recorded-evidence-invocation-source","members":["recorded-evidence-invocation"],"state":"delivered"},
     {"id":"evidence-host-owner-source","members":["evidence-host-owner"],"state":"delivered"},
     {"id":"evidence-host-observation-source","members":["evidence-host-observation"],"state":"ready"},
-    {"id":"followups","members":["cold-worktree-cache","managed-tui-diagnostics","opencode-launch-diagnostics"],"state":"planning"}
+    {"id":"cold-cache-source","members":["cold-worktree-cache"],"state":"ready"},
+    {"id":"followups","members":["managed-tui-diagnostics","opencode-launch-diagnostics"],"state":"planning"}
   ]
 }
