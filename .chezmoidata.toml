@@ -117,6 +117,7 @@ enabled = false
 
 [dotfiles_ai.remote_user_environment]
 enabled = false
+idle_hold = false
 mise_version = "2026.11.2"
 mise_sha256 = "fa4f10af83e7131854ceecdf909fc4e4717c8b4d4eb921cf38451d61f118d267"
 gh_version = "2.103.3"

@@ -8,6 +8,8 @@ persistentState = "/home/you/.local/state/dotfiles-ai/chezmoi.boltdb"
 
 [data.dotfiles_ai.remote_user_environment]
 enabled = true
+# Select the activity plugin only after the host's keep-awake writers are enrolled.
+idle_hold = false
 
 # Explicit apply initializes fresh default-home activation.
 # Existing/stale activation still requires owner review. Keep repo-path-hash layout.

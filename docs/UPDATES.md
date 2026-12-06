@@ -37,6 +37,15 @@ which the unit leaves intact until a later boot. A native version update may sti
 need an owner-coordinated restart before the wrapper accepts attachment. See the
 [boot-service contract](specs/dotfiles_ai_distribution/features/remote-opencode-service.md).
 
+For RHEL users enrolled in [idle-stop integration](RHEL_INSTALL.md#idle-stop-integration),
+requalify the native event, provider-wait, child-work and attachment fixtures on
+each OpenCode update. In 2.3.2, reconnecting to the same saved session does not
+restore an unsent TUI draft. An owner saves and closes retained clients. Before
+updating or removing an enrolled runtime, restore conservative host accounting;
+verify the new version and the participating hold writers before reenabling it.
+The watchdog only reports. A restarted watchdog needs a new uninterrupted
+ten-minute observation to report a lost endpoint.
+
 ### Native mise lock formatting (RRW-F04)
 
 The managed remote lock matches native mise's exact generated header, blank lines

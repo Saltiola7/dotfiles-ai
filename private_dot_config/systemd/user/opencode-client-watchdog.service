@@ -1,0 +1,13 @@
+[Unit]
+Description=Report managed OpenCode attach clients for their owner
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -I %h/.local/share/dotfiles-ai/remote-agent-watchdog.py --watch
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

@@ -6,6 +6,7 @@ import json
 import tomllib
 import importlib.util
 import ast
+import socket
 import sys
 import time
 
@@ -17,9 +18,61 @@ def test_remote_unit_uses_native_foreground_loopback_service():
     unit = configparser.ConfigParser(interpolation=None, strict=False)
     unit.read(ROOT / 'private_dot_config/systemd/user/opencode-shared.service')
     assert unit['Install']['WantedBy'] == 'default.target'
-    assert unit['Service']['ExecStart'] == '%h/.local/bin/opencode serve --service --hostname 127.0.0.1 --port 0'
+    assert unit['Service']['ExecStart'] == (
+        '/usr/bin/python3 -I %h/.local/share/dotfiles-ai/opencode-shared-server.py '
+        '%h/.local/bin/opencode'
+    )
+    assert unit['Service']['EnvironmentFile'] == '-%h/.config/dotfiles-ai/opencode-shared.env'
     assert unit['Service']['Restart'] == 'on-failure'
     assert 'service start' not in unit['Service']['ExecStart']
+
+
+def test_remote_service_port_is_stable_and_can_be_assigned_locally():
+    path = ROOT / 'dot_local/share/dotfiles-ai/opencode-shared-server.py'
+    spec = importlib.util.spec_from_file_location('shared_server', path)
+    assert spec and spec.loader
+    server = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(server)
+    assert server.port_for_user(1000, None) == server.port_for_user(1000, None)
+    assert server.port_for_user(1000, None) != server.port_for_user(1001, None)
+    assert server.port_for_user(1000, '28391') == 28391
+    for invalid in ('0', '1023', '65536', '12 34', '١٢٣٤', ''):
+        with pytest.raises(ValueError):
+            server.port_for_user(1000, invalid)
+
+
+@pytest.mark.parametrize('override, status', [('28391', 42), ('0', 78)])
+def test_server_launcher_execs_once_or_refuses_invalid_port(tmp_path, override, status):
+    binary = tmp_path / 'opencode'
+    log = tmp_path / 'args'
+    binary.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" >"{log}"\nexit 42\n')
+    binary.chmod(0o700)
+    result = subprocess.run(
+        [sys.executable, '-I', str(ROOT / 'dot_local/share/dotfiles-ai/opencode-shared-server.py'), str(binary)],
+        env={**os.environ, 'DOTFILES_AI_OPENCODE_SHARED_PORT': override},
+        check=False,
+    )
+    assert result.returncode == status
+    if status == 42:
+        assert log.read_text().splitlines() == [
+            'serve', '--service', '--hostname', '127.0.0.1', '--port', override,
+        ]
+    else:
+        assert not log.exists()
+
+
+def test_server_launcher_refuses_an_occupied_loopback_port():
+    launcher = ROOT / 'dot_local/share/dotfiles-ai/opencode-shared-server.py'
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        listener.listen()
+        result = subprocess.run(
+            [sys.executable, '-I', str(launcher), '/nonexistent-native-binary'],
+            env={**os.environ, 'DOTFILES_AI_OPENCODE_SHARED_PORT': str(listener.getsockname()[1])},
+            capture_output=True, text=True, check=False,
+        )
+    assert result.returncode == 75
+    assert 'loopback port is unavailable' in result.stderr
 
 
 @pytest.mark.parametrize('state', ['unit-active', 'unit-unhealthy', 'native-active', 'stopped',
@@ -66,6 +119,7 @@ def test_remote_service_reapply_preserves_healthy_processes(tmp_path, state):
     calls = log.read_text().splitlines()
     assert '--user daemon-reload' in calls
     assert '--user enable opencode-shared.service' in calls
+    assert '--user enable --now opencode-client-watchdog.service' in calls
     assert not any('restart' in call or 'stop ' in call for call in calls)
     assert ('--user start opencode-shared.service' in calls) is (
         state in {'stopped', 'stopped-success', 'start-fails', 'unit-unhealthy'})
@@ -89,6 +143,9 @@ def test_remote_unit_and_hook_target_selection(remote):
         text=True, capture_output=True, check=True)
     targets = set(result.stdout.splitlines())
     assert ('.config/systemd/user/opencode-shared.service' in targets) is remote
+    assert ('.config/systemd/user/opencode-client-watchdog.service' in targets) is remote
+    assert ('.local/share/dotfiles-ai/opencode-shared-server.py' in targets) is remote
+    assert ('.config/dotfiles-ai/opencode-idle-hold/index.ts' in targets) is remote
     assert ('install-04-remote-opencode-service.sh' in targets) is remote
 
 
@@ -143,6 +200,9 @@ def test_userland_service_fixture_keeps_reaping_parent(tmp_path):
     assert 'wait "$service_pid"' in stub
     binary = tmp_path / '.local/bin'
     binary.mkdir(parents=True)
+    launcher = tmp_path / '.local/share/dotfiles-ai/opencode-shared-server.py'
+    launcher.parent.mkdir(parents=True)
+    launcher.write_bytes((ROOT / 'dot_local/share/dotfiles-ai/opencode-shared-server.py').read_bytes())
     native = binary / 'opencode'
     native.write_text(f'#!{sys.executable}\n'
         'import os, pathlib, time\n'

@@ -94,6 +94,21 @@ def test_rhel_commands_are_not_rendered_on_other_targets():
         assert path not in targets, path
 
 
+def test_idle_plugin_opt_in_preserves_other_server_plugins_and_can_be_removed(tmp_path):
+    from test_opencode_v2_control_plane import project
+
+    config = tmp_path / '.config/opencode/opencode.json'
+    config.parent.mkdir(parents=True)
+    other = {'package': 'fixture-plugin', 'options': {'local': True}}
+    config.write_text(json.dumps({'plugins': [other]}))
+    enable = rhel_data(remote_user_environment={'idle_hold': True})
+    added = project(tmp_path, 'opencode.json', enable)['plugins']
+    assert added[0] == other and len(added) == 2
+    assert added[1]['package'].endswith('/.config/dotfiles-ai/opencode-idle-hold')
+    assert project(tmp_path, 'opencode.json', enable)['plugins'] == added
+    assert project(tmp_path, 'opencode.json', rhel_data())['plugins'] == [other]
+
+
 def test_herdr_unit_and_config_resume_agents_without_a_client():
     unit = (ROOT / "private_dot_config/systemd/user/herdr.service").read_text()
     assert "ExecStart=%h/.local/bin/herdr server" in unit

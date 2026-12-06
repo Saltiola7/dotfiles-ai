@@ -25,7 +25,8 @@ case "$*" in
     cd "$HOME"
     # No systemd child reaper here: keep a waiting parent so native stop sees the PID go.
     (
-      "$HOME/.local/bin/opencode" serve --service --hostname 127.0.0.1 --port 0 &
+      /usr/bin/python3 -I "$HOME/.local/share/dotfiles-ai/opencode-shared-server.py" \
+        "$HOME/.local/bin/opencode" &
       service_pid=$!
       wait "$service_pid"
     ) </dev/null >/dev/null 2>&1 &

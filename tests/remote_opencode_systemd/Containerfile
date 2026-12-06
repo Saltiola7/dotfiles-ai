@@ -16,13 +16,19 @@ COPY .chezmoidata.toml /opt/f01/source/.chezmoidata.toml
 COPY config.remote-user.example.toml /opt/f01/source/config.remote-user.example.toml
 COPY dot_local/bin/executable_opencode.tmpl dot_local/bin/executable_opencode-install.tmpl /opt/f01/source/dot_local/bin/
 COPY dot_local/share/dotfiles-ai/opencode-shared-client.py /opt/f01/source/dot_local/share/dotfiles-ai/
+COPY dot_local/share/dotfiles-ai/opencode-shared-server.py /opt/f01/source/dot_local/share/dotfiles-ai/
+COPY dot_local/share/dotfiles-ai/remote-agent-hold.py /opt/f01/source/dot_local/share/dotfiles-ai/
+COPY dot_local/share/dotfiles-ai/remote-agent-watchdog.py /opt/f01/source/dot_local/share/dotfiles-ai/
+COPY private_dot_config/dotfiles-ai/opencode-idle-hold/ /opt/f01/source/private_dot_config/dotfiles-ai/opencode-idle-hold/
 COPY private_dot_config/systemd/user/opencode-shared.service /opt/f01/source/private_dot_config/systemd/user/opencode-shared.service
+COPY private_dot_config/systemd/user/opencode-client-watchdog.service /opt/f01/source/private_dot_config/systemd/user/opencode-client-watchdog.service
 COPY run_onchange_after_install-01-remote-opencode.sh.tmpl run_after_install-04-remote-opencode-service.sh.tmpl /opt/f01/source/
 # Reuse the public RHEL installer's checksum-verified chezmoi download, without
 # running the installer itself.
 COPY install/rhel.py /opt/f01/rhel.py
 COPY tests/remote_opencode_systemd/boot-smoke.sh tests/remote_opencode_systemd/verify-user.py /opt/f01/
 RUN chmod 0755 /opt/f01/boot-smoke.sh \
+    && chmod 0644 /opt/f01/verify-user.py /opt/f01/rhel.py \
     && install -d -m 0700 /var/lib/f01
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]
