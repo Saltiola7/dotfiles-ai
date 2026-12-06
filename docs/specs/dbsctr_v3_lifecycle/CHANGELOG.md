@@ -1,5 +1,12 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## ORDINARY-BEGIN-RESTART-001
+
+- Compose ordinary Begin with a pinned private restart selection, with status-only
+  reporting and no fallback when retained Discovery authority is unavailable.
+- Validate against disposable native registration and reuse tests. Source only.
+  Startup and managed rollout are not enabled. Target: a standalone draft PR.
+
 ## DISCOVERY-APPROVAL-REUSE-FOLLOWUP-001
 
 Include Discovery approval reuse in the parity manifest's expected ready slices.

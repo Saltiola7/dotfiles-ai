@@ -1,5 +1,9 @@
 # DBSCTR V3 Lifecycle
 
+The [ordinary Begin restart contract](../../initiatives/dbsctr-auto-forge-parity/ORDINARY-BEGIN-RESTART.md)
+binds a protected retained-approval checkpoint to native Begin. No live startup
+trigger or fresh approval issuer is provided.
+
 For a prepared GitHub Initiative, `draft-worker-batch preview` binds the selected
 slices and worker routes to one expiring draft-only approval. Build may accept
 the operator-reviewed digest and resume its durable grant. See the
