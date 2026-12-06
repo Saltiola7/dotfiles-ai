@@ -304,6 +304,9 @@ with digest-bound Initiative approval, or the approved applicability plan of a
 plain cycle, and accepted-default reconciliation. It
 preserves prior completed cycles and does not claim installed qualification or
 waive native CI, exact-head merge approval, managed activation or data safeguards.
+If a push succeeded but its readback was interrupted, the same feature describes
+how to recapture expired host gates for the exact published tip while preserving
+the installed writer and the PR's draft or ready state.
 
 [Digest-bound authority amendment](features/initiative-authority-amendment.md)
 defines the narrow source interface for explicitly updating effective

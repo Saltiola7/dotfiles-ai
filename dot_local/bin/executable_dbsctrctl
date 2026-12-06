@@ -21187,11 +21187,17 @@ def evidence_sandbox_arguments(scratch):
 
 def command_record_evidence(args):
     root = root_dir()
-    authority = evidence_authority(args.authority, "authority")
-    argv, sanitized = list(args.program), sanitized_argv(args.program)
-    with evidence_lock(root, resolved_active_path(root).read_text(encoding="utf-8").strip()), contextlib.ExitStack() as capture:
+    with evidence_lock(root, resolved_active_path(root).read_text(encoding="utf-8").strip()):
         path, record = load(root)
         require_active(record)
+        capture_gate_evidence(root, path, record, args)
+
+
+def capture_gate_evidence(root, path, record, args, *, previous_binding=None):
+    """With the evidence lock held, run the approved validator in its isolated checkout."""
+    authority = evidence_authority(args.authority, "authority")
+    argv, sanitized = list(args.program), sanitized_argv(args.program)
+    with contextlib.ExitStack() as capture:
         require_no_deferred_document_credit(record, args.path or [])
         admitted_bytes = amendment_read(root, path)
         reconciliation = (reconciliation_candidate(root, record)
@@ -21217,9 +21223,12 @@ def command_record_evidence(args):
                 binding_error = "invocation_mismatch"
             else:
                 try:
-                    comparison_key = evidence_binding_key(root, record["cycle_id"], create=True)
+                    comparison_key = evidence_binding_key(root, record["cycle_id"], create=previous_binding is None)
                     binding_before = evidence_binding_snapshot(root, declaration, comparison_key, cycle_id=record["cycle_id"],
                         baseline=record["git"]["head"], profile=record["engineering_profile"]["path"])
+                    if previous_binding is not None and any(
+                            value != previous_binding[key] for key, value in binding_before.items()):
+                        fail("published runtime inputs changed")
                     if runtime is not None:
                         if local_only_cycle(record):
                             fail("runtime capture requires an online qualified cycle")
@@ -21285,6 +21294,8 @@ def command_record_evidence(args):
             try:
                 observed_before = evidence_systemd_observation(
                     runtime, min(runtime["probe_timeout_seconds"], runtime["max_age_seconds"]))
+                if previous_binding is not None and observed_before != previous_binding["runtime"]["identity"]:
+                    binding_error = "runtime_identity_changed"
             except RuntimeError:
                 binding_error = "host_observation_unavailable"
         started, observed, cutoff, start_error = now(), 0, None, False
@@ -21413,8 +21424,13 @@ def command_record_evidence(args):
             # changed the record; never overwrite that writer to attach it.
             write_sidecar(root, record["cycle_id"], evidence_binding_bytes(envelope))
             fail("record changed during evidence execution; execution retained privately")
-        save(path, record)
-        print(evidence_id)
+        if previous_binding is None:
+            save(path, record)
+            print(evidence_id)
+        else:
+            # Recovery attaches the new executions only with the final receipt.
+            # An interrupted or failed attempt keeps its own private envelope.
+            write_sidecar(root, record["cycle_id"], evidence_binding_bytes(envelope))
         if sandbox_error:
             fail("evidence isolation: " + sandbox_error + (f" ({sandbox_reason})" if sandbox_reason else ""))
         if missing_authority:
@@ -21422,6 +21438,7 @@ def command_record_evidence(args):
             print("dbsctrctl: evidence program unavailable: not_found", file=sys.stderr)
         if binding_error:
             fail("evidence binding unavailable: " + binding_error)
+        return evidence_id
 
 
 def command_set_gate(args):
@@ -27372,7 +27389,7 @@ def command_integration_source(args) -> None:
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))
 
 
-def require_completion_source(root, record):
+def require_completion_source(root, record, *, recapturing_runtime=False):
     """Validate local source authority without invoking any delivery operation."""
     verify_discovery_import(root, record)
     require_initiative_section_tree(root, record, "HEAD")
@@ -27380,7 +27397,10 @@ def require_completion_source(root, record):
     require_current_profile(root, record)
     require_graphify_check(root, record)
     policy = effective_evidence_policy(record)
-    decisions = require_completion_bindings(root, record) if policy is not None else {}
+    if recapturing_runtime:
+        decisions = published_runtime_dispositions(root, record)
+    else:
+        decisions = require_completion_bindings(root, record) if policy is not None else {}
     if record.get("schema_version") in (3, 4, 5, 6):
         final_head = git(root, "rev-parse", "HEAD").stdout.strip()
         for name, gate in record["gates"].items():
@@ -29774,26 +29794,102 @@ def command_complete_external(args):
         print(json.dumps(receipt, sort_keys=True))
 
 
-def observe_published_draft(root, record, binding, remote_url, env, head, target):
+def observe_published_follow_up(root, record, binding, remote_url, env, head, target, expected_draft):
     delivery = record["delivery"]
     ref = "refs/heads/" + delivery["branch"]
     remote_head = github_remote_head(root, remote_url, ref, env)
     if not remote_head or remote_head[0] != head:
-        fail("published draft feature ref changed")
+        fail("published feature ref changed")
     observation, pull = observe_follow_up(
         root, env, delivery["github"]["account"], delivery["github"]["repository"],
         binding["number"], delivery["branch"], delivery["base_branch"], head)
-    if not pull["draft"] or observation["observed_base"] != target:
-        fail("published draft state or default changed")
-    return {"number": pull["number"], "url": pull["html_url"], "draft": True,
+    if (expected_draft is not None and pull["draft"] is not expected_draft
+            or observation["observed_base"] != target):
+        fail("published PR state or default changed")
+    return {"number": pull["number"], "url": pull["html_url"], "draft": pull["draft"],
             "state": "OPEN", "verified_at": now()}
 
 
-def finish_push(root, path, record):
+def published_runtime_dispositions(root, record):
+    """Only expired age may be remedied here; all original execution bindings must still match."""
+    policy = effective_evidence_policy(record)
+    declarations = {name: gate for name, gate in policy["gates"].items() if "runtime" in gate} if policy else {}
+    if not declarations or any(name not in {"deploy", "operate"} or "systemd_user_service" not in gate["runtime"]
+                               for name, gate in declarations.items()):
+        fail("published runtime recovery requires approved host observation gates")
+    decisions = completion_evidence_dispositions(root, record, include_dependency_scope=False)
+    for name, decision in decisions.items():
+        gate = record["gates"][name]
+        if (gate["result"] != "passed" or "exception" in gate
+                or decision["disposition"] != "retained"
+                and not (name in declarations and decision["reason_code"] == "runtime_acceptance_stale")):
+            fail("published runtime recovery requires unchanged passing gate evidence")
+    return decisions
+
+
+def recapture_published_runtime(root, path, record):
+    declarations = effective_evidence_policy(record)["gates"]
+    for name in ("deploy", "operate"):
+        gate = declarations.get(name, {})
+        if "runtime" not in gate:
+            continue
+        original = verify_envelope(root, record, name)
+        binding = load_evidence_binding(root, record, original["id"])
+        observed = datetime.fromisoformat(binding["observed_at"].replace("Z", "+00:00"))
+        if original["result"] != "passed" or "references" in original or observed > datetime.now(timezone.utc):
+            fail("published runtime gate requires its original positive execution")
+        args = argparse.Namespace(gate=name, authority=gate["authority"], program=gate["argv"],
+                                  path=list(original["paths"]), timeout=min(600, gate["runtime"]["max_age_seconds"]))
+        identifier = capture_gate_evidence(root, path, record, args, previous_binding=binding)
+        if record["evidence"]["items"][identifier]["result"] != "passed":
+            fail("published runtime validator did not pass")
+
+
+def published_follow_up_target(root, record, binding, remote_url, env, target, expected_head):
+    """Identify a published source and its tested default without writing to GitHub."""
+    ancestry = git(root, "merge-base", "--is-ancestor", target, "HEAD", check=False).returncode
+    if ancestry not in (0, 1):
+        fail("published follow-up ancestry unavailable")
+    head = git(root, "rev-parse", "HEAD").stdout.strip()
+    if expected_head is None:
+        if ancestry == 0:
+            return None  # Ordinary retry handles the current default and unpublished work.
+        ref = "refs/heads/" + record["delivery"]["branch"]
+        published = github_remote_head(root, remote_url, ref, env)
+        if not published or published[0] != head:
+            return None
+    elif expected_head != head:
+        fail("selected runtime recovery tip changed")
+    commits = [entry["id"] for entry in record["commits"]]
+    if head != commits[-1] or not record_worktree_matches(root, record, root):
+        fail("published follow-up does not match the owned checkout and tip")
+    pull = observe_published_follow_up(root, record, binding, remote_url, env, head, target,
+                                       True if expected_head is None else None)
+    qualified_base = target
+    if ancestry == 1:
+        final_merge = git(root, "rev-list", "--first-parent", "--merges", "-n", "1",
+                          f"{record['git']['head']}..HEAD").stdout.strip()
+        if final_merge not in commits:
+            fail("published follow-up has no recorded final reconciliation")
+        parents = git(root, "show", "-s", "--format=%P", final_merge).stdout.split()
+        if len(parents) != 2 or git(root, "merge-base", "--is-ancestor", parents[1], target, check=False).returncode:
+            fail("current default does not descend from the published reconciliation")
+        qualified_base = parents[1]
+    return head, qualified_base, pull["draft"]
+
+
+def finish_push(root, path, record, *, recover_runtime=None):
     refuse_local_delivery(record)
     if "external_completion" in record:
         fail("cycle was delivered externally; use complete-external to verify its retained receipt")
     pointer = resolved_active_path(root)
+    if recover_runtime is not None:
+        before_recovery = amendment_read(root, path)
+        if (json.loads(before_recovery, object_pairs_hook=no_duplicate_keys) != record
+                or record["state"] != "finalizing" or not validate_follow_up(root, record)
+                or not record["commits"] or recover_runtime != record["commits"][-1]["id"]
+                or git(root, "rev-parse", "HEAD").stdout.strip() != recover_runtime):
+            fail("runtime recovery requires the clean owned finalizing follow-up at the selected tip")
     if record["state"] == "completed":
         pointer.unlink(missing_ok=True)
         prefix = "draft_pr " + record["delivery"]["pull_request"]["url"] + " " if record["delivery_intent"] == "draft_pr" else ""
@@ -29804,7 +29900,7 @@ def finish_push(root, path, record):
         # An interrupted publication releases only its own pointer; nothing is published again.
         return release_publication(root, pointer, record)
     require_pushable(record)
-    require_completion_source(root, record)
+    require_completion_source(root, record, recapturing_runtime=recover_runtime is not None)
     follow_up = validate_follow_up(root, record)
     baseline = record["git"]
     current_upstream = upstream(root)
@@ -29847,29 +29943,13 @@ def finish_push(root, path, record):
         for commit in recorded_commits
     )
     publication_mode = integration_publication_mode(root, record) if record["delivery_intent"] == "draft_pr" else None
-    recovered_head = None
-    qualified_base = target_head
+    recovery = None
     if (follow_up is not None and record["state"] == "finalizing" and publication_mode is None
-            and not merge_completion(record) and recorded_commits
-            and git(root, "merge-base", "--is-ancestor", target_head, "HEAD", check=False).returncode == 1):
-        tip = git(root, "rev-parse", "HEAD").stdout.strip()
-        ref = "refs/heads/" + remote_branch
-        published = github_remote_head(root, remote_url, ref, delivery_env)
-        if published and published[0] == tip:
-            if tip != recorded_commits[-1] or not record_worktree_matches(root, record, root):
-                fail("published draft does not match the owned checkout and tip")
-            observe_published_draft(root, record, follow_up, remote_url, delivery_env, tip, target_head)
-            final_merge = git(root, "rev-list", "--first-parent", "--merges", "-n", "1",
-                              f"{cycle_base}..HEAD").stdout.strip()
-            if final_merge not in recorded_commits:
-                fail("published draft has no recorded final reconciliation")
-            parents = git(root, "show", "-s", "--format=%P", final_merge).stdout.split()
-            if (len(parents) != 2
-                    or git(root, "merge-base", "--is-ancestor", parents[1], target_head,
-                           check=False).returncode):
-                fail("current default does not descend from the published reconciliation")
-            qualified_base = parents[1]
-            recovered_head = tip
+            and not merge_completion(record) and recorded_commits):
+        recovery = published_follow_up_target(root, record, follow_up, remote_url, delivery_env, target_head, recover_runtime)
+    if recover_runtime is not None and recovery is None:
+        fail("runtime recovery requires ordinary follow-up delivery")
+    recovered_head, qualified_base, expected_draft = recovery or (None, target_head, True)
     if publication_mode in {"ordinary", "admin"}:
         if git(root, "merge-base", "--is-ancestor", base_head, target_head, check=False).returncode:
             fail("integration publication default is not a descendant of the recorded default")
@@ -29918,6 +29998,9 @@ def finish_push(root, path, record):
     if changelog_path not in changed:
         fail("reviewed CHANGELOG path is not committed in this cycle")
     require_completion_dvc(root, record, changed)
+    if recover_runtime is not None:
+        recapture_published_runtime(root, path, record)
+        require_completion_source(root, record)
     completion_probes, completion_decisions = {}, {}
     if effective_evidence_policy(record) is not None:
         completion_decisions = require_completion_bindings(root, record, allow_runtime=True, probe_cache=completion_probes)
@@ -29953,8 +30036,8 @@ def finish_push(root, path, record):
         if (status_paths(root) or git(root, "rev-parse", "HEAD").stdout.strip() != recovered_head
                 or not record_worktree_matches(root, record, root)):
             fail("published draft checkout changed during recovery")
-        record["delivery"]["pull_request"] = observe_published_draft(
-            root, record, follow_up, remote_url, delivery_env, recovered_head, target_head)
+        record["delivery"]["pull_request"] = observe_published_follow_up(
+            root, record, follow_up, remote_url, delivery_env, recovered_head, target_head, expected_draft)
         link_improvement_pull_request(record, record["delivery"]["pull_request"], root, qualified_base)
     elif record["delivery_intent"] == "draft_pr":
         remote_head = github_remote_head(
@@ -29975,7 +30058,11 @@ def finish_push(root, path, record):
     record["state"] = "completed"
     record["completed_at"] = now()
     retain_source_applicability(root, record, completion_decisions, completion_probes)
-    save(path, record)
+    if recover_runtime is not None and (amendment_read(root, path) != before_recovery
+            or active_pointer_id(root, pointer) != record["cycle_id"]):
+        fail("cycle changed during published runtime recovery")
+    if record["delivery_intent"] != "draft_pr":
+        save(path, record)  # Keep local completion if synchronizing the source is interrupted.
     source_sync = ({"status": "not_applicable", "reason": "draft_pr_delivery"}
                    if record["delivery_intent"] == "draft_pr"
         else sync_source_checkout(record, remote, remote_branch, root))
@@ -29998,6 +30085,13 @@ def command_final_push(args):
         fail("no active DBSCTR cycle. To inspect a published cycle, use `dbsctrctl status --cycle-id ID --json`.")
     refuse_local_delivery(record)
     with target_lock(root, record), contextlib.ExitStack() as guards:
+        recover_runtime = getattr(args, "recover_published_runtime", None)
+        if recover_runtime is not None:
+            guards.enter_context(evidence_lock(root, record["cycle_id"]))
+            current_path, current = load(root)
+            if current_path != path or current != record:
+                fail("cycle changed before published runtime recovery")
+            return finish_push(root, path, current, recover_runtime=recover_runtime)
         if (record.get("initiative_approval", {}).get("method") == "initiative_auto"
                 and integration_publication_mode(root, record) == "draft_pr"):
             # The kernel target lock covers a feature ref; serialize sibling
@@ -31457,6 +31551,8 @@ def parser():
     complete_external.add_argument("--approval", choices=("agent-confirmed",))
     complete_external.set_defaults(func=command_complete_external)
     final = commands.add_parser("final-push")
+    final.add_argument("--recover-published-runtime", metavar="HEAD",
+                       help="recapture approved host gates and close this exact published follow-up without pushing")
     final.set_defaults(func=command_final_push)
     reconcile = commands.add_parser("reconcile-target")
     reconcile.add_argument("--mode", choices=("preview", "prepare"), default="preview")

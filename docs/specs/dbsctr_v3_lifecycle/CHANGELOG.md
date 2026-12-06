@@ -1,5 +1,13 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## Recover runtime gates after an interrupted feature publication
+
+`final-push --recover-published-runtime HEAD` can close an already-published
+follow-up after fresh, isolated Deploy/Operate checks at its exact recorded tip.
+Keep the original evidence and PR state. A newer default still needs its own CI.
+The [recovery procedure](features/published-feature-followup.md#recover-an-already-published-runtime-qualification)
+describes how to preserve the installed checksum. Source-only change.
+
 ## DISCOVERY-APPROVAL-REUSE-FOLLOWUP-001
 
 Include Discovery approval reuse in the parity manifest's expected ready slices.

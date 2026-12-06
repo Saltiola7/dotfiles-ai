@@ -3,9 +3,12 @@
 Fixture consent and GitHub observations do not authenticate a production actor.
 """
 import copy
+import hashlib
 import json
 import subprocess
 import sys
+from datetime import timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -83,9 +86,9 @@ def advance_default(case, content="Accepted default.\n"):
     return core.git(source, "rev-parse", "main").stdout.strip()
 
 
-def qualify(case, selectors):
+def qualify(case, selectors, gates=fixtures.GATES):
     """Disposable synthetic gate executions, never production qualification."""
-    for gate in fixtures.GATES:
+    for gate in gates:
         if gate == "release":
             continue
         argv = ["record-evidence", gate, "--authority", "fixture-follow-up"]
@@ -94,11 +97,11 @@ def qualify(case, selectors):
         fixtures.run(case.root, *argv, "--", sys.executable, "-c", "print('passed')")
 
 
-def commit_and_close(case, selectors):
+def commit_and_close(case, selectors, gates=fixtures.GATES):
     case.core.git(case.root, "add", "--", *selectors)
-    qualify(case, selectors)
+    qualify(case, selectors, gates)
     fixtures.run(case.root, "gate-commit", "--message", "Reviewed follow-up",
-                 "--gates", *[gate for gate in fixtures.GATES if gate != "release"],
+                 "--gates", *[gate for gate in gates if gate != "release"],
                  "--paths", *selectors)
     for name in ("README", "BACKLOG"):
         fixtures.run(case.root, "review-artifact", name, "--result", "unchanged", "--reason", "Verified")
@@ -420,6 +423,179 @@ def test_followup_uncertain_push_retry_observes_existing_tip_without_repush(foll
     assert record["delivery"]["pull_request"]["number"] == 17
     assert case.core.git(case.root, "rev-parse", "HEAD").stdout == head
     assert pushes == [True]
+
+
+@pytest.fixture
+def published_runtime(followup, capsys, tmp_path, monkeypatch, request):
+    case = followup
+    case.pull["draft"] = getattr(request, "param", False)
+    core, root = case.core, case.root
+    installed = tmp_path / "installed-writer"
+    installed.write_bytes((root / "tracked.txt").read_bytes())
+    validators = {
+        "deploy": "from pathlib import Path; import sys; "
+                  "assert Path(sys.argv[1]).read_bytes() == Path('tracked.txt').read_bytes()",
+        "operate": "import errno, os, socket\nassert 'DBSCTR_EVIDENCE_OUTPUT' not in os.environ\n"
+                   "try: socket.socket(socket.AF_UNIX)\nexcept OSError as e: assert e.errno == errno.EPERM\n"
+                   "else: raise AssertionError('unexpected socket access')",
+    }
+    programs = {gate: [sys.executable, "-I", "-c", code] for gate, code in validators.items()}
+    programs["deploy"].append(str(installed))
+    runtime = {"systemd_user_service": "fixture.service", "max_age_seconds": 300, "probe_timeout_seconds": 5}
+    declarations = {
+        gate: {"authority": "fixture-" + gate, "argv": program, "runtime": runtime,
+               "inputs": ["tracked.txt"] if gate == "deploy" else ["accepted.txt"],
+               "toolchain_paths": [], "environment": ["FIXTURE_MODE"], "scope_complete": True}
+        for gate, program in programs.items()
+    }
+    plan = Path(case.args.plan)
+    contents = json.loads(plan.read_bytes())
+    contents["evidence_policy"] = {"schema_version": 1, "requirements": {
+        "INT-001": {"revision": "1", "depends_on": [], "gates": list(declarations)}}, "gates": declarations}
+    plan.write_text(json.dumps(contents))
+    case.args.expected_plan_digest = hashlib.sha256(plan.read_bytes()).hexdigest()
+    case.base = advance_default(case)
+    register(case, capsys)
+    core.command_reconcile_target(SimpleNamespace(mode="prepare", json=True))
+    changelog = "docs/specs/test/CHANGELOG.md"
+    (root / changelog).write_text("Verify published runtime recovery.\n")
+    commit_and_close(case, [changelog], fixtures.GATES[:7])
+    case.head = core.git(root, "rev-parse", "HEAD").stdout.strip()
+    assert core.git(root, "rev-parse", "HEAD^2").stdout.strip() == case.base
+    case.activation = "a" * 32
+    case.observations = []
+
+    def systemctl(command, *, cwd, env, timeout):
+        assert command[-2:] == ["--", "fixture.service"] and 0 < timeout <= 5
+        case.observations.append(case.activation)
+        return subprocess.CompletedProcess(command, 0,
+            f"Id=fixture.service\nLoadState=loaded\nActiveState=active\nInvocationID={case.activation}\n", "")
+
+    monkeypatch.setattr(core, "_forgejo_run", systemctl)
+    for gate, program in programs.items():
+        args = core.parser().parse_args(["record-evidence", gate, "--authority", "fixture-" + gate, "--", *program])
+        core.command_record_evidence(args)
+    qualify(case, [], ["maintain_retire"])
+    push = core.push_github_branch
+
+    def delayed_readback(*args):
+        push(*args)
+        case.pull["head"]["sha"] = case.published
+
+    monkeypatch.setattr(core, "push_github_branch", delayed_readback)
+    with pytest.raises(RuntimeError, match="follow-up published head changed"):
+        core.command_final_push(core.parser().parse_args(["final-push"]))
+    case.path, case.before = core.load(root)
+    assert case.before["state"] == "finalizing" and len(case.observations) == 6
+    case.original_bytes = case.path.read_bytes()
+    case.pull["head"]["sha"] = case.head
+    clock = core.datetime
+
+    class Later(clock):
+        @classmethod
+        def now(cls, tz=None):
+            return clock.now(tz) + timedelta(minutes=6)
+
+    monkeypatch.setattr(core, "datetime", Later)
+    with pytest.raises(RuntimeError, match="completion evidence revalidation required"):
+        core.command_final_push(core.parser().parse_args(["final-push"]))
+    with pytest.raises(RuntimeError, match="cycle is finalizing, not active"):
+        core.command_record_evidence(args)
+    assert case.path.read_bytes() == case.original_bytes
+    monkeypatch.setattr(core, "push_github_branch", lambda *_: pytest.fail("repeat feature push"))
+    monkeypatch.setattr(core, "github_json", lambda *_: pytest.fail("unexpected PR write or discovery"))
+    case.installed = installed
+    return case
+
+
+@pytest.mark.parametrize(("published_runtime", "advanced"), [(True, False), (False, True)],
+                         indirect=["published_runtime"], ids=["draft-current-base", "ready-advanced-base"])
+def test_recover_published_runtime_reexecutes_gates_before_local_closure(published_runtime, advanced):
+    case = published_runtime
+    if advanced:
+        advance_default(case, "Next default.\n")
+    core = case.core
+    args = core.parser().parse_args(["final-push", "--recover-published-runtime", case.head])
+    args.func(args)
+    closed = core.read_cycle_record(case.root, case.path, historical=True)
+    assert closed["state"] == "completed" and closed["delivery"]["pull_request"]["draft"] is case.pull["draft"]
+    assert closed["commits"] == case.before["commits"] and case.pull["head"]["sha"] == case.head
+    assert case.installed.read_bytes() == (case.root / "tracked.txt").read_bytes()
+    assert len(case.observations) == 12
+    for gate, previous in case.before["gates"].items():
+        if gate in {"deploy", "operate"}:
+            fresh = core.verify_envelope(case.root, closed, gate)
+            assert fresh["id"] != previous["evidence"] and fresh["result"] == "passed"
+            assert core.load_evidence_binding(case.root, closed, fresh["id"])["gate"] == gate
+        else:
+            assert closed["gates"][gate] == previous
+    for key, old in case.before["evidence"]["items"].items():
+        assert closed["evidence"]["items"][key] == old
+    receipt = core.amendment_json(case.root, core.reconciliation_location(
+        case.root, closed["cycle_id"], closed["completion_reconciliation"]["digest"], "plan.json"))
+    assert receipt["head"] == case.head
+    assert len({p["reference"]["sha256"] for p in receipt["runtime_observations"]}) == 2
+    assert all(p["result"] == "passed" for p in receipt["runtime_observations"])
+
+
+def test_recover_published_runtime_refuses_drift_without_closure(published_runtime, monkeypatch):
+    case = published_runtime
+    core = case.core
+
+    def refused(reason, head=case.head):
+        args = core.parser().parse_args(["final-push", "--recover-published-runtime", head])
+        with pytest.raises(RuntimeError, match=reason):
+            args.func(args)
+        assert case.path.read_bytes() == case.original_bytes
+        assert core.load(case.root)[1]["state"] == "finalizing"
+
+    refused("at the selected tip", case.published)
+    with monkeypatch.context() as patch:
+        remote_head = core.github_remote_head
+        feature = "refs/heads/" + core.branch(case.root)
+        patch.setattr(core, "github_remote_head", lambda root, url, ref, env:
+                      [case.published, ref] if ref == feature else remote_head(root, url, ref, env))
+        refused("published feature ref changed")
+    case.pull["head"]["sha"] = case.published
+    refused("follow-up published head changed")
+    case.pull["head"]["sha"] = case.head
+    with monkeypatch.context() as patch:
+        patch.setenv("FIXTURE_MODE", "changed-after-push")
+        refused("unchanged passing gate evidence")
+    assert len(case.observations) == 6
+    case.activation = "b" * 32
+    refused("runtime_identity_changed")
+    case.activation = "a" * 32
+    case.installed.write_text("Different installed writer\n")
+    refused("validator did not pass")
+    case.installed.write_bytes((case.root / "tracked.txt").read_bytes())
+    observe = core.external_github
+    reads = []
+
+    def changing_pr(root, env, endpoint):
+        if endpoint.endswith("/pulls/17"):
+            reads.append(endpoint)
+            if len(reads) == 2:
+                case.pull["draft"] = True
+        return observe(root, env, endpoint)
+
+    monkeypatch.setattr(core, "external_github", changing_pr)
+    refused("published PR state or default changed")
+    assert len(reads) == 2
+
+    # Preserve even a byte-only concurrent edit to the private cycle.
+    external_bytes = case.original_bytes + b"\n"
+
+    def concurrent_edit(root, env, endpoint):
+        if endpoint.endswith("/pulls/17"):
+            case.path.write_bytes(external_bytes)
+        return observe(root, env, endpoint)
+
+    monkeypatch.setattr(core, "external_github", concurrent_edit)
+    args = core.parser().parse_args(["final-push", "--recover-published-runtime", case.head])
+    with pytest.raises(RuntimeError, match="cycle changed during published runtime recovery"):
+        args.func(args)
+    assert case.path.read_bytes() == external_bytes and core.load(case.root)[1]["state"] == "finalizing"
 
 
 @pytest.mark.parametrize("remote_state", ["published", "stale_pr", "ready_pr", "unpublished"])

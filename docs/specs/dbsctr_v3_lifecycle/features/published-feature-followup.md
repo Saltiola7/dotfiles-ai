@@ -165,6 +165,31 @@ draft and feature ref before closing. This path performs no push or PR write.
 Unpublished work still requires current-base reconciliation before publication.
 Historical reads remain offline and do not probe credentials or recreate cycles.
 
+### Recover an already-published runtime qualification
+
+When the feature push succeeded but GitHub still reported the previous PR head,
+the record can remain `finalizing` past the runtime gates' freshness window.
+On the owning checkout, `final-push --recover-published-runtime HEAD` verifies
+the exact recorded tip against both Git and the open PR. It may close an
+ordinary follow-up on a ready or draft PR. If the default advanced, the
+recorded reconciliation must identify the tested base and the current default
+must descend from it. Closure credits the published source only.
+
+The controller reruns the approved systemd Deploy/Operate validators in the
+usual socket-isolated checkout. Each gate must already have a passing execution
+at that tip; its inputs, toolchain, environment and service activation must
+match. Fresh host observations bracket each execution and completion probes
+must pass within the original time bounds. Keep the original evidence; attach
+replacement executions only with successful closure. A restart, failed check,
+changed checkout, ref, PR state or default during recovery leaves the cycle
+`finalizing`. Recovery does not push, change PR state or grant merge approval.
+
+If Deploy checks the installed writer's checksum, first qualify the reviewed
+recovery writer separately. With owner approval, invoke that writer alongside
+the installed one, from the owning checkout. Replacing the installed writer
+would change the subject of the gate. After closure, any further PR update
+still requires a new follow-up and current-base CI.
+
 ## Validation and delivery
 
 Red-first tests cover successful published-feature launch, ordinary-route refusal,
@@ -236,7 +261,7 @@ admission, custody, delivery or activation. Tables below are their Text Equivale
 |---|---|
 | No new cycle | Exact approved/native-matching launch creates active follow-up; drift refuses |
 | Active follow-up | Reviewed reconciliation and evidence permit finalizing; failures retain active work |
-| Finalizing | Verified exact push permits completed feature delivery; an already-published exact draft may close locally against retained reconciliation proof after a descendant default advance; uncertainty refuses |
+| Finalizing | Verified exact push permits completed feature delivery. An already-published draft can close against its retained reconciliation; explicit exact-tip runtime recovery can also close a ready PR after fresh gate execution and native readback. Uncertainty retains the record. |
 | Prior completed cycles | Historical only; no transition, evidence replacement or deletion |
 
 | Custody transfer | Preserved boundary |
