@@ -42,6 +42,10 @@ install-02-remote-tools.sh
 install-03-remote-mise.sh
 install-04-remote-opencode-service.sh
 .config/systemd/user/opencode-shared.service
+.local/share/dotfiles-ai/opencode-shared-server.py
+.local/share/dotfiles-ai/remote-agent-hold.py
+.local/share/dotfiles-ai/remote-agent-watchdog.py
+.config/dotfiles-ai/opencode-idle-hold/**
 .local/bin/remote-mise
 .config/mise/
 .bashrc.d/00-dotfiles-ai-mise.sh
@@ -230,6 +234,10 @@ install-dbsctr-quality-services.sh
 !.config/dotfiles-ai/continuous_validation/feedback.py
 {{ if or .dotfiles_ai.remote_user_environment.enabled $workstation }}
 !.config/dotfiles-ai/workflow-policy.json
+{{ end }}
+{{ if .dotfiles_ai.remote_user_environment.enabled }}
+!.config/dotfiles-ai/opencode-idle-hold
+!.config/dotfiles-ai/opencode-idle-hold/**
 {{ end }}
 {{ if not (and .dotfiles_ai.remote_user_environment.enabled (not .dotfiles_ai.personal_ai.enabled)) }}
 !.config/dotfiles-ai/codex-managed
