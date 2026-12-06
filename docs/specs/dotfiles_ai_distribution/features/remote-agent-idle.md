@@ -32,6 +32,31 @@ without losing its run; leaving clients parked must not require leaving a machin
    from work that could be lost, leave it for its owner. No retrospective sweep based on process
    names, ages, CPU samples or an old list of process IDs.
 
+**Current client disposition (OpenCode 2.3.2): retain for owner.** In a disposable PTY a
+never-submitted marker was visible before the server disappeared. After graceful client exit,
+reattachment to the same persisted session on the restored endpoint did not restore that
+marker. Server idleness, a persisted session and a dead endpoint therefore do not prove
+that this client is safe to close.
+
+For this delivery the watchdog **detects and reports; it does not send a signal**. A known
+managed orphan can be reported after ten continuous minutes of confirmed server absence.
+Restart the window on recovery, process reuse or a sampling gap. Keep draft recoverability
+separate from absence time: an unproven draft never prevents reporting, and prolonged absence
+never changes `retain` into `close`. Keep unverified legacy clients or active children
+untouched. Report aggregate reason classes, without reading text from real editors, terminal
+buffers or sessions. Their owners save/close the retained clients before host qualification;
+never silently discount them to make the idle test pass. Automatic closure is outside this
+release until a separately reviewed, positive client recovery proof exists.
+
+The RHEL user unit is `opencode-client-watchdog.service`. Inspect its latest bounded sample
+with `python3 -I ~/.local/share/dotfiles-ai/remote-agent-watchdog.py`. Output contains counts:
+`healthy` requires a same-generation registered client with an established connection to
+the verified listener; `pending` is confirmed absence short of ten minutes; `retained` is
+continuous confirmed absence of ten minutes or more; `unverified` includes legacy clients.
+An unavailable or stale sample gives no clearance. The watcher runs without reading terminal
+contents and has no process-signaling operation. Its boot-scoped private receipts expire with
+the process instance. Neither stopping the watcher nor removing its receipts clears a client.
+
 The launcher defaults to `20000 + (UID mod 10000)`. This is stable, not a unique allocator.
 On a collision, the user can set `DOTFILES_AI_OPENCODE_SHARED_PORT=<1024..65535>` in
 `~/.config/dotfiles-ai/opencode-shared.env`. Assign distinct ports before rollout to users
@@ -82,8 +107,9 @@ their shell registries; empty global active-session and job lists alone are not 
 
 - Test with a fake clock and synthetic same-user clients: reconnect on the same port; two users with
   distinct ports; collision or identity mismatch; brief loss; ten-minute absence; PID reuse; server
-  recovery at the point of action; surviving child work. A foreign client and the shared server
-  survive every case. Confirm a closed fixture client can reattach without session loss.
+  recovery at disposition time; surviving child work. A foreign client, the shared server and
+  a retained client survive every case. Prove same-session reattachment separately from draft
+  recovery. In the controlled loss case, require a retained-client report and no termination.
 - Exercise busy, provider wait with **zero CPU**, live tool/child and overlapping sessions, followed
   by parked/idle. Cover lost/reordered events, crash/expiry, manual extend and cancel racing refresh.
   Assert deadlines, preserved work and final state with an injected clock, not elapsed test runtime.
