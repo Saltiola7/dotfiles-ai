@@ -1,5 +1,16 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## First-consumer service qualification
+
+The [consumer plan](../../initiatives/lifecycle-tooling-reconciliation/CONSUMER-OPERATE.plan.json)
+checks the installed helper against the Git checksum at Deploy. At Operate,
+the validator must be denied Unix sockets while the controller observes the
+same service activation. Completion rechecks that activation within five
+minutes. The target bindings and rollback receipt stay with the owner.
+
+The same-PR requalification includes the incoming PR-review guidance and
+its tests. A replacement head requires fresh hosted CI and merge approval.
+
 ## offline-tracker-review-current-base — Reconcile the tracker draft
 
 Reconcile draft PR #434 with `main` at `2976fe30` in Gate Commit

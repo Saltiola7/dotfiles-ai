@@ -9,6 +9,10 @@ declared output as absent, and rechecks before writing local configuration.
 Real metadata changes, materialized outputs and inconclusive checks still
 require explicit preservation. See the [cold-checkout contract](features/cold-checkout-pointer-discovery.md).
 
+The source tests cover both the ordinary and ignored-parent checkouts.
+RHEL acceptance repeats those cases and a real pointer deletion with the
+installed `managed-dvc` and `worktree-dvc-setup` helpers (INT-020).
+
 ## CI-TOOLKIT-001 — CI triage and redesign guidance
 
 Add portable GitHub Actions triage and CI redesign playbooks with cross-project

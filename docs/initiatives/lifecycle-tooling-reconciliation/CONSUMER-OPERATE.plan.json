@@ -1,0 +1,49 @@
+{
+  "profile": "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {"applicability": "not_applicable", "reason": "The reviewed helper is distributed from merged Git source with chezmoi; this qualification publishes no versioned package or image."},
+    "deploy": {"applicability": "required"},
+    "operate": {"applicability": "required"},
+    "maintain_retire": {"applicability": "required"}
+  },
+  "evidence_policy": {
+    "schema_version": 1,
+    "requirements": {
+      "INT-001": {"revision": "1", "depends_on": [], "gates": ["operate"]},
+      "INT-020": {"revision": "1", "depends_on": [], "gates": ["deploy", "operate"]}
+    },
+    "gates": {
+      "deploy": {
+        "authority": "installed-helper-identity",
+        "argv": [
+          "/usr/bin/python3", "-I", "-B", "-c",
+          "import hashlib, json, os, stat\nfrom pathlib import Path\ninstalled = Path.home() / '.local/bin/dbsctrctl'\nsource = Path('dot_local/bin/executable_dbsctrctl')\npin = json.loads(Path('tests/benchmarks/fixtures/cli_workloads.json').read_text())['helper_sha256']\ninfo = installed.lstat()\nassert stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o755 and info.st_uid == os.getuid() and info.st_nlink == 1\nassert hashlib.sha256(installed.read_bytes()).hexdigest() == pin == hashlib.sha256(source.read_bytes()).hexdigest()"
+        ],
+        "inputs": ["dot_local/bin/executable_dbsctrctl", "tests/benchmarks/fixtures/cli_workloads.json", "docs/specs/dbsctr_v3_lifecycle/features/evidence-host-observation.md"],
+        "environment": ["HOME"],
+        "toolchain_paths": ["/usr/bin/bwrap", "/usr/bin/systemctl", "/usr/lib64/libseccomp.so.2"],
+        "scope_complete": true,
+        "runtime": {"systemd_user_service": "opencode-shared.service", "probe_timeout_seconds": 5, "max_age_seconds": 300}
+      },
+      "operate": {
+        "authority": "evidence-socket-isolation",
+        "argv": [
+          "/usr/bin/python3", "-I", "-B", "-c",
+          "import errno, os, socket\nassert 'DBSCTR_EVIDENCE_OUTPUT' not in os.environ\ntry:\n    with socket.socket(socket.AF_UNIX):\n        raise SystemExit('Unix socket creation was permitted')\nexcept OSError as error:\n    if error.errno != errno.EPERM:\n        raise"
+        ],
+        "inputs": ["dot_local/bin/executable_dbsctrctl", "private_dot_config/systemd/user/opencode-shared.service", "docs/specs/dbsctr_v3_lifecycle/features/evidence-host-observation.md"],
+        "environment": [],
+        "toolchain_paths": ["/usr/bin/bwrap", "/usr/bin/systemctl", "/usr/lib64/libseccomp.so.2"],
+        "scope_complete": true,
+        "runtime": {"systemd_user_service": "opencode-shared.service", "probe_timeout_seconds": 5, "max_age_seconds": 300}
+      }
+    }
+  }
+}
