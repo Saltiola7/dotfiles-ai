@@ -139,8 +139,10 @@ separator handling without automatic `--auto` after `--`. Fork A owns setup and 
 The [remote OpenCode boot service](features/remote-opencode-service.md) starts the
 native shared service through the lingering user's default target without
 restarting healthy sessions during foundation reapply.
-The planned [remote agent idle contract](features/remote-agent-idle.md) specifies
-stable per-user attachment, orphan recovery and a bounded hold for active work.
+The [remote agent idle contract](features/remote-agent-idle.md) covers stable
+attachment, report-only orphan detection, and bounded holds for active work.
+On an enrolled host, a separate opt-in distinguishes a fresh idle observation
+of the current service from a failed observation. An expired hold alone cannot.
 
 The [remote Worktrunk policy](features/remote-worktrunk-policy.md) supplies the
 shared remote storage guard's policy. Explicit remote apply initializes absent

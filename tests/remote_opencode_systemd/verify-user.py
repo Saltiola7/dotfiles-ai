@@ -2,6 +2,7 @@
 """Credential-free F01 fixture only; never print native output or registration."""
 import importlib.util
 from contextlib import contextmanager
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -115,6 +116,7 @@ def prepare():
         'OPENCODE_DISABLE_MODELS_FETCH=true\n'
         'HTTP_PROXY=http://127.0.0.1:9\nHTTPS_PROXY=http://127.0.0.1:9\nNO_PROXY=127.0.0.1,localhost\n'
         'DOTFILES_AI_IDLE_HOLD_ENABLED=1\n'
+        'DOTFILES_AI_IDLE_OBSERVATION_V1=1\n'
         f'DOTFILES_AI_IDLE_HOLD_STATE={FIXTURE_HOLD / "state"}\n'
         f'DOTFILES_AI_IDLE_HOLD_SPOOL={FIXTURE_HOLD / "spool"}\n'
         f'DOTFILES_AI_IDLE_HOLD_REQUESTS={FIXTURE_HOLD / "requests"}\n'
@@ -241,6 +243,32 @@ def fixture_session(pid, server, session_id=None):
     return saved_id
 
 
+def idle_record(request, pid, earliest=0):
+    """Consumer-side oracle using the known fixture service, never its registration secret."""
+    try:
+        line = request.read_bytes()
+    except FileNotFoundError:
+        return False
+    boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+    ticks = Path(f'/proc/{pid}/stat').read_bytes().rpartition(b')')[2].split()[19].decode()
+    tag = hashlib.sha256('\0'.join(('opencode-idle-v1', boot, str(os.getuid()), str(pid), ticks)).encode()).hexdigest()[:32]
+    parts = line.split()
+    if len(parts) != 3 or not parts[2].isdigit() or len(parts[2]) > 16:
+        return False
+    observed = int(parts[2])
+    now = time.monotonic_ns() // 1_000_000
+    return (line == f'idle-v1 {tag} {observed}\n'.encode()
+            and max(earliest, now - 90_000) <= observed <= now)
+
+
+def numeric_hold(request):
+    try:
+        value = request.read_bytes().strip()
+    except FileNotFoundError:
+        return 0
+    return int(value) if value.isdigit() else 0
+
+
 def verify_quiet_shell_hold(pid, server):
     env = service_environment(pid, server)
     api = (str(NATIVE), 'api', '--server', server)
@@ -265,9 +293,12 @@ def verify_quiet_shell_hold(pid, server):
         now = 100_000
         require(sample(state, spool, request, now) == 'idle', 'parked runtime not idle')
         live_fixture_request = FIXTURE_HOLD / 'requests' / str(os.getuid())
-        require(not live_fixture_request.exists(), 'parked plugin published a hold')
         scope = {'location[directory]': str(location)}
         run(*api, 'get', query_path('/api/config', scope), timeout=5, env=env)
+        deadline = time.monotonic() + 16
+        while not idle_record(live_fixture_request, pid) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        require(idle_record(live_fixture_request, pid), 'parked plugin lacked current service idle proof')
         response = json.loads(run(*api, 'post', '/api/session', '--data', json.dumps({
             'title': 'Quiet shell fixture', 'location': {'directory': str(location)},
         }), timeout=5, env=env))
@@ -284,7 +315,7 @@ def verify_quiet_shell_hold(pid, server):
         ) as command:
             try:
                 deadline = time.monotonic() + 15
-                while not live_fixture_request.exists() and command.poll() is None and time.monotonic() < deadline:
+                while not numeric_hold(live_fixture_request) and command.poll() is None and time.monotonic() < deadline:
                     time.sleep(0.2)
                 require(live_fixture_request.is_file(), 'native shell event did not renew fixture hold')
                 expiry = int(live_fixture_request.read_text())
@@ -358,7 +389,21 @@ def verify_provider_wait_hold(pid, server):
             previous = request.stat().st_mtime_ns if request.exists() else 0
 
             def renewed():
-                return request.exists() and request.stat().st_mtime_ns != previous
+                return numeric_hold(request) > time.time() and request.stat().st_mtime_ns != previous
+
+            # Independent presenter slots and an injectable wall clock for expiry.
+            # Only this reader loses its registration; the provider and plugin keep running.
+            state, spool, slots = (location / name for name in ('sources', 'spool', 'requests'))
+            for directory in (state, spool, slots):
+                directory.mkdir(mode=0o700)
+            slot = slots / str(os.getuid())
+            registration = HOME / '.local/state/opencode/service.json'
+            unavailable = location / 'no-registration'
+            sample = runpy.run_path(str(HOME / '.local/share/dotfiles-ai/remote-agent-hold.py'))['sample_registered']
+            wall = int(time.time())
+
+            def observe(registry, epoch):
+                return sample(state, spool, slot, registry, wall=lambda: epoch)
 
             with subprocess.Popen(
                 (*api, 'post', f'/api/session/{session_id}/prompt', '--data',
@@ -374,6 +419,14 @@ def verify_provider_wait_hold(pid, server):
                     require(renewed(), 'no keep-awake hold during quiet provider wait')
                     first = int(request.read_text())
                     require(0 < first - time.time() <= 600, 'provider hold not bounded')
+                    require(observe(registration, wall) == 'busy' and int(slot.read_bytes()) == wall + 600,
+                            'independent provider wait not held')
+                    require(observe(unavailable, wall + 599) == 'unknown' and int(slot.read_bytes()) == wall + 600,
+                            'lost reader changed live provider deadline')
+                    require(observe(unavailable, wall + 600) == 'unknown' and slot.read_bytes() == b'0\n',
+                            'lost reader certified idle on hold expiry')
+                    require(session_id in json.loads(run(*api, 'get', '/api/session/active', timeout=5, env=env))['data'],
+                            'provider not running at injected expiry')
                     # Startup events can arrive in a burst. Stay silent across the
                     # minute heartbeat and require a genuinely later deadline.
                     deadline = time.monotonic() + 85
@@ -386,6 +439,13 @@ def verify_provider_wait_hold(pid, server):
                     finish.set()
                     if prompt.poll() is None:
                         prompt.terminate()
+            deadline = time.monotonic() + 15
+            while session_id in json.loads(run(*api, 'get', '/api/session/active', timeout=5, env=env))['data']:
+                require(time.monotonic() < deadline, 'provider fixture did not settle')
+                time.sleep(0.1)
+            start = time.monotonic_ns() // 1_000_000
+            require(observe(registration, wall + 601) == 'idle' and idle_record(slot, pid, earliest=start),
+                    'recovered observer did not certify the settled service')
         finally:
             finish.set()
             provider.shutdown()
