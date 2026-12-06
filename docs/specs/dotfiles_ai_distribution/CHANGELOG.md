@@ -1,5 +1,14 @@
 # dotfiles-ai Distribution Changelog
 
+## CI-REBALANCE-FOLLOWUP-001 — Reconcile the four-shard PR
+
+Reconcile the published rebalance with protected main without changing its
+five-file implementation. The four Python 3.14 shards and aggregate remain
+required and the affected lane remains advisory. Local shard and advisory
+qualification passed. Intended delivery is the existing feature PR, with fresh
+native CI before merge and default-branch CI after landing. No exceptions,
+installation, or service activation are part of this source cycle.
+
 ## COLD-WORKTREE-CACHE-001 — Bootstrap with a skipped directory pointer
 
 `worktree-dvc-setup` can configure a reflink-only cache when DVC skips a
