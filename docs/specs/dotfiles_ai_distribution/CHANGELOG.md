@@ -1,5 +1,14 @@
 # dotfiles-ai Distribution Changelog
 
+## COLD-WORKTREE-CACHE-001 — Bootstrap with a skipped directory pointer
+
+`worktree-dvc-setup` can configure a reflink-only cache when DVC skips a
+tracked directory pointer under an ignored parent. Bootstrap verifies
+the pointer against Git and DVC's revision graph, accounts for every
+declared output as absent, and rechecks before writing local configuration.
+Real metadata changes, materialized outputs and inconclusive checks still
+require explicit preservation. See the [cold-checkout contract](features/cold-checkout-pointer-discovery.md).
+
 ## CI-TOOLKIT-001 — CI triage and redesign guidance
 
 Add portable GitHub Actions triage and CI redesign playbooks with cross-project
