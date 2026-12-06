@@ -4,6 +4,7 @@ import json
 import math
 import os
 from pathlib import Path
+import runpy
 import stat
 import subprocess
 import sys
@@ -87,6 +88,20 @@ def main() -> int:
         arguments = sys.argv[3:]
         index = int(sys.argv[2])
         arguments[index:index] = ["--server", server]
+        if (sys.platform == "linux" and index == 0 and environment.get("DOTFILES_AI_TRACK_SHARED_TUI") == "1"
+                and server == f"http://127.0.0.1:{url.port}"):
+            try:
+                watchdog = Path(__file__).with_name("remote-agent-watchdog.py")
+                meta = watchdog.lstat()
+                if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.getuid()
+                        or meta.st_mode & 0o022 or meta.st_nlink != 1):
+                    raise ValueError("unsafe watchdog source")
+                observer = runpy.run_path(str(watchdog))
+                observer["register_attach"](observer["runtime_dir"](), Path(target), os.getpid(), service["pid"], url.port)
+            except (OSError, ValueError, KeyError, IndexError, TypeError):
+                # Still allow the owner's authenticated attach. Absent receipts
+                # are reported as unverified and never qualify for idle stop.
+                print("OpenCode attach tracking unavailable; retain for owner", file=sys.stderr)
         if admission is not None:
             if time.monotonic() >= deadline:
                 raise TimeoutError("TUI admission expired")

@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
 """Credential-free F01 fixture only; never print native output or registration."""
 import importlib.util
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import pty
+import runpy
+import shlex
 import select
 import signal
 import stat
 import subprocess
 import sys
+import tempfile
+from threading import Event, Thread
 import time
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 
 HOME = Path('/home/fixture')
@@ -20,6 +26,9 @@ CONFIG = HOME / '.config/dotfiles-ai/chezmoi.toml'
 NATIVE = HOME / '.opencode/bin/opencode'
 WRAPPER = HOME / '.local/bin/opencode'
 UNIT = 'opencode-shared.service'
+WATCH_UNIT = 'opencode-client-watchdog.service'
+PLUGIN = HOME / '.config/dotfiles-ai/opencode-idle-hold'
+FIXTURE_HOLD = HOME / 'fixture-hold'
 
 
 class QualificationFailure(RuntimeError):
@@ -94,15 +103,28 @@ def prepare():
     CONFIG.chmod(0o600)
     print('F01: prepare install-chezmoi', flush=True)
     module.install_chezmoi(HOME)
-    # Empty real config prevents unrelated plugins/MCP/provider integrations.
-    # This fixture qualifies unit/wrapper/native behavior, NOT the full profile.
+    # Only the idle plugin is enabled. No provider credentials or real requests.
     config_dir = HOME / '.config/opencode'
-    print('F01: prepare empty-native-config', flush=True)
+    print('F01: prepare isolated native config', flush=True)
     config_dir.mkdir(mode=0o700)
-    (config_dir / 'opencode.json').write_text('{}\n')
+    (config_dir / 'opencode.json').write_text(json.dumps({'plugins': [{'package': str(PLUGIN)}]}))
+    for name in ('state', 'spool', 'requests'):
+        (FIXTURE_HOLD / name).mkdir(parents=True, mode=0o700)
+    environment = CONFIG.parent / 'opencode-shared.env'
+    environment.write_text(
+        'OPENCODE_DISABLE_MODELS_FETCH=true\n'
+        'HTTP_PROXY=http://127.0.0.1:9\nHTTPS_PROXY=http://127.0.0.1:9\nNO_PROXY=127.0.0.1,localhost\n'
+        'DOTFILES_AI_IDLE_HOLD_ENABLED=1\n'
+        f'DOTFILES_AI_IDLE_HOLD_STATE={FIXTURE_HOLD / "state"}\n'
+        f'DOTFILES_AI_IDLE_HOLD_SPOOL={FIXTURE_HOLD / "spool"}\n'
+        f'DOTFILES_AI_IDLE_HOLD_REQUESTS={FIXTURE_HOLD / "requests"}\n'
+        f'DOTFILES_AI_IDLE_HOLD_REGISTRATION={HOME / ".local/state/opencode/service.json"}\n'
+    )
+    environment.chmod(0o600)
     print('F01: prepare apply', flush=True)
     apply()  # The managed hook alone may start the initial service.
-    ready()
+    _, server = ready()
+    (HOME / 'fixture-boot-port').write_text(str(urlsplit(server).port))
     require(systemctl('is-enabled', UNIT) == 'enabled', 'unit not enabled')
     require((HOME / '.config/systemd/user/default.target.wants' / UNIT).is_symlink(),
             'unit not enabled under default.target')
@@ -158,15 +180,7 @@ def connected(pid, port):
     return False
 
 
-def inspect():
-    require(systemctl('is-active', UNIT) == 'active', 'service not active')
-    pid = int(systemctl('show', UNIT, '-p', 'MainPID', '--value'))
-    owner(pid)
-    server = run(str(WRAPPER), 'service', 'status', timeout=5)
-    endpoint = urlsplit(server)
-    require(endpoint.scheme == 'http' and endpoint.hostname == '127.0.0.1'
-            and endpoint.port and not endpoint.username and not endpoint.password,
-            'invalid service endpoint')
+def service_environment(pid, server):
     registration = HOME / '.local/state/opencode/service.json'
     with os.fdopen(os.open(registration, os.O_RDONLY | os.O_NOFOLLOW)) as stream:
         metadata = os.fstat(stream.fileno())
@@ -177,7 +191,19 @@ def inspect():
     require(service.get('pid') == pid and service.get('url') == server
             and isinstance(service.get('password'), str) and service['password'],
             'service registration mismatch')
-    environment = dict(os.environ, OPENCODE_PASSWORD=service['password'])
+    return dict(os.environ, OPENCODE_PASSWORD=service['password'])
+
+
+def inspect():
+    require(systemctl('is-active', UNIT) == 'active', 'service not active')
+    pid = int(systemctl('show', UNIT, '-p', 'MainPID', '--value'))
+    owner(pid)
+    server = run(str(WRAPPER), 'service', 'status', timeout=5)
+    endpoint = urlsplit(server)
+    require(endpoint.scheme == 'http' and endpoint.hostname == '127.0.0.1'
+            and endpoint.port and not endpoint.username and not endpoint.password,
+            'invalid service endpoint')
+    environment = service_environment(pid, server)
     info = json.loads(run(str(NATIVE), 'api', '--server', server, 'get', '/api/info',
                           env=environment, timeout=5))
     version = run(str(NATIVE), '--version').removeprefix('opencode v')
@@ -203,11 +229,175 @@ def ready(previous=None):
     raise InvariantFailure('bounded readiness: ' + reason)
 
 
-def attach(pid, server):
+def fixture_session(pid, server, session_id=None):
+    args = ('get', f'/api/session/{session_id}') if session_id else (
+        'post', '/api/session', '--data', '{"title":"Disposable service restart fixture"}',
+    )
+    response = json.loads(run(str(NATIVE), 'api', '--server', server, *args, timeout=5,
+                              env=service_environment(pid, server)))
+    saved_id = response.get('data', response).get('id')
+    require(isinstance(saved_id, str) and saved_id.startswith('ses'), 'fixture session unavailable')
+    require(session_id is None or saved_id == session_id, 'fixture session identity changed')
+    return saved_id
+
+
+def verify_quiet_shell_hold(pid, server):
+    env = service_environment(pid, server)
+    api = (str(NATIVE), 'api', '--server', server)
+    presenter = runpy.run_path(str(HOME / '.local/share/dotfiles-ai/remote-agent-hold.py'))
+    refresh = presenter['refresh_activity']
+
+    def query_path(route, query):
+        return route + ('?' + urlencode(query) if query else '')
+
+    def sample(state, spool, request, now):
+        read = presenter['runtime_reader'](HOME / '.local/state/opencode/service.json')
+        return refresh(state, spool, request, read, now)
+
+    with tempfile.TemporaryDirectory(dir=HOME) as root:
+        work = Path(root)
+        state, spool, requests, location = (work / name for name in (
+            'state', 'spool', 'requests', 'second location',
+        ))
+        for path in (state, spool, requests, location):
+            path.mkdir(mode=0o700)
+        request = requests / str(os.getuid())
+        now = 100_000
+        require(sample(state, spool, request, now) == 'idle', 'parked runtime not idle')
+        live_fixture_request = FIXTURE_HOLD / 'requests' / str(os.getuid())
+        require(not live_fixture_request.exists(), 'parked plugin published a hold')
+        scope = {'location[directory]': str(location)}
+        run(*api, 'get', query_path('/api/config', scope), timeout=5, env=env)
+        response = json.loads(run(*api, 'post', '/api/session', '--data', json.dumps({
+            'title': 'Quiet shell fixture', 'location': {'directory': str(location)},
+        }), timeout=5, env=env))
+        session = response.get('data', response)
+        require(session.get('location') == {'directory': str(location)}, 'wrong fixture shell location')
+        session_id = session.get('id')
+        require(isinstance(session_id, str) and session_id.startswith('ses'), 'fixture session unavailable')
+        release = work / 'release-shell'
+        wait = f'while [ ! -e {shlex.quote(str(release))} ]; do sleep 0.1; done'
+        with subprocess.Popen(
+            (*api, 'post', f'/api/session/{session_id}/shell', '--data', json.dumps({'command': wait})),
+            cwd=HOME, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        ) as command:
+            try:
+                deadline = time.monotonic() + 15
+                while not live_fixture_request.exists() and command.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.2)
+                require(live_fixture_request.is_file(), 'native shell event did not renew fixture hold')
+                expiry = int(live_fixture_request.read_text())
+                require(0 < expiry - time.time() <= 600, 'plugin hold expiry is not bounded')
+                default = json.loads(run(*api, 'get', '/api/shell', timeout=5, env=env))
+                other = json.loads(run(*api, 'get', query_path('/api/shell', scope), timeout=5, env=env))
+                require(not any(s['status'] == 'running' for s in default['data'])
+                        and any(s['status'] == 'running' for s in other['data']),
+                        'shell isolation was not observed')
+                release.touch()
+                require(command.wait(timeout=25) == 0, 'fixture shell did not settle')
+            finally:
+                release.touch(exist_ok=True)
+                if command.poll() is None:
+                    command.terminate()
+        require(sample(state, spool, request, now + 1) == 'idle', 'settled fixture not idle')
+        require(not request.exists(), 'idle observation renewed hold')
+
+
+def verify_provider_wait_hold(pid, server):
+    env = service_environment(pid, server)
+    api = (str(NATIVE), 'api', '--server', server)
+    waiting, finish = Event(), Event()
+
+    class Provider(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *_args: object) -> None:
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers['Content-Length']))
+            waiting.set()
+            finish.wait(timeout=95)
+            # Fail the synthetic request without streaming a token or calling any real provider.
+            self.send_response(400)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(b'{"error":{"type":"invalid_request_error","message":"fixture finished"}}')
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), Provider) as provider, tempfile.TemporaryDirectory(dir=HOME) as root:
+        thread = Thread(target=provider.serve_forever, daemon=True)
+        thread.start()
+        try:
+            location = Path(root)
+            base = f'http://127.0.0.1:{provider.server_port}/v1'
+            # A fresh install need not have a hosted model catalog. Declare the
+            # fixture's only provider, model and transport in this workspace.
+            (location / 'opencode.json').write_text(json.dumps({
+                'enabled_providers': ['fixture'], 'model': 'fixture/mock', 'small_model': 'fixture/mock',
+                'provider': {'fixture': {
+                    'npm': '@ai-sdk/openai-compatible',
+                    'options': {'baseURL': base, 'apiKey': 'fixture-only'},
+                    'models': {'mock': {'limit': {'context': 32000, 'output': 1000}}},
+                }},
+            }))
+            scope = '?' + urlencode({'location[directory]': str(location)})
+            sources = json.loads(run(*api, 'get', '/api/config' + scope, timeout=5, env=env))
+            require(any(source.get('path') == str(location / 'opencode.json') and
+                        source.get('info', {}).get('providers', {}).get('fixture', {}).get('settings', {}).get('baseURL') == base
+                        for source in sources), 'mock provider routing not loaded in second workspace')
+            response = json.loads(run(*api, 'post', '/api/session', '--data', json.dumps({
+                'title': 'Quiet provider fixture', 'location': {'directory': str(location)},
+                'model': {'providerID': 'fixture', 'id': 'mock'},
+            }), timeout=5, env=env))
+            session = response.get('data', response)
+            require(session.get('location') == {'directory': str(location)}, 'wrong fixture provider location')
+            session_id = session.get('id')
+            require(isinstance(session_id, str) and session_id.startswith('ses'), 'fixture session unavailable')
+            request = FIXTURE_HOLD / 'requests' / str(os.getuid())
+            active = json.loads(run(*api, 'get', '/api/session/active', timeout=5, env=env))
+            require(not active['data'], 'provider fixture has unrelated active work')
+            previous = request.stat().st_mtime_ns if request.exists() else 0
+
+            def renewed():
+                return request.exists() and request.stat().st_mtime_ns != previous
+
+            with subprocess.Popen(
+                (*api, 'post', f'/api/session/{session_id}/prompt', '--data',
+                 '{"text":"Synthetic liveness fixture"}'),
+                cwd=HOME, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            ) as prompt:
+                try:
+                    require(waiting.wait(timeout=8), 'local fixture provider was not reached')
+                    deadline = time.monotonic() + 6
+                    while not renewed() and time.monotonic() < deadline:
+                        time.sleep(0.1)
+                    require(renewed(), 'no keep-awake hold during quiet provider wait')
+                    first = int(request.read_text())
+                    require(0 < first - time.time() <= 600, 'provider hold not bounded')
+                    # Startup events can arrive in a burst. Stay silent across the
+                    # minute heartbeat and require a genuinely later deadline.
+                    deadline = time.monotonic() + 85
+                    while int(request.read_text()) < first + 20 and time.monotonic() < deadline:
+                        time.sleep(0.25)
+                    expiry = int(request.read_text())
+                    require(expiry >= first + 20 and 0 < expiry - time.time() <= 600,
+                            'quiet provider wait did not renew its bounded hold')
+                finally:
+                    finish.set()
+                    if prompt.poll() is None:
+                        prompt.terminate()
+        finally:
+            finish.set()
+            provider.shutdown()
+            thread.join()
+
+
+@contextmanager
+def attached_tui(server, session_id):
     master, slave = pty.openpty()
     process = None
     try:
-        process = subprocess.Popen([str(WRAPPER)], stdin=slave, stdout=slave,
+        process = subprocess.Popen([str(WRAPPER), '--session', session_id], stdin=slave, stdout=slave,
                                    stderr=slave, cwd=HOME, start_new_session=True)
         os.close(slave)
         slave = None
@@ -227,30 +417,106 @@ def attach(pid, server):
             if select.select([master], [], [], 0.2)[0]:
                 output |= bool(os.read(master, 65536))  # Discard all TUI output.
         require(attached and connection and output, 'managed wrapper did not connect a live TUI')
-        require(inspect()[0] == pid, 'TUI replaced the boot-owned service')
-        # No prompt/model selection or provider request: just idle, then exit.
-        process.send_signal(signal.SIGINT)
-        try:
-            result = process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            process.send_signal(signal.SIGINT)
-            result = process.wait(timeout=5)
-        require(result in (0, 130, -signal.SIGINT), 'TUI exit failed')
+        yield process
     finally:
         if process is not None and process.poll() is None:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.wait(timeout=5)
+            # Only the owned disposable fixture client; not the runtime watchdog.
+            try:
+                process.send_signal(signal.SIGINT)
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.terminate()
+                process.wait(timeout=5)
         os.close(master)
         if slave is not None:
             os.close(slave)
 
 
+def attach(pid, server, session_id):
+    with attached_tui(server, session_id):
+        require(inspect()[0] == pid, 'TUI replaced the boot-owned service')
+
+
+def measure_client(client, state):
+    path = Path('/proc') / str(client.pid) / 'stat'
+
+    def ticks():
+        fields = path.read_bytes().rpartition(b')')[2].split()
+        return int(fields[11]) + int(fields[12])
+
+    start, before = time.monotonic(), ticks()
+    time.sleep(1)  # Report a rate; no CPU threshold or speed assertion.
+    duration = time.monotonic() - start
+    cpu_percent = 100 * (ticks() - before) / os.sysconf('SC_CLK_TCK') / duration
+    print(f'F01: {state} clients=1 seconds={duration:.2f} cpu_percent_of_one_core={cpu_percent:.2f}')
+
+
+def verify_retention(pid, server, session_id, stop_fixture):
+    """Stop only the disposable server, retaining its live attached client."""
+    observer = runpy.run_path(str(HOME / '.local/share/dotfiles-ai/remote-agent-watchdog.py'))
+    runtime = observer['runtime_dir']()
+    api = (str(NATIVE), 'api', '--server', server)
+    env = service_environment(pid, server)
+    with attached_tui(server, session_id) as client, tempfile.TemporaryDirectory(dir=HOME) as root:
+        _, report = observer['sample'](runtime, NATIVE, {}, time.monotonic())
+        if report.get('healthy') != 1:
+            # Fixed labels and counts only; never dump argv, sockets, or registration.
+            client_proc = Path('/proc') / str(client.pid)
+            started = observer['start_time'](client_proc)
+            receipt = observer['store'](runtime) / f'{client.pid}-{started}.attach'
+            port = urlsplit(server).port
+            listeners, pairs = observer['network'](Path('/proc'))
+            fds = observer['sockets'](client_proc)
+            peers = observer['sockets'](Path('/proc') / str(pid))
+            counts = {k: report.get(k) for k in ('status', 'healthy', 'retained', 'pending', 'unverified')}
+            print('F01: attachment snapshot', counts, 'receipt', receipt.is_file(),
+                  'role', observer['endpoint_arg'](client_proc) == server.encode(),
+                  'listener', any(inode in peers for _, _, inode in listeners.get(port, ())),
+                  'connection', any(c in fds and s in peers for c, s in pairs.get(port, ())), flush=True)
+        require(report.get('healthy') == 1, 'fixture attach receipt not verified')
+        measure_client(client, 'parked')
+        release = Path(root) / 'done'
+        started = Path(root) / 'started'
+        wait = (f'touch {shlex.quote(str(started))}; '
+                f'while [ ! -e {shlex.quote(str(release))} ]; do sleep 0.1; done')
+        with subprocess.Popen((*api, 'post', f'/api/session/{session_id}/shell', '--data',
+                               json.dumps({'command': wait})),
+                              cwd=HOME, env=env, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as shell:
+            try:
+                deadline = time.monotonic() + 12
+                while shell.poll() is None and not started.exists() and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                require(started.exists(), 'attached fixture session shell did not start')
+                measure_client(client, 'working')
+                release.touch()
+                require(shell.wait(timeout=10) == 0, 'attached fixture shell did not settle')
+            finally:
+                release.touch(exist_ok=True)
+                if shell.poll() is None:
+                    shell.terminate()
+        stop_fixture()
+        measure_client(client, 'absent-endpoint')
+        windows = {}
+        for minute in range(11):
+            windows, report = observer['sample'](runtime, NATIVE, windows, minute * 60.0)
+            disposition = 'pending' if minute < 10 else 'retained'
+            require(report.get(disposition) == 1, 'fixture absence disposition incorrect')
+            require(client.poll() is None, 'reporting terminated the fixture client')
+        print('F01: absent fixture client retained at the ten-minute injected clock boundary')
+
+
 def verify():
     require(systemctl('is-enabled', UNIT) == 'enabled', 'unit not boot enabled')
+    require(systemctl('is-enabled', WATCH_UNIT) == 'enabled' and systemctl('is-active', WATCH_UNIT) == 'active',
+            'owner reporting service unavailable after boot')
     require(systemctl('show', UNIT, '-p', 'Restart', '--value') == 'on-failure',
             'unit restart policy mismatch')
     pid, server = ready()  # No apply/start before boot readiness proof.
-    attach(pid, server)
+    require(str(urlsplit(server).port) == (HOME / 'fixture-boot-port').read_text(),
+            'managed service port changed across boot')
+    session_id = fixture_session(pid, server)
+    attach(pid, server, session_id)
     apply()
     require(inspect()[0] == pid, 'reapply replaced healthy service')
     before = int(systemctl('show', UNIT, '-p', 'NRestarts', '--value'))
@@ -264,10 +530,18 @@ def verify():
         signal.pidfd_send_signal(descriptor, signal.SIGKILL)
     finally:
         os.close(descriptor)
-    new_pid, _ = ready(previous=pid)
+    new_pid, new_server = ready(previous=pid)
     require(new_pid != pid and int(systemctl('show', UNIT, '-p', 'NRestarts', '--value')) > before,
             'systemd did not recover the failed MainPID')
-    print('F01: boot, API identity, loopback, TUI attach, reapply, crash recovery verified')
+    require(new_server == server, 'managed service endpoint changed after restart')
+    require(fixture_session(new_pid, new_server, session_id) == session_id,
+            'persisted fixture session unavailable after restart')
+    attach(new_pid, new_server, session_id)
+    verify_quiet_shell_hold(new_pid, new_server)
+    verify_provider_wait_hold(new_pid, new_server)
+    print('F01: bounded activity holds verified for second-workspace shell and local provider wait', flush=True)
+    verify_retention(new_pid, new_server, session_id, lambda: systemctl('stop', UNIT))
+    print('F01: boot, API identity, stable loopback, TUI reattach, reapply, crash recovery verified')
 
 
 if __name__ == '__main__':

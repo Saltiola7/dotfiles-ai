@@ -51,6 +51,20 @@ config = merge(local, managed)
 # RHEL target (INT-107): the built-in google-vertex provider replaces the old entry outright.
 if isinstance(config.get("provider"), dict):
     config["provider"].pop("google-vertex-anthropic", None)
+{{- $idle := dig "idle_hold" false .dotfiles_ai.remote_user_environment }}
+{{- if not (kindIs "bool" $idle) }}{{ fail "remote_user_environment.idle_hold must be boolean" }}{{ end }}
+idle_plugin = {{ printf "%s/.config/dotfiles-ai/opencode-idle-hold" .chezmoi.homeDir | toJson }}
+if "plugins" in config or {{ if $idle }}True{{ else }}False{{ end }}:
+    entries = config.get("plugins", [])
+    if not isinstance(entries, list):
+        sys.exit("OpenCode plugins must be an array; original left unchanged")
+    # Manage only this package; retain ordering, exclusions and private plugin options elsewhere.
+    config["plugins"] = [entry for entry in entries if entry != idle_plugin and not (
+        isinstance(entry, dict) and entry.get("package") == idle_plugin
+    )]
+{{ if $idle -}}
+    config["plugins"].append({"package": idle_plugin})
+{{ end -}}
 {{ end -}}
 # Retire the managed prompt injector while preserving unrelated native plugins.
 plugins = config.get("plugin")

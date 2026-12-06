@@ -107,6 +107,9 @@ if len(sys.argv) == 3:
 PY
 [[ -x $target ]] || { echo "native OpenCode is not executable" >&2; exit 75; }
 if [[ $interactive == 1 && $explicit_server == 0 ]]; then
+{{ if .dotfiles_ai.remote_user_environment.enabled -}}
+    export DOTFILES_AI_TRACK_SHARED_TUI=1
+{{ end -}}
     # Keep Python source out of the foreground process argv Herdr inventories.
     exec python3 -I "$helper" "$target" "$command_index" "$@"
 fi
