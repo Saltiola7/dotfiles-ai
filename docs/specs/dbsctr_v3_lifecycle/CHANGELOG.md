@@ -1,5 +1,14 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## WIRE-OVERLAP-OFFLINE-001 — Offline worker overlap evidence
+
+- Exercise the DBSCTR batch and writer through a local protocol double. Prove
+  disjoint fixture overlap and recover the original activation after a lost reply.
+- Scoped regression, disclosure, and lifecycle checks pass. Discovery import
+  `bde43e94` and test commit `1c5450ea`. No gate exceptions or deployment.
+- Intended delivery is a draft pull request targeting `main`. Native OpenCode
+  execution and concurrency remain unqualified.
+
 ## DISCOVERY-APPROVAL-REUSE-FOLLOWUP-001
 
 Include Discovery approval reuse in the parity manifest's expected ready slices.
