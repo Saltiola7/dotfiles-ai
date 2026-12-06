@@ -1,5 +1,19 @@
 # dotfiles-ai Distribution Changelog
 
+## OCIDLE-HEALTH-001 — Distinguish verified idle from a lost observer
+
+An enrolled RHEL presenter can publish a fresh idle observation for the
+current service generation. A failed read cannot renew it. Manual, sequence
+and active-work holds stay numeric; idle and unknown do not touch a live
+deadline. The extension is off by default.
+
+Source `5ce25643` / `fb79f965`: isolated OpenCode 2.3.2 verified a quiet
+shell, silent provider heartbeat, observation loss at injected expiry and
+recovery after the turn ended. Tests cover process reuse, stale samples,
+interrupted publication and concurrent writers. Target: draft PR to `main`.
+Managed installation and live verification remain with the host and user
+owners; see the [enrollment and rollback order](../../RHEL_INSTALL.md#idle-stop-integration).
+
 ## OCIDLE-RUNTIME-001 — Retain disconnected clients and protect active work
 
 The RHEL shared service stages a stable per-user port without restarting a
