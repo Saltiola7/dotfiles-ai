@@ -27,6 +27,45 @@ except Exception:
     sys.exit(78)
 if sys.argv[1:] == ["--check-runtime"]:
     print(json.dumps({**versions, "backend": "gs"}, sort_keys=True))
+elif len(sys.argv) == 4 and sys.argv[1] == "--check-cold-directory-pointer":
+    from pathlib import Path
+    import re
+    from dvc.repo import Repo
+
+    root = Path.cwd()
+    revision, pointer = sys.argv[2], Path(sys.argv[3])
+    if (not re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", revision)
+            or pointer.is_absolute() or ".." in pointer.parts or len(pointer.parts) < 2 or pointer.suffix != ".dvc"):
+        sys.exit(1)
+    path = root / pointer
+    parents = [root / parent for parent in pointer.parents if parent != Path(".")]
+    if any(p.is_symlink() for p in [path, *parents]) or not path.is_file():
+        sys.exit(1)
+    with Repo(str(root)) as repo:
+        scm = repo.scm
+        # DVC's walker drops an ignored parent even when the SCM ignore
+        # manager cannot prune it because a child is re-included.
+        if (repo.dvcignore.is_ignored_file(str(path)) or scm.is_ignored(str(path))
+                or any(repo.dvcignore.is_ignored_dir(str(p)) for p in parents)
+                or any(scm.dulwich.ignore_manager.may_prune_directory(p.relative_to(root).as_posix()) for p in parents)
+                or not any(scm.is_ignored(str(p) + "/") for p in parents)):
+            sys.exit(1)
+        # The caller has compared the raw pointer blob across HEAD, index
+        # and disk. Use DVC's revision graph to resolve its unique owner.
+        with repo.switch(revision):
+            out, = repo.find_outs_by_path(repo.fs.join(repo.root_dir, str(pointer.with_suffix(""))))
+            stage = out.stage
+            if (stage.path != repo.fs.join(repo.root_dir, str(pointer))
+                    or len(stage.outs) != 1 or set(stage.dumpd()) != {"outs"}
+                    or out.def_path != pointer.stem or not out.use_cache
+                    or out.hash_info.name != "md5" or not re.fullmatch(r"[a-f0-9]{32}[.]dir", out.hash_info.value)):
+                sys.exit(1)
+            outputs = []
+            for declared in repo.index.outs:
+                if not declared.is_in_repo or declared.protocol != "local" or len(outputs) >= 10000:
+                    sys.exit(1)
+                outputs.append(repo.fs.relpath(declared.fs_path, repo.root_dir))
+    print(json.dumps(outputs))
 else:
     from dvc.cli import main
     sys.exit(main(sys.argv[1:]))

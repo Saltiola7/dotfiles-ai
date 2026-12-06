@@ -1,6 +1,4 @@
 """Bootstrap is config-only; validation cannot migrate configuration or data."""
-import importlib.machinery
-import importlib.util
 import hashlib
 import json
 import os
@@ -9,18 +7,14 @@ import subprocess
 import sys
 
 import pytest
-from test_managed_dvc import WRAPPER, provision_native_runtime
+from test_managed_dvc import WRAPPER, load, provision_native_runtime
 
 
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "home/.config"))
-    source = Path(__file__).parents[1] / "dot_local/bin/executable_worktree-dvc-setup"
-    loader = importlib.machinery.SourceFileLoader("worktree_dvc_setup", str(source))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
+    module = load("executable_worktree-dvc-setup")
     root, primary, cache = (tmp_path / name for name in ("task", "primary", "cache"))
     root.mkdir()
     primary.mkdir()
@@ -230,6 +224,62 @@ def test_uncached_present_outputs_and_untyped_status_never_redirect_cache(setup,
     assert not any("--local" in command for command in calls)
 
 
+@pytest.mark.parametrize("name", [
+    "../outside", "/outside", "elsewhere/missing", "dangling/", "visible//missing", ".dvc/tmp/missing",
+])
+def test_missing_output_must_be_confined_without_aliases(setup, name):
+    module, root, primary, _, _, _ = setup
+    (root / "elsewhere").symlink_to(primary, target_is_directory=True)
+    (root / "dangling").symlink_to("missing")
+    assert not module.absent_output(root, name)
+
+
+def test_cold_pointer_proof_must_still_match_before_config_writes(setup, monkeypatch):
+    module, root, _, cache, calls, _ = setup
+    proofs = iter([("first revision", "dir/out.dvc", ["dir/out"]), None])
+    monkeypatch.setattr(module, "unchanged_outputs", lambda _: next(proofs))
+    with pytest.raises(ValueError, match="changed before cache redirection"):
+        module.configure(root, cache)
+    assert not any("--local" in command for command in calls)
+
+
+def test_cold_pointer_requires_clean_git_and_complete_output_inventory(tmp_path, monkeypatch):
+    """Exercise the bootstrap decision even on CI without a managed DVC installation."""
+    module = load("executable_worktree-dvc-setup")
+    (tmp_path / "fixtures").mkdir()
+    pointer = tmp_path / "fixtures/bundle.dvc"
+    pointer.write_text("outs:\n- path: bundle\n  md5: " + "a" * 32 + ".dir\n")
+    (tmp_path / "score.dvc").write_text("outs:\n- path: score\n  md5: " + "b" * 32 + "\n")
+    (tmp_path / ".gitignore").write_text("/fixtures/*\n!/fixtures/*.dvc\n")
+    git = ["git", "-C", str(tmp_path)]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "add", ".gitignore", "fixtures/bundle.dvc", "score.dvc"], check=True)
+    subprocess.run([*git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                    "commit", "-qm", "fixture"], check=True)
+    revision = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+    status = {"committed": {"deleted": ["fixtures/bundle/"]}, "uncommitted": {"deleted": ["score"]}}
+    inventory = ["score", "fixtures/bundle"]
+    native = module.run
+
+    def observed(args, cwd):
+        if args == ["dvc", "data", "status", "--json"]:
+            return json.dumps(status)
+        if args[0] == "dvc":
+            assert args == ["dvc", "--check-cold-directory-pointer", revision, "fixtures/bundle.dvc"]
+            return json.dumps(inventory)
+        return native(args, cwd)
+
+    monkeypatch.setattr(module, "run", observed)
+    assert module.unchanged_outputs(tmp_path) == (revision, "fixtures/bundle.dvc", ["fixtures/bundle", "score"])
+    inventory.append("unaccounted")
+    with pytest.raises(ValueError, match="explicit preservation"):
+        module.unchanged_outputs(tmp_path)
+    inventory.pop()
+    pointer.unlink()
+    with pytest.raises(ValueError, match="explicit preservation"):
+        module.unchanged_outputs(tmp_path)
+
+
 def test_bootstrap_checks_effective_selection_after_writes(setup, monkeypatch):
     module, root, _, cache, _, _ = setup
     native = module.run
@@ -308,3 +358,112 @@ def test_native_dvc_code_only_bootstrap_and_targeted_reflink(tmp_path):
     assert cached[0].read_bytes() == data
     assert (task / ".dvc").stat().st_ino != (primary / ".dvc").stat().st_ino
     assert run(primary, "git", "branch", "--show-current").stdout.strip() == "main"
+
+
+@pytest.fixture
+def cold_checkouts(tmp_path):
+    primary, control, linked, cache, home = (tmp_path / name for name in ("primary", "control", "linked", "shared", "home"))
+    primary.mkdir()
+    provision_native_runtime(home)
+    env = {"HOME": str(home), "PATH": os.defpath, "GIT_CONFIG_NOSYSTEM": "1",
+           "DVC_NO_ANALYTICS": "1", "TMPDIR": str(tmp_path)}
+    setup = WRAPPER.with_name("executable_worktree-dvc-setup")
+
+    def run(cwd, *argv, check=True):
+        if argv[0] == "dvc":
+            argv = [sys.executable, "-I", str(WRAPPER), *argv[1:]]
+        elif argv[0] == "setup":
+            argv = [sys.executable, "-I", str(setup), *argv[1:]]
+        return subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, check=check, timeout=60)
+
+    commit = ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm"]
+    run(primary, "git", "init", "-q", "-b", "main")
+    run(primary, "dvc", "init", "-q")
+    for directory in ("fixtures/bundle", "visible"):
+        (primary / directory).mkdir(parents=True)
+        (primary / directory / "sample").write_text("fixture\n")
+    (primary / "score").write_text("7\n")
+    run(primary, "dvc", "add", "fixtures/bundle", "visible", "score")
+    run(primary, "git", "add", ".")
+    run(primary, *commit, "tracked pointers")
+    run(primary, "git", "worktree", "add", "-q", "--detach", str(control))
+    with (primary / ".gitignore").open("a") as stream:
+        stream.write("\n/fixtures/*\n!/fixtures/*.dvc\n!/fixtures/.gitignore\n")
+    run(primary, "git", "add", ".gitignore")
+    run(primary, *commit, "ignore directory contents")
+    run(primary, "git", "worktree", "add", "-q", "--detach", str(linked))
+    return control, linked, cache, run
+
+
+def test_native_cold_directory_pointer_under_ignored_contents(cold_checkouts):
+    control, linked, cache, run = cold_checkouts
+    for tree in (control, linked):
+        status = json.loads(run(tree, "dvc", "data", "status", "--json").stdout)
+        ordinary = {"visible/", "score"}
+        if tree == control:
+            ordinary.add("fixtures/bundle/")
+            assert not status.get("committed")
+        else:
+            assert status["committed"] == {"deleted": ["fixtures/bundle/"]}
+        assert set(status["uncommitted"]["deleted"]) == set(status["not_in_cache"]) == ordinary
+        run(tree, "setup", "--cache", str(cache))
+        local = tree / ".dvc/config.local"
+        configured = local.read_bytes()
+        run(tree, "setup", "--check")
+        assert local.read_bytes() == configured
+        assert not any(os.path.lexists(tree / name) for name in ("fixtures/bundle", "visible", "score"))
+        assert not run(tree, "git", "status", "--porcelain=v1", "--untracked-files=all").stdout
+
+
+def test_native_cold_pointer_proof_and_preservation_refusals(cold_checkouts):
+    control, linked, cache, run = cold_checkouts
+    local = linked / ".dvc/config.local"
+    output = linked / "fixtures/bundle"
+    pointer = linked / "fixtures/bundle.dvc"
+    original = pointer.read_bytes()
+
+    def proof(tree):
+        revision = run(tree, "git", "rev-parse", "HEAD").stdout.strip()
+        return run(tree, "dvc", "--check-cold-directory-pointer", revision, "fixtures/bundle.dvc", check=False)
+
+    assert proof(control).returncode == 1  # No skipped ancestor.
+    proven = proof(linked)
+    assert proven.returncode == 0 and not proven.stderr
+    assert sorted(json.loads(proven.stdout)) == ["fixtures/bundle", "score", "visible"]
+
+    def refused():
+        result = run(linked, "setup", "--cache", str(cache), check=False)
+        assert result.returncode == 1 and "explicit preservation" in result.stderr
+        assert not local.exists() and not cache.exists()
+
+    pointer.unlink()  # An actual deletion gives the same native status.
+    refused()
+    pointer.write_bytes(original)
+    output.mkdir()
+    unique = output / "unique"
+    unique.write_bytes(b"preserve me")
+    refused()
+    assert unique.read_bytes() == b"preserve me"
+    unique.unlink()
+    output.rmdir()
+    output.symlink_to("missing")
+    refused()
+    output.unlink()
+    score = linked / "score"
+    score.write_bytes(b"7\n")
+    refused()
+    assert score.read_bytes() == b"7\n"
+    score.unlink()
+    for name in ("extra.dvc", "dvc.yaml"):
+        extra = linked / "fixtures" / name
+        extra.write_text("stages: {}\n" if name == "dvc.yaml" else original.decode())
+        refused()  # Even an ignored untracked pipeline is metadata.
+        extra.unlink()
+    pointer.write_bytes(original + b"\n")
+    refused()
+    run(linked, "git", "add", "--", "fixtures/bundle.dvc")
+    pointer.write_bytes(original)
+    refused()  # The working file matches HEAD but the Git index does not.
+    run(linked, "git", "add", "--", "fixtures/bundle.dvc")
+    run(linked, "git", "update-index", "--assume-unchanged", "fixtures/bundle.dvc")
+    refused()
