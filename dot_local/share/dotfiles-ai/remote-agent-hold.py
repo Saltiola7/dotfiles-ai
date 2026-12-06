@@ -7,12 +7,16 @@ must have switched to this presenter. Importing this module has no effects.
 """
 import argparse
 from base64 import b64encode
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from dataclasses import dataclass
 import fcntl
+import hashlib
 from http.client import HTTPConnection, HTTPException
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import stat
 import sys
@@ -27,6 +31,15 @@ ReadActivity = Callable[[str, dict[str, str] | None], object]
 SHELL_STATES = {"running", "exited", "timeout", "killed"}
 Send = Callable[[tuple[str, int], int, str, str, str, float], object]
 ACTIVITY_ROUTES = {"/api/session/active", "/api/experimental/job", "/api/debug/location", "/api/shell"}
+IDLE_RECORD = re.compile(rb"idle-v1 [0-9a-f]{32} (?:0|[1-9][0-9]{0,15})\n")
+MAX_OBSERVATION_MS = 90_000
+
+
+@dataclass(frozen=True, repr=False)
+class Service:
+    target: tuple[str, int]
+    pid: int
+    authorization: str
 
 
 def verify_connected_peer(sock: socket.socket, pid: int, deadline: float) -> None:
@@ -84,8 +97,7 @@ def send_local(target: tuple[str, int], pid: int, method: str, path: str, auth: 
         conn.close()
 
 
-def runtime_reader(registration: Path, *, send: Send = send_local) -> ReadActivity:
-    """Authenticate directly to the registered loopback service without proxy or redirect."""
+def registered_service(registration: Path) -> Service:
     with owned_file(registration, max_bytes=65536) as stream:
         server = json.loads(stream.read(65537))
     if not isinstance(server, dict):
@@ -100,18 +112,23 @@ def runtime_reader(registration: Path, *, send: Send = send_local) -> ReadActivi
     if (endpoint.scheme != "http" or endpoint.hostname != "127.0.0.1" or not endpoint.port
             or endpoint.username is not None or endpoint.path or endpoint.query or endpoint.fragment):
         raise ValueError("not a managed loopback endpoint")
-    target = ("127.0.0.1", endpoint.port)
     auth = "Basic " + b64encode(f"opencode:{password}".encode()).decode("ascii")
+    return Service(("127.0.0.1", endpoint.port), pid, auth)
+
+
+def authenticated_reader(service: Service, send: Send) -> ReadActivity:
+    """Authenticate directly to the registered loopback service without proxy or redirect."""
     deadline = time.monotonic() + 15
 
     def get(route: str, query: dict[str, str] | None) -> object:
         left = deadline - time.monotonic()
         if left <= 0:
             raise TimeoutError("activity observation deadline exceeded")
-        return send(target, pid, "GET", route + ("?" + urlencode(query) if query else ""), auth, min(left, 3))
+        path = route + ("?" + urlencode(query) if query else "")
+        return send(service.target, service.pid, "GET", path, service.authorization, min(left, 3))
 
     info = get("/api/info", None)
-    if not isinstance(info, dict) or info.get("pid") != pid or not isinstance(info.get("version"), str):
+    if not isinstance(info, dict) or info.get("pid") != service.pid or not isinstance(info.get("version"), str):
         raise ValueError("native service identity mismatch")
 
     def read(route: str, query: dict[str, str] | None) -> object:
@@ -120,6 +137,28 @@ def runtime_reader(registration: Path, *, send: Send = send_local) -> ReadActivi
         return get(route, query)
 
     return read
+
+
+def runtime_reader(registration: Path, *, send: Send = send_local) -> ReadActivity:
+    return authenticated_reader(registered_service(registration), send)
+
+
+def service_generation(pid: int, proc: Path) -> str:
+    """Public process-instance tag; credentials and endpoint never enter the preimage."""
+    uid = os.getuid()
+    boot = (proc / "sys/kernel/random/boot_id").read_bytes().removesuffix(b"\n")
+    if not re.fullmatch(rb"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", boot):
+        raise ValueError("boot identity unavailable")
+    with (proc / str(pid) / "stat").open("rb") as stream:
+        if os.fstat(stream.fileno()).st_uid != uid:
+            raise ValueError("service ownership changed")
+        row = stream.read(8192)
+    # Kernel comm may contain spaces and parentheses. Field 3 follows its final ') '.
+    fields = row.rpartition(b") ")[2].split()
+    if not row.startswith(f"{pid} (".encode("ascii")) or len(fields) <= 19 or not fields[19].isdigit():
+        raise ValueError("service start time unavailable")
+    data = (b"opencode-idle-v1", boot, str(uid).encode(), str(pid).encode(), str(int(fields[19])).encode())
+    return hashlib.sha256(b"\0".join(data)).hexdigest()[:32]
 
 
 def response_data(value: object) -> object:
@@ -211,16 +250,18 @@ def owned_file(path: Path, flags: int = os.O_RDONLY, *, max_bytes: int = 256) ->
         raise
 
 
-def load_request(path: Path) -> int:
+def read_request(path: Path) -> tuple[bytes | None, int]:
     try:
         with owned_file(path) as stream:
             data = stream.read(65)
+            if IDLE_RECORD.fullmatch(data):
+                return data, 0  # A marker never contributes a deadline, even during writer recovery.
             value = data.removesuffix(b"\n")
             if not (len(value) <= 16 and value.isdigit()):
                 raise ValueError("invalid existing hold")
-            return min(int(value), int(os.fstat(stream.fileno()).st_ctime) + CAPS["manual"])
+            return data, min(int(value), int(os.fstat(stream.fileno()).st_ctime) + CAPS["manual"])
     except FileNotFoundError:
-        return 0
+        return None, 0
 
 
 def load_sources(path: Path, legacy: int) -> dict[str, int]:
@@ -247,38 +288,89 @@ def replace(path: Path, content: bytes, staging: Path) -> None:
         Path(name).unlink(missing_ok=True)
 
 
-def present(state: Path, spool: Path, request: Path, source: str, seconds: int, now: int) -> int:
-    """Update one source; publish the maximum, including any migrated manual hold."""
-    if (
-        source not in CAPS
-        or type(seconds) is not int
-        or not 0 <= seconds <= CAPS[source]
-        or type(now) is not int
-        or not 0 <= now < 10**16 - max(CAPS.values())
-    ):
-        raise ValueError("invalid hold update")
+def check_paths(state: Path, spool: Path, request: Path) -> None:
     for directory in (state, spool):
         info = directory.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise ValueError("hold directories must be private and user-owned")
     if spool.resolve().is_relative_to(request.parent.resolve()) or spool.stat().st_dev != request.parent.stat().st_dev:
         raise ValueError("hold spool must be outside the scan and support atomic publication")
-    with owned_file(state / "lock", os.O_RDWR | os.O_CREAT) as lock:
+
+
+@contextmanager
+def locked(path: Path) -> Generator[None, None, None]:
+    with owned_file(path, os.O_RDWR | os.O_CREAT) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        state_file = state / "deadlines.json"
-        deadlines = {
-            name: deadline for name, deadline in load_sources(state_file, load_request(request)).items()
-            if deadline > now
-        }
+        yield
+
+
+def publish_locked(state: Path, spool: Path, request: Path, now: int, *,
+                   source: str | None = None, seconds: int = 0, idle: bytes | None = None) -> int:
+    """Under the writer lock, update only the selected source; any live hold wins."""
+    if type(now) is not int or not 0 <= now < 10**16 - max(CAPS.values()):
+        raise ValueError("invalid hold time")
+    state_file = state / "deadlines.json"
+    previous, legacy = read_request(request)
+    saved = load_sources(state_file, legacy)
+    deadlines = {name: end for name, end in saved.items() if end > now}
+    if source is not None:
         if seconds:
             deadline = now + seconds
             deadlines[source] = max(deadlines.get(source, 0), deadline) if source == "agent" else deadline
         else:
             deadlines.pop(source, None)
-        expires = max(deadlines.values(), default=0)
+    if source is not None or deadlines != saved:
         replace(state_file, json.dumps(deadlines, sort_keys=True).encode(), state)
-        replace(request, f"{expires}\n".encode("ascii"), spool)
+    expires = max(deadlines.values(), default=0)
+    content = idle if idle is not None and not expires else f"{expires}\n".encode("ascii")
+    # Idle or unknown must not appear to renew a live numeric hold, even by touching its inode.
+    if source is not None or previous != content:
+        replace(request, content, spool)
     return expires
+
+
+def present(state: Path, spool: Path, request: Path, source: str, seconds: int, now: int) -> int:
+    """Update one source; publish the maximum, including any migrated manual hold."""
+    if source not in CAPS or type(seconds) is not int or not 0 <= seconds <= CAPS[source]:
+        raise ValueError("invalid hold update")
+    check_paths(state, spool, request)
+    with locked(state / "lock"):
+        return publish_locked(state, spool, request, now, source=source, seconds=seconds)
+
+
+def sample_registered(state: Path, spool: Path, request: Path, registration: Path, *,
+                      proc: Path = Path("/proc"), send: Send = send_local,
+                      wall: Callable[[], float] = time.time,
+                      monotonic_ns: Callable[[], int] = time.monotonic_ns) -> Activity:
+    """The opted-in observer. Serialize samples, but never hold the writer lock during HTTP."""
+    check_paths(state, spool, request)
+    with locked(state / "observer.lock"):
+        started = monotonic_ns() // 1_000_000
+        service = None
+        generation = None
+        try:
+            service = registered_service(registration)
+            generation = service_generation(service.pid, proc)
+            activity = observe_activity(authenticated_reader(service, send))
+        except (OSError, ValueError, TypeError, RecursionError):
+            activity = "unknown"
+        with locked(state / "lock"):
+            if activity != "unknown" and service is not None:
+                try:
+                    age = monotonic_ns() // 1_000_000 - started
+                    if (not 0 <= started < 10**16 or not 0 <= age <= MAX_OBSERVATION_MS
+                            or registered_service(registration) != service
+                            or service_generation(service.pid, proc) != generation):
+                        activity = "unknown"
+                except (OSError, ValueError, TypeError, RecursionError):
+                    activity = "unknown"
+            now = int(wall())
+            if activity == "busy":
+                publish_locked(state, spool, request, now, source="agent", seconds=CAPS["agent"])
+            else:
+                marker = f"idle-v1 {generation} {started}\n".encode("ascii") if activity == "idle" else None
+                publish_locked(state, spool, request, now, idle=marker)
+            return activity
 
 
 def main() -> int:
@@ -299,10 +391,14 @@ def main() -> int:
             seconds = args.manual if args.manual is not None else args.sequence
             print(present(args.state, args.spool, request, source, seconds, int(time.time())))
             return 0
-        activity = refresh_activity(
-            args.state, args.spool, request,
-            runtime_reader(args.registration), int(time.time()),
-        )
+        if (os.environ.get("DOTFILES_AI_IDLE_HOLD_ENABLED") == "1"
+                and os.environ.get("DOTFILES_AI_IDLE_OBSERVATION_V1") == "1"):
+            activity = sample_registered(args.state, args.spool, request, args.registration)
+        else:
+            activity = refresh_activity(
+                args.state, args.spool, request,
+                runtime_reader(args.registration), int(time.time()),
+            )
     except (OSError, ValueError, TypeError):
         activity = "unknown"
     print(activity)
