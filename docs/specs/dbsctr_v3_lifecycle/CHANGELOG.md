@@ -1,5 +1,14 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## WIRE-OVERLAP-FORMAT-001 — Preserve Initiative manifest formatting
+
+- Restore compact entries without changing INT-014, its slice, or its release
+  group. The parsed manifest is unchanged from the published PR head.
+- Verify the corrected manifest and affected offline checks. Discovery import
+  `d1d8d930`. No deployment or gate exceptions.
+- Intended delivery is an update to draft PR #446. Native OpenCode
+  qualification is unchanged.
+
 ## WIRE-OVERLAP-OFFLINE-001 — Offline worker overlap evidence
 
 - Exercise the DBSCTR batch and writer through a local protocol double. Prove
