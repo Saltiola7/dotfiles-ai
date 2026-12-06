@@ -1,0 +1,9 @@
+# One declaration per full-suite job that varies dependency pins in its matrix.
+# This is a report-only inventory, not check or merge authority.
+[[full_suite]]
+workflow = ".github/workflows/test.yml"
+job = "test-shard"
+events = ["pull_request", "push", "schedule", "workflow_dispatch"]
+dependency_axes = ["worktrunk-version"]
+shard_axes = ["shard"]
+profile_axes = ["python-version"]
