@@ -1,5 +1,26 @@
 # dotfiles-ai Distribution Changelog
 
+## CI-REBALANCE-FOLLOWUP-001 — Reconcile the four-shard PR
+
+Reconcile the published rebalance with protected main without changing its
+five-file implementation. The four Python 3.14 shards and aggregate remain
+required and the affected lane remains advisory. Local shard and advisory
+qualification passed. Intended delivery is the existing feature PR, with fresh
+native CI before merge and default-branch CI after landing. No exceptions,
+installation, or service activation are part of this source cycle.
+
+## CI-TOOLKIT-001 — CI triage and redesign guidance
+
+Add portable GitHub Actions triage and CI redesign playbooks with cross-project
+offline routing fixtures. Source delivery targets a protected PR to main.
+Installation and live model selection are outside this delivery.
+
+## OMARCHY-GUEST-DVC-001 — Managed DVC on Try Omarchy
+
+The ARM64 Try Omarchy example opts into the existing locked DVC installer.
+Existing private configs retain their previous selection. See the
+[guest instructions](../../OMARCHY_TRY.md) for opt-in and rollback.
+
 ## RRW-007L-RHEL-TARGET — Generic RHEL target (2026-12-04)
 
 Implements [features/rhel-target.md](features/rhel-target.md):

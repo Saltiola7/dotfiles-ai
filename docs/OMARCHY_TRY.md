@@ -2,7 +2,7 @@
 
 Use `config.omarchy-try.example.toml` for the native Linux ARM guest. Change `you` to the guest account and set the repository path. Keep this private configuration outside source control. The personal dotfiles source owns the shell, Hyprland, Kitty, Finnish layout, PyCharm, RustDesk and Podman. This source owns coding-agent configuration, native Codex/OpenCode installers, Worktrunk, Herdr TUI and the optional Linux Herdr Desktop/Core installation. Neither source should copy host credentials or overwrite the other's targets.
 
-Create `~/.config/dotfiles-ai/chezmoi.toml` from the example and review the destination diff. First install only the bootstrap command, without running scripts:
+Create `~/.config/dotfiles-ai/chezmoi.toml` from the example and review the destination diff. The Try example enables [managed DVC](#managed-dvc); set it to `false` before running the bootstrap unless installation on this guest is approved. First install only the bootstrap command, without running scripts:
 
 ```bash
 chezmoi --source "$HOME/Projects/dotfiles-ai" \
@@ -14,6 +14,28 @@ chezmoi --source "$HOME/Projects/dotfiles-ai" \
 Run the bootstrap in an interactive guest terminal for sudo. It validates `/var/lib/dotfiles-ai/<guest-user>` before package changes, creates owner-only private state, and exports its XDG paths before applying installers. With the worktree root declared as `~/.local/state/worktrees`, it also creates that directory and `~/.cache/dotfiles-ai/dvc` when they are missing: it creates only missing directories, never another root, refuses a symbolic link or a foreign owner anywhere in either path before creating anything, and leaves an existing directory's mode alone. If another config filename is needed, use `DOTFILES_AI_CHEZMOI_CONFIG=/absolute/config.toml`. Provider sign-in stays local: use `codex login` and `opencode auth login`; do not copy the Mac's private state or keys into the guest.
 
 Worktrunk installs before consumers of `wt`, and Linux workstation profiles support both aarch64 and x86_64. Existing PATH providers are inspected before installation: qualified native Worktrunk is reused, while other versions or a separately owned Herdr require an explicit ownership review. Newer native tools are never silently shadowed or downgraded, and an active native Herdr server blocks replacement. Set `dotfiles_ai.herdr.executable` to a reviewed native provider when reusing it. The older remote-user environment remains x86_64-only. Current Codex and native OpenCode V2 owners remain unchanged; the October Parallels branch is not applied wholesale.
+
+## Managed DVC
+
+The distribution default is off. Updating source does not opt an existing guest configuration in. To select the runtime in an existing private `~/.config/dotfiles-ai/chezmoi.toml`, add the setting used by the Try example:
+
+```toml
+[data.dotfiles_ai.try_omarchy]
+managed_dvc = true
+```
+
+It selects only a Linux `arm64` workstation with the remote and headless roles disabled. Before approving installation, confirm the guest, config and source directory, check that `uv` and system Python 3.12–3.14 are available, and preview just these targets:
+
+```bash
+chezmoi --config "$HOME/.config/dotfiles-ai/chezmoi.toml" apply --dry-run --verbose \
+  "$HOME/.local/bin/managed-dvc" \
+  "$HOME/.config/dotfiles-ai/runtime/dvc/requirements.txt" \
+  "$HOME/install-managed-dvc.sh"
+```
+
+The last target is an install script. Save the prior wrapper and lock (including modes or recorded absence) and record whether `~/.config/dotfiles-ai/runtime/dvc/venvs/<lock-sha256>` already exists, using the SHA-256 of the reviewed lock. The installer syncs hash-locked dependencies without downloading Python. After an approved apply, run `~/.local/bin/managed-dvc --check-runtime` outside a repository. The wrapper selects only the lock's completed generation; the check reports DVC `3.67.1`, dvc-data `3.18.3`, dvc-gs `3.1.0` and backend `gs` without contacting storage or hydrating data.
+
+To roll back, restore the previous flag setting and verify the installer and lock leave the guest's managed inventory. Disabling the flag leaves installed files in place. Restore the wrapper and lock to their recorded state. Retire only the new generation whose digest and completion marker match the applied lock and whose prior absence was recorded. Preserve preexisting generations and the separate DVC data cache.
 
 ## Herdr Desktop qualification
 

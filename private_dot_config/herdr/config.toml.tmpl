@@ -15,6 +15,19 @@ agent_panel_sort = {{ .dotfiles_ai.herdr.agent_panel_sort | quote }}{{ if .dotfi
 [worktrees]
 directory = {{ printf "%s/herdr/worktrees" .dotfiles_ai.state.root | quote }}
 {{ end }}
+{{ if and (eq .chezmoi.os "linux") .dotfiles_ai.linux_workstation.enabled (not .dotfiles_ai.remote_user_environment.enabled) }}
+[[keys.command]]
+key = "prefix+i"
+type = "plugin_action"
+command = "herdr-session-parker.park-current-pane"
+description = "Park current pane"
+
+[[keys.command]]
+key = "prefix+u"
+type = "plugin_action"
+command = "herdr-session-parker.resume-current"
+description = "Resume parked session"
+{{ end }}
 {{ if .dotfiles_ai.remote_user_environment.enabled }}
 # RHEL target (RRW-007L): stock Herdr under herdr.service resumes each agent pane's
 # exact session; starts are paced so the shared OpenCode service is not flooded.

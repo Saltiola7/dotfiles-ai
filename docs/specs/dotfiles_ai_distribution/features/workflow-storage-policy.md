@@ -352,12 +352,17 @@ object format. The dedicated resolved hash lock owns transitive versions; direct
 pins alone do not lock them. The installer uses existing Python 3.12–3.14 and uv,
 requires hashes, and never upgrades or downloads a Python interpreter. Python
 environment creation and dependency installation belong only to the installer.
-The automatic installer is qualified on macOS and on the managed remote Linux
-x86_64 profile. macOS always renders it. The managed remote Linux profile renders
+The automatic installer is qualified on macOS, the managed remote Linux
+x86_64 profile, and the explicitly selected Try Omarchy guest. macOS always renders it. The managed remote Linux profile renders
 the installer and lock and installs the pinned user-local uv without the optional
 Prefect feature, so an explicit foundation apply owns the runtime generation.
-Other platforms and the Linux workstation profile exclude it, and an explicit
-unsupported invocation refuses before dependency writes. The installer needs a
+The guest requires Linux `arm64`, workstation enabled, remote and headless
+disabled, and `dotfiles_ai.try_omarchy.managed_dvc = true`. This flag defaults
+off; only `config.omarchy-try.example.toml` enables it. Existing private configs
+must opt in explicitly. The guest gains the installer and resolved lock alongside
+the existing wrapper; the source input, sibling runtimes and generated environments
+are excluded from its projection. Other Linux workstations do not gain the installer.
+An explicit unsupported-platform invocation refuses before dependency writes. The installer needs a
 system Python 3.12 to 3.14 interpreter and names its absence with a fixed
 diagnostic, as it does a missing uv. Consumers on a profile without a qualified
 runtime retain work. There is no fallback to PATH DVC.
@@ -367,8 +372,12 @@ runtime retain work. There is no fallback to PATH DVC.
 The disposable RHEL foundation smoke installs the runtime natively with the
 pinned uv and the system interpreter, checks a tampered uv against foundation
 integrity, and proves that later applies, with the Prefect option on or off,
-leave the lock and the runtime generation unchanged. The Linux workstation
-profile is not activated by this slice.
+leave the lock and the runtime generation unchanged. Guest qualification uses a
+disposable ARM64 home, the same lock and a copied offline dependency cache.
+Turning off the guest flag restores the prior projection without uninstalling
+files. Restore saved wrapper and lock state and retire only a verified digest
+generation created by that apply and recorded absent beforehand; preserve other
+generations and the DVC data cache. See the [guest runbook](../../../OMARCHY_TRY.md#managed-dvc).
 
 ### Behavior and failures
 

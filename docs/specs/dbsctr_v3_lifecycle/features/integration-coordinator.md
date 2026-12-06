@@ -39,6 +39,11 @@ eliminate waiting for existing CI matrices.
 | Existing control planes | Qualified exact-task feedback and private delivery-handle mapping; no new session or agent |
 | Continuous validation / Dagger | Advisory execution and later qualified receipt adoption; no second integration scheduler |
 
+[Engineering ticket upkeep](engineering-ticket-upkeep.md) can consume verified
+integration evidence after integration locks close. Its coordinator owns tracker
+intents and reconciliation. Tracker outcomes confer no integration or merge
+authority.
+
 Reuse the existing exact-head/base, trusted-producer, preservation, supervised
 repair and rebased-completion authorities. Existing delivery schema 1 and the
 structurally blocked `check pr-review` path retain their current semantics.
