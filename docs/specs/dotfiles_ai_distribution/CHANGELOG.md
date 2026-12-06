@@ -11,8 +11,18 @@ Source `5ce25643` / `fb79f965`: isolated OpenCode 2.3.2 verified a quiet
 shell, silent provider heartbeat, observation loss at injected expiry and
 recovery after the turn ended. Tests cover process reuse, stale samples,
 interrupted publication and concurrent writers. Target: draft PR to `main`.
-Managed installation and live verification remain with the host and user
-owners; see the [enrollment and rollback order](../../RHEL_INSTALL.md#idle-stop-integration).
+Deploy and Operate are deferred for source publication. The operator verifies
+the installed merged bytes, then proves renewal, expiry, reader recovery and
+writer coexistence before host exclusions; see the [enrollment and rollback order](../../RHEL_INSTALL.md#idle-stop-integration).
+
+## DEPENDENCY-LANE-AUDIT-001 — Document upgrades and report duplicate CI lanes
+
+Add the canonical dependency-upgrade skill, update runbook, and report-only
+dependency lane audit. The advisory workflow checks the declared full-suite
+matrix without replacing or changing existing required validation. Local
+qualification passed the 27 focused cases, four-event matrix audit, skill
+validator, and byte-for-byte disposable chezmoi render. No exception or live
+installation. Intended delivery is one draft PR into protected `main`.
 
 ## OCIDLE-RUNTIME-001 — Retain disconnected clients and protect active work
 
