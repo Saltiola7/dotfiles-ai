@@ -1,5 +1,14 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## Service qualification after restart
+
+A completed Deploy or Operate record identifies one service activation.
+After a restart, keep that record and use the
+[consumer plan](../../initiatives/lifecycle-tooling-reconciliation/CONSUMER-OPERATE.plan.json)
+in a new approved online cycle. Record both gates against the new activation.
+Completion must recheck it within five minutes; if a binding expires, capture
+fresh evidence before completing. Keep the host observations private.
+
 ## First-consumer service qualification
 
 The [consumer plan](../../initiatives/lifecycle-tooling-reconciliation/CONSUMER-OPERATE.plan.json)
