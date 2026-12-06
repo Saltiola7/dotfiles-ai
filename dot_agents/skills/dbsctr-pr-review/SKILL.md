@@ -116,7 +116,15 @@ diagnostic `check pr-review` into an authorizing CLI.
 5. Check automatic branch deletion settings; refuse if they violate retention and
    do not change settings. With native guards proven, use
    `gh pr merge PR --repo OWNER/REPO --merge --match-head-commit HEAD`.
-   Ordinary immediate merge only: no --admin, no --auto, squash, rebase, queue
+   If the operator explicitly requests `--admin` for this PR, use
+   `gh pr merge PR --repo OWNER/REPO --merge --admin --match-head-commit HEAD`
+   after verifying current-base CI and the authenticated account's admin access.
+   A pending review alone does not prevent that request; GitHub decides whether
+   the account can bypass it. Report the actual GitHub response. If a required
+   check is expected, compare the live target ref with the tested base. When
+   authorized to reconcile, update the PR branch and wait for fresh CI before
+   retrying. Never use admin mode to waive missing or failed CI.
+   Use an immediate merge only: no --auto, squash, rebase, queue
    enrollment, direct default push, force, reset, branch deletion or cleanup.
    Native denial blocks; do not bypass it through another route.
 6. Reconcile uncertain outcomes with read-only queries before retrying. Verify the
