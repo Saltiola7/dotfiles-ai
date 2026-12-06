@@ -1,5 +1,9 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## DISCOVERY-APPROVAL-REUSE-FOLLOWUP-001
+
+Include Discovery approval reuse in the parity manifest's expected ready slices.
+
 ## DISCOVERY-APPROVAL-REUSE-001 — Reuse approved Discovery scope
 
 - Accept a retained operator approval during a fresh ordinary local or Draft PR
