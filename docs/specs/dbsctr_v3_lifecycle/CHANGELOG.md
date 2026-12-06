@@ -1,5 +1,13 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## First-consumer service qualification
+
+The [consumer plan](../../initiatives/lifecycle-tooling-reconciliation/CONSUMER-OPERATE.plan.json)
+checks the installed helper against the Git checksum at Deploy. At Operate,
+the validator must be denied Unix sockets while the controller observes the
+same service activation. Completion rechecks that activation within five
+minutes. The target bindings and rollback receipt stay with the owner.
+
 ## Offline engineering ticket upkeep
 
 - Defined Discovery-approved description ownership and added a source-only
