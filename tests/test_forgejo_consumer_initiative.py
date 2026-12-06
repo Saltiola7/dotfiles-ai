@@ -59,7 +59,9 @@ def test_parity_initiative_record_is_brought_up_to_date():
     value = manifest(PARITY)
     report = checked(PARITY)
     assert report["initiative_id"] == "dbsctr-auto-forge-parity"
-    assert report["ready_slices"] == slices(value, "ready") == ["github-recipe-tooling"]
+    assert report["ready_slices"] == slices(value, "ready") == [
+        "discovery-approval-reuse", "github-recipe-tooling",
+    ]
     assert slices(value, "discovering") == ["github-auto-qualification"]
     assert slices(value, "deferred") == []
 
