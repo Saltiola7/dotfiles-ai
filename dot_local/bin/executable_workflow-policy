@@ -23,6 +23,7 @@ from typing import NoReturn
 LAYOUT = "/{{ repo }}-{{ repo_path | hash }}/{{ branch | sanitize }}"
 PREFIXES = dict(task="dbsctr", discovery="discovery", integration="integration")
 DELIVERY_PREFERENCES = ("draft_pr", "auto")
+PREFERENCES = ("delivery_preference", "reuse_discovery_approval")
 ENV = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "WORKTRUNK_"))}
 ENV.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_REPLACE_OBJECTS="1",
            WORKTRUNK_CONFIG_PATH="/dev/null", WORKTRUNK_SYSTEM_CONFIG_PATH="/dev/null")
@@ -65,20 +66,20 @@ def canonical_digest(payload):
 
 
 def digest(value):
-    # Preserve existing authority digests. Preference has its own binding below.
-    return canonical_digest({k: v for k, v in value.items() if k not in {"policy_digest", "delivery_preference"}})
+    # Preserve existing authority digests. Preferences are bound independently.
+    return canonical_digest({k: v for k, v in value.items() if k not in {"policy_digest", *PREFERENCES}})
 
 
 def semantic(value):
     return {k: v for k, v in value.items()
-            if k not in {"source_commit", "policy_digest", "activation_binding", "delivery_preference"}}
+            if k not in {"source_commit", "policy_digest", "activation_binding", *PREFERENCES}}
 
 
 def semantic_digest(value):
     return digest(semantic(value))
 
 
-def delivery_preference_binding(preference, policy_digest):
+def preference_binding(preference, policy_digest):
     fields = {"schema_version": 1, "value": preference}
     return {**fields, "digest": canonical_digest({**fields, "policy_digest": policy_digest})}
 
@@ -276,10 +277,12 @@ def resolve(options, home):
     home = Path(home).resolve()
     if options is None:
         options = {"schema_version": 1}
-    fields(options, {"schema_version", "root", "cache_root", "repositories", "naming", "delivery_preference"})
+    fields(options, {"schema_version", "root", "cache_root", "repositories", "naming", *PREFERENCES})
     if type(options.get("schema_version")) is not int or options["schema_version"] != 1:
         refuse()
     if "delivery_preference" in options and options["delivery_preference"] not in DELIVERY_PREFERENCES:
+        refuse()
+    if "reuse_discovery_approval" in options and type(options["reuse_discovery_approval"]) is not bool:
         refuse()
     value = {"schema_version": 1,
              "root": str(path_value(options.get("root", "~/Worktrees"), home, missing="root" not in options)),
@@ -443,7 +446,7 @@ def mount_identity(path, *, owned_home=False):
 
 def validate_document(value, home):
     fields(value, {"schema_version", "source_commit", "policy_digest", "root", "cache_root", "repositories", "naming",
-                   "activation_binding", "delivery_preference"})
+                   "activation_binding", *PREFERENCES})
     if not isinstance(value.get("source_commit"), str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value["source_commit"]):
         refuse()
     if value.get("policy_digest") != digest(value):
@@ -452,7 +455,13 @@ def validate_document(value, home):
         preference = value["delivery_preference"]
         fields(preference, {"schema_version", "value", "digest"})
         if (type(preference.get("schema_version")) is not int or preference.get("value") not in DELIVERY_PREFERENCES
-                or preference != delivery_preference_binding(preference["value"], value["policy_digest"])):
+                or preference != preference_binding(preference["value"], value["policy_digest"])):
+            refuse()
+    if "reuse_discovery_approval" in value:
+        preference = value["reuse_discovery_approval"]
+        fields(preference, {"schema_version", "value", "digest"})
+        if (type(preference.get("schema_version")) is not int or type(preference.get("value")) is not bool
+                or preference != preference_binding(preference["value"], value["policy_digest"])):
             refuse()
     normalized = resolve(semantic(value), home)
     if any(normalized[k] != value.get(k) for k in normalized):
@@ -643,8 +652,9 @@ def render(source, home, options, previous, *, previous_policy=None):
                 binding["legacy_policy_digest"] = anchor
     value["activation_binding"] = binding
     value["policy_digest"] = digest(value)
-    if options is not None and "delivery_preference" in options:
-        value["delivery_preference"] = delivery_preference_binding(options["delivery_preference"], value["policy_digest"])
+    for key in PREFERENCES:
+        if options is not None and key in options:
+            value[key] = preference_binding(options[key], value["policy_digest"])
     return {"policy": value, "worktrunk": native_config(value, home, previous)}
 
 

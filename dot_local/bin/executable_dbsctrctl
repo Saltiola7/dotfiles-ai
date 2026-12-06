@@ -3156,7 +3156,46 @@ def native_workspace_execution(record):
     return True
 
 
-def validate_initiative_approval(value, *, root: Path | None = None, cycle_id: str | None = None):
+def validate_initiative_approval(value, *, root: Path | None = None, cycle_id: str | None = None, record=None):
+    if isinstance(value, dict) and type(value.get("schema_version")) is int and value["schema_version"] == 4:
+        if (root is None or cycle_id is None
+                or set(value) != {"schema_version", "method", "launch_digest", "authorization_digest"}
+                or value["method"] != "discovery_reuse"):
+            fail("Discovery reuse approval requires controlled private custody")
+        try:
+            covered = discovery_approval_owner().verify_registration(common_git_dir(root).resolve(), cycle_id,
+                value["launch_digest"], value["authorization_digest"])
+            if record is not None:
+                receipt = record["initiative"]
+                delivery = record["delivery"]
+                remote = delivery["remote"] + "/"
+                upstream = record["git"]["upstream"]
+                imported = record.get("discovery_import", {}).get("artifacts", [])
+                risk = covered["risk"]
+                history = record.get("risk_history", [])
+                if not isinstance(history, list) or len(history) >= len(RISK_RANK):
+                    fail("Discovery reuse Cycle Record risk history changed")
+                for transition in history:
+                    if (not isinstance(transition, dict)
+                            or set(transition) != {"from", "to", "reason", "raised_at"}
+                            or not isinstance(transition["reason"], str)
+                            or not isinstance(transition["raised_at"], str)
+                            or datetime.fromisoformat(transition["raised_at"].replace("Z", "+00:00")).utcoffset() != timedelta(0)
+                            or transition["from"] != risk or RISK_RANK[transition["to"]] <= RISK_RANK[risk]):
+                        fail("Discovery reuse Cycle Record risk history changed")
+                    risk = transition["to"]
+                if (risk != record["risk"] or any(covered[k] != record[k] for k in ("context", "delivery_intent"))
+                        or any(covered[k] != receipt[k] for k in
+                               ("initiative_id", "slice_id", "repository", "manifest_path"))
+                        or covered["source_repository"] != receipt["coordinator_repository"]
+                        or covered["base_branch"] != delivery.get("base_branch", delivery.get("protected_base_branch"))
+                        or not upstream.startswith(remote)
+                        or covered["comparison_ref"] != "refs/heads/" + upstream.removeprefix(remote)
+                        or covered["artifacts"] != imported):
+                    fail("Discovery reuse approval no longer matches the Cycle Record")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            fail("Discovery reuse registration proof unavailable or changed")
+        return
     if isinstance(value, dict) and type(value.get("schema_version")) is int and value["schema_version"] == 3:
         if (root is None or cycle_id is None
                 or set(value) != {"schema_version", "method", "launch_digest", "authorization_digest"}
@@ -3242,7 +3281,7 @@ def read_cycle_record(root, path, label="Cycle Record", *, historical=False, max
         if (isinstance(record["initiative_approval"], dict) and record["initiative_approval"].get("schema_version") == 2
                 and record.get("schema_version") != 5):
             fail("integration approval requires Cycle Record schema 5")
-        validate_initiative_approval(record["initiative_approval"], root=root, cycle_id=record.get("cycle_id"))
+        validate_initiative_approval(record["initiative_approval"], root=root, cycle_id=record.get("cycle_id"), record=record)
     if record.get("schema_version") == 5:
         validate_schema5_runtime(root, record, historical=historical or native)
     if record.get("schema_version") == 6:
@@ -3301,6 +3340,9 @@ def validate_schema6_record(root, record):
     optional = {"discovery_import", "profile_history", "graphify_check", "phase_profile", "dvc_push",
                 "dvc_preservation", "local_completion", "completed_at", "source_sync",
                 "initiative_amendments", "initiative_authority_checkpoints", "completion_reconciliation"}
+    approval = record.get("initiative_approval")
+    if isinstance(approval, dict) and approval.get("method") == "discovery_reuse":
+        optional.add("risk_history")
     if (not required <= set(record) or not set(record) <= required | optional
             or not native_workspace_execution(record) or record["execution"]["origin"] != "registered"
             or record["delivery_intent"] != "local" or record["state"] not in {"active", "completed"}
@@ -3362,7 +3404,7 @@ def validate_schema6_record(root, record):
             fail("invalid local-only Initiative provenance")
     if not isinstance(receipt.get("manifest_digest"), str) or not re.fullmatch(r"[0-9a-f]{64}", receipt["manifest_digest"]):
         fail("invalid local-only Initiative digest")
-    validate_initiative_approval(record["initiative_approval"], root=root, cycle_id=record.get("cycle_id"))
+    validate_initiative_approval(record["initiative_approval"], root=root, cycle_id=record.get("cycle_id"), record=record)
     profile, plan = record["engineering_profile"], record["applicability_plan"]
     if (not isinstance(profile, dict) or set(profile) != {"path", "blob"} or not oid(profile["blob"])
             or not isinstance(profile["path"], str) or not profile["path"].startswith("docs/specs/")
@@ -5617,7 +5659,7 @@ def check_initiative_cycle_occupancy(root, cycle_id, receipt):
     if native:
         verify_native_workspace_backup(root, record)
         if "initiative_approval" in record:
-            validate_initiative_approval(record["initiative_approval"], root=root, cycle_id=record.get("cycle_id"))
+            validate_initiative_approval(record["initiative_approval"], root=root, cycle_id=record.get("cycle_id"), record=record)
     worktree = record_worktree(root, record)
     if (not worktree.is_dir() or not record_worktree_matches(root, record, worktree)
             or branch(worktree) != record["worktree"].get("branch")):
@@ -8229,7 +8271,7 @@ def registration_lock(root, args):
 
 
 def start_cycle(root, args, plan, git_env=None, discovery_import=None, initiative=None, initiative_approval=None,
-                follow_up=None, auto_base=None):
+                follow_up=None, auto_base=None, approved_comparison=None):
     require_native_checkout(root, args)
     forge = forgejo_selection(args)
     if forge is not None:
@@ -8261,7 +8303,14 @@ def start_cycle(root, args, plan, git_env=None, discovery_import=None, initiativ
     current_branch = branch(root)
     current_upstream = upstream(root)
     delivery_remote, delivery_branch = configured_upstream(root)
-    pre_cycle_ahead = ahead(root, current_upstream)
+    comparison = current_upstream
+    if approved_comparison is not None:
+        comparison, _, delivery_digest, verified_branch = approved_comparison
+        if (not current_upstream or not initiative or current_branch != verified_branch
+                or initiative_delivery_digest(root, current_upstream, args, initiative) != delivery_digest
+                or (discovery_import is None and git(root, "rev-parse", "HEAD").stdout.strip() != comparison)):
+            fail("Discovery approval checkout or delivery identity changed during registration")
+    pre_cycle_ahead = ahead(root, comparison)
     if discovery_import is not None:
         verify_discovery_import(root, {"discovery_import": discovery_import})
         if pre_cycle_ahead != [discovery_import["commit"]]:
@@ -8275,7 +8324,7 @@ def start_cycle(root, args, plan, git_env=None, discovery_import=None, initiativ
     if forge is not None:
         if not current_upstream or not delivery_remote or delivery_branch != protected_base_branch:
             fail("Forgejo registration requires its explicit comparison-base upstream")
-        base_head = git(root, "rev-parse", current_upstream).stdout.strip()
+        base_head = git(root, "rev-parse", comparison).stdout.strip()
         approved_base = discovery_import["base_head"] if discovery_import else git(root, "rev-parse", "HEAD").stdout.strip()
         if base_head != approved_base:
             fail("Forgejo comparison base changed during registration")
@@ -8293,24 +8342,30 @@ def start_cycle(root, args, plan, git_env=None, discovery_import=None, initiativ
         if not delivery_remote:
             fail("draft_pr delivery requires a configured remote")
         delivery_url = delivery_remote if git_env is None else github_remote_url(root, delivery_remote, repository)
-        if auto_base is None:
-            if git_env is None:
-                git(root, "fetch", delivery_remote, protected_base_branch)
-            else:
-                fetch_github_branch(root, delivery_remote, delivery_url, protected_base_branch, git_env)
-        base_head = git(root, "rev-parse", f"refs/remotes/{delivery_remote}/{protected_base_branch}").stdout.strip()
-        if auto_base is not None and base_head != auto_base:
-            fail("protected base changed after Initiative Auto launch verification")
+        if approved_comparison is not None:
+            # Begin verified both refs before importing Discovery. Delivery
+            # rechecks native refs; rereading here can strand that local import.
+            base_head, published_head, _, _ = approved_comparison
+        else:
+            if auto_base is None:
+                if git_env is None:
+                    git(root, "fetch", delivery_remote, protected_base_branch)
+                else:
+                    fetch_github_branch(root, delivery_remote, delivery_url, protected_base_branch, git_env)
+            base_head = git(root, "rev-parse", f"refs/remotes/{delivery_remote}/{protected_base_branch}").stdout.strip()
+            if auto_base is not None and base_head != auto_base:
+                fail("protected base changed after Initiative Auto launch verification")
         if discovery_import is not None and follow_up is None and base_head != discovery_import["base_head"]:
             fail("protected base advanced during Discovery import; prepare a fresh launch")
-        if git_env is None:
-            published_head = git(
-                root, "ls-remote", "--heads", delivery_remote, f"refs/heads/{current_branch}"
-            ).stdout.split()
-        else:
-            published_head = github_remote_head(
-                root, delivery_url, f"refs/heads/{current_branch}", git_env
-            )
+        if approved_comparison is None:
+            if git_env is None:
+                published_head = git(
+                    root, "ls-remote", "--heads", delivery_remote, f"refs/heads/{current_branch}"
+                ).stdout.split()
+            else:
+                published_head = github_remote_head(
+                    root, delivery_url, f"refs/heads/{current_branch}", git_env
+                )
         if follow_up is not None:
             expected = discovery_import["commit"] if discovery_import else follow_up["published_head"]
             if (not published_head or published_head[0] != follow_up["published_head"]
@@ -8393,6 +8448,8 @@ def start_cycle(root, args, plan, git_env=None, discovery_import=None, initiativ
         record["git"]["remote"] = forgejo_remote_urls(root, delivery_remote, initiative["repository"])
         record["delivery"]["lock_id"] = local_delivery_lock_id(root, record)
         validate_schema6_record(root, record)
+    if approved_comparison is not None:
+        validate_initiative_approval(initiative_approval, root=root, cycle_id=args.cycle_id, record=record)
     active = cycle_dir(root) / "worktrees" / record["worktree"]["id"] / "active"
     exclusive_json(record_path, record)
     try:
@@ -8567,22 +8624,26 @@ def initiative_launch_plan(source, authority, receipt, plan, target, args, follo
                                                 str(git_dir(source).resolve()), str(source.resolve())]),
         "branch": branch(source), "head": git(source, "rev-parse", "HEAD").stdout.strip(),
     }
-    remote, _ = remote_for_upstream(source, target)
-    result["delivery_digest"] = continuation_digest({
-        "upstream": target, "destination": remote_destination(source, target),
-        "fetch_url": git(source, "remote", "get-url", remote).stdout.strip(),
-        "account": args.github_account, "repository": args.github_repository,
-    })
+    result["delivery_digest"] = initiative_delivery_digest(source, target, args, receipt)
     if follow_up is not None:
         result["follow_up"] = follow_up
+    return result
+
+
+def initiative_delivery_digest(source: Path, target: str, args, receipt: dict) -> str:
+    remote, _ = remote_for_upstream(source, target)
     if receipt["schema_version"] == 2:
         forge = forgejo_selection(args)
-        result["delivery_digest"] = continuation_digest({
+        return continuation_digest({
             "upstream": target, "forge": forge,
             "destinations": forgejo_remote_urls(source, remote, {
                 key: forge[key] for key in ("provider", "origin", "repository")}),
         })
-    return result
+    return continuation_digest({
+        "upstream": target, "destination": remote_destination(source, target),
+        "fetch_url": git(source, "remote", "get-url", remote).stdout.strip(),
+        "account": args.github_account, "repository": args.github_repository,
+    })
 
 
 def plain_follow_up_report(source, args, branch_name, follow_up):
@@ -8622,6 +8683,139 @@ def initiative_committed_snapshot(root, manifest_path, selected):
         fail("Initiative Auto section authority is not qualified")
     require_repository_home(root, manifest["coordinator_repository"])
     return material_snapshot(manifest, selected, blob, commit=revision, manifest_path=manifest_path)
+
+
+def discovery_approval_owner():
+    integration_lifecycle_owner()
+    from integration_coordinator import discovery_approval
+    return discovery_approval
+
+
+def discovery_launch_scope(authority: Path, profile_source: Path, receipt: dict, plan: dict,
+                           launch: dict, remote_branch: str) -> dict:
+    owner = integration_lifecycle_owner()
+    from integration_coordinator.initiative_authority import material_snapshot
+
+    revision = receipt["manifest_commit"]
+    manifest_path = receipt["manifest_path"]
+    oid = git(authority, "--no-replace-objects", "rev-parse", f"{revision}:{manifest_path}").stdout.strip()
+    if oid != receipt["manifest_blob"]:
+        fail("Discovery scope manifest changed")
+    manifest_raw = git(authority, "--no-replace-objects", "show", oid).stdout.encode()
+    manifest, _, _, slices, _, manifest_digest = read_initiative_manifest(
+        manifest_path, raw=manifest_raw, auto_waiting=True)
+    if manifest_digest != receipt["manifest_digest"]:
+        fail("Discovery scope requirements changed")
+
+    def blob(path):
+        mode, identity = initiative_section_blob(authority, revision, path)
+        if mode != "100644" or git_read(authority, "--literal-pathspecs", "status",
+                                        "--porcelain=v1", "--", path).stdout:
+            fail("Discovery approval requires clean committed scope artifacts")
+        return identity
+
+    slice_id = receipt["slice_id"]
+    # The shared projection expects an artifact inventory. Give it the full
+    # committed identities for section-only slices as well as whole-file slices.
+    material = manifest | {"slices": [
+        item | {"artifacts": sorted(set(item["artifacts"]) | {
+            entry["path"] for entry in item["section_artifacts"]["documents"]
+        })} if "section_artifacts" in item else item
+        for item in manifest["slices"]
+    ]}
+    try:
+        snapshot = material_snapshot(material, (slice_id,), blob, commit=revision, manifest_path=manifest_path)
+    except (ValueError, FileNotFoundError, KeyError):
+        fail("Discovery approval scope is unclear or unavailable")
+    selected = snapshot["slices"][slice_id]
+    if not selected["clear"]:
+        fail("Discovery scope is unclear or has no complete approval material")
+
+    # Whole-file material alone omits section selections and deferrals.
+    # Alongside selection metadata retain each referenced Git identity, while
+    # the ordinary import plan independently binds every file it will restore.
+    special_documents = {}
+    for key in sorted(snapshot["slices"]):
+        item = slices[key]
+        special = {field: item[field] for field in ("section_artifacts", "deferred_documents")
+                   if field in item}
+        if special:
+            documents = {entry["path"]: blob(entry["path"])
+                         for metadata in special.values() for entry in metadata["documents"]}
+            special_documents[key] = {"selection": special, "documents": documents}
+    profile = plan["profile"]
+    profile_mode, profile_blob = initiative_section_blob(profile_source, "HEAD", profile)
+    if profile_mode != "100644":
+        fail("Discovery approval requires a committed regular profile")
+    return {
+        "initiative_id": receipt["initiative_id"], "slice_id": slice_id,
+        "source_repository": receipt["coordinator_repository"], "repository": receipt["repository"],
+        "manifest_path": manifest_path, "context": launch["context"], "base_branch": launch["base_branch"],
+        "comparison_ref": f"refs/heads/{remote_branch}", "risk": launch["risk"],
+        "delivery_intent": launch["delivery_intent"], "plan_digest": launch["plan_digest"],
+        "delivery_digest": launch["delivery_digest"],
+        "authority_digest": owner.digest({"scope": selected, "special_documents": special_documents,
+                                          "profile": {"path": profile, "blob": profile_blob}}),
+        "artifacts": launch["artifacts"],
+    }
+
+
+def stored_discovery_authority(source: Path, identity: str, scope: dict) -> dict:
+    policy = activated_workflow_policy(source)
+    if policy is None or not workflow_policy_discovery_reuse(policy):
+        fail("Discovery approval reuse is disabled for this user")
+    try:
+        return discovery_approval_owner().authorize(identity, scope)
+    except (OSError, ValueError, KeyError, TypeError):
+        fail("Discovery scope approval unavailable or changed; review the current scope")
+
+
+def command_discovery_approval(args):
+    owner = discovery_approval_owner()
+
+    def preview():
+        if not 1 <= len(args.launch_preview) <= 64:
+            fail("Discovery approval requires up to 64 exact launch previews")
+        documents = []
+        for path in args.launch_preview:
+            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_size > 512 * 1024:
+                    fail("Discovery launch preview must be a bounded regular file")
+                raw = stream.read(512 * 1024 + 1)
+                if len(raw) > 512 * 1024:
+                    fail("Discovery launch preview exceeds its read bound")
+            try:
+                documents.append(json.loads(raw, object_pairs_hook=no_duplicate_keys))
+            except (ValueError, RecursionError):
+                fail("Discovery launch preview must contain bounded, unique JSON")
+        try:
+            return owner.review(documents)
+        except (ValueError, KeyError, TypeError, RecursionError):
+            fail("Discovery approval requires matching exact scope previews")
+
+    reviewed = preview()
+    if args.preflight:
+        print(json.dumps(reviewed, sort_keys=True))
+        return
+    require_begin_digest(args.expected_scope_digest, "--expected-scope-digest")
+    if reviewed["scope_digest"] != args.expected_scope_digest:
+        fail("Discovery scope review changed; run preflight again")
+    if not sys.stdin.isatty():
+        fail("Discovery scope approval requires interactive operator confirmation")
+    confirmation = f"APPROVE DISCOVERY {reviewed['scope_digest']}"
+    print(json.dumps(reviewed, sort_keys=True) + f"\nType {confirmation}: ",
+          end="", file=sys.stderr, flush=True)
+    if sys.stdin.readline(512).strip() != confirmation:
+        fail("Discovery scope confirmation declined")
+    if preview() != reviewed:
+        fail("Discovery scope changed during confirmation; run preflight again")
+    try:
+        approval_digest = owner.issue(reviewed, now())
+    except (OSError, ValueError, KeyError, TypeError):
+        fail("Discovery approval could not be retained in private user custody")
+    print(json.dumps({"schema_version": 1, "scope_digest": reviewed["scope_digest"],
+                      "approval_digest": approval_digest}, sort_keys=True))
 
 
 class ManagedInitiativeLaunch:
@@ -8751,6 +8945,20 @@ def begin_registration(args, *, auto_launch=None):
         fail("context must be a simple bounded-context name")
     initiative_values = (args.initiative_manifest, args.initiative_slice, args.initiative_digest)
     follow_up_number = getattr(args, "follow_up_pr", None)
+    discovery_reuse = getattr(args, "discovery_approval", None)
+    review_discovery = getattr(args, "review_discovery", False)
+    if review_discovery or discovery_reuse is not None:
+        if (not all(initiative_values) or auto_launch is not None or follow_up_number is not None
+                or args.resume_existing or getattr(args, "integration_authorization", None) is not None
+                or getattr(args, "approval", "interactive") != "interactive"
+                or args.delivery_intent not in {None, "local", "draft_pr"}
+                or getattr(args, "integration_mode", None) not in {None, "inherit", "off", "draft_pr"}
+                or (review_discovery and (not args.preflight or discovery_reuse is not None))):
+            fail("Discovery approval requires a fresh ordinary local or Draft PR Initiative launch")
+        if discovery_reuse is not None:
+            require_begin_digest(discovery_reuse, "--discovery-approval")
+        if args.delivery_intent != "local" and getattr(args, "integration_mode", None) != "off":
+            args.integration_mode = "draft_pr"
     if any(value is not None for value in (*initiative_values, args.initiative_source)):
         missing = [option for option, value in zip(
             ("--initiative-manifest", "--initiative-slice", "--initiative-digest"), initiative_values)
@@ -8807,7 +9015,7 @@ def begin_registration(args, *, auto_launch=None):
         initiative_source = repo_root(args.initiative_source) if args.initiative_source else source
         initiative = initiative_receipt(
             initiative_source / args.initiative_manifest, args.initiative_slice, initiative_source,
-            auto_waiting=auto_launch is not None)
+            auto_waiting=auto_launch is not None or review_discovery)
         initiative["manifest_path"] = args.initiative_manifest
         if initiative["manifest_digest"] != args.initiative_digest:
             fail("Initiative manifest changed after approval")
@@ -8905,16 +9113,28 @@ def begin_registration(args, *, auto_launch=None):
             fail("follow-up default changed during observation")
     launch_plan = None
     inherited_approval = None
+    discovered_authority = None
+    discovery_scope = None
     auto_proof = None
     if initiative is not None:
         launch_plan = initiative_launch_plan(source, initiative_source, initiative, plan, target, args, follow_up)
         if auto_launch is not None:
             launch_plan["initiative_grant_digest"] = integration_lifecycle_owner().hex_value(auto_launch.grant_digest)
+        if review_discovery or discovery_reuse is not None:
+            discovery_scope = discovery_launch_scope(
+                initiative_source, profile_source, initiative, plan, launch_plan, remote_branch)
+            launch_plan["discovery_scope_digest"] = integration_lifecycle_owner().digest(discovery_scope)
+            if discovery_reuse is not None:
+                discovered_authority = stored_discovery_authority(source, discovery_reuse, discovery_scope)
+                launch_plan["discovery_approval_digest"] = discovery_reuse
         if not args.resume_existing and launch_plan["checkout"]["head"] != launch_plan["base_head"]:
             fail("registration requires a clean task checkout at the approved base")
         launch_digest = continuation_digest(launch_plan)
         if getattr(args, "preflight", False):
-            print(json.dumps({"schema_version": 1, "launch_digest": launch_digest, "plan": launch_plan}, sort_keys=True))
+            report = {"schema_version": 1, "launch_digest": launch_digest, "plan": launch_plan}
+            if review_discovery:
+                report["discovery_scope"] = discovery_scope
+            print(json.dumps(report, sort_keys=True))
             return
         if getattr(args, "expected_launch_digest", None) != launch_digest:
             fail("Initiative launch plan changed; run preflight again before approving --expected-launch-digest")
@@ -8987,9 +9207,11 @@ def begin_registration(args, *, auto_launch=None):
     if git(source, "rev-parse", "HEAD").stdout.strip() != git(source, "rev-parse", target).stdout.strip():
         fail("registration requires a checkout at the configured upstream base")
     initiative_approval = None
+    approved_comparison = None
     if initiative is not None:
         agent_confirmed = getattr(args, "approval", "interactive") == "agent-confirmed"
-        if inherited_approval is None and auto_launch is None and not agent_confirmed and not sys.stdin.isatty():
+        if (inherited_approval is None and discovered_authority is None and auto_launch is None
+                and not agent_confirmed and not sys.stdin.isatty()):
             fail("Initiative registration requires interactive operator confirmation")
         approval_view = {"initiative": initiative["initiative_id"], "slice": initiative["slice_id"],
             "cycle_id": args.cycle_id, "risk": args.risk, "delivery_intent": args.delivery_intent,
@@ -9009,6 +9231,9 @@ def begin_registration(args, *, auto_launch=None):
         elif inherited_approval is not None:
             print(json.dumps(approval_view, sort_keys=True)
                   + "\nAuthorization: integration grant (derived; not fresh human confirmation)", file=sys.stderr)
+        elif discovered_authority is not None:
+            print(json.dumps(approval_view, sort_keys=True)
+                  + "\nAuthorization: retained Discovery scope (derived)", file=sys.stderr)
         elif agent_confirmed:
             # Caller reports explicit chat approval; this does not authenticate an actor.
             print(json.dumps(approval_view, sort_keys=True) + "\nApproval: agent-confirmed (caller assertion)",
@@ -9051,6 +9276,20 @@ def begin_registration(args, *, auto_launch=None):
         if auto_launch is not None:
             auto_launch.verify_scope(source, initiative_source, args.initiative_manifest, current, args.base_branch)
             fresh_launch["initiative_grant_digest"] = integration_lifecycle_owner().hex_value(auto_launch.grant_digest)
+        if discovered_authority is not None:
+            feature = (github_remote_head(source, current_url, f"refs/heads/{branch_name}", delivery_env)
+                       if args.delivery_intent == "draft_pr" else None)
+            approved_base = fresh_launch["base_head"]
+            if (git(source, "rev-parse", target).stdout.strip() != approved_base
+                    or git(source, "rev-parse", "HEAD").stdout.strip() != approved_base):
+                fail("Discovery approval comparison base changed during registration; refresh preflight")
+            approved_comparison = (approved_base, feature, fresh_launch["delivery_digest"], branch_name)
+            fresh_scope = discovery_launch_scope(
+                initiative_source, profile_source, current, fresh_plan, fresh_launch, remote_branch)
+            fresh_launch["discovery_scope_digest"] = integration_lifecycle_owner().digest(fresh_scope)
+            fresh_launch["discovery_approval_digest"] = discovery_reuse
+            if stored_discovery_authority(source, discovery_reuse, fresh_scope) != discovered_authority:
+                fail("Discovery approval changed during registration")
         if ("delivery_preference" in launch_plan
                 and initiative_delivery_preference(source) != launch_plan["delivery_preference"]):
             fail("Initiative delivery preference changed during confirmation; request fresh preflight")
@@ -9074,6 +9313,11 @@ def begin_registration(args, *, auto_launch=None):
             })
             initiative_approval = {"schema_version": 3, "method": "initiative_auto",
                                    "launch_digest": launch_digest, "authorization_digest": authorization}
+        elif discovered_authority is not None:
+            proof = discovery_approval_owner().registration(common_git_dir(source).resolve(), args.cycle_id,
+                launch_digest, discovery_reuse, discovered_authority, discovery_scope)
+            initiative_approval = {"schema_version": 4, "method": "discovery_reuse",
+                                   "launch_digest": launch_digest, "authorization_digest": proof}
         else:
             initiative_approval = inherited_approval if inherited_approval is not None else {
                 "schema_version": 1, "method": "agent_confirmed" if agent_confirmed else "interactive_cli",
@@ -9088,7 +9332,8 @@ def begin_registration(args, *, auto_launch=None):
     record = start_cycle(worktree, args, plan, git_env=delivery_env,
                           discovery_import=discovery_import, initiative=initiative,
                           initiative_approval=initiative_approval, follow_up=follow_up,
-                          auto_base=launch_plan["base_head"] if auto_launch is not None else None)
+                          auto_base=launch_plan["base_head"] if auto_launch is not None else None,
+                          approved_comparison=approved_comparison)
     print(json.dumps({
         "cycle_id": record["cycle_id"], "branch": branch_name,
         "worktree": str(worktree), "upstream": target,
@@ -9874,11 +10119,13 @@ def inventory_policy_sources():
     if (not isinstance(policy, dict) or type(policy.get("schema_version")) is not int
             or policy["schema_version"] != 1 or set(policy) - {
                 "schema_version", "source_commit", "policy_digest", "root", "cache_root", "repositories", "naming",
-                "activation_binding", "delivery_preference"}
+                "activation_binding", "delivery_preference", "reuse_discovery_approval"}
             or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", policy.get("source_commit", ""))
             or policy.get("policy_digest") != workflow_policy_authority_digest(policy)):
         fail("inventory_policy_invalid")
     workflow_policy_delivery_preference(policy)
+    workflow_policy_discovery_reuse(policy)
+
     def local_path(value):
         if not isinstance(value, str) or not value or any(c in value for c in ("$", "\0", "\\")):
             fail("inventory_policy_invalid")
@@ -21511,7 +21758,7 @@ def workflow_policy_authority_digest(policy):
     # Keep the identity used by existing release, preservation and delivery
     # approvals stable when only the operator's launch preference changes.
     return pr_review_digest({key: value for key, value in policy.items()
-                             if key not in {"policy_digest", "delivery_preference"}})
+                             if key not in {"policy_digest", "delivery_preference", "reuse_discovery_approval"}})
 
 
 def workflow_policy_delivery_preference(policy) -> str | None:
@@ -21524,6 +21771,19 @@ def workflow_policy_delivery_preference(policy) -> str | None:
             or binding["digest"] != pr_review_digest({
                 "schema_version": 1, "value": binding["value"], "policy_digest": policy.get("policy_digest")})):
         fail("invalid workflow delivery preference binding")
+    return binding["value"]
+
+
+def workflow_policy_discovery_reuse(policy) -> bool:
+    if "reuse_discovery_approval" not in policy:
+        return False
+    binding = policy["reuse_discovery_approval"]
+    if (not isinstance(binding, dict) or set(binding) != {"schema_version", "value", "digest"}
+            or type(binding["schema_version"]) is not int or binding["schema_version"] != 1
+            or type(binding["value"]) is not bool
+            or binding["digest"] != pr_review_digest({
+                "schema_version": 1, "value": binding["value"], "policy_digest": policy.get("policy_digest")})):
+        fail("invalid workflow Discovery reuse preference binding")
     return binding["value"]
 
 
@@ -21575,6 +21835,7 @@ def activated_workflow_policy(root, validator_timeout=None):
     if not isinstance(policy, dict) or policy.get("policy_digest") != workflow_policy_authority_digest(policy):
         fail("preservation_policy_invalid")
     workflow_policy_delivery_preference(policy)
+    workflow_policy_discovery_reuse(policy)
     return policy
 
 
@@ -23300,12 +23561,13 @@ def pr_review_policy_snapshot(root):
         policy = json.loads(raw, object_pairs_hook=no_duplicate_keys)
         # The selected helper has validated optional activation metadata above;
         # it is not delivery authority and remains covered by the full digest.
-        if (not isinstance(policy, dict) or set(policy) - {"activation_binding", "delivery_preference"} != {"schema_version", "source_commit", "policy_digest",
+        if (not isinstance(policy, dict) or set(policy) - {"activation_binding", "delivery_preference", "reuse_discovery_approval"} != {"schema_version", "source_commit", "policy_digest",
                 "root", "cache_root", "repositories", "naming"}
                 or type(policy["schema_version"]) is not int or policy["schema_version"] != 1
                 or policy["policy_digest"] != workflow_policy_authority_digest(policy)):
             fail("pr_review_policy_invalid")
         workflow_policy_delivery_preference(policy)
+        workflow_policy_discovery_reuse(policy)
         common = common_git_dir(root).resolve()
         entries = [e for e in policy["repositories"] if (Path(e["repository"]) / ".git").resolve() == common]
         if len(entries) > 1:
@@ -24486,6 +24748,8 @@ def integration_delivery_mode(selected: dict, requested: str = "inherit") -> str
 
 def integration_birth_enrollment(root: Path, record: dict, mode: str = "inherit") -> str | None:
     """Keep exact birth opt-in outside the immutable schema-5 Cycle Record."""
+    if record.get("initiative_approval", {}).get("method") == "discovery_reuse":
+        return None
     selected = integration_policy_snapshot(root)
     if (selected is None or record.get("schema_version") != 5 or record.get("delivery_intent") != "draft_pr"
             or not record.get("initiative_approval")):
@@ -30619,6 +30883,10 @@ def parser():
                        help="Initiative confirmation mode; agent-confirmed reports explicit chat approval, not verified identity")
     approval_mode.add_argument("--integration-authorization",
                        help="private inherited authorization digest; requires fresh Initiative follow-up preflight")
+    approval_mode.add_argument("--discovery-approval",
+                       help="retained Discovery approval digest for an ordinary Initiative launch")
+    begin.add_argument("--review-discovery", action="store_true",
+                       help="include committed Discovery scope in a read-only launch preview")
     begin.add_argument("--integration-mode", default=argparse.SUPPRESS,
         choices=("inherit", "off", "draft_pr", "pr", "ordinary", "admin"),
         help="exact task delivery override; inheritance never enables an unenrolled repository")
@@ -31066,6 +31334,11 @@ def parser():
     initiative_receipt.add_argument("--slice", required=True)
     initiative_receipt.add_argument("--json", action="store_true", required=True)
     initiative_receipt.set_defaults(func=command_initiative_receipt)
+    discovery_approval = commands.add_parser("discovery-approval")
+    discovery_approval.add_argument("--launch-preview", action="append", required=True, metavar="FILE")
+    discovery_approval.add_argument("--preflight", action="store_true")
+    discovery_approval.add_argument("--expected-scope-digest")
+    discovery_approval.set_defaults(func=command_discovery_approval)
     initiative_cycle_check = commands.add_parser("initiative-cycle-check")
     initiative_cycle_check.add_argument("--cycle-id", required=True)
     initiative_cycle_check.add_argument("--receipt-json", required=True)
@@ -31334,7 +31607,8 @@ def main():
             # Advisory queue mutation owns private locks, not formal gate locks.
             args.func(args)
             return 0
-        if args.command in {"initiative-amend", "lineage-recover", "initiative-auto", "draft-worker-batch"}:
+        if args.command in {"initiative-amend", "lineage-recover", "initiative-auto", "draft-worker-batch",
+                             "discovery-approval"}:
             # This command owns offline admission, locks and bounded error output.
             # No generic telemetry, continuation transport or credential discovery.
             args.func(args)
