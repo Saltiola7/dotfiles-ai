@@ -1,5 +1,21 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## offline-tracker-review-current-base — Reconcile the tracker draft
+
+Reconcile draft PR #434 with `main` at `2976fe30` in Gate Commit
+`b3d37af3`. The 12-file fake-tracker feature diff is unchanged. Local
+validation passed 374 tests, including the public-tree check, and scoped
+typing passed. Delivery targets the existing draft. No release or deployment
+is part of this cycle.
+
+## offline-tracker-review — Qualify offline tracker upkeep
+
+Bind approved tracker descriptions to committed source and exercise guarded
+updates, replay, and issue and board capability selection with fake adapters.
+Local validation passed 374 tests, including the public-tree check. Scoped
+typing passed. The feature Gate Commit is `f9e2f778`. Delivery is a draft PR
+targeting `main`. This cycle has no release or deployment.
+
 ## Offline engineering ticket upkeep
 
 - Defined Discovery-approved description ownership and added a source-only

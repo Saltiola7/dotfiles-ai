@@ -1,10 +1,14 @@
 """Source-only coordinator. Only tests supply tracker and fallback adapters."""
+from collections.abc import Callable, Mapping
 from contextlib import closing
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 import sqlite3
 from typing import Protocol
+
+from .declaration import DiscoveryApproval, Repository, VerifiedTarget, WorkScope, bind_approval
+from .render import RenderApproval, RenderError, render_description
 
 
 @dataclass(frozen=True)
@@ -19,6 +23,12 @@ class Coverage:
     complete: bool
     exact: tuple[Issue, ...] = ()
     ambiguous: bool = False
+
+
+@dataclass(frozen=True)
+class ApprovedDescription:
+    discovery: DiscoveryApproval
+    rendering: RenderApproval
 
 
 @dataclass(frozen=True)
@@ -57,6 +67,45 @@ class Coordinator:
                 "PRIMARY KEY (destination, work_id))"
             )
 
+    def upkeep_approved_description(
+        self, root: Path, repository: Repository, verified_targets: tuple[VerifiedTarget, ...],
+        authorization: ApprovedDescription | None, request: WorkScope,
+        artifacts: Mapping[str, bytes], tracker: Tracker, *, enabled: bool = False,
+        fallback_factory: Callable[[Path], Fallback] | None = None,
+        committed_declaration: tuple[str, str] | None = None,
+    ) -> str:
+        """Bind and render an approved request before entering the shared writer."""
+        if authorization is None or request.capability != "issues" or request.fields != {"description"}:
+            return "held"
+        binding = bind_approval(
+            root, repository, verified_targets, authorization.discovery, request, enabled=enabled,
+            committed_declaration=committed_declaration,
+        )
+        declaration = binding.declaration
+        if declaration is None:
+            return "held"
+        try:
+            description = render_description(request.work_id, authorization.rendering, artifacts)
+        except RenderError:
+            return "held"
+        destination = declaration.destination.issue_identity()
+        if tracker.destination != destination:
+            return "held"
+
+        fallback = None
+        if fallback_factory is not None and declaration.fallback_path and request.issue_key is None:
+            try:
+                fallback_root = root.resolve(strict=True)
+                location = fallback_root / declaration.fallback_path
+                if location.resolve() != location:
+                    return "held"
+            except (OSError, RuntimeError):
+                return "held"
+            fallback = fallback_factory(location)
+        approval = Approval(destination, request.work_id, description, request.issue_key,
+                            request.full_description)
+        return self.upkeep(approval, tracker, enabled=True, fallback=fallback)
+
     def upkeep(
         self, approval: Approval, tracker: Tracker, *,
         enabled: bool = False, fallback: Fallback | None = None,
@@ -75,6 +124,8 @@ class Coordinator:
                     return "held"
                 if approval.full_description and approval.issue_key == issue.key:
                     current = tracker.read(issue.key)
+                    if current.key != issue.key:
+                        return "held"
                     if current.description != approval.description and not tracker.replace_description(
                         current.key, current.revision, approval.description,
                     ):
@@ -87,8 +138,10 @@ class Coordinator:
                         ).fetchone()
                     if dispatched:
                         observed = tracker.read(issue.key)
-                        if sha256(observed.description.encode()).hexdigest() == dispatched[0]:
-                            fallback.remove(approval)
+                        if (observed.key != issue.key
+                                or sha256(observed.description.encode()).hexdigest() != dispatched[0]):
+                            return "pending"
+                        fallback.remove(approval)
                 return issue.key
             if approval.issue_key is not None:
                 return "held"
