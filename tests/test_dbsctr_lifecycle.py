@@ -129,10 +129,13 @@ def test_operator_merge_keeps_consent_and_native_evidence_distinct():
         "not an immutable base SHA", "actual cycle records", "documented scope exemption",
         "authenticated GitHub", "mergeability", "every applicable check",
         "strict current-base protections", "--match-head-commit", "second parent",
-        "actual merged base", "no --admin", "no --auto", "automatic branch deletion",
+        "actual merged base", "operator explicitly requests `--admin` for this PR",
+        "--merge --admin --match-head-commit HEAD", "Never use admin mode to waive missing or failed CI",
+        "no --auto", "automatic branch deletion",
         "uncertain outcomes", "separate activation", "no renewed consent solely",
     ):
         assert requirement in route, requirement
+    assert "no --admin" not in route
     assert "never a direct `gh` or API workaround" not in review
     assert "all-green supplied JSON still exits blocked" in review
     for source in (SKILLS / "dbsctr/SKILL.md",):
