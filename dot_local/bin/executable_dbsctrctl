@@ -8898,12 +8898,18 @@ class ManagedInitiativeLaunch:
         return activation.activation_id, continuation_digest(self.session_id)
 
 
-def command_begin(args, *, auto_launch=None):
-    """Auto authority is supplied by the managed controller, never a CLI option."""
+def command_begin(args, *, auto_launch=None, restart_fence=None):
+    """Managed and restart authority are native-only, never CLI options."""
+    if restart_fence is not None and (auto_launch is not None or args.preflight
+                                      or not getattr(args, "discovery_approval", None)):
+        fail("restart fence requires ordinary retained-authority registration")
     if args.preflight:
         return begin_registration(args, auto_launch=auto_launch)
     with registration_lock(root_dir(), args):
-        return begin_registration(args, auto_launch=auto_launch)
+        if restart_fence is None:
+            return begin_registration(args, auto_launch=auto_launch)
+        with contextlib.ExitStack() as effects:
+            return begin_registration(args, restart_fence=restart_fence, effects=effects)
 
 
 def begin_upstream(root, args, *, comparison_remote=None):
@@ -8926,7 +8932,8 @@ def begin_upstream(root, args, *, comparison_remote=None):
     return target, remote, remote_branch
 
 
-def ordinary_begin_restart(root, args, *, checkpoint_fd, checkpoint_pin, operator, run, clock):
+def ordinary_begin_restart(root, args, *, checkpoint_fd, checkpoint_pin, operator, run, clock,
+                           host_fence=None):
     """Internal restart for a qualified owner in its own single-threaded process."""
     from copy import deepcopy
 
@@ -8953,7 +8960,15 @@ def ordinary_begin_restart(root, args, *, checkpoint_fd, checkpoint_pin, operato
         current.expected_launch_digest = expected
         with (contextlib.chdir(root), contextlib.redirect_stdout(io.StringIO()) as output,
               contextlib.redirect_stderr(io.StringIO())):
-            result = command_begin(current)
+            def fence(binding):
+                return host_fence({
+                    **binding, "operator": operator, "run": run,
+                    "repository": repository, "checkpoint_pin": checkpoint_pin,
+                })
+            if host_fence is None or current.preflight:
+                result = command_begin(current)
+            else:
+                result = command_begin(current, restart_fence=fence)
         if current.preflight:
             return json.loads(output.getvalue())
         registration = result["validation_registration"]
@@ -8981,7 +8996,7 @@ def require_begin_digest(value, option):
         fail(f"{option} must be a 64-character lowercase hexadecimal digest")
 
 
-def begin_registration(args, *, auto_launch=None):
+def begin_registration(args, *, auto_launch=None, restart_fence=None, effects=None):
     source = root_dir()
     forge = forgejo_selection(args)
     require_native_checkout(source, args, clean=not args.resume_existing)
@@ -9362,6 +9377,22 @@ def begin_registration(args, *, auto_launch=None):
             initiative_approval = {"schema_version": 3, "method": "initiative_auto",
                                    "launch_digest": launch_digest, "authorization_digest": authorization}
         elif discovered_authority is not None:
+            if restart_fence is not None:
+                # Native checkout/cycle locks are held. No approval-dependent
+                # write until the protected owner has serialized withdrawal.
+                from integration_coordinator.ordinary_restart import FenceEntryRefused, FenceRefused
+
+                try:
+                    acknowledge_restart = effects.enter_context(restart_fence({
+                        "cycle_id": args.cycle_id,
+                        "scope_digest": fresh_launch["discovery_scope_digest"],
+                        "launch_digest": launch_digest,
+                        "receipt": discovery_reuse,
+                    }))
+                except FenceRefused:
+                    raise FenceEntryRefused("protected restart refused before proof") from None
+                if not callable(acknowledge_restart):
+                    fail("protected restart fence lacks durable acknowledgement")
             proof = discovery_approval_owner().registration(common_git_dir(source).resolve(), args.cycle_id,
                 launch_digest, discovery_reuse, discovered_authority, discovery_scope)
             initiative_approval = {"schema_version": 4, "method": "discovery_reuse",
@@ -9382,6 +9413,14 @@ def begin_registration(args, *, auto_launch=None):
                           initiative_approval=initiative_approval, follow_up=follow_up,
                           auto_base=launch_plan["base_head"] if auto_launch is not None else None,
                           approved_comparison=approved_comparison)
+    if restart_fence is not None:
+        # load() resolves the active pointer and validates its persisted record,
+        # including the retained registration proof. Keep the fence held.
+        _, durable = load(worktree)
+        if (durable["cycle_id"] != record["cycle_id"]
+                or durable["initiative_approval"] != initiative_approval):
+            fail("protected restart registration readback disagrees")
+        acknowledge_restart(durable["cycle_id"], launch_digest, proof)
     print(json.dumps({
         "cycle_id": record["cycle_id"], "branch": branch_name,
         "worktree": str(worktree), "upstream": target,

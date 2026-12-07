@@ -10,6 +10,14 @@ class Refused(ValueError):
     pass
 
 
+class FenceRefused(RuntimeError):
+    """Owner refused entry before any approval-dependent native effect."""
+
+
+class FenceEntryRefused(RuntimeError):
+    """Native wrapper confirmed the refusal happened on entry."""
+
+
 def pairs(items):
     obj = dict(items)
     if len(obj) != len(items):
@@ -90,6 +98,8 @@ def resume(*, checkpoint_fd, checkpoint_pin, operator, run, repository, clock,
 
     try:
         register(selected, digest)
+    except FenceEntryRefused:
+        return {"status": "host_authority_unavailable"}
     except (KeyError, OSError, RuntimeError, TypeError, ValueError):
         # Begin can fail after worktree changes. Do not claim a clean stop or retry.
         return {"status": "registration_unconfirmed"}
