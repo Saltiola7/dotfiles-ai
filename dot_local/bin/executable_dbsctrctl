@@ -8490,7 +8490,7 @@ def publication_identifier_patterns():
     return (
         ("/Users/" + "tis", "302432" + "775606", "KZRNJU45" + "TFHCFMB22WI6VCJVDY",
          "Bedrock" + "DeveloperAccess", "com" + ".tis"),
-        ("m" + "gm", "personal" + "-sandbox", "personal" + "_instance", "personal" + "_root",
+         ("personal" + "-sandbox", "personal" + "_instance", "personal" + "_root",
          "seo" + "_data_science_path", "seo" + "-data-science", "seo" + "-code-analysis"),
     )
 

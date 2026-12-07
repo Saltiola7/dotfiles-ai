@@ -1,5 +1,16 @@
 # dotfiles-ai Distribution Changelog
 
+## DATA-PLATFORM-TOOLKIT-001 — Fabric, KQL and Databricks guidance
+
+Add `data-platform-toolkit`, 31 pinned Microsoft skills under their original
+names, and routing to the eight existing Databricks skills. Git and chezmoi
+deliver the shared files; direct specialist use and artifact review can work
+offline. Scoped validation covers provenance, reversible patches, offline
+routing examples, and exact, repeatable chezmoi projection. Delivery target:
+draft PR to `main`, followed by authorized shared-catalog adoption.
+Remove the short legacy privacy substring that flagged Microsoft's public
+management endpoint names; the other publication checks still apply.
+
 ## OCIDLE-HEALTH-001 — Distinguish verified idle from a lost observer
 
 An enrolled RHEL presenter can publish a fresh idle observation for the

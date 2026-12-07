@@ -1,0 +1,116 @@
+--- a/fabric-cli-core/SKILL.md
++++ b/fabric-cli-core/SKILL.md
+@@ -3,6 +3,8 @@
+ description: Use Microsoft Fabric CLI (fab) to manage workspaces, semantic models, reports, notebooks, and Fabric resources. Activate when users mention fab, Fabric CLI, or need to automate Fabric operations.
+ ---
+ 
++> **Execution scope:** For explanation, drafting, or review with supplied artifacts, work offline. Run live steps only for the requested operation on an authorized target and identity. Read-only work never authorizes a write. Missing tools, authentication, or MCP access are capability gaps; report the gap and give the useful static result. Do not install tools, register MCP, or change identities without separate authorization.
++
+ # Fabric CLI Core
+ 
+ This skill defines safe, consistent defaults for an AI agent helping users operate **Microsoft Fabric** via the **Fabric CLI (`fab`)**.
+@@ -15,7 +17,7 @@
+ 
+ | Script | Purpose | Usage |
+ |--------|---------|-------|
+-| `health_check.py` | Verify CLI installation, auth status, and connectivity | `python scripts/health_check.py [--workspace WS]` |
++| `health_check.py` | Check authorized live connectivity and authentication; use `fab --version` for a local CLI check | `python scripts/health_check.py --workspace WS` |
+ 
+ Scripts are located in the `scripts/` folder of this skill.
+ 
+@@ -106,7 +108,7 @@
+     - Linux: `~/.local/state/fabcli_debug.log`
+ 
+ ## 10 - Critical operational rules
+-- **First run**: Always run `fab auth status` to verify authentication before executing commands. If not authenticated, ask the user to run `fab auth login`.
++- **First run**: For authorized live operations, run `fab auth status` to verify authentication before executing commands. If not authenticated, ask the user to run `fab auth login`.
+ - **Learn before executing**: Always use `fab --help` and `fab <command> --help` the first time you use a command to understand its syntax.
+ - **Start simple**: Try the basic `fab` command alone first before piping or chaining.
+ - **Non-interactive mode**: Use `fab` in command-line mode when working with coding agents. Interactive mode doesn't work with automation.
+--- a/fabric-cli-core/scripts/health_check.py
++++ b/fabric-cli-core/scripts/health_check.py
+@@ -1,6 +1,6 @@
+ #!/usr/bin/env python3
+ """
+-health_check.py - Verify CLI installation, auth status, and connectivity
++health_check.py - Check CLI installation and optionally a selected workspace
+ 
+ This script performs comprehensive health checks for the Fabric CLI environment:
+ - Verifies fab CLI is installed and accessible
+@@ -11,6 +11,9 @@
+ Usage:
+     python health_check.py [--workspace WS] [--json]
+ 
++Without --workspace, check only local CLI availability and version.
++With --workspace, check authentication and the selected workspace.
++
+ Exit codes:
+     0 - All checks passed (healthy)
+     1 - One or more checks failed (issues found)
+@@ -91,32 +94,6 @@
+     return check
+ 
+ 
+-def check_workspace_connectivity() -> Dict[str, Any]:
+-    """Check if we can list at least one workspace."""
+-    check = {
+-        "check": "workspace_connectivity",
+-        "description": "Verify ability to list workspaces",
+-        "status": "unknown",
+-        "details": {}
+-    }
+-    
+-    # Try to list workspaces (limit to 1 for quick check)
+-    exit_code, stdout, stderr = run_fab_command(["ls", "/", "-q", "[0].name"])
+-    
+-    if exit_code == 0 and stdout.strip():
+-        check["status"] = "pass"
+-        check["details"]["sample_workspace"] = stdout.strip().strip('"')
+-        check["details"]["message"] = "Successfully retrieved workspace list"
+-    elif exit_code == 0:
+-        check["status"] = "warn"
+-        check["details"]["message"] = "No workspaces found. You may not have access to any workspaces."
+-    else:
+-        check["status"] = "fail"
+-        check["details"]["error"] = stderr.strip() or "Unable to list workspaces"
+-    
+-    return check
+-
+-
+ def check_specific_workspace(workspace: str) -> Dict[str, Any]:
+     """Check access to a specific workspace."""
+     check = {
+@@ -154,19 +131,14 @@
+     results["checks"].append(cli_check)
+     
+     # Only proceed with other checks if CLI is installed
+-    if cli_check["status"] == "pass":
++    if workspace and cli_check["status"] == "pass":
+         auth_check = check_auth_status()
+         results["checks"].append(auth_check)
+         
+         # Only check connectivity if authenticated
+         if auth_check["status"] == "pass":
+-            connectivity_check = check_workspace_connectivity()
+-            results["checks"].append(connectivity_check)
+-            
+-            # Check specific workspace if provided
+-            if workspace:
+-                workspace_check = check_specific_workspace(workspace)
+-                results["checks"].append(workspace_check)
++            workspace_check = check_specific_workspace(workspace)
++            results["checks"].append(workspace_check)
+     
+     # Determine overall status
+     statuses = [c["status"] for c in results["checks"]]
+--- a/fabric-cli-powerbi/SKILL.md
++++ b/fabric-cli-powerbi/SKILL.md
+@@ -3,6 +3,8 @@
+ description: Use Fabric CLI for Power BI operations — semantic models, reports, DAX queries, refresh, gateways. Activate when users work with Power BI items, need to refresh datasets, execute DAX, manage reports, or troubleshoot refresh failures.
+ ---
+ 
++> **Execution scope:** For explanation, drafting, or review with supplied artifacts, work offline. Run live steps only for the requested operation on an authorized target and identity. Read-only work never authorizes a write. Missing tools, authentication, or MCP access are capability gaps; report the gap and give the useful static result. Do not install tools, register MCP, or change identities without separate authorization.
++
+ # Fabric CLI Power BI Operations
+ 
+ Expert guidance for working with Power BI items (semantic models, reports, dashboards) using the `fab` CLI.

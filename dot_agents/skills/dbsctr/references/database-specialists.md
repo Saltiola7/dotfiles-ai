@@ -12,6 +12,14 @@ The canonical Python technique triggers remain in the Python module.
 | DuckDB version/API documentation question | `duckdb-docs` |
 | ClickHouse schema/query/config/ingestion review | `clickhouse-best-practices` |
 | ClickHouse workload architecture, late data, updates or preaggregation | `clickhouse-architecture-advisor` plus relevant engine rules |
+| Python database/ORM/driver/control-plane boundary | `python-database-boundaries` |
+| Explicit repository database assessment | `database-audit` |
+| Microsoft Fabric workloads, KQL, or migration into Fabric | [Fabric and KQL routes](../../data-platform-toolkit/references/routing.md#data-platform-routes) |
+
+## Databricks
+
+| Actual task evidence | Preferred guidance |
+|---|---|
 | Actual Databricks project/target context | `databricks-core`; static review does not need setup/auth |
 | Lakeflow pipeline definitions | `databricks-pipelines` |
 | Direct Spark Structured Streaming code on Databricks | `databricks-spark-structured-streaming` |
@@ -20,8 +28,8 @@ The canonical Python technique triggers remain in the Python module.
 | Databricks governance/privileges/lineage | `databricks-unity-catalog` |
 | Databricks SQL warehouse behavior | `databricks-dbsql` |
 | Databricks Python SDK/Connect/API boundary | `databricks-python-sdk` |
-| Python database/ORM/driver/control-plane boundary | `python-database-boundaries` |
-| Explicit repository database assessment | `database-audit` |
+
+## Selection and evidence
 
 Load the smallest set needed. An incidental import or stack mention is not a
 request to install/authenticate/query. For explicit full repository assessment,
