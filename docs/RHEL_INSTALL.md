@@ -102,7 +102,7 @@ Reapply does not restart a healthy service. Coordinate adoption of new service
 environment settings with the owner. Restore conservative host accounting before
 turning off the producer; keep sessions, holds and credentials intact.
 
-For hosts that recognize the [idle observation format](specs/dotfiles_ai_distribution/features/remote-agent-idle.md#proposed-follow-up-distinguish-verified-idle-from-loss-of-observation),
+For hosts that recognize the [idle observation format](specs/dotfiles_ai_distribution/features/remote-agent-idle.md#enrolled-idle-observation-distinguish-verified-idle-from-loss-of-observation),
 the owner can additionally set `DOTFILES_AI_IDLE_OBSERVATION_V1=1` in that
 service environment. Leave it unset with a numeric-only host or old writer.
 A live deadline stays numeric. Without one, only an authenticated idle sample
@@ -111,6 +111,17 @@ no clearance. Check a quiet provider wait and observer loss in isolated slots
 before enrollment. To roll back, restore conservative host accounting first;
 keep the upgraded writers and reader until a normal write leaves a numeric
 slot. Never erase a live deadline to downgrade.
+
+The plugin logs to `journalctl --user -u opencode-shared.service` only when the
+observer changes state:
+- `OpenCode idle hold unavailable (reason=…)`: the host keeps the VM up.
+- `OpenCode idle observation slow (…)`: a sample used more than half its
+  15-second deadline.
+- `OpenCode idle hold restored (…)`: samples are normal again.
+
+The reason classes, elapsed time and location count are defined in the
+[diagnostics contract](specs/dotfiles_ai_distribution/features/remote-agent-idle.md#observation-latency-peer-verification-and-diagnostics).
+A plugin update loads only after you restart that service.
 
 ## 6. Herdr
 

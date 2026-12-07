@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import re
 import runpy
 import shlex
 import select
@@ -452,6 +453,33 @@ def verify_provider_wait_hold(pid, server):
             thread.join()
 
 
+def verify_many_locations(pid, server):
+    """The native listener defers accept until data; sample time must not grow per location."""
+    env = service_environment(pid, server)
+    api = (str(NATIVE), 'api', '--server', server)
+    with tempfile.TemporaryDirectory(dir=HOME) as root:
+        work = Path(root)
+        for index in range(16):
+            location = work / f'location-{index:02}'
+            location.mkdir(mode=0o700)
+            run(*api, 'get', '/api/config?' + urlencode({'location[directory]': str(location)}),
+                timeout=10, env=env)
+        for name in ('state', 'spool', 'requests'):
+            (work / name).mkdir(mode=0o700)
+        sample = subprocess.run(
+            [sys.executable, '-I', str(HOME / '.local/share/dotfiles-ai/remote-agent-hold.py'),
+             '--state', str(work / 'state'), '--spool', str(work / 'spool'),
+             '--requests', str(work / 'requests'),
+             '--registration', str(HOME / '.local/state/opencode/service.json')],
+            capture_output=True, text=True, timeout=30, cwd=HOME,
+            env=dict(os.environ, DOTFILES_AI_IDLE_HOLD_ENABLED='1', DOTFILES_AI_IDLE_OBSERVATION_V1='1'))
+    # Parse only the bounded diagnostic grammar; never print presenter output.
+    match = re.fullmatch(r'observation=idle reason=none elapsed_ms=(\d+) locations=(\d+)\n', sample.stderr)
+    require(sample.returncode == 0 and sample.stdout == 'idle\n' and match is not None
+            and int(match[2]) >= 16, 'many-location observation was not idle')
+    print(f'F01: many-location observation locations={match[2]} elapsed_ms={match[1]}', flush=True)
+
+
 @contextmanager
 def attached_tui(server, session_id):
     master, slave = pty.openpty()
@@ -600,6 +628,7 @@ def verify():
     verify_quiet_shell_hold(new_pid, new_server)
     verify_provider_wait_hold(new_pid, new_server)
     print('F01: bounded activity holds verified for second-workspace shell and local provider wait', flush=True)
+    verify_many_locations(new_pid, new_server)
     verify_retention(new_pid, new_server, session_id, lambda: systemctl('stop', UNIT))
     print('F01: boot, API identity, stable loopback, TUI reattach, reapply, crash recovery verified')
 

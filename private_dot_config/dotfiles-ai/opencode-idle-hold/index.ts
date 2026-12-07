@@ -1,6 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { execFile } from "node:child_process"
 import { isAbsolute, join } from "node:path"
+import { nextObserverState, type ObserverState } from "./diagnostics.ts"
 
 const eventTypes = [
   "session.execution.started", "session.execution.succeeded",
@@ -13,7 +14,7 @@ function coordinator(args: string[]) {
   let active = false
   let pending = false
   let refs = 0
-  let failed = false
+  let state: ObserverState = "ok"
   const signal = new AbortController()
   const sample = () => {
     if (signal.signal.aborted) return
@@ -23,11 +24,12 @@ function coordinator(args: string[]) {
     }
     pending = false
     active = true
-    execFile("/usr/bin/python3", args, { signal: signal.signal, timeout: 18_000 }, (error) => {
+    execFile("/usr/bin/python3", args, { signal: signal.signal, timeout: 18_000 }, (error, _stdout, stderr) => {
       active = false
       if (signal.signal.aborted) return
-      if (error && !failed) console.warn("OpenCode idle hold unavailable")
-      failed = Boolean(error)
+      const [next, message] = nextObserverState(state, Boolean(error), stderr)
+      state = next
+      if (message) console.warn(message)
       if (pending) sample()
     })
   }

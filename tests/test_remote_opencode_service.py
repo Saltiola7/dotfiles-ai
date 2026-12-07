@@ -183,6 +183,11 @@ def test_boot_proof_is_native_isolated_and_ubi10():
                   'restart-marker-retained', 'linger-not-enabled', 'login-session-present'):
         assert "fail '" + label + "'" in boot
     assert 'timeout 5 loginctl show-user' in boot
+    # A second Unix user's listener is part of the hosted proof, run as root after the fixture stage.
+    assert 'tests/remote_opencode_systemd/verify-foreign.py' in container
+    assert boot.index('verify-user.py verify') < boot.index('timeout 90 python3 /opt/f01/verify-foreign.py')
+    foreign = (directory / 'verify-foreign.py').read_text()
+    assert 'FOREIGN_UID = 65534' in foreign and "received != b'GET '" in foreign
 
 
 def native_fixture():
