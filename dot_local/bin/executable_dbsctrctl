@@ -8926,6 +8926,54 @@ def begin_upstream(root, args, *, comparison_remote=None):
     return target, remote, remote_branch
 
 
+def ordinary_begin_restart(root, args, *, checkpoint_fd, checkpoint_pin, operator, run, clock):
+    """Internal restart for a qualified owner in its own single-threaded process."""
+    from copy import deepcopy
+
+    owner = integration_lifecycle_owner()
+    from integration_coordinator import ordinary_restart
+
+    if (getattr(args, "command", None) != "begin"
+            or args.delivery_intent not in {"local", "draft_pr"}
+            or getattr(args, "approval", "interactive") != "interactive"
+            or getattr(args, "expected_launch_digest", None) is not None
+            or any(getattr(args, key, None) for key in (
+                "discovery_approval", "review_discovery", "follow_up_pr",
+                "resume_existing", "integration_authorization", "preflight",
+            ))
+            or not all((args.initiative_manifest, args.initiative_slice,
+                        args.initiative_digest))):
+        return {"status": "invalid_begin_request"}
+
+    def invoke(*, selected=None, expected=None):
+        current = deepcopy(args)
+        current.preflight = expected is None
+        current.review_discovery = selected is None
+        current.discovery_approval = selected
+        current.expected_launch_digest = expected
+        with (contextlib.chdir(root), contextlib.redirect_stdout(io.StringIO()) as output,
+              contextlib.redirect_stderr(io.StringIO())):
+            result = command_begin(current)
+        if current.preflight:
+            return json.loads(output.getvalue())
+        registration = result["validation_registration"]
+        if registration["cycle"] != current.cycle_id or registration["worktree"] != Path(root).resolve():
+            raise RuntimeError("ordinary restart registration result changed")
+
+    # The protected checkpoint owner supplies current identity and a pinned
+    # checkpoint selected for these exact ordinary Begin inputs.
+    repository = getattr(args, "expected_repository", None)
+    if not isinstance(repository, str) or not repository:
+        return {"status": "invalid_begin_request"}
+    return ordinary_restart.resume(
+        checkpoint_fd=checkpoint_fd, checkpoint_pin=checkpoint_pin, operator=operator,
+        run=run, repository=repository, clock=clock, review=invoke,
+        reuse_preflight=lambda selected: invoke(selected=selected),
+        register=lambda selected, digest: invoke(selected=selected, expected=digest),
+        scope_digest=owner.digest, launch_digest=continuation_digest,
+    )
+
+
 def require_begin_digest(value, option):
     if value is None:
         fail(f"begin requires {option}")

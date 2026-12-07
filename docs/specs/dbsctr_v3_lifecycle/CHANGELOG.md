@@ -1,5 +1,12 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## ORDINARY-BEGIN-RESTART-001
+
+- Compose ordinary Begin with a pinned private restart selection, with status-only
+  reporting and no fallback when retained Discovery authority is unavailable.
+- Validate against disposable native registration and reuse tests. Source only.
+  Startup and managed rollout are not enabled. Target: a standalone draft PR.
+
 ## WIRE-OVERLAP-BASE-001 — Refresh offline evidence onto current main
 
 - Preserve the tracker changelog and both wire-overlap records. The Initiative
