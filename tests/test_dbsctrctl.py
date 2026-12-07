@@ -9083,10 +9083,41 @@ os.execv({real_git!r}, [{real_git!r}, *args])
                 ["git", "show-ref", "--heads"], cwd=self.repo, text=True
             )
         before = protected_fixture_refs()
-        rejected = run(self.repo, "batch-integrate", "--manual", "--batch-id", "conflict-atomic",
-                       "--source", "dbsctr/test/conflict-1", "--source", "dbsctr/test/conflict-2",
-                       env=env, ok=False)
-        self.assertIn("conflict", rejected.stderr.lower())
+        conflict_args = ("batch-integrate", "--manual", "--batch-id", "conflict-atomic",
+                         "--source", "dbsctr/test/conflict-1", "--source", "dbsctr/test/conflict-2")
+        rejected = run(self.repo, *conflict_args, env=env, ok=False)
+        self.assertIn("batch trial merge conflict", rejected.stderr)
+
+        # Preserve a real conflict and its index, but force stdout-only
+        # diagnostics. Also distinguish a non-conflict error whose stderr
+        # happens to contain the word conflict.
+        real_git = shutil.which("git")
+        shim_dir = Path(self.temp.name) / "batch-output-control"
+        shim_dir.mkdir()
+        shim = shim_dir / "git"
+        nonconflict = shim_dir / "force-nonconflict"
+        shim.write_text(f"""#!{sys.executable}
+import os, subprocess, sys
+from pathlib import Path
+args = sys.argv[1:]
+if args[:3] == ["merge", "--no-ff", "--no-edit"]:
+    if Path({str(nonconflict)!r}).exists():
+        sys.stderr.write("conflict private-sentinel-not-for-output\\n")
+        sys.exit(2)
+    result = subprocess.run([{real_git!r}, *args], capture_output=True)
+    sys.stdout.buffer.write(result.stdout + result.stderr)
+    sys.exit(result.returncode)
+os.execv({real_git!r}, [{real_git!r}, *args])
+""")
+        shim.chmod(0o700)
+        shim_env = {**env, "PATH": str(shim_dir) + os.pathsep + env["PATH"]}
+        stdout_only = run(self.repo, *conflict_args, env=shim_env, ok=False)
+        self.assertEqual(stdout_only.stderr, rejected.stderr)
+        self.assertEqual(protected_fixture_refs(), before)
+        nonconflict.touch()
+        unrelated = run(self.repo, *conflict_args, env=shim_env, ok=False)
+        self.assertIn("batch trial merge failed without unmerged entries", unrelated.stderr)
+        self.assertNotIn("private-sentinel-not-for-output", unrelated.stderr)
         self.assertEqual(protected_fixture_refs(), before)
         self.assertEqual(subprocess.check_output(
             ["git", "status", "--porcelain"], cwd=conflict_tree, text=True), "")

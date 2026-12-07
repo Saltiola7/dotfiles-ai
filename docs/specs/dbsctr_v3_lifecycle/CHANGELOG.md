@@ -8,6 +8,10 @@
   tests, and the checksum-pinned benchmark. Intended target is a source-only
   draft PR into `main`. No release, activation, or deployment.
 
+- CI follow-up: detect detached trial conflicts from the unmerged Git index,
+  independent of the output stream. Preserve bounded diagnostics and ref
+  writer custody. Validate stdout-only conflict and unrelated-error refusal.
+
 ## offline-issue-create — Qualify issue creation offline
 
 Exercise GitHub and Forgejo issue creation and bounded marker reconciliation

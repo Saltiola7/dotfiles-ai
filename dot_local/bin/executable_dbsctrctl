@@ -24476,7 +24476,17 @@ def preview_batch_merges(root, identifier, base, source_heads):
         entries = []
         previous = base
         for source, sha, _record in source_heads:
-            git(temporary, "merge", "--no-ff", "--no-edit", sha)
+            trial = git(temporary, "merge", "--no-ff", "--no-edit", sha, check=False)
+            if trial.returncode:
+                # Conflict messages can land on stdout, stderr, or both.
+                # Read index state and do not forward merge or hook output.
+                unmerged = git(temporary, "ls-files", "--unmerged", "--format=%(objectname)",
+                               check=False)
+                if unmerged.returncode:
+                    fail("batch trial merge failed; conflict state unavailable")
+                if unmerged.stdout.strip():
+                    fail("batch trial merge conflict; owned integration was not advanced")
+                fail("batch trial merge failed without unmerged entries")
             merge = git(temporary, "rev-parse", "HEAD").stdout.strip()
             if git(temporary, "show", "-s", "--format=%P", merge).stdout.split() != [previous, sha]:
                 fail("batch trial did not produce the exact requested merge")
