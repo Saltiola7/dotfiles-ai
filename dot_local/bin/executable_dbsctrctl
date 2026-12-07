@@ -24241,7 +24241,7 @@ def batch_lock(root, identifier):
             fail("batch lock is unsafe")
         os.fchmod(descriptor, 0o600)
         fcntl.flock(descriptor, fcntl.LOCK_EX)
-        yield
+        yield descriptor
     finally:
         os.close(descriptor)
 
@@ -24249,7 +24249,13 @@ def batch_lock(root, identifier):
 def serialized_batch(function):
     def command(args):
         root = root_dir()
-        with batch_lock(root, batch_id(args.batch_id)):
+        identifier = batch_id(args.batch_id)
+        with batch_lock(root, identifier) as descriptor:
+            if function.__name__ == "command_batch_integrate":
+                return function(args, descriptor)
+            if os.path.lexists(
+                    batch_intent_path(batch_path(root, identifier))):
+                fail("batch recovery required before another operation")
             return function(args)
     return command
 
@@ -24313,15 +24319,15 @@ def recover_batch_merges(worktree, value, source_heads):
     head = git(worktree, "rev-parse", "HEAD").stdout.strip()
     if head == expected:
         return []
-    candidates = {sha: (source, sha) for source, sha, _record in source_heads}
     recovered, entries = [], []
     known = {item["branch"] for item in value["sources"]}
-    for commit in git(worktree, "rev-list", "--first-parent", "--reverse", f"{expected}..{head}").stdout.splitlines():
+    commits = git(worktree, "rev-list", "--first-parent", "--reverse", f"{expected}..{head}").stdout.splitlines()
+    if len(commits) > len(source_heads):
+        return []
+    for commit, (source, sha, _record) in zip(commits, source_heads):
         parents = git(worktree, "show", "-s", "--format=%P", commit).stdout.split()
-        candidate = candidates.get(parents[1]) if len(parents) == 2 and parents[0] == expected else None
-        if candidate is None or candidate[0] in known:
+        if parents != [expected, sha] or source in known:
             return []
-        source, sha = candidate
         entries.append({"branch": source, "sha": sha, "merge": commit})
         recovered.append(source)
         known.add(source)
@@ -24459,40 +24465,218 @@ def batch_source(root, source):
     return sha, completed_source(root, source, sha)
 
 
+def preview_batch_merges(root, identifier, base, source_heads):
+    """Build the entire ordered sequence without advancing the owned batch ref."""
+    parent = Path(tempfile.mkdtemp(prefix=f"dbsctr-batch-{identifier}-"))
+    temporary = parent / "worktree"
+    added = False
+    try:
+        git(root, "worktree", "add", "--detach", str(temporary), base)
+        added = True
+        entries = []
+        previous = base
+        for source, sha, _record in source_heads:
+            git(temporary, "merge", "--no-ff", "--no-edit", sha)
+            merge = git(temporary, "rev-parse", "HEAD").stdout.strip()
+            if git(temporary, "show", "-s", "--format=%P", merge).stdout.split() != [previous, sha]:
+                fail("batch trial did not produce the exact requested merge")
+            entries.append({"branch": source, "sha": sha, "merge": merge})
+            previous = merge
+        return previous, entries
+    finally:
+        if added:
+            removed = git(root, "worktree", "remove", "--force", str(temporary), check=False)
+            if removed.returncode:
+                fail(removed.stderr.strip() or "cannot remove batch preview worktree")
+        shutil.rmtree(parent)
+
+
+def batch_preview_digest(root, value, base, tip, sources):
+    return continuation_digest({
+        "schema_version": 1, "kind": "dbsctr-batch-preview",
+        "repository": value["github"]["repository"].casefold(),
+        "origin": git(root, "remote", "get-url", "origin").stdout.strip(),
+        "batch_id": value["batch_id"], "batch_branch": value["branch"],
+        "base": base, "integration_tip": tip, "sources": sources,
+    })
+
+
+def batch_intent_path(path):
+    return path.with_suffix(".pending")
+
+
+# Only this custodian inherits the held lock. It drops inheritance before
+# starting Git, and publishes terminal evidence only after waiting for Git.
+# If the custodian itself is lost, no terminal evidence means recovery holds.
+BATCH_REF_WRITER = r'''
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+descriptor, target, candidate, seal = sys.argv[1:]
+os.set_inheritable(int(descriptor), False)
+path = Path(target)
+result = subprocess.run(
+    ["git", "merge", "--ff-only", "--no-overwrite-ignore", candidate],
+    close_fds=True, capture_output=True,
+)
+fd, temporary = tempfile.mkstemp(dir=path.parent)
+try:
+    with os.fdopen(fd, "w", encoding="ascii") as handle:
+        handle.write(seal + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, path)
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+finally:
+    Path(temporary).unlink(missing_ok=True)
+if result.returncode:
+    try:
+        os.write(2, result.stderr[:8192])
+    except BrokenPipeError:
+        pass
+sys.exit(result.returncode if result.returncode >= 0 else 128 - result.returncode)
+'''
+
+
+def batch_drained_path(pending: Path) -> Path:
+    return pending.with_suffix(".drained")
+
+
+def batch_require_drained(pending: Path, seal: str) -> None:
+    path = batch_drained_path(pending)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        fail("batch ref writer drainage is unconfirmed; preserve recovery intent")
+    with os.fdopen(fd, "rb") as handle:
+        details = os.fstat(handle.fileno())
+        if (not stat.S_ISREG(details.st_mode) or details.st_uid != os.getuid()
+                or stat.S_IMODE(details.st_mode) != 0o600 or details.st_nlink != 1
+                or handle.read(66) != (seal + "\n").encode("ascii")):
+            fail("batch ref writer drainage is unconfirmed; preserve recovery intent")
+
+
+def batch_finish_intent(pending: Path) -> None:
+    pending.unlink()
+    fsync_directory(pending.parent)
+    batch_drained_path(pending).unlink(missing_ok=True)
+    fsync_directory(pending.parent)
+
+
+def batch_reconcile_local(root, path, value, worktree):
+    pending = batch_intent_path(path)
+    if not os.path.lexists(pending):
+        validate_batch_tip(worktree, value)
+        return "no_pending"
+    directory = pending.parent.lstat()
+    if (not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.getuid()
+            or stat.S_IMODE(directory.st_mode) != 0o700):
+        fail("batch recovery directory is unsafe")
+    fd = os.open(pending, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as handle:
+        details = os.fstat(handle.fileno())
+        if (not stat.S_ISREG(details.st_mode) or details.st_uid != os.getuid()
+                or stat.S_IMODE(details.st_mode) != 0o600 or details.st_nlink != 1):
+            fail("batch recovery intent is unsafe")
+        try:
+            payload = handle.read(1024 * 1024 + 1)
+            if len(payload) > 1024 * 1024:
+                fail("batch recovery intent is too large")
+            intent = json.loads(payload, object_pairs_hook=no_duplicate_keys)
+            body = intent["body"]
+            if (set(intent) != {"body", "digest"}
+                    or intent["digest"] != continuation_digest(body)
+                    or set(body) != {"schema", "common_dir", "old", "new", "preview", "nonce"}
+                    or body["schema"] != 1
+                    or body["common_dir"] != str(common_git_dir(root).resolve())):
+                fail("batch recovery intent identity is invalid")
+            old, new = body["old"], body["new"]
+            if not all(old[k] == new[k] == value[k]
+                       for k in ("base", "batch_id", "branch", "worktree", "github")):
+                fail("batch recovery record identity is invalid")
+            if (old.get("state", "open") != "open" or new.get("state", "open") != "open"
+                    or len(new["sources"]) <= len(old["sources"])
+                    or new["sources"][:len(old["sources"])] != old["sources"]):
+                fail("batch recovery source lineage is invalid")
+            if body["preview"] is not None:
+                suffix = new["sources"][len(old["sources"]):]
+                expected = batch_preview_digest(root, old, old["base"], batch_source_tip(old),
+                                                [[row["branch"], row["sha"]] for row in suffix])
+                if body["preview"] != expected:
+                    fail("batch recovery preview binding is invalid")
+            batch_require_drained(pending, intent["digest"])
+            head = git(worktree, "rev-parse", "HEAD").stdout.strip()
+            if value == old and head == batch_source_tip(old):
+                validate_batch_tip(worktree, old)
+                status = "not_applied"
+            elif value in (old, new) and head == batch_source_tip(new):
+                validate_batch_tip(worktree, new)
+                if value == old:
+                    private_json(path, new, strict=True)
+                    status = "reconciled"
+                else:
+                    # A previous writer may have died after replace but before fsync.
+                    fsync_directory(path.parent)
+                    status = "already_committed"
+            else:
+                fail("batch recovery refuses unexplained ref or publication state")
+        except (KeyError, TypeError, ValueError, AttributeError):
+            fail("batch recovery intent is malformed")
+    batch_finish_intent(pending)
+    return status
+
+
 @serialized_batch
-def command_batch_integrate(args):
+def command_batch_integrate(args, lock_descriptor: int):
     root = root_dir()
     identifier = batch_id(args.batch_id)
+    path, value = load_batch(root, identifier)
+    worktree = Path(value["worktree"])
+    if not worktree.is_dir() or branch(worktree) != value["branch"] or status_paths(worktree):
+        fail("batch worktree is missing, dirty, or not on its owned branch")
+    if args.recover_local:
+        if args.source:
+            fail("batch recovery takes no source arguments")
+        status = batch_reconcile_local(root, path, value, worktree)
+        print(json.dumps({"batch_id": identifier, "recovery": status}, sort_keys=True))
+        return
+    if os.path.lexists(batch_intent_path(path)):
+        fail("batch recovery required; use --recover-local")
+    if not args.source:
+        fail("batch integration requires --source")
     sources = list(dict.fromkeys(args.source))
     if len(sources) != len(args.source):
         fail("batch source is duplicated")
+    if not args.preview and not args.manual and args.expected_preview_digest is None:
+        fail("batch apply requires --expected-preview-digest from a fresh local --preview (or explicit --manual)")
+    if args.expected_preview_digest is not None:
+        require_begin_digest(args.expected_preview_digest, "--expected-preview-digest")
     git(root, "fetch", "origin", "main")
     source_heads = [(source, *batch_source(root, source)) for source in sources]
-    if args.preview:
-        parent = Path(tempfile.mkdtemp(prefix=f"dbsctr-batch-{identifier}-"))
-        temporary = parent / "worktree"
-        added = False
-        try:
-            base = git(root, "rev-parse", "refs/remotes/origin/main").stdout.strip()
-            git(root, "worktree", "add", "--detach", str(temporary), base)
-            added = True
-            for _source, sha, _record in source_heads:
-                git(temporary, "merge", "--no-ff", "--no-edit", sha)
-            print(json.dumps({"batch_id": identifier, "preview": True,
-                              "head": git(temporary, "rev-parse", "HEAD").stdout.strip()}, sort_keys=True))
-        finally:
-            if added:
-                removed = git(root, "worktree", "remove", "--force", str(temporary), check=False)
-                if removed.returncode:
-                    fail(removed.stderr.strip() or "cannot remove batch preview worktree")
-            shutil.rmtree(parent)
-        return
-    path, value = load_batch(root, identifier)
     if value.get("state", "open") != "open":
         fail("batch source admission is closed")
-    worktree = Path(value["worktree"])
-    if not worktree.is_dir() or status_paths(worktree):
-        fail("batch worktree is missing or dirty")
+    base = git(root, "rev-parse", "refs/remotes/origin/main").stdout.strip()
+    tip = git(worktree, "rev-parse", "HEAD").stdout.strip()
+    if args.preview or not args.manual:
+        digest = batch_preview_digest(root, value, base, tip,
+                                      [[source, sha] for source, sha, _ in source_heads])
+        if args.expected_preview_digest is not None and args.expected_preview_digest != digest:
+            fail("batch preview input drifted; run a fresh local --preview")
+        if base != value["base"]:
+            fail("protected base branch drifted")
+        validate_batch_tip(worktree, value)
+        if args.preview:
+            head, _entries = preview_batch_merges(root, identifier, tip, source_heads)
+            print(json.dumps({"batch_id": identifier, "preview": True, "head": head,
+                              "preview_digest": digest, "preview_schema_version": 1}, sort_keys=True))
+            return
     selections = [record.get("applicability_plan", {}).get("graphify")
                   for _source, _sha, record in source_heads]
     selected = [selection for selection in selections if selection is not None]
@@ -24505,14 +24689,6 @@ def command_batch_integrate(args):
         for selection, (_source, sha, _record) in zip(selections, source_heads):
             validate_graphify_selection(root, selection, sha)
     value.update({"schema_version": 2, "graphify": incoming, "graphify_policy_set": True})
-    recovered = recover_batch_merges(worktree, value, source_heads)
-    if recovered:
-        value["updated_at"] = now()
-        private_json(path, value)
-        if set(recovered) == set(sources):
-            print(json.dumps(value, sort_keys=True))
-            return
-    validate_batch_tip(worktree, value)
     if git(root, "rev-parse", "refs/remotes/origin/main").stdout.strip() != value["base"]:
         fail("protected base branch drifted")
     recorded = {item["branch"] for item in value["sources"]}
@@ -24523,12 +24699,54 @@ def command_batch_integrate(args):
         current = git(root, "rev-parse", f"refs/remotes/origin/{item['branch']}").stdout.strip()
         if current != item["sha"]:
             fail("batch source drifted")
-    for source, sha, _record in source_heads:
-        git(worktree, "merge", "--no-ff", "--no-edit", sha)
-        value["sources"].append({"branch": source, "sha": sha,
-                                 "merge": git(worktree, "rev-parse", "HEAD").stdout.strip()})
+    recovered = recover_batch_merges(worktree, value, source_heads)
+    validate_batch_tip(worktree, value)
+    if recovered:
         value["updated_at"] = now()
         private_json(path, value)
+    remaining = source_heads[len(recovered):]
+    if remaining:
+        expected = batch_source_tip(value)
+        candidate, entries = preview_batch_merges(root, identifier, expected, remaining)
+        git(root, "fetch", "origin", "main")
+        if git(root, "rev-parse", "refs/remotes/origin/main").stdout.strip() != value["base"]:
+            fail("protected base branch drifted")
+        for item in [*value["sources"], *entries]:
+            git(root, "fetch", "origin", item["branch"])
+            if git(root, "rev-parse", f"refs/remotes/origin/{item['branch']}").stdout.strip() != item["sha"]:
+                fail("batch source drifted")
+        if branch(worktree) != value["branch"] or status_paths(worktree):
+            fail("owned batch worktree changed during trial")
+        validate_batch_tip(worktree, value)
+        _marker_path, marker = load_batch(root, identifier)
+        if batch_source_tip(marker) != expected:
+            fail("batch publication marker drifted")
+        proposed = {**value, "sources": [*value["sources"], *entries], "updated_at": now()}
+        intent = {"schema": 1, "common_dir": str(common_git_dir(root).resolve()),
+                  "old": marker, "new": proposed, "preview": args.expected_preview_digest,
+                  "nonce": os.urandom(32).hex()}
+        pending = batch_intent_path(path)
+        envelope = {"body": intent, "digest": continuation_digest(intent)}
+        if len(json.dumps(envelope, sort_keys=True, separators=(",", ":")).encode()) + 1 > 1024 * 1024:
+            fail("batch recovery intent is too large")
+        private_json(pending, envelope, strict=True)
+        # Git updates the checked-out branch and working state as one native
+        # fast-forward from its observed old HEAD. No per-source ref writes.
+        result = subprocess.run(
+            [sys.executable, "-I", "-S", "-B", "-c", BATCH_REF_WRITER,
+             str(lock_descriptor), str(batch_drained_path(pending)), candidate, envelope["digest"]],
+            cwd=worktree, env=git_environment(GIT_REPOSITORY_ENV),
+            pass_fds=(lock_descriptor,), start_new_session=True, capture_output=True, text=True,
+        )
+        batch_require_drained(pending, envelope["digest"])
+        if result.returncode:
+            fail(result.stderr.strip() or "batch ref writer failed; use --recover-local")
+        if branch(worktree) != value["branch"] or git(worktree, "rev-parse", "HEAD").stdout.strip() != candidate:
+            fail("batch fast-forward outcome is uncertain; reconcile before retry")
+        validate_batch_tip(worktree, proposed)
+        private_json(path, proposed, strict=True)
+        batch_finish_intent(pending)
+        value = proposed
     print(json.dumps(value, sort_keys=True))
 
 
@@ -31317,8 +31535,13 @@ def parser():
     batch_create.set_defaults(func=command_batch_create)
     batch_integrate = commands.add_parser("batch-integrate")
     batch_integrate.add_argument("--batch-id", required=True)
-    batch_integrate.add_argument("--source", action="append", required=True)
-    batch_integrate.add_argument("--preview", action="store_true")
+    batch_integrate.add_argument("--source", action="append")
+    batch_mode = batch_integrate.add_mutually_exclusive_group()
+    batch_mode.add_argument("--preview", action="store_true")
+    batch_mode.add_argument("--recover-local", action="store_true")
+    batch_mode.add_argument("--expected-preview-digest")
+    batch_mode.add_argument("--manual", action="store_true",
+                            help="explicit unpinned local integration or recovery; no preview authority")
     batch_integrate.set_defaults(func=command_batch_integrate)
     batch_finalize = commands.add_parser("batch-finalize")
     batch_finalize.add_argument("--batch-id", required=True)

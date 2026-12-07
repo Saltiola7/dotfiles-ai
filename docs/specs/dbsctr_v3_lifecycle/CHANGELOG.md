@@ -1,5 +1,13 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## LOCAL-COMPOSITION-001 — Recover exact local batches without replay
+
+- Pin local apply to its ordered preview and preserve the batch lock until the
+  exact Git ref writer has exited. Recovery records only the sealed result.
+- Validation covers disposable CLI interruptions, refusal controls, lifecycle
+  tests, and the checksum-pinned benchmark. Intended target is a source-only
+  draft PR into `main`. No release, activation, or deployment.
+
 ## offline-issue-create — Qualify issue creation offline
 
 Exercise GitHub and Forgejo issue creation and bounded marker reconciliation
