@@ -1,0 +1,195 @@
+"""Loopback only. Completeness is injected fixture evidence, not provider pagination."""
+import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import socket
+import sys
+import threading
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "private_dot_config/dotfiles-ai"))
+from engineering_ticket_upkeep.core import Approval, Coordinator
+from engineering_ticket_upkeep.issue_create_candidate import (
+    Binding, IssueCreateCandidate, PermissionDenied, Reply,
+)
+
+WORK = "synthetic/work"
+BODY = "## Outcome\n\nRead [fixture](https://example.invalid/artifact).\n"
+
+
+@pytest.fixture(params=["github", "forgejo"])
+def service(request):
+    provider = request.param
+    origin = "https://github.com" if provider == "github" else "https://forge.example.invalid"
+    binding = Binding(provider, origin, "fixture/disposable", 31, "synthetic")
+    rows, methods = [], []
+    flags = {"mode": "lost", "page_mode": "normal"}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def response(self, status, document):
+            raw = json.dumps(document).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self):
+            parts = urlsplit(self.path)
+            if parts.path.endswith("/fixture/disposable"):
+                methods.append("META")
+                self.response(200, {"full_name": "fixture/disposable", "id": 31})
+                return
+            if parts.path.endswith("/17"):
+                methods.append("GET")
+                self.response(200, rows[0])
+                return
+            method = "per_page" if provider == "github" else "limit"
+            query = parse_qs(parts.query)
+            assert query == {"state": ["all"], method: ["25"], "page": query["page"]}
+            page = int(query["page"][0])
+            methods.append(f"LIST{page}")
+            mode = flags["page_mode"]
+            if mode == "partial" and page == 2:
+                self.response(503, {})
+            elif mode == "repeat":
+                self.response(200, rows[:1])
+            elif mode == "budget":
+                api = "https://api.github.com" if provider == "github" else origin
+                self.response(200, [{"title": "unrelated", "id": page, "number": page,
+                                     "url": api + parts.path + f"/{page}"}])
+            elif mode == "paged":
+                api = "https://api.github.com" if provider == "github" else origin
+                other = {"title": "unrelated", "id": 111, "number": 111,
+                         "url": api + parts.path + "/111"}
+                self.response(200, [other] if page == 1 else rows if page == 2 else [])
+            else:
+                self.response(200, rows if page == 1 else [])
+
+        def do_POST(self):
+            methods.append("POST")
+            data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            assert set(data) == {"title", "body"}
+            if flags["mode"] == "denied":
+                self.response(403, {})
+                return
+            api = "https://api.github.com" if provider == "github" else origin
+            item = {**data, "number": 17, "id": 42, "url": api + self.path + "/17",
+                    "user": {"login": "synthetic"}, "state": "open",
+                    "comments": 2, "assignees": [], "labels": []}
+            if provider == "github":
+                item.update(node_id="I_synthetic", repository_url=api + "/repos/fixture/disposable")
+            else:
+                item.update(repository={"id": 31, "full_name": "fixture/disposable",
+                                        "owner": "fixture", "name": "disposable"}, pull_request=None)
+            rows.append(item)
+            if flags["mode"] == "lost":
+                self.connection.shutdown(socket.SHUT_RDWR)
+                self.close_connection = True
+            else:
+                self.response(201, item)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    worker = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
+    worker.start()
+
+    def send(method, url, body):
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+        try:
+            conn.request(method, urlsplit(url).path + ("?" + urlsplit(url).query if urlsplit(url).query else ""), body=body)
+            reply = conn.getresponse()
+            return Reply(reply.status, url, reply.read())
+        finally:
+            conn.close()
+
+    def adapter():
+        return IssueCreateCandidate(binding, work_id=WORK, description=BODY, send=send)
+
+    try:
+        yield adapter, rows, methods, flags
+    finally:
+        server.shutdown()
+        worker.join()
+        server.server_close()
+
+
+def test_uncertain_create_reconciles_once_through_raw_readback(service, tmp_path):
+    adapter, rows, methods, _ = service
+    request = Approval(adapter().destination, WORK, BODY)
+    journal = tmp_path / "journal"
+    assert Coordinator(journal).upkeep(request, adapter(), enabled=True) == "pending"
+    assert Coordinator(journal).upkeep(request, adapter(), enabled=True) == "17"
+    assert methods == ["META", "LIST1", "POST", "META", "LIST1", "LIST2", "GET"]
+    assert len(rows) == 1 and rows[0]["state"] == "open" and rows[0]["comments"] == 2
+    assert rows[0]["assignees"] == rows[0]["labels"] == []
+
+
+@pytest.mark.parametrize("drift", ["owner", "id", "ambiguous", "partial", "body", "repository", "repeat", "budget"])
+def test_recovery_does_not_guess_or_retry(service, tmp_path, drift):
+    adapter, rows, methods, flags = service
+    request = Approval(adapter().destination, WORK, BODY)
+    journal = tmp_path / "journal"
+    assert Coordinator(journal).upkeep(request, adapter(), enabled=True) == "pending"
+    if drift == "owner":
+        rows[0]["user"]["login"] = "other"
+    elif drift == "id":
+        rows[0]["id"] = True
+    elif drift == "ambiguous":
+        rows.append({**rows[0], "id": 43, "number": 18, "url": rows[0]["url"][:-2] + "18"})
+    elif drift in {"partial", "repeat", "budget"}:
+        flags["page_mode"] = drift
+    elif drift == "repository":
+        if "repository" in rows[0]:
+            rows[0]["repository"]["id"] = 999
+        else:
+            rows[0]["repository_url"] += "-other"
+    else:
+        rows[0]["body"] = "unexpected"
+    assert Coordinator(journal).upkeep(request, adapter(), enabled=True) == "held"
+    assert methods.count("POST") == 1
+
+
+def test_success_and_update_refusal(service, tmp_path):
+    factory, rows, methods, flags = service
+    tracker = factory()
+    flags["mode"] = "ok"
+    request = Approval(tracker.destination, WORK, BODY)
+    coordinator = Coordinator(tmp_path / "journal")
+    assert coordinator.upkeep(request, tracker) == "held"
+    assert not methods
+    assert coordinator.upkeep(request, tracker, enabled=True) == "pending"
+    assert methods == ["META", "LIST1", "POST", "GET"]
+    assert not tracker.replace_description("17", "unqualified", "changed")
+    assert methods == ["META", "LIST1", "POST", "GET"] and rows[0]["body"] == BODY
+
+
+def test_permission_denial_is_distinct_and_does_not_retry(service, tmp_path):
+    factory, rows, methods, flags = service
+    flags["mode"] = "denied"
+    with pytest.raises(PermissionDenied):
+        factory().create(WORK, BODY)
+    methods.clear()
+    tracker = factory()
+    request = Approval(tracker.destination, WORK, BODY)
+    journal = tmp_path / "journal"
+    for _ in range(2):
+        assert Coordinator(journal).upkeep(request, factory(), enabled=True) == "pending"
+    assert methods == ["META", "LIST1", "POST", "META", "LIST1"] and not rows
+
+
+def test_closed_marker_on_short_second_page_reconciles(service, tmp_path):
+    adapter, rows, methods, flags = service
+    request = Approval(adapter().destination, WORK, BODY)
+    journal = tmp_path / "journal"
+    assert Coordinator(journal).upkeep(request, adapter(), enabled=True) == "pending"
+    rows[0]["state"] = "closed"
+    flags["page_mode"] = "paged"
+    methods.clear()
+    assert Coordinator(journal).upkeep(request, adapter(), enabled=True) == "17"
+    assert methods == ["META", "LIST1", "LIST2", "LIST3", "GET"]
+    assert rows[0]["state"] == "closed"
