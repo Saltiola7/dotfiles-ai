@@ -1,5 +1,13 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## offline-issue-create — Qualify issue creation offline
+
+Exercise GitHub and Forgejo issue creation and bounded marker reconciliation
+through loopback. Do not retry an uncertain POST or enable description writes
+or live routing. The two-file feature Gate Commit is `9e42ea7c`.
+Local validation passed 317 focused tests and scoped typing. Intended delivery
+is a draft PR into `main`. No release or deployment.
+
 ## ORDINARY-BEGIN-RESTART-001
 
 - Compose ordinary Begin with a pinned private restart selection, with status-only
