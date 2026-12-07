@@ -1,5 +1,15 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## NATIVE-RESTART-FENCE-001
+
+- Add an optional, internal host fence to ordinary Begin restart. It enters
+  before the first approval-dependent proof write and stays held through
+  native registration readback. Ordinary Begin and managed Auto are unchanged.
+- Verify denial, interrupted registration and replay with synthetic host
+  authority. Refresh the launcher checksum without changing the CLI output
+  oracle. Intended delivery is a source-only draft PR. No host service,
+  startup activation or deployment.
+
 ## GitHub issue inventory — Separate PRs from the issue budget
 
 Keep the GitHub all-state scan bounded while counting only issues against the
