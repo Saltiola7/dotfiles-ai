@@ -1,0 +1,11 @@
+--- a/kql/SKILL.md
++++ b/kql/SKILL.md
+@@ -3,6 +3,8 @@
+ description: "KQL language expertise for writing correct, efficient Kusto Query Language queries. Covers syntax gotchas, join patterns, dynamic types, datetime pitfalls, regex patterns, serialization, memory management, result-size discipline, and advanced functions (geo, vector, graph). USE THIS SKILL whenever writing, debugging, or reviewing KQL queries — even simple ones — because the gotchas section prevents the most common errors that waste tool calls and cause expensive retry cascades. Trigger on: KQL, Kusto, ADX, Azure Data Explorer, Fabric Real-Time Intelligence, EventHouse, Log Analytics, log analysis, data exploration, time series, anomaly detection, summarize, where clause, join, extend, project, let statement, parse operator, extract function, any mention of pipe-forward query syntax."
+ ---
+ 
++> **Execution scope:** For explanation, drafting, or review with supplied artifacts, work offline. Run live steps only for the requested operation on an authorized target and identity. Read-only work never authorizes a write. Missing tools, authentication, or MCP access are capability gaps; report the gap and give the useful static result. Do not install tools, register MCP, or change identities without separate authorization.
++
+ # KQL Mastery
+ 
+ > **Try it yourself**: All `✅` examples in this skill can be run against the public help cluster:

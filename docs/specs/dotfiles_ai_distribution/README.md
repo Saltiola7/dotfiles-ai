@@ -11,6 +11,14 @@ qualify the operator CLI fixes on Omarchy desktops and RHEL-family servers
 after verified source delivery.
 
 
+## Data platform toolkit
+
+The [data platform toolkit](features/data-platform-toolkit.md) specifies one
+router for Microsoft Fabric, KQL and Databricks. The distribution packages
+Microsoft's skills under their upstream names and reuses the existing
+Databricks specialists. Developers can select a specialist directly or ask the
+router to distinguish workloads, tools and migration targets.
+
 ## CI toolkit
 
 The portable `ci-toolkit` skill routes GitHub Actions triage and CI pipeline

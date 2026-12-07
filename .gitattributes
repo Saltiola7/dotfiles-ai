@@ -51,3 +51,27 @@ dot_agents/skills/port-to-free-threaded-python/LICENSE.upstream -whitespace
 dot_agents/skills/jfrog-init/scripts/jfrog-detect-jfrog-mcp.mjs -whitespace
 dot_agents/skills/jfrog-init/scripts/jfrog-reinstall-jfrog-plugin.mjs -whitespace
 dot_agents/skills/jfrog/references/artifactory-aql-syntax.md -whitespace
+
+# Preserve locked Microsoft source bytes, Markdown hard breaks and patch context.
+dot_agents/skills/data-platform-toolkit/references/common/** -whitespace
+dot_agents/skills/data-platform-toolkit/references/licenses/** -whitespace
+dot_agents/skills/data-platform-toolkit/references/patches/** -whitespace
+dot_agents/skills/azmon-mirroredcatalogs-operations-cli/** -whitespace
+dot_agents/skills/databricks-migration/** -whitespace
+dot_agents/skills/dataflows-cli/** -whitespace
+dot_agents/skills/e2e-fabric-cost-estimation/** -whitespace
+dot_agents/skills/e2e-medallion-architecture/** -whitespace
+dot_agents/skills/eventhouse-cli/** -whitespace
+dot_agents/skills/fabric-cli-core/** -whitespace
+dot_agents/skills/fabric-cli-powerbi/** -whitespace
+dot_agents/skills/fabriciq/** -whitespace
+dot_agents/skills/hdinsight-migration/** -whitespace
+dot_agents/skills/kql/** -whitespace
+dot_agents/skills/pipeline-migration/** -whitespace
+dot_agents/skills/plan-cli/** -whitespace
+dot_agents/skills/powerbi-report-cli/** -whitespace
+dot_agents/skills/semantic-model-authoring/** -whitespace
+dot_agents/skills/spark-cli/** -whitespace
+dot_agents/skills/sqldb-cli/** -whitespace
+dot_agents/skills/sqldw-cli/** -whitespace
+dot_agents/skills/synapse-migration/** -whitespace
