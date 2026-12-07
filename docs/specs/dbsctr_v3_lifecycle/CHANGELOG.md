@@ -8,6 +8,41 @@ Keep the original evidence and PR state. A newer default still needs its own CI.
 The [recovery procedure](features/published-feature-followup.md#recover-an-already-published-runtime-qualification)
 describes how to preserve the installed checksum. Source-only change.
 
+## WIRE-OVERLAP-BASE-001 — Refresh offline evidence onto current main
+
+- Preserve the tracker changelog and both wire-overlap records. The Initiative
+  manifest and INT-014 stay byte-identical to the prior draft.
+- Revalidate affected offline checks on the reconciled tree. No deployment,
+  gate exceptions, or native OpenCode qualification.
+- Intended delivery is a fast-forward update to existing draft PR #446.
+
+## WIRE-OVERLAP-FORMAT-001 — Preserve Initiative manifest formatting
+
+- Restore compact entries without changing INT-014, its slice, or its release
+  group. The parsed manifest is unchanged from the published PR head.
+- Verify the corrected manifest and affected offline checks. Discovery import
+  `d1d8d930`. No deployment or gate exceptions.
+- Intended delivery is an update to draft PR #446. Native OpenCode
+  qualification is unchanged.
+
+## WIRE-OVERLAP-OFFLINE-001 — Offline worker overlap evidence
+
+- Exercise the DBSCTR batch and writer through a local protocol double. Prove
+  disjoint fixture overlap and recover the original activation after a lost reply.
+- Scoped regression, disclosure, and lifecycle checks pass. Discovery import
+  `bde43e94` and test commit `1c5450ea`. No gate exceptions or deployment.
+- Intended delivery is a draft pull request targeting `main`. Native OpenCode
+  execution and concurrency remain unqualified.
+
+## offline-tracker-readback — Qualify issue readback
+
+Add source-only Jira, GitHub and Forgejo readback and a default-off Forgejo
+GET-only proof. The eleven-file feature Gate Commit is `af87f968`.
+Local validation passed 293 focused tests, including the public-tree check,
+and scoped typing passed. The historical one-shot proof does not enable
+writes, boards or production routing. Intended delivery is a draft PR into
+`main`; no release or deployment.
+
 ## DISCOVERY-APPROVAL-REUSE-FOLLOWUP-001
 
 Include Discovery approval reuse in the parity manifest's expected ready slices.

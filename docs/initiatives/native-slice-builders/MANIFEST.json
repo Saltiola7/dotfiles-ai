@@ -17,7 +17,8 @@
     {"id":"INT-006","kind":"decision","text":"Deliver via durable managed source only. Keep Linux-only CI and direct macOS use of DBSCTR without developing dotfiles-ai on macOS or interrupting active sessions.","disposition":"ready","artifacts":["docs/initiatives/native-slice-builders/README.md"]},
     {"id":"INT-007","kind":"non-goal","text":"Do not implement a parallel Auto controller, global shell permission override, unbounded GitHub mutation or a second merge path.","disposition":"ready","artifacts":["docs/initiatives/native-slice-builders/README.md"]},
     {"id":"INT-008","kind":"decision","text":"Prove one cycle in a fresh Herdr-launched top-level Build session in the prepared feature checkout. Collect its result by session ID and match its Cycle Record and validated head to a new draft PR into main.","disposition":"ready","artifacts":["docs/initiatives/native-slice-builders/HERDR-LOCAL-WORKER.md"]},
-    {"id":"INT-009","kind":"requirement","text":"Prepare four independent same-repository test slices with distinct worktrees, session contexts and Cycle Records. Verify actual Build and Test overlap with separate evidence and serial draft publication, without changing existing Auto or protected integration rules.","disposition":"ready","artifacts":["docs/initiatives/native-slice-builders/HERDR-FOUR-WORKERS.md"]}
+    {"id":"INT-009","kind":"requirement","text":"Prepare four independent same-repository test slices with distinct worktrees, session contexts and Cycle Records. Verify actual Build and Test overlap with separate evidence and serial draft publication, without changing existing Auto or protected integration rules.","disposition":"ready","artifacts":["docs/initiatives/native-slice-builders/HERDR-FOUR-WORKERS.md"]},
+    {"id":"INT-014","kind":"requirement","disposition":"ready","artifacts":["docs/initiatives/native-slice-builders/WIRE-OVERLAP-QUALIFICATION.md"],"text":"Adopt source-only offline HTTP double evidence in tests/test_initiative_wire_overlap.py (SHA-256 ba8e082ff74923c2e897f6e5c99d4122f53546182924efa0b092971d85eff6d2) and its qualification document. No runtime, provider, permission, installation or native qualification changes. Keep the regression limited to two isolated synthetic assignments, overlap, and recovery without a duplicate after lost dispatch."}
   ],
   "contexts": [
     {"id":"dbsctr_v3_lifecycle","repository":"Saltiola7/dotfiles-ai","status":"discovering","depends_on":[]},
@@ -38,7 +39,8 @@
     {"id":"herdr-quad-codex","context":"codex_control_plane","state":"ready","execution_owner":"build","requirements":["INT-005","INT-007","INT-009"],"depends_on":[],"artifacts":["docs/initiatives/native-slice-builders/HERDR-QUAD-CODEX.plan.json","docs/specs/codex_control_plane/PROFILE.md"],"release_group":"four-worker-proof"},
     {"id":"herdr-quad-pm","context":"pm_kernel","state":"ready","execution_owner":"build","requirements":["INT-005","INT-007","INT-009"],"depends_on":[],"artifacts":["docs/initiatives/native-slice-builders/HERDR-QUAD-PM.plan.json","docs/specs/pm_kernel/PROFILE.md"],"release_group":"four-worker-proof"},
     {"id":"herdr-quad-cv","context":"continuous_validation","state":"ready","execution_owner":"build","requirements":["INT-005","INT-007","INT-009"],"depends_on":[],"artifacts":["docs/initiatives/native-slice-builders/HERDR-QUAD-CV.plan.json","docs/specs/continuous_validation/PROFILE.md"],"release_group":"four-worker-proof"},
-    {"id":"herdr-quad-opencode","context":"opencode_control_plane","state":"ready","execution_owner":"build","requirements":["INT-005","INT-007","INT-009"],"depends_on":[],"artifacts":["docs/initiatives/native-slice-builders/HERDR-QUAD-OPENCODE.plan.json","docs/specs/opencode_control_plane/PROFILE.md"],"release_group":"four-worker-proof"}
+    {"id":"herdr-quad-opencode","context":"opencode_control_plane","state":"ready","execution_owner":"build","requirements":["INT-005","INT-007","INT-009"],"depends_on":[],"artifacts":["docs/initiatives/native-slice-builders/HERDR-QUAD-OPENCODE.plan.json","docs/specs/opencode_control_plane/PROFILE.md"],"release_group":"four-worker-proof"},
+    {"id":"wire-overlap-offline-evidence","context":"dbsctr_v3_lifecycle","state":"ready","execution_owner":"build","requirements":["INT-014"],"depends_on":["draft-worker-batch","draft-only-enrollment"],"artifacts":["docs/initiatives/native-slice-builders/WIRE-OVERLAP-QUALIFICATION.md","docs/specs/dbsctr_v3_lifecycle/PROFILE.md"],"release_group":"wire-overlap-offline-evidence"}
   ],
   "release_groups": [
     {"id":"writer-qualification","members":["writer-behavior-qualification"],"state":"ready"},
@@ -47,6 +49,7 @@
     {"id":"model-routes","members":["managed-model-routes"],"state":"ready"},
     {"id":"native-writers","members":["discovery-delegation-plan","slice-writer-and-evidence","native-builder-qualification"],"state":"planning"},
     {"id":"local-worker-proof","members":["herdr-local-worker-proof"],"state":"ready"},
-    {"id":"four-worker-proof","members":["herdr-quad-codex","herdr-quad-pm","herdr-quad-cv","herdr-quad-opencode"],"state":"ready"}
+    {"id":"four-worker-proof","members":["herdr-quad-codex","herdr-quad-pm","herdr-quad-cv","herdr-quad-opencode"],"state":"ready"},
+    {"id":"wire-overlap-offline-evidence","members":["wire-overlap-offline-evidence"],"state":"ready"}
   ]
 }
