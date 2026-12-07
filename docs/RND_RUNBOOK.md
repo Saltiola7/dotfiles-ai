@@ -88,9 +88,15 @@ batch; only the operator may publish its draft pull request:
 ```sh
 dbsctrctl batch-create --batch-id BATCH_ID --github-account ACCOUNT --github-repository OWNER/REPO
 dbsctrctl batch-integrate --batch-id BATCH_ID --source dbsctr/CONTEXT/CYCLE --preview
-dbsctrctl batch-integrate --batch-id BATCH_ID --source dbsctr/CONTEXT/CYCLE
+dbsctrctl batch-integrate --batch-id BATCH_ID --source dbsctr/CONTEXT/CYCLE --expected-preview-digest PREVIEW_DIGEST
 dbsctrctl batch-publish --batch-id BATCH_ID --confirm BATCH_ID
 ```
+
+After an interrupted local apply, run
+`dbsctrctl batch-integrate --batch-id BATCH_ID --recover-local` with no sources.
+It waits for the ref writer and only reconciles the recorded result. If writer
+drainage or the result cannot be established, it preserves the intent and
+refuses. Recovery does not apply another batch or authorize publication.
 
 ## Health And Controls
 

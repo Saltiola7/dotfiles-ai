@@ -8707,6 +8707,184 @@ class DbsctrctlTest(unittest.TestCase):
         )
         self.assertIn("batch confirmation does not match", missing.stderr)
 
+    def test_batch_local_recovery_after_killed_cli(self):
+        bare = Path(self.temp.name) / "origin.git"
+        subprocess.run(["git", "init", "--bare", str(bare)], check=True, capture_output=True)
+        subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True)
+        subprocess.run(["git", "remote", "add", "origin", str(bare)], cwd=self.repo, check=True)
+        subprocess.run(["git", "push", "-u", "origin", "main"], cwd=self.repo,
+                       check=True, capture_output=True)
+        records = self.repo / ".git/dbsctr/cycles"
+        records.mkdir(parents=True)
+        for number in (1, 2):
+            branch = f"dbsctr/test/cycle-{number}"
+            subprocess.run(["git", "switch", "-c", branch, "main"], cwd=self.repo,
+                           check=True, capture_output=True)
+            (self.repo / f"source-{number}.txt").write_text(f"source {number}\n")
+            subprocess.run(["git", "add", f"source-{number}.txt"], cwd=self.repo, check=True)
+            subprocess.run(["git", "commit", "-m", f"source {number}"], cwd=self.repo,
+                           check=True, capture_output=True)
+            sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True,
+                                 check=True, capture_output=True).stdout.strip()
+            subprocess.run(["git", "push", "origin", branch], cwd=self.repo,
+                           check=True, capture_output=True)
+            (records / f"cycle-{number}.json").write_text(json.dumps({
+                "state": "completed", "delivery_intent": "draft_pr",
+                "delivery": {"branch": branch, "published_feature_head": sha},
+            }))
+        subprocess.run(["git", "switch", "main"], cwd=self.repo, check=True, capture_output=True)
+        env = {**isolated_env(), "HOME": str(Path(self.temp.name) / "home")}
+        sandbox = Path(self.temp.name)
+        wrapper_dir = sandbox / "git-wrapper"
+        wrapper_dir.mkdir()
+        phase = sandbox / "kill-phase"
+        wrapper = wrapper_dir / "git"
+        real_git = shutil.which("git")
+        wrapper.write_text(f"""#!{sys.executable}
+import os, signal, subprocess, sys
+from pathlib import Path
+args = sys.argv[1:]
+target = Path({str(phase)!r})
+if args[:3] == ["merge", "--ff-only", "--no-overwrite-ignore"] and target.is_file():
+    state = target.read_text()
+    custody = os.getppid()
+    cli = int(subprocess.check_output(["ps", "-o", "ppid=", "-p", str(custody)]))
+    if state == "failure":
+        sys.exit(97)
+    if state == "after":
+        subprocess.run([{real_git!r}, *args], check=True)
+    if state == "during":
+        if Path("/proc/self/fd").is_dir():
+            for entry in Path("/proc/self/fd").iterdir():
+                try:
+                    assert not os.readlink(entry).endswith("/batch-crash.lock")
+                except FileNotFoundError:
+                    pass
+        os.kill(cli, signal.SIGKILL)
+        for _ in range(250):
+            if target.with_suffix(".release").exists():
+                subprocess.run([{real_git!r}, *args], check=True)
+                sys.exit(0)
+            __import__("time").sleep(.02)
+        sys.exit(98)
+    os.kill(cli, signal.SIGKILL)
+    sys.exit(97)
+os.execv({real_git!r}, [{real_git!r}, *args])
+""")
+        wrapper.chmod(0o700)
+        env["PATH"] = str(wrapper_dir) + os.pathsep + env["PATH"]
+        a, b = "dbsctr/test/cycle-1", "dbsctr/test/cycle-2"
+        cmd = ("batch-integrate", "--batch-id", "crash")
+        ordered = ("--source", a, "--source", b)
+        value = json.loads(run(self.repo, "batch-create", "--batch-id", "crash",
+                               "--github-account", "owner", "--github-repository", "owner/repo",
+                               env=env).stdout)
+        tree = Path(value["worktree"])
+        marker = records.parent / "batches/crash.json"
+        pending = marker.with_suffix(".pending")
+        drainage = marker.with_suffix(".drained")
+        old = marker.read_bytes()
+        def read_git(*args, cwd=tree):
+            return subprocess.check_output([real_git, *args], cwd=cwd, text=True).strip()
+        original_a = read_git("rev-parse", a)
+        preview = json.loads(run(self.repo, *cmd, *ordered, "--preview", env=env).stdout)
+        apply = (*cmd, *ordered, "--expected-preview-digest", preview["preview_digest"])
+        recover = (*cmd, "--recover-local")
+        def interrupt(which):
+            phase.write_text(which)
+            killed = run(self.repo, *apply, env=env, ok=False)
+            phase.unlink()
+            self.assertEqual(killed.returncode, -9)
+            self.assertEqual(marker.read_bytes(), old)
+            return pending.read_bytes()
+        def recovers_as(status):
+            result = json.loads(run(self.repo, *recover, env=env).stdout)
+            self.assertEqual(result["recovery"], status)
+        before = read_git("reflog", "--format=%H")
+        phase.write_text("failure")
+        self.assertIn("ref writer failed", run(self.repo, *apply, env=env, ok=False).stderr)
+        phase.unlink()
+        proof = drainage.read_bytes()
+        drainage.unlink()
+        self.assertIn("drainage is unconfirmed", run(self.repo, *recover, env=env, ok=False).stderr)
+        self.assertTrue(pending.is_file())
+        self.assertEqual(marker.read_bytes(), old)
+        drainage.write_bytes(b"0" * 64 + b"\n")
+        drainage.chmod(0o600)
+        self.assertIn("drainage is unconfirmed", run(self.repo, *recover, env=env, ok=False).stderr)
+        drainage.write_bytes(proof)
+        recovers_as("not_applied")
+        interrupt("before")
+        self.assertIn("recovery required", run(self.repo, *apply, env=env, ok=False).stderr)
+        recovers_as("not_applied")
+        self.assertEqual(before, read_git("reflog", "--format=%H"))
+        self.assertEqual(marker.read_bytes(), old)
+        self.assertFalse(pending.exists())
+        sealed = interrupt("after")
+        new_head = read_git("rev-parse", "HEAD")
+        self.assertNotEqual(value["base"], new_head)
+        after = read_git("reflog", "--format=%H")
+        tampered = json.loads(sealed)
+        tampered["body"]["new"]["base"] = new_head
+        pending.write_text(json.dumps(tampered))
+        self.assertIn("intent identity", run(self.repo, *recover, env=env, ok=False).stderr)
+        self.assertEqual(marker.read_bytes(), old)
+        pending.unlink()
+        self.assertIn("not the recorded", run(self.repo, *recover, env=env, ok=False).stderr)
+        pending.write_bytes(sealed)
+        pending.chmod(0o600)
+        partial = json.loads(sealed)["body"]["new"]["sources"][0]["merge"]
+        read_git("reset", "--hard", partial)
+        partial_log = read_git("reflog", "--format=%H")
+        self.assertIn("unexplained", run(self.repo, *recover, env=env, ok=False).stderr)
+        self.assertEqual(read_git("reflog", "--format=%H"), partial_log)
+        self.assertEqual(marker.read_bytes(), old)
+        self.assertEqual(pending.read_bytes(), sealed)
+        read_git("reset", "--hard", new_head)
+        after = read_git("reflog", "--format=%H")
+        proof = drainage.read_bytes()
+        recovers_as("reconciled")
+        published = marker.read_bytes()
+        self.assertEqual(json.loads(published)["sources"][-1]["merge"], new_head)
+        stamp = marker.stat().st_ino, marker.stat().st_mtime_ns
+        # Simulate the exact leftover intent if publication happened before cleanup.
+        pending.write_bytes(sealed)
+        pending.chmod(0o600)
+        drainage.write_bytes(proof)
+        drainage.chmod(0o600)
+        recovers_as("already_committed")
+        recovers_as("no_pending")
+        self.assertEqual((marker.stat().st_ino, marker.stat().st_mtime_ns), stamp)
+        self.assertEqual(marker.read_bytes(), published)
+        self.assertEqual(read_git("reflog", "--format=%H"), after)
+        self.assertEqual(read_git("rev-parse", a), original_a)
+        self.assertIn("preview input drifted", run(self.repo, *apply, env=env, ok=False).stderr)
+
+        # Recreate only disposable fixture state for the deferred writer race.
+        read_git("reset", "--hard", value["base"])
+        marker.write_bytes(old)
+        interrupt("during")
+        lock = records.parent / "locks/batch-crash.lock"
+        with lock.open("rb") as held:
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        process = subprocess.Popen([sys.executable, str(SCRIPT), *recover], cwd=self.repo,
+                                   env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                process.communicate(timeout=.35)
+            self.assertTrue(pending.is_file())
+            self.assertEqual(marker.read_bytes(), old)
+        finally:
+            phase.with_suffix(".release").touch()
+            out, err = process.communicate(timeout=7)
+        self.assertEqual(process.returncode, 0, err)
+        self.assertEqual(json.loads(out)["recovery"], "reconciled")
+        final = json.loads(marker.read_bytes())
+        self.assertEqual(read_git("rev-parse", "HEAD"), final["sources"][-1]["merge"])
+        self.assertFalse(pending.exists())
+        recovers_as("no_pending")
+
     def test_batch_integration_creates_no_ff_merge_and_preview_is_ephemeral(self):
         bare = Path(self.temp.name) / "origin.git"
         subprocess.run(["git", "init", "--bare", str(bare)], check=True, capture_output=True)
@@ -8739,7 +8917,7 @@ class DbsctrctlTest(unittest.TestCase):
             "--github-account", "owner", "--github-repository", "owner/repo", env=env,
         ).stdout)
         integrated = json.loads(run(
-            self.repo, "batch-integrate", "--batch-id", "batch-1",
+            self.repo, "batch-integrate", "--manual", "--batch-id", "batch-1",
             "--source", "dbsctr/test/cycle-1", env=env,
         ).stdout)
         merge = integrated["sources"][0]["merge"]
@@ -8757,7 +8935,7 @@ class DbsctrctlTest(unittest.TestCase):
                                    text=True, check=True, capture_output=True).stdout
         self.assertNotIn("dbsctr-batch-batch-1-", worktrees)
         duplicate = run(
-            self.repo, "batch-integrate", "--batch-id", "batch-1",
+            self.repo, "batch-integrate", "--manual", "--batch-id", "batch-1",
             "--source", "dbsctr/test/cycle-1", env=env, ok=False,
         )
         self.assertIn("already integrated", duplicate.stderr)
@@ -8773,6 +8951,211 @@ class DbsctrctlTest(unittest.TestCase):
         self.assertIn("batch tip is not the recorded merge history", unrecorded.stderr)
         subprocess.run(["git", "worktree", "remove", "--force", created["worktree"]],
                        cwd=self.repo, check=True, capture_output=True)
+
+        # Each call is a new CLI process. The digest survives without a preview record.
+        exact = json.loads(run(
+            self.repo, "batch-create", "--batch-id", "pinned",
+            "--github-account", "owner", "--github-repository", "owner/repo", env=env,
+        ).stdout)
+        tree = Path(exact["worktree"])
+        record = records.parent / "batches/pinned.json"
+        initial = record.read_bytes()
+        a, b = "dbsctr/test/cycle-1", "dbsctr/test/cycle-2"
+        command = ("batch-integrate", "--batch-id", "pinned")
+        ordered_args = ("--source", a, "--source", b)
+        def preview():
+            return json.loads(run(self.repo, *command, *ordered_args, "--preview", env=env).stdout)
+        pinned = preview()
+        self.assertEqual(preview()["preview_digest"], pinned["preview_digest"])
+        self.assertEqual(record.read_bytes(), initial)
+        expected = ("--expected-preview-digest", pinned["preview_digest"])
+        def refs():
+            return subprocess.check_output(["git", "show-ref", "--heads"], cwd=self.repo, text=True)
+        def refusal(args, message):
+            before = refs()
+            out = run(self.repo, *command, *args, env=env, ok=False)
+            self.assertIn(message, out.stderr)
+            self.assertEqual(refs(), before)
+            self.assertEqual(record.read_bytes(), initial)
+            self.assertEqual(subprocess.check_output(
+                ["git", "status", "--porcelain"], cwd=tree, text=True), "")
+        refusal(ordered_args, "requires --expected-preview-digest")
+        refusal(("--source", b, "--source", a, *expected), "preview input drifted")
+        refusal((*ordered_args, "--expected-preview-digest", "0"*64), "preview input drifted")
+        refusal((*ordered_args, "--expected-preview-digest", "invalid"), "64-character")
+
+        # Simulate authority changes only in the bare fixture, then restore them.
+        primary = subprocess.check_output(["git", "rev-parse", "main"], cwd=self.repo, text=True).strip()
+        first = subprocess.check_output(["git", "rev-parse", a], cwd=self.repo, text=True).strip()
+        second = subprocess.check_output(["git", "rev-parse", b], cwd=self.repo, text=True).strip()
+        (bare / "objects/info/alternates").write_text(str(self.repo / ".git/objects") + "\n")
+        def bare_ref(ref, oid):
+            subprocess.run(["git", "--git-dir", str(bare), "update-ref", ref, oid],
+                           cwd=self.repo, check=True, capture_output=True)
+        bare_ref("refs/heads/main", first)
+        refusal((*ordered_args, *expected), "preview input drifted")
+        bare_ref("refs/heads/main", primary)
+        b_record = records / "cycle-2.json"
+        b_original = b_record.read_bytes()
+        replacement = json.loads(b_original)
+        replacement["delivery"]["published_feature_head"] = first
+        bare_ref("refs/heads/" + b, first)
+        b_record.write_text(json.dumps(replacement))
+        refusal((*ordered_args, *expected), "preview input drifted")
+        bare_ref("refs/heads/" + b, second)
+        b_record.write_bytes(b_original)
+
+        alternate_batch = json.loads(run(
+            self.repo, "batch-create", "--batch-id", "other", "--github-account", "owner",
+            "--github-repository", "owner/repo", env=env,
+        ).stdout)
+        self.assertEqual(alternate_batch["base"], primary)
+        wrong_batch = run(self.repo, "batch-integrate", "--batch-id", "other", *ordered_args,
+                          *expected, env=env, ok=False)
+        self.assertIn("preview input drifted", wrong_batch.stderr)
+
+        land = json.loads(run(self.repo, *command, *ordered_args, *expected, env=env).stdout)
+        self.assertEqual([row["sha"] for row in land["sources"]], [first, second])
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tree, text=True).strip()
+        self.assertEqual(head, land["sources"][-1]["merge"])
+        self.assertEqual(subprocess.check_output(
+            ["git", "reflog", "-1", "--format=%gs"], cwd=tree, text=True).strip(),
+            "merge " + head + ": Fast-forward")
+        applied = record.read_bytes()
+        stale = run(self.repo, *command, *ordered_args, *expected, env=env, ok=False)
+        self.assertIn("preview input drifted", stale.stderr)
+        self.assertEqual(record.read_bytes(), applied)
+
+        # A crash may leave a native merge but no batch acknowledgement.
+        ordered = json.loads(run(
+            self.repo, "batch-create", "--batch-id", "ordered-recovery",
+            "--github-account", "owner", "--github-repository", "owner/repo", env=env,
+        ).stdout)
+        ordered_tree = Path(ordered["worktree"])
+        subprocess.run(["git", "merge", "--no-ff", "--no-edit", "dbsctr/test/cycle-2"],
+                       cwd=ordered_tree, check=True, capture_output=True)
+        reverse = run(self.repo, "batch-integrate", "--manual", "--batch-id", "ordered-recovery",
+                      "--source", "dbsctr/test/cycle-1", "--source", "dbsctr/test/cycle-2",
+                      env=env, ok=False)
+        self.assertIn("batch tip is not the recorded merge history", reverse.stderr)
+        self.assertFalse((ordered_tree / "source-1.txt").exists())
+
+        resumable = json.loads(run(
+            self.repo, "batch-create", "--batch-id", "prefix-recovery",
+            "--github-account", "owner", "--github-repository", "owner/repo", env=env,
+        ).stdout)
+        resume_tree = Path(resumable["worktree"])
+        subprocess.run(["git", "merge", "--no-ff", "--no-edit", "dbsctr/test/cycle-1"],
+                       cwd=resume_tree, check=True, capture_output=True)
+        exact = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=resume_tree, text=True).strip()
+        resumed = json.loads(run(
+            self.repo, "batch-integrate", "--manual", "--batch-id", "prefix-recovery",
+            "--source", "dbsctr/test/cycle-1", "--source", "dbsctr/test/cycle-2", env=env,
+        ).stdout)
+        self.assertEqual([row["branch"] for row in resumed["sources"]],
+                         ["dbsctr/test/cycle-1", "dbsctr/test/cycle-2"])
+        self.assertEqual(resumed["sources"][0]["merge"], exact)
+
+
+        conflict = json.loads(run(
+            self.repo, "batch-create", "--batch-id", "conflict-atomic",
+            "--github-account", "owner", "--github-repository", "owner/repo", env=env,
+        ).stdout)
+        conflict_tree = Path(conflict["worktree"])
+        for number in (1, 2):
+            branch = f"dbsctr/test/conflict-{number}"
+            source_tree = Path(self.temp.name) / f"conflict-source-{number}"
+            subprocess.run(["git", "worktree", "add", "-b", branch, str(source_tree), "main"],
+                           cwd=self.repo, check=True, capture_output=True)
+            (source_tree / "conflicting.txt").write_text(f"source {number}\n")
+            subprocess.run(["git", "add", "conflicting.txt"], cwd=source_tree, check=True)
+            subprocess.run(["git", "commit", "-m", f"conflict {number}"], cwd=source_tree,
+                           check=True, capture_output=True)
+            sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source_tree, text=True).strip()
+            subprocess.run(["git", "push", "origin", branch], cwd=source_tree, check=True, capture_output=True)
+            (records / f"conflict-{number}.json").write_text(json.dumps({
+                "state": "completed", "delivery_intent": "draft_pr",
+                "delivery": {"branch": branch, "published_feature_head": sha},
+            }))
+        (source_tree / "dirty-sibling.txt").write_text("preserve me")
+        def protected_fixture_refs():
+            return subprocess.check_output(
+                ["git", "show-ref", "--heads"], cwd=self.repo, text=True
+            )
+        before = protected_fixture_refs()
+        conflict_args = ("batch-integrate", "--manual", "--batch-id", "conflict-atomic",
+                         "--source", "dbsctr/test/conflict-1", "--source", "dbsctr/test/conflict-2")
+        rejected = run(self.repo, *conflict_args, env=env, ok=False)
+        self.assertIn("batch trial merge conflict", rejected.stderr)
+
+        # Preserve a real conflict and its index, but force stdout-only
+        # diagnostics. Also distinguish a non-conflict error whose stderr
+        # happens to contain the word conflict.
+        real_git = shutil.which("git")
+        shim_dir = Path(self.temp.name) / "batch-output-control"
+        shim_dir.mkdir()
+        shim = shim_dir / "git"
+        nonconflict = shim_dir / "force-nonconflict"
+        shim.write_text(f"""#!{sys.executable}
+import os, subprocess, sys
+from pathlib import Path
+args = sys.argv[1:]
+if args[:3] == ["merge", "--no-ff", "--no-edit"]:
+    if Path({str(nonconflict)!r}).exists():
+        sys.stderr.write("conflict private-sentinel-not-for-output\\n")
+        sys.exit(2)
+    result = subprocess.run([{real_git!r}, *args], capture_output=True)
+    sys.stdout.buffer.write(result.stdout + result.stderr)
+    sys.exit(result.returncode)
+os.execv({real_git!r}, [{real_git!r}, *args])
+""")
+        shim.chmod(0o700)
+        shim_env = {**env, "PATH": str(shim_dir) + os.pathsep + env["PATH"]}
+        stdout_only = run(self.repo, *conflict_args, env=shim_env, ok=False)
+        self.assertEqual(stdout_only.stderr, rejected.stderr)
+        self.assertEqual(protected_fixture_refs(), before)
+        nonconflict.touch()
+        unrelated = run(self.repo, *conflict_args, env=shim_env, ok=False)
+        self.assertIn("batch trial merge failed without unmerged entries", unrelated.stderr)
+        self.assertNotIn("private-sentinel-not-for-output", unrelated.stderr)
+        self.assertEqual(protected_fixture_refs(), before)
+        self.assertEqual(subprocess.check_output(
+            ["git", "status", "--porcelain"], cwd=conflict_tree, text=True), "")
+        self.assertEqual((source_tree / "dirty-sibling.txt").read_text(), "preserve me")
+        self.assertFalse((conflict_tree / "conflicting.txt").exists())
+
+        drift = json.loads(run(
+            self.repo, "batch-create", "--batch-id", "trial-drift",
+            "--github-account", "owner", "--github-repository", "owner/repo", env=env,
+        ).stdout)
+        drift_tree = Path(drift["worktree"])
+        changing = Path(self.temp.name) / "moving-source"
+        moving = "dbsctr/test/cycle-2"
+        subprocess.run(["git", "worktree", "add", str(changing), moving],
+                       cwd=self.repo, check=True, capture_output=True)
+        (changing / "source-2.txt").write_text("advanced during trial")
+        subprocess.run(["git", "commit", "-am", "advance fixture source"], cwd=changing,
+                       check=True, capture_output=True)
+        advanced = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=changing, text=True).strip()
+        (bare / "objects/info/alternates").write_text(str(self.repo / ".git/objects") + "\n")
+        hook = self.repo / ".git/hooks/pre-merge-commit"
+        hook.write_text(
+            "#!/bin/sh\n"
+            'git --git-dir="$FIXTURE_BARE" update-ref refs/heads/dbsctr/test/cycle-2 "$FIXTURE_ADVANCED"\n'
+        )
+        hook.chmod(0o700)
+        try:
+            before = protected_fixture_refs()
+            drifted = run(self.repo, "batch-integrate", "--manual", "--batch-id", "trial-drift",
+                          "--source", moving, ok=False,
+                          env={**env, "FIXTURE_BARE": str(bare), "FIXTURE_ADVANCED": advanced})
+            self.assertIn("batch source drifted", drifted.stderr)
+            self.assertEqual(protected_fixture_refs(), before)
+            self.assertEqual(subprocess.check_output(
+                ["git", "status", "--porcelain"], cwd=drift_tree, text=True), "")
+            self.assertEqual((source_tree / "dirty-sibling.txt").read_text(), "preserve me")
+        finally:
+            hook.unlink()
 
     def test_batch_finalize_closes_admission_and_requires_current_dvc_evidence(self):
         managed = Path(self.temp.name) / "batch-managed"
@@ -8834,11 +9217,11 @@ class DbsctrctlTest(unittest.TestCase):
             "--github-account", "owner", "--github-repository", "owner/repo", env=env,
             script=controller)
         created_metadata = batch_path.read_text()
-        run(self.repo, "batch-integrate", "--batch-id", "graph-batch", "--source", branch,
+        run(self.repo, "batch-integrate", "--manual", "--batch-id", "graph-batch", "--source", branch,
             env=env, script=controller)
         batch_path.write_text(created_metadata)
         recovered = json.loads(run(
-            self.repo, "batch-integrate", "--batch-id", "graph-batch", "--source", branch,
+            self.repo, "batch-integrate", "--manual", "--batch-id", "graph-batch", "--source", branch,
             env=env, script=controller).stdout)
         self.assertEqual(recovered["sources"][0]["sha"], sha)
         plain_branch = "dbsctr/test/plain-source"
@@ -8854,7 +9237,7 @@ class DbsctrctlTest(unittest.TestCase):
             "delivery": {"branch": plain_branch, "published_feature_head": plain_sha},
         }))
         subprocess.run(["git", "switch", "main"], cwd=self.repo, check=True, capture_output=True)
-        mixed = run(self.repo, "batch-integrate", "--batch-id", "graph-batch",
+        mixed = run(self.repo, "batch-integrate", "--manual", "--batch-id", "graph-batch",
                     "--source", plain_branch, env=env, ok=False, script=controller)
         self.assertIn("Graphify selection changed", mixed.stderr)
         integrated_metadata = batch_path.read_text()
@@ -8892,7 +9275,7 @@ class DbsctrctlTest(unittest.TestCase):
             self.repo, "batch-finalize", "--batch-id", "graph-batch", env=env,
             script=controller).stdout)
         self.assertEqual(recovered_graph["graph"]["commit"], finalized["graph"]["commit"])
-        closed = run(self.repo, "batch-integrate", "--batch-id", "graph-batch",
+        closed = run(self.repo, "batch-integrate", "--manual", "--batch-id", "graph-batch",
                      "--source", branch, env=env, ok=False, script=controller)
         self.assertIn("admission is closed", closed.stderr)
         blocked = run(self.repo, "batch-publish", "--batch-id", "graph-batch",
