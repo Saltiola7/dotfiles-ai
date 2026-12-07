@@ -1,5 +1,13 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## GitHub issue inventory — Separate PRs from the issue budget
+
+Keep the GitHub all-state scan bounded while counting only issues against the
+issue budget. Incomplete or ambiguous listings still hold before create.
+Forgejo limits are unchanged. The offline create coordinator prevents replay
+within one journal, not across independent owners. This source-only change
+does not adopt existing issues or enable live routing or writes.
+
 ## LOCAL-COMPOSITION-001 — Recover exact local batches without replay
 
 - Pin local apply to its ordered preview and preserve the batch lock until the
