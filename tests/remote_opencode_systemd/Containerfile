@@ -26,9 +26,9 @@ COPY run_onchange_after_install-01-remote-opencode.sh.tmpl run_after_install-04-
 # Reuse the public RHEL installer's checksum-verified chezmoi download, without
 # running the installer itself.
 COPY install/rhel.py /opt/f01/rhel.py
-COPY tests/remote_opencode_systemd/boot-smoke.sh tests/remote_opencode_systemd/verify-user.py /opt/f01/
+COPY tests/remote_opencode_systemd/boot-smoke.sh tests/remote_opencode_systemd/verify-user.py tests/remote_opencode_systemd/verify-foreign.py /opt/f01/
 RUN chmod 0755 /opt/f01/boot-smoke.sh \
-    && chmod 0644 /opt/f01/verify-user.py /opt/f01/rhel.py \
+    && chmod 0644 /opt/f01/verify-user.py /opt/f01/verify-foreign.py /opt/f01/rhel.py \
     && install -d -m 0700 /var/lib/f01
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]

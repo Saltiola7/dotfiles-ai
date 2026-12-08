@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 import fcntl
 import hashlib
-from http.client import HTTPConnection, HTTPException
+from http.client import HTTPException, HTTPResponse
 import json
 import os
 from pathlib import Path
@@ -42,22 +42,30 @@ class Service:
     authorization: str
 
 
+class PeerUnverified(ValueError):
+    """The connected endpoint is not proven to be the registered service."""
+
+
+class IdentityMismatch(ValueError):
+    """The authenticated service reported another process identity."""
+
+
 def verify_connected_peer(sock: socket.socket, pid: int, deadline: float) -> None:
     """Prove this TCP connection terminates in the registered same-user process.
 
     Checking a listening port before connect races service replacement. Verify
-    the server end of this established connection before writing any HTTP bytes.
-    The managed RHEL target is Linux x86-64 on IPv4 loopback.
+    the server end of this established connection before writing anything but
+    the fixed method token. The managed RHEL target is Linux x86-64 on IPv4 loopback.
     """
     client, client_port = sock.getsockname()
     server, server_port = sock.getpeername()
     if server != "127.0.0.1" or client != server:
-        raise ValueError("connected peer is not loopback")
+        raise PeerUnverified("connected peer is not loopback")
     pair = [f"0100007F:{server_port:04X}", f"0100007F:{client_port:04X}"]
     proc = Path("/proc") / str(pid)
     uid = os.getuid()
     if proc.stat().st_uid != uid:
-        raise ValueError("registered process has wrong owner")
+        raise PeerUnverified("registered process has wrong owner")
     while time.monotonic() < deadline:
         with Path("/proc/net/tcp").open() as table:
             expected = {f"socket:[{f[9]}]" for line in table if len(f := line.split()) >= 10
@@ -72,29 +80,47 @@ def verify_connected_peer(sock: socket.socket, pid: int, deadline: float) -> Non
         # connect() may complete before the service's accept(). Never credit a
         # listening socket, another user's socket or an unobservable peer.
         time.sleep(0.01)
-    raise ValueError("connected peer identity unavailable")
+    raise PeerUnverified("connected peer identity unavailable")
 
 
 def send_local(target: tuple[str, int], pid: int, method: str, path: str, auth: str, timeout: float) -> object:
-    conn = HTTPConnection(*target, timeout=timeout)
-    try:
-        deadline = time.monotonic() + timeout
-        conn.connect()
-        if conn.sock is None:
-            raise OSError("local OpenCode connection unavailable")
-        verify_connected_peer(conn.sock, pid, deadline)
-        conn.request(method, path, headers={"Authorization": auth, "Accept": "application/json"})
-        response = conn.getresponse()
-        if response.status != 200:
-            raise OSError("local OpenCode response unavailable")
-        data = response.read(1_048_577)
-        if len(data) > 1_048_576:
-            raise ValueError("oversized activity response")
-        return json.loads(data)
-    except HTTPException as exc:
-        raise OSError("invalid local OpenCode response") from exc
-    finally:
-        conn.close()
+    """GET one activity route from the verified local service.
+
+    The native listener defers accept() until client data arrives, so proving
+    the peer before writing cost about a second per request. Only the constant
+    method token precedes the proof; path, query and credentials follow it.
+    """
+    if method != "GET":
+        raise ValueError("unsupported activity method")
+    deadline = time.monotonic() + timeout
+    with socket.create_connection(target, timeout=timeout) as sock:
+        sock.sendall(b"GET ")
+        verify_connected_peer(sock, pid, deadline)
+        sock.sendall(
+            f"{path} HTTP/1.1\r\nHost: {target[0]}:{target[1]}\r\nAccept-Encoding: identity\r\n"
+            f"Authorization: {auth}\r\nAccept: application/json\r\nConnection: close\r\n\r\n".encode("ascii"))
+        response = HTTPResponse(sock, method=method)
+        try:
+            response.begin()
+            if response.status != 200:
+                raise OSError("local OpenCode response unavailable")
+            data = response.read(1_048_577)
+        except HTTPException as exc:
+            raise OSError("invalid local OpenCode response") from exc
+        finally:
+            response.close()
+    if len(data) > 1_048_576:
+        raise ValueError("oversized activity response")
+    return json.loads(data)
+
+
+def failure_reason(error: BaseException) -> str:
+    """Bounded class of an observation failure; never its message."""
+    if isinstance(error, TimeoutError):
+        return "deadline"
+    if isinstance(error, (PeerUnverified, ConnectionError)):
+        return "peer"
+    return "identity" if isinstance(error, IdentityMismatch) else "response"
 
 
 def registered_service(registration: Path) -> Service:
@@ -129,7 +155,7 @@ def authenticated_reader(service: Service, send: Send) -> ReadActivity:
 
     info = get("/api/info", None)
     if not isinstance(info, dict) or info.get("pid") != service.pid or not isinstance(info.get("version"), str):
-        raise ValueError("native service identity mismatch")
+        raise IdentityMismatch("native service identity mismatch")
 
     def read(route: str, query: dict[str, str] | None) -> object:
         if route not in ACTIVITY_ROUTES:
@@ -197,32 +223,43 @@ def global_activity(read: ReadActivity) -> Activity:
     return "busy" if jobs else "idle"
 
 
-def observe_activity(read: ReadActivity) -> Activity:
-    """Read native activity metadata only; missing scope is not evidence of idle."""
+def unknown(note: dict, reason: str) -> Activity:
+    note["reason"] = reason
+    return "unknown"
+
+
+def observe_activity(read: ReadActivity, note: dict | None = None) -> Activity:
+    """Read native activity metadata only; missing scope is not evidence of idle.
+
+    `note` receives the bounded failure reason and the loaded-location count.
+    """
+    note = {} if note is None else note
     try:
         activity = global_activity(read)
         if activity != "idle":
-            return activity
+            return unknown(note, "response") if activity == "unknown" else activity
         locations = loaded_locations(read("/api/debug/location", None))
+        note["locations"] = len(locations)
         for directory in sorted(locations):
             result = read("/api/shell", {"location[directory]": directory})
             if not isinstance(result, dict) or result.get("location") != {"directory": directory}:
-                return "unknown"
+                return unknown(note, "response")
             shells = response_data(result)
             if not isinstance(shells, list):
-                return "unknown"
+                return unknown(note, "response")
             for shell in shells:
                 if not isinstance(shell, dict) or shell.get("status") not in SHELL_STATES:
-                    return "unknown"
+                    return unknown(note, "response")
                 if shell["status"] == "running":
                     return "busy"
         if loaded_locations(read("/api/debug/location", None)) != locations:
-            return "unknown"
+            return unknown(note, "location_changed")
         # Recheck global work after reading location-scoped shells. This is a
         # bounded snapshot, not proof that no work can start after it returns.
-        return global_activity(read)
-    except (OSError, ValueError, TypeError):
-        return "unknown"
+        activity = global_activity(read)
+        return unknown(note, "response") if activity == "unknown" else activity
+    except (OSError, ValueError, TypeError) as error:
+        return unknown(note, failure_reason(error))
 
 
 def refresh_activity(state: Path, spool: Path, request: Path, read: ReadActivity, now: int) -> Activity:
@@ -341,8 +378,10 @@ def present(state: Path, spool: Path, request: Path, source: str, seconds: int, 
 def sample_registered(state: Path, spool: Path, request: Path, registration: Path, *,
                       proc: Path = Path("/proc"), send: Send = send_local,
                       wall: Callable[[], float] = time.time,
-                      monotonic_ns: Callable[[], int] = time.monotonic_ns) -> Activity:
+                      monotonic_ns: Callable[[], int] = time.monotonic_ns,
+                      note: dict | None = None) -> Activity:
     """The opted-in observer. Serialize samples, but never hold the writer lock during HTTP."""
+    note = {} if note is None else note
     check_paths(state, spool, request)
     with locked(state / "observer.lock"):
         started = monotonic_ns() // 1_000_000
@@ -351,9 +390,13 @@ def sample_registered(state: Path, spool: Path, request: Path, registration: Pat
         try:
             service = registered_service(registration)
             generation = service_generation(service.pid, proc)
-            activity = observe_activity(authenticated_reader(service, send))
         except (OSError, ValueError, TypeError, RecursionError):
-            activity = "unknown"
+            activity = unknown(note, "registration")
+        else:
+            try:
+                activity = observe_activity(authenticated_reader(service, send), note)
+            except (OSError, ValueError, TypeError, RecursionError) as error:
+                activity = unknown(note, failure_reason(error))
         with locked(state / "lock"):
             if activity != "unknown" and service is not None:
                 try:
@@ -361,9 +404,9 @@ def sample_registered(state: Path, spool: Path, request: Path, registration: Pat
                     if (not 0 <= started < 10**16 or not 0 <= age <= MAX_OBSERVATION_MS
                             or registered_service(registration) != service
                             or service_generation(service.pid, proc) != generation):
-                        activity = "unknown"
+                        activity = unknown(note, "generation_changed")
                 except (OSError, ValueError, TypeError, RecursionError):
-                    activity = "unknown"
+                    activity = unknown(note, "generation_changed")
             now = int(wall())
             if activity == "busy":
                 publish_locked(state, spool, request, now, source="agent", seconds=CAPS["agent"])
@@ -371,6 +414,20 @@ def sample_registered(state: Path, spool: Path, request: Path, registration: Pat
                 marker = f"idle-v1 {generation} {started}\n".encode("ascii") if activity == "idle" else None
                 publish_locked(state, spool, request, now, idle=marker)
             return activity
+
+
+def diagnosed_sample(state: Path, spool: Path, request: Path, registration: Path) -> Activity:
+    """Enrolled sample plus one bounded stderr line; stdout and exit status are unchanged."""
+    note = {"reason": "none", "locations": 0}
+    started = time.monotonic()
+    try:
+        activity = sample_registered(state, spool, request, registration, note=note)
+    except (OSError, ValueError, TypeError, RecursionError):
+        activity = unknown(note, "publication")
+    elapsed = round((time.monotonic() - started) * 1000)
+    print(f"observation={activity} reason={note['reason']} elapsed_ms={elapsed} "
+          f"locations={note['locations']}", file=sys.stderr)
+    return activity
 
 
 def main() -> int:
@@ -393,7 +450,7 @@ def main() -> int:
             return 0
         if (os.environ.get("DOTFILES_AI_IDLE_HOLD_ENABLED") == "1"
                 and os.environ.get("DOTFILES_AI_IDLE_OBSERVATION_V1") == "1"):
-            activity = sample_registered(args.state, args.spool, request, args.registration)
+            activity = diagnosed_sample(args.state, args.spool, request, args.registration)
         else:
             activity = refresh_activity(
                 args.state, args.spool, request,

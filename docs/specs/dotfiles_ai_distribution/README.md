@@ -143,6 +143,9 @@ The [remote agent idle contract](features/remote-agent-idle.md) covers stable
 attachment, report-only orphan detection, and bounded holds for active work.
 On an enrolled host, a separate opt-in distinguishes a fresh idle observation
 of the current service from a failed observation. An expired hold alone cannot.
+Each activity request writes only the fixed method token before proving the
+connected peer, so observation time does not grow with loaded locations. A failed
+or slow sample reports a bounded reason class.
 
 The [remote Worktrunk policy](features/remote-worktrunk-policy.md) supplies the
 shared remote storage guard's policy. Explicit remote apply initializes absent

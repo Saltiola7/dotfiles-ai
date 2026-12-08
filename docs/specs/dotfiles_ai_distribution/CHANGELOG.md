@@ -1,5 +1,34 @@
 # dotfiles-ai Distribution Changelog
 
+## OCIDLE-LATENCY-002 — Run the plugin transition test where bun exists
+
+Corrective follow-up to the PR for OCIDLE-LATENCY-001. The UBI smoke lane runs
+`tests/test_remote_agent_hold.py` without bun, so the bun-based plugin
+transition test failed there: 1 failed, 97 passed. That test now has its own
+module. The full suite installs bun and still fails if it is missing; the
+smoke lane no longer selects it. Behavior is unchanged. Locally the smoke-lane
+set passes without bun, and the moved test passes with it. Target: the same
+draft PR.
+
+## OCIDLE-LATENCY-001 — Keep idle observations fast with many loaded locations
+
+The native listener accepts a connection only after the client's first bytes.
+Proving the peer before writing anything therefore cost about a second per
+request, and an enrolled host's first natural idle window failed safe. The
+presenter now writes only `GET ` before proving the peer, then sends path,
+query and credentials. Each sample reports one bounded diagnostic line, and
+the plugin logs unavailable, slow and restored transitions.
+
+Source `eec118ef` / `b48a3b72`. A deferred-accept fixture with 50 locations
+returned `unknown` before the fix and `idle` in 0.43 s after it. Tests cover
+the byte order for accepted and refused peers, every reason class and the
+plugin transitions. On the live service the same 9 requests took 0.045 s,
+down from 9.214 s. Hosted proof adds 16 native locations and another Unix
+user's listener. Target: a draft PR to `main`. Deploy applies only the
+presenter and plugin for the operator, then needs one owner-scheduled
+service restart. Operate is the coordinator's many-location and natural-stop
+proof.
+
 ## OCIDLE-HEALTH-001 — Distinguish verified idle from a lost observer
 
 An enrolled RHEL presenter can publish a fresh idle observation for the

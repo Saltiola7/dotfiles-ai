@@ -1,7 +1,8 @@
 # Remote OpenCode: stable attachment and bounded activity
 
-**Status: numeric holds and the report-only watchdog shipped; the idle-observation
-extension below is proposed and default-off.** The distribution owns the user service, managed launcher,
+**Status: numeric holds, the report-only watchdog and the default-off enrolled idle
+observation shipped. [Observation latency, peer verification and diagnostics](#observation-latency-peer-verification-and-diagnostics)
+is specified; its Build awaits registration approval.** The distribution owns the user service, managed launcher,
 user-level orphan watchdog and OpenCode activity plugin on the generic RHEL target. The host
 owner decides whether to consume a hold or stop the guest. The [Engineering Profile](../PROFILE.md),
 [Product Intent](../PRODUCT.md) and [boot service contract](remote-opencode-service.md) apply.
@@ -104,9 +105,9 @@ reconciles activity on runtime transitions and at most one in-flight sample, wit
 minute heartbeat for missed events. Loaded locations are enumerated before checking
 their shell registries; empty global active-session and job lists alone are not enough.
 
-## Proposed follow-up: distinguish verified idle from loss of observation
+## Enrolled idle observation: distinguish verified idle from loss of observation
 
-**Proposed for separate Build approval; off by default.** The numeric-only release
+**Shipped in OCIDLE-HEALTH-001; off by default.** The numeric-only release
 leaves the last expiry untouched on both `idle` and `unknown`. In a disposable
 2.3.2 session the presenter returned `unknown` while a local provider was still
 waiting and `idle` after it finished. The file contents, inode and timestamps
@@ -158,6 +159,98 @@ marker is limited to its own UID, current enrolled service generation and a
 single fresh observation. It does not establish process role, draft safety or
 host-wide inactivity and cannot override any independent host signal.
 
+## Observation latency, peer verification and diagnostics
+
+**Specified; Build awaits registration approval. Elevated risk, draft PR.** It changes the order of bytes at a
+security boundary and the reliability of the enrolled idle observation. The hold
+protocol, marker format, opt-ins and host interface are unchanged.
+
+**Field finding (OpenCode 2.3.2, managed RHEL host).** The first natural idle window
+on an enrolled host did not stop. It failed safe: the observer returned `unknown`,
+no marker was published and the host kept ordinary accounting. The shared
+service's listener completes `accept()` only when the client's first bytes arrive,
+or after the kernel's first SYN-ACK retransmission. Until then, the server half of
+the connection stays in `SYN_RECV`. The presenter verified the connected peer
+before writing anything, so each request waited about one second (1.015–1.035 s
+measured). After a 4-byte prefix, verification took 0.003–0.004 s. One idle
+observation makes seven requests plus one per loaded location, within a 15-second
+deadline. At roughly eight loaded locations it timed out, so it depended on how
+many projects the user had recently opened.
+
+| Step of each activity request | Rule |
+|---|---|
+| Connect | IPv4 loopback endpoint from the private registration only (unchanged). |
+| Before verifying the connected peer | Write exactly four ASCII bytes, `GET ` (method token and one space). No path, query, header, credential, location or host-specific byte. |
+| Verify | Unchanged and equally strict: the server end of **this** established connection is a socket held by the registered PID, owned by the invoking UID. Retry only within the request deadline. |
+| After verification | Write the rest of the same HTTP/1.1 request: path and query, version, `Host`, `Authorization`, `Accept` and `Connection: close`. No proxy, redirect or keep-alive. |
+| Verification fails | Close without writing more. The sample is `unknown`. A foreign listener can have received only the four-byte token. |
+| Response | Unchanged: `/api/info` identity first, status 200, at most 1 MiB, JSON, route allowlist. |
+
+Keep the per-request timeout of at most 3 seconds, the 15-second observation
+deadline, the 90-second maximum marker age and serial requests. Pooling, parallel
+reads and a longer deadline are out of scope. Each would leave a per-observation
+cost tied to the listener's accept behavior or to the number of loaded locations.
+
+**Multiple users.** A presenter speaks only for its own UID, registration, private
+state and slot; samplers of different users share nothing. If another user's
+process holds the registered endpoint, for example after a service replacement,
+the sample is `unknown`. That process has received at most `GET `. After the
+legitimate service recovers, the next sample is valid again.
+
+**Diagnostics.** Presenter stdout and exit status are unchanged: `idle` or `busy`
+exit 0 and `unknown` exits 75. Manual and sequence modes are unchanged. A
+registration sample writes at most one stderr line:
+
+```text
+observation=OUTCOME reason=REASON elapsed_ms=N locations=N
+```
+
+`REASON` is one of `none`, `registration`, `peer`, `identity`, `deadline`, `response`,
+`location_changed`, `generation_changed` or `publication`. `elapsed_ms` is measured
+on the monotonic clock from the start of the sample. `locations` is the number of
+loaded locations read, or 0 if the sample didn't get that far. The line never
+contains paths, directory names, ports, URLs, session or process IDs, credentials
+or exception text.
+
+The plugin accepts only a line matching that exact grammar; anything else becomes
+`reason=unreported`. It never logs presenter output verbatim. It logs once per
+transition between three states:
+- **Unavailable:** `OpenCode idle hold unavailable (reason=R, elapsed_ms=N, locations=N)`.
+- **Slow:** a successful sample above 7,500 ms, half the deadline. It logs
+  `OpenCode idle observation slow (elapsed_ms=N of 15000, locations=N)`.
+- **Restored:** returning to normal logs `OpenCode idle hold restored (elapsed_ms=N, locations=N)`.
+
+The process timeout stays above the presenter deadline. Either component can be
+upgraded first: an old plugin ignores the line, and an old presenter yields
+`reason=unreported`. A plugin change loads only when that user's shared service
+restarts, which the owner schedules. The presenter takes effect on its next sample.
+
+**Acceptance.**
+- **Deferred-accept fixture:** a deterministic local listener defers accept until
+  data arrives (Linux `TCP_DEFER_ACCEPT`), with at least 50 loaded locations and
+  empty shell registries. The predecessor's order of bytes must return `unknown`
+  (failing first). The fix returns `idle` within the production deadline. Record
+  the request count and elapsed time.
+- **Byte-order contract:** for a refused peer, exactly `GET ` reaches the socket
+  before close. For an accepted peer, no credential or path byte is written before
+  verification succeeds.
+- **Native service:** in the disposable service fixture, load at least 16 locations
+  through supported session creation and require an `idle` sample, recording count
+  and time.
+- **Two users:** use two Unix users with distinct ports. A listener owned by the
+  other user on the registered endpoint yields `unknown`. Its received bytes are at
+  most `GET `, and the owner's later sample recovers.
+- **Diagnostics:** cover every reason class, the slow and restored transitions and
+  malformed lines. Use synthetic inputs only: no real prompts, sessions or
+  credentials.
+
+**Delivery and recovery.** No versioned release. Deploy: the owner applies the
+merged presenter and plugin for each enrolled user, then schedules the service
+restart. Operate: site evidence with many loaded locations and a natural idle
+window belongs to the host owner. Rolling back to the predecessor restores the
+location-count limit and fails safe; the host keeps the VM up. Enrollment and host
+accounting don't change.
+
 ## Qualification and recovery
 
 - Test with a fake clock and synthetic same-user clients: reconnect on the same port; two users with
@@ -187,7 +280,8 @@ host-wide inactivity and cannot override any independent host signal.
 | State and interaction | Required: the state/action table above distinguishes a parked client from a quiet, active turn. |
 | Boundary and data/trust | Required: user service → user plugin/presenter → bounded host request. Only the user-level watchdog addresses an owned client; power belongs to the host. |
 | Dependency/deployment | Required: prove the user signal before the host discounts UI CPU; reverse that order on rollback. |
-| Schema | Required: the observation/writer table distinguishes the existing numeric deadline from the proposed, enrolled-only idle record. |
+| Schema | Required: the observation/writer table distinguishes the existing numeric deadline from the enrolled-only idle record. The diagnostic grammar above is the only new payload. |
+| Interaction (request byte order) | Required: the request-step table above. A sequence diagram would repeat its single ordering rule. |
 | Quantitative | Not applicable: age and duration limits are acceptance boundaries, not measured trends. |
 
 **Text equivalent:** A managed client can reconnect to its user's service. A confirmed orphan
