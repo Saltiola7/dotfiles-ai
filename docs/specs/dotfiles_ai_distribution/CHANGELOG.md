@@ -1,5 +1,15 @@
 # dotfiles-ai Distribution Changelog
 
+## OCIDLE-LATENCY-002 — Run the plugin transition test where bun exists
+
+Corrective follow-up to the PR for OCIDLE-LATENCY-001. The UBI smoke lane runs
+`tests/test_remote_agent_hold.py` without bun, so the bun-based plugin
+transition test failed there: 1 failed, 97 passed. That test now has its own
+module. The full suite installs bun and still fails if it is missing; the
+smoke lane no longer selects it. Behavior is unchanged. Locally the smoke-lane
+set passes without bun, and the moved test passes with it. Target: the same
+draft PR.
+
 ## OCIDLE-LATENCY-001 — Keep idle observations fast with many loaded locations
 
 The native listener accepts a connection only after the client's first bytes.
