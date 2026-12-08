@@ -1,5 +1,13 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## GitHub Discovery link/read — Verify exact public issue identity
+
+Add a separate typed Discovery receipt and an offline-qualified, default-off
+public issue read. Require exact receipt and native identity before accepting
+an issue link. The 383-case focused suite covers synthetic authority, the
+two-GET public transport, and malformed or mismatched responses. No issue
+writes, production routing, installation, or live receipt issuance.
+
 ## GitHub issue inventory — Separate PRs from the issue budget
 
 Keep the GitHub all-state scan bounded while counting only issues against the
