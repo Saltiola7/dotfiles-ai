@@ -23,8 +23,11 @@ PR #403 (`8e53ab70`).
 (INT-001) landed in PR #426 (`390d2079`), completing all 11 controller
 findings in ten source slices. The helper-only workstation rollout from
 `6f8de852` passed nine installed-helper tests including the disposable
-service restart. The [deployment handoff](#deployment-handoff-int-020)
-tracks first-consumer acceptance and the remaining owner work.
+service restart. The installed RHEL helper also passed Deploy and Operate,
+including a fresh completion check. The
+[deployment handoff](#deployment-handoff-int-020) records the post-boot
+controller evidence, installed DVC acceptance and partial Herdr restore
+verification. The OpenCode findings are recorded below.
 Use synthetic repositories and fixtures throughout. Runtime
 records, client identities, consumer coordinates and operational logs
 stay in private custody.
@@ -51,11 +54,11 @@ source establishes the mechanism. No production failure was replayed.
 | INT-009 | Recording-time argv sanitization drops ordinary positional arguments. Preserve approved structural flags and repository-relative test selectors in new evidence; keep private paths, arbitrary shell bodies and secret arguments out of display and custody. Historical redaction is irreversible. |
 | INT-010 | Approved plans already declare exact command and inputs; `evidence-plan` omits the invocation. Surface the approved invocation with appropriate privacy filtering. Test a disposable nested Python project whose environment and `--confcutdir` match its CI authority through the actual evidence entry point. |
 | INT-011 | Evidence checkout isolation is Linux-only. Report unsupported platform early, without changing macOS `initiative-check`. |
-| INT-012 | Cache bootstrap rejects every nonempty DVC `committed` result; `--check` only verifies configured state. Admit independently proven absent, never-hydrated tracked outputs on a clean fresh linked checkout; preserve refusals for present/modified data, unsafe names and ambiguous deletions. |
+| INT-012 | The original bootstrap refused a clean tracked pointer whose parent DVC ignored. The two helpers from #437 passed installed RHEL acceptance for this case; a real pointer deletion still refused before configuration or cache creation. |
 | INT-013 | A held TUI rebuild can show its desired layout while recovery remains pending. Exit 75 did not identify the failed check. PR #411 retired that controller and fixture. Exact client restoration and zero duplicates now belong to the stock Herdr cutover; matching pane counts alone cannot establish either. |
 | INT-014 | The managed `opencode --session ID` wrapper selects the authenticated shared-client helper; explicit `--server` bypasses it. Document the wrapper as the operator entry point. |
-| INT-015 | Discovery writers intentionally lack shell; builder profiles permit some focused checks. Diagnose a permitted command denied by the effective native V2 builder policy before changing any grants. |
-| INT-016 | `$USER` was reported absent. Trace the actual shell's parent between the managed TUI and shared OpenCode service; if confirmed, supply the NSS-resolved name at the owning launch boundary. |
+| INT-015 | The matched compound builder request included an approval-sensitive worktree creation and was denied before execution. The rejecting actor and exact subcommand are unknown. The owner closed the report and retained the existing permissions. |
+| INT-016 | The historical shell printed the `${USER:-…}` fallback, establishing that `USER` was missing or empty. Current RHEL processes have the NSS account; both services started after the incident. The owner recorded the first historical omission as unknown and closed the investigation. |
 | INT-017 | Company IaC already moved its bootstrap off the affected credential CLI. Vendor lookup behavior was not independently verified; no credential, workspace or vendor change is selected here. |
 | INT-018 | Split `pane run` arguments were reported as a candidate usage error. The selected stock binary accepts and executes them under its documented variadic interface. Preserve that interface; shell-only input was proposed separately upstream. |
 | INT-019 | `pane run` can type into a waiting agent. Route the shell-only option with INT-018; unknown or non-shell foreground must receive zero input. |
@@ -65,10 +68,10 @@ source establishes the mechanism. No production failure was replayed.
 | Slice | Owner, writable scope and prerequisite |
 |---|---|
 | Reconciliation ownership | Lifecycle maintainer; A7 and A8 shipped together in #403 because Final Push and the evidence path share ownership proof. Directory object closure remains unverified. |
-| Evidence usability | Lifecycle maintainer; source and the workstation helper are delivered. An approved gate on the intended consumer is still needed. |
-| Worktree bootstrap | Distribution maintainer; clean cold checkout passed on the pinned DVC runtime. The staged-pointer case reproduced the refusal, which protects modified state. Need the failing case's sanitized status shape and Git cleanliness before opening a fix. |
+| Evidence usability | Lifecycle maintainer; the installed RHEL helper passed both approved gates and both fresh completion observations. A changed activation requires new evidence. |
+| Worktree bootstrap | Distribution maintainer; the [cold-pointer contract](../../specs/dotfiles_ai_distribution/features/cold-checkout-pointer-discovery.md) and its [installed acceptance](#cold-dvc-bootstrap-qualification-int-012) are verified for the independently proven case. |
 | Managed TUI recovery and client guidance | Distribution maintainer; #411 retired the old controller and its rebuild fixture on `main`. The [RHEL cutover contract](../../specs/dotfiles_ai_distribution/features/rhel-target.md#workspace-cutover-and-live-acceptance-int-100) owns retained journal state and verification. Its restore section already names the managed `opencode --session <id>` entry point; explicit `--server` uses the native route rather than this wrapper selection. The 255 distribution and shared-service tests passed; they do not establish a live cutover. |
-| Agent environment and permissions | OpenCode control-plane/shared-service owners. #420 landed exact helper base lookup. Three native tests passed on OpenCode 2.4.3 using disposable configuration and a synthetic provider: exact base inspection, unrelated-command refusals and role boundaries. This does not reproduce the original builder denial; capture the effective role, rejected command shape and decision before changing grants. For `$USER`, compare presence and NSS identity at the actual pane-shell parent and shared-service launch boundaries; a check in this agent shell is not equivalent. |
+| Agent environment and permissions | OpenCode control-plane/shared-service owners. #420 qualified exact helper base lookup with three native tests. The matched denial was a compound primary `build` request containing `wt switch --create`, Git fetch and cache setup; the native decision was `PermissionRejected` before shell execution. It was not a standalone base query or a Discovery writer call. The managed worktree rule asks for approval; the retained error does not identify who rejected the request or which subcommand prompted. See the [launch-boundary evidence](#opencode-shell-environment-baseline-int-016). |
 | Herdr pane behavior | Herdr maintainer. Both behaviors reproduced on the Arch package and the checksum-verified upstream Linux x86_64 0.9.5 asset selected for RHEL. Upstream [#3260](https://github.com/herdrdev/herdr/issues/3260) confirms raw terminal input is intentional. The opt-in shell-only proposal is posted in [Herdr Ideas #6343](https://github.com/herdrdev/herdr/discussions/6343). |
 
 ### Cold DVC bootstrap qualification (INT-012)
@@ -94,12 +97,27 @@ Bootstrap and the subsequent `--check` passed, left the Git checkout
 clean and did not hydrate the output. The revision difference alone did
 not reproduce the report.
 
-For the original failure, retain only the DVC version, status category
-names and counts, whether pointers or pipeline metadata differ from
-`HEAD`, and whether outputs exist. If a genuinely clean checkout still
-reports `committed`, attach a synthetic reproducer before changing
-bootstrap admission. No real output names, cache paths, remote names or
-payloads are needed.
+The original native status had one `committed.deleted` directory, two
+`uncommitted.deleted` outputs and two `not_in_cache` outputs. The linked
+checkout later had no staged, unstaged or untracked DVC metadata changes;
+all three outputs were still absent. Its revision had advanced. The three
+committed pointers had not changed between those revisions; this does
+not recover the incident-time working tree or index. For the directory
+in `committed.deleted`, the SCM backend regarded a pointer ancestor as
+ignored when queried with a trailing slash, even though the pointer
+itself was visible. Neither of the other pointers had that property.
+
+A [three-output synthetic fixture](../../specs/dotfiles_ai_distribution/features/cold-checkout-pointer-discovery.md#synthetic-reproducer)
+reproduced the same status on RHEL, with a freshly created, independently
+verified clean checkout. Its control bootstrapped; the content-ignore
+variant refused before writing local configuration. After [#437](https://github.com/Saltiola7/dotfiles-ai/pull/437)
+merged, the owner deployed `managed-dvc` and `worktree-dvc-setup` together.
+On RHEL, both the ordinary cold checkout and the ignored-parent checkout
+bootstrapped, passed `--check`, selected only `reflink` and hydrated zero
+outputs. A real pointer deletion in a third disposable checkout refused
+before creating configuration or cache. The two-file managed diff was
+empty afterward, and both rollback copies were verified. The incident
+consumer checkout was not needed for these acceptance tests.
 
 PR #425 added the optional managed DVC runtime to the Omarchy guest
 distribution. It did not change `worktree-dvc-setup` or resolve the
@@ -109,9 +127,28 @@ reported bootstrap refusal.
 
 A disposable local systemd user service and its non-login Bash child
 both saw `$USER` matching the NSS account, even with `USER` and `LOGNAME`
-removed from the invoking client environment. This verifies the local
-user-manager baseline only. The affected pane-shell parent and shared
-OpenCode process have not been compared.
+removed from the invoking client environment. In the selected historical
+native shell call, `USER` expanded to its fallback. The two selected
+histories shared the same call IDs and results; they count as one
+observation. On the selected RHEL host both exact pane Bash processes,
+both foreground OpenCode clients, Herdr and the shared service currently
+have `USER` set to the NSS account. The TUI client and the shared
+service are separate launch paths. Both current service processes
+started after the historical observation.
+
+The same OpenCode release (2.3.2) and the rendered role configuration were
+tested in two disposable homes with a loopback synthetic provider. When
+the launcher supplied the NSS account, the OpenCode process, shell and
+tool child all received it. When the launcher omitted `USER` and `LOGNAME`,
+all three lacked `USER`. This reproduces inheritance; it does not identify
+which historical launcher omitted the value. Both fixtures rejected the
+worktree creation request without executing its stub. There is no evidence
+here of a missing permission for a standalone read, or a reason to change
+the live unit or grant the compound request.
+
+The owner selected **record these findings** for both reports. The
+matched denial and the historical fallback each count once. No further
+lookup, permission grant or service change was selected.
 
 ### Deployment handoff (INT-020)
 
@@ -124,19 +161,40 @@ that workspace too. Use the owner's existing IAP route or execute there
 as the owning user. Keep the access profile, affected checkout/run and
 online cycle reference private. This workstation has no such unit loaded.
 
-Restart acceptance is unverified. Obtain the pre-restart baseline and
-confirm the maintenance window with the owner before interrupting the
-workspace. The [RHEL plan](../rhel-remote-workspace/RHEL-TARGET.plan.json)
-requires `operate` but contains no A1 runtime declaration: verify the
-actual cycle's approved policy selects `systemd_user_service` for this
-unit and gate. A plain `systemctl show` result cannot satisfy the gate.
+**Controller.** The pre-shutdown cycle completed, and the [#435](https://github.com/Saltiola7/dotfiles-ai/pull/435)
+landing receipt matched its original record with no outstanding conditions.
+After the VM returned, the ordinary Deploy and Operate gates bound the
+installed controller to the same target and its new activation. The
+validator was denied Unix sockets. All ten required gates passed with no
+exceptions; both fresh completion probes matched. The owner retained that
+evidence when [#438](https://github.com/Saltiola7/dotfiles-ai/pull/438)
+changed the controller checksum on `main`.
+
+At the next read-only check, the installed `dbsctrctl`, `workflow-policy`
+and `discovery_approval.py` already matched the managed source at
+`0fa71bd3`. The scoped Chezmoi diff was empty and the approved service
+activation still matched. No rollout was needed. Publishing the post-boot
+qualification requires fresh gate evidence for these bytes; the original
+probes and the completed pre-shutdown record are retained separately.
+
+**Herdr.** After the owner's stop/start, all 6 workspaces, 53 tabs and
+80 panes matched the baseline. Each of the 77 exact native clients was
+running once in its original foreground pane. All 27 saved split ratios
+matched at the same positions; only 4 of the 53 complete saved layout
+trees had identical digests. The older observation was held, so it
+cannot identify a specific later-added pane, previously closed pane or
+deliberate resize. The first full snapshot was observed about 16 minutes
+38 seconds after service activation; the exact time to ready is unknown.
+The owner recorded these gaps and retained the old binary, units and
+saved state. Further interruption requires a maintenance window, and
+retirement needs separate approval after restore verification.
 
 | Item and authority | What can proceed | What counts as done |
 |---|---|---|
 | INT-001 — [lifecycle profile](../../specs/dbsctr_v3_lifecycle/PROFILE.md) and [host observation contract](../../specs/dbsctr_v3_lifecycle/features/evidence-host-observation.md) | On the selected host, verify the installed helper against the reviewed source. If it differs, preview the target's own managed update and retain its preimage before an approved apply. Bind the exact unit, validator authority and argv, inputs and freshness limit in the target's approved online gate. | The ordinary `record-evidence` path observes the same loaded, active invocation before and after the sandboxed validator, and completion freshly rechecks the binding. Use the target user's manager; the validator gets no socket. An inactive service, changed invocation, unavailable observation or expired evidence cannot pass. No live restart is needed to prove the negative case. Service readiness has its [own authority](../../specs/dotfiles_ai_distribution/features/remote-opencode-service.md). |
 | INT-012 — [distribution storage contract](../../specs/dotfiles_ai_distribution/features/workflow-storage-policy.md) | Inspect the affected run with its owner. Record native version, status categories/counts, staged **and** working/untracked metadata differences from `HEAD`, and whether outputs exist. Prefer existing evidence; a fresh bootstrap changes local configuration. | If a clean absent-output case fails, reproduce it synthetically and qualify the smallest fix with the pinned runtime, bootstrap and `--check`; verify the installed helper preserves data on the selected target. If a preservation guard correctly refused, document which guard and why. Missing evidence leaves the incident open. |
 | INT-013/014 — [RHEL rollout owner](../rhel-remote-workspace/RHEL-TARGET.md) | Reuse an owner-verified cutover receipt if it covers the intended workspace and installed revision. Otherwise the owner previews the [existing install and cutover](../../RHEL_INSTALL.md), confirms clients are paused and the retained binary, unit and saved layout are available for rollback, and approves the maintenance window. The managed resume entry point is already documented. | Verify graceful restore and the owner-approved VM restart: exact sessions restored once, later-added pane present, closed pane absent, resize preserved, no duplicates, time to ready. Publish only counts and outcomes. If the baseline is missing or restore fails, keep the held state and use the documented rollback with the owner. `--retire` is a separate destructive decision after verification. |
-| INT-015/016 — [OpenCode profile](../../specs/opencode_control_plane/PROFILE.md) and [native helper permissions](../../specs/opencode_control_plane/features/native-helper-delegation.md) | Compare the affected role, redacted command shape and effective allow/deny decision; trace `USER` presence and NSS-match booleans from the actual launcher through the pane shell and shared service to the failing command. These observations can run alongside DVC intake. | If the denial was intentional, document the matching rule. For a confirmed defect, change only the responsible role or launch boundary, test the original case and adjacent refusals, then verify a fresh session after a scoped managed apply. Preserve active sessions and the prior config for rollback. A disposable test alone does not close the original report. |
+| INT-015/016 — [OpenCode profile](../../specs/opencode_control_plane/PROFILE.md) and [native helper permissions](../../specs/opencode_control_plane/features/native-helper-delegation.md) | Owner disposition recorded. The matched native denial, current RHEL process checks and disposable inheritance tests are summarized above. | Diagnostic handoff complete. The rejecting actor, prompting subcommand and first historical `USER` omission remain unknown. There is no deployment for these findings. |
 | INT-017/018/019 — consumer and upstream | The credential-CLI change is outside this Initiative; its existing consumer mitigation stands. Split-argument behavior was characterized on stock Herdr. The shell-only request is filed. | The owner chose to roll out stock Herdr and track the flag independently. A future flag rollout needs an implementing upstream release, a reviewed distribution pin and installed-binary tests proving zero input on unknown and non-shell foregrounds. |
 
 **Gates and order.** For the RHEL owner use the existing
@@ -157,9 +215,9 @@ private gate receipt. Do not start a second cutover cycle or repeat a
 verified restart to manufacture evidence.
 
 **Dedicated consumer qualification.** The owner selected a separate
-online `dotfiles-ai` cycle on the RHEL host. It can qualify the current
-activation while VM restart testing waits for the maintenance window.
-A later restart requires a fresh observation of the new activation.
+online `dotfiles-ai` cycle on the RHEL host. Its completed record applies
+to the activation it observed. A later restart requires a fresh capture
+for the new activation under the approved Deploy and Operate declarations.
 This cycle does not change the live service or grant access to its
 manager socket. Risk remains critical (Python and Security).
 
