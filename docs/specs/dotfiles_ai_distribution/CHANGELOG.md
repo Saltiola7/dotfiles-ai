@@ -1,5 +1,15 @@
 # dotfiles-ai Distribution Changelog
 
+## COBS-FIXTURE-001 — Exercise checkout observation without host access
+
+The inert Linux fixture uses a local Unix socket, a disposable linked Git
+checkout and synthetic task/mount observations. It distinguishes busy from
+unknown and admits idle only on complete evidence bound to the same target.
+Coverage includes peer and target mismatch, checkout replacement, malformed or
+stale replies, overload and a missing reader. Source-only draft PR to `main`;
+no installed hook, host service, permission or cleanup changes. The native RHEL
+visibility and confinement trial is separate. No gate exceptions.
+
 ## OCIDLE-LATENCY-002 — Run the plugin transition test where bun exists
 
 Corrective follow-up to the PR for OCIDLE-LATENCY-001. The UBI smoke lane runs
