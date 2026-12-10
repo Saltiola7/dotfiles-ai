@@ -144,9 +144,80 @@ def test_remote_unit_and_hook_target_selection(remote):
     targets = set(result.stdout.splitlines())
     assert ('.config/systemd/user/opencode-shared.service' in targets) is remote
     assert ('.config/systemd/user/opencode-client-watchdog.service' in targets) is remote
+    assert ('.config/systemd/user/opencode-idle-hold.service' in targets) is remote
+    assert ('.config/systemd/user/opencode-idle-hold.timer' in targets) is remote
     assert ('.local/share/dotfiles-ai/opencode-shared-server.py' in targets) is remote
+    assert ('.local/share/dotfiles-ai/opencode-idle-hold-tick.py' in targets) is remote
     assert ('.config/dotfiles-ai/opencode-idle-hold/index.ts' in targets) is remote
     assert ('install-04-remote-opencode-service.sh' in targets) is remote
+
+
+def test_idle_hold_timer_and_reapply_preserve_healthy_service(tmp_path):
+    timer = configparser.ConfigParser(interpolation=None, strict=False)
+    timer.read(ROOT / 'private_dot_config/systemd/user/opencode-idle-hold.timer')
+    assert timer['Unit']['BindsTo'] == 'opencode-shared.service'
+    assert timer['Unit']['After'] == 'opencode-shared.service'
+    assert timer['Timer']['OnActiveSec'] == '10s'
+    assert timer['Timer']['OnUnitActiveSec'] == '60s'
+    assert timer['Timer']['AccuracySec'] == '5s'
+    assert timer['Install']['UpheldBy'] == 'opencode-shared.service'
+
+    service = configparser.ConfigParser(interpolation=None, strict=False)
+    service.read(ROOT / 'private_dot_config/systemd/user/opencode-idle-hold.service')
+    assert service['Service']['Type'] == 'oneshot'
+    assert service['Service']['EnvironmentFile'] == '-%h/.config/dotfiles-ai/opencode-shared.env'
+    assert service['Service']['UMask'] == '0077'
+    assert service['Service']['NoNewPrivileges'] == 'yes'
+    assert service['Service']['ExecStart'] == (
+        '/usr/bin/python3 -I %h/.local/share/dotfiles-ai/opencode-idle-hold-tick.py'
+    )
+
+    home = tmp_path / 'home'
+    binary = home / '.local/bin'
+    binary.mkdir(parents=True)
+    log = tmp_path / 'calls'
+    systemctl = binary / 'systemctl'
+    systemctl.write_text(
+        '#!/bin/sh\nprintf "%s\\n" "$*" >>"$CALLS"\n'
+        'case "$*" in\n'
+        '  "--user is-active --quiet opencode-shared.service") [ "$ACTIVE" = 1 ];;\n'
+        '  *) exit 0;;\n'
+        'esac\n'
+    )
+    systemctl.chmod(0o755)
+    opencode = binary / 'opencode'
+    opencode.write_text(
+        '#!/bin/sh\n'
+        'if [ "$*" = "service status" ]; then echo http://127.0.0.1:12345; exit 0; fi\n'
+        'echo \'{"pid":12345,"version":"2.4.6"}\'\n'
+    )
+    opencode.chmod(0o755)
+    registration = home / '.local/state/opencode/service.json'
+    registration.parent.mkdir(parents=True)
+    registration.write_text(json.dumps({
+        'pid': 12345, 'url': 'http://127.0.0.1:12345', 'password': 'fixture-service-password',
+    }))
+    registration.chmod(0o600)
+
+    enabled = render('run_after_install-04-remote-opencode-service.sh.tmpl',
+                     options={'remote_user_environment': {'idle_hold': True}})
+    subprocess.run(['/bin/bash'], input=enabled, text=True, check=True,
+                   env={**os.environ, 'HOME': str(home), 'PATH': str(binary) + ':/usr/bin:/bin',
+                        'ACTIVE': '1', 'CALLS': str(log)})
+    calls = log.read_text().splitlines()
+    assert '--user enable opencode-idle-hold.timer' in calls
+    assert '--user start opencode-idle-hold.timer' in calls
+    assert not any('restart' in call or 'opencode-shared.service' in call and 'start' in call for call in calls)
+
+    log.write_text('')
+    disabled = render('run_after_install-04-remote-opencode-service.sh.tmpl',
+                      options={'remote_user_environment': {'idle_hold': False}})
+    subprocess.run(['/bin/bash'], input=disabled, text=True, check=True,
+                   env={**os.environ, 'HOME': str(home), 'PATH': str(binary) + ':/usr/bin:/bin',
+                        'ACTIVE': '1', 'CALLS': str(log)})
+    off_calls = log.read_text().splitlines()
+    assert '--user disable --now opencode-idle-hold.timer' in off_calls
+    assert not any('restart' in call or 'stop ' in call for call in off_calls)
 
 
 def test_service_contract_reserves_lingering_and_rollout_for_host_owner():

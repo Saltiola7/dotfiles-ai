@@ -29,6 +29,7 @@ NATIVE = HOME / '.opencode/bin/opencode'
 WRAPPER = HOME / '.local/bin/opencode'
 UNIT = 'opencode-shared.service'
 WATCH_UNIT = 'opencode-client-watchdog.service'
+TIMER_UNIT = 'opencode-idle-hold.timer'
 PLUGIN = HOME / '.config/dotfiles-ai/opencode-idle-hold'
 FIXTURE_HOLD = HOME / 'fixture-hold'
 
@@ -101,7 +102,9 @@ def prepare():
     spec.loader.exec_module(module)
     print('F01: prepare example-config', flush=True)
     example = (SOURCE / 'config.remote-user.example.toml').read_text()
-    CONFIG.write_text(example.replace('/home/you', str(HOME)))
+    CONFIG.write_text(
+        example.replace('/home/you', str(HOME)).replace('idle_hold = false', 'idle_hold = true')
+    )
     CONFIG.chmod(0o600)
     print('F01: prepare install-chezmoi', flush=True)
     module.install_chezmoi(HOME)
@@ -598,9 +601,17 @@ def verify():
     require(systemctl('is-enabled', UNIT) == 'enabled', 'unit not boot enabled')
     require(systemctl('is-enabled', WATCH_UNIT) == 'enabled' and systemctl('is-active', WATCH_UNIT) == 'active',
             'owner reporting service unavailable after boot')
+    require(systemctl('is-enabled', TIMER_UNIT) == 'enabled' and systemctl('is-active', TIMER_UNIT) == 'active',
+            'zero-location heartbeat timer unavailable after boot')
     require(systemctl('show', UNIT, '-p', 'Restart', '--value') == 'on-failure',
             'unit restart policy mismatch')
     pid, server = ready()  # No apply/start before boot readiness proof.
+    live_fixture_request = FIXTURE_HOLD / 'requests' / str(os.getuid())
+    zero_deadline = time.monotonic() + 25
+    while not idle_record(live_fixture_request, pid) and time.monotonic() < zero_deadline:
+        time.sleep(0.2)
+    require(idle_record(live_fixture_request, pid),
+            'zero-location boot service lacked timer idle proof')
     require(str(urlsplit(server).port) == (HOME / 'fixture-boot-port').read_text(),
             'managed service port changed across boot')
     session_id = fixture_session(pid, server)
@@ -622,6 +633,11 @@ def verify():
     require(new_pid != pid and int(systemctl('show', UNIT, '-p', 'NRestarts', '--value')) > before,
             'systemd did not recover the failed MainPID')
     require(new_server == server, 'managed service endpoint changed after restart')
+    restart_deadline = time.monotonic() + 25
+    while not idle_record(live_fixture_request, new_pid) and time.monotonic() < restart_deadline:
+        time.sleep(0.2)
+    require(idle_record(live_fixture_request, new_pid),
+            'restarted zero-location service lacked timer idle proof')
     require(fixture_session(new_pid, new_server, session_id) == session_id,
             'persisted fixture session unavailable after restart')
     attach(new_pid, new_server, session_id)
@@ -630,6 +646,8 @@ def verify():
     print('F01: bounded activity holds verified for second-workspace shell and local provider wait', flush=True)
     verify_many_locations(new_pid, new_server)
     verify_retention(new_pid, new_server, session_id, lambda: systemctl('stop', UNIT))
+    require(systemctl('show', TIMER_UNIT, '-p', 'ActiveState', '--value') == 'inactive',
+            'heartbeat timer remained active after service stop')
     print('F01: boot, API identity, stable loopback, TUI reattach, reapply, crash recovery verified')
 
 

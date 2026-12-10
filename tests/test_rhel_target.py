@@ -182,6 +182,9 @@ def test_no_company_values_in_rhel_sources():
     for relative in ("install/rhel.py", "docs/RHEL_INSTALL.md", ".chezmoidata.toml",
                      "dot_local/bin/executable_dotfiles-ai-update", "run_after_install-05-herdr-service.sh.tmpl",
                      "dot_local/bin/executable_dotfiles-ai-herdr-cutover.tmpl",
+                     "dot_local/share/dotfiles-ai/opencode-idle-hold-tick.py",
+                     "private_dot_config/systemd/user/opencode-idle-hold.service",
+                     "private_dot_config/systemd/user/opencode-idle-hold.timer",
                      "private_dot_config/systemd/user/herdr.service", "config.remote-user.example.toml",
                      "dot_agents/skills/dotfiles-ai-install/SKILL.md",
                      "docs/specs/dotfiles_ai_distribution/features/rhel-target.md"):

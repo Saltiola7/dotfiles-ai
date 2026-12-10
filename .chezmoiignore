@@ -43,7 +43,10 @@ install-03-remote-mise.sh
 install-04-remote-opencode-service.sh
 .config/systemd/user/opencode-shared.service
 .config/systemd/user/opencode-client-watchdog.service
+.config/systemd/user/opencode-idle-hold.service
+.config/systemd/user/opencode-idle-hold.timer
 .local/share/dotfiles-ai/opencode-shared-server.py
+.local/share/dotfiles-ai/opencode-idle-hold-tick.py
 .local/share/dotfiles-ai/remote-agent-hold.py
 .local/share/dotfiles-ai/remote-agent-watchdog.py
 .config/dotfiles-ai/opencode-idle-hold/**
