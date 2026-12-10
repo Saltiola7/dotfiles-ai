@@ -1,0 +1,303 @@
+{
+  "schema_version": 1,
+  "id": "dagger-ci-cutover",
+  "title": "Dagger-only CI cutover: Dagger owns test execution and check definitions, with local-first validation, receipt reuse and trusted publication",
+  "state": "discovering",
+  "coordinator_repository": "Saltiola7/dotfiles-ai",
+  "contexts": [
+    {
+      "id": "dotfiles_ai_distribution",
+      "repository": "Saltiola7/dotfiles-ai",
+      "status": "ready",
+      "depends_on": []
+    },
+    {
+      "id": "continuous_validation",
+      "repository": "Saltiola7/dotfiles-ai",
+      "status": "ready",
+      "depends_on": ["dotfiles_ai_distribution"]
+    },
+    {
+      "id": "dbsctr_v3_lifecycle",
+      "repository": "Saltiola7/dotfiles-ai",
+      "status": "ready",
+      "depends_on": ["continuous_validation"]
+    }
+  ],
+  "statements": [
+    {
+      "id": "INT-001",
+      "kind": "requirement",
+      "text": "Dagger owns complete CI test execution and the check definitions, as a Dagger module in this repository using native checks. No second implementation of the suite remains.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md"]
+    },
+    {
+      "id": "INT-002",
+      "kind": "decision",
+      "text": "The primary executor is the workstation VM: native ARM64 Linux, Podman, and UBI 10 pinned by digest through the Dagger lockfile.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/dotfiles_ai_distribution/features/ci-executor-bootstrap.md"]
+    },
+    {
+      "id": "INT-003",
+      "kind": "decision",
+      "text": "GitHub Actions keeps four roles only: a trigger or report bridge where needed, the Semgrep and CodeQL analyzers, hosted execution of the non-blocking x86 nightly and of the fork fallback, and the existing workflows running as a non-blocking reference until the owner retires them.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/dbsctr_v3_lifecycle/features/dagger-ci-cutover.md"]
+    },
+    {
+      "id": "INT-004",
+      "kind": "decision",
+      "text": "Validation is local-first. Checks run when a commit is made on the executor, receipts are stored bound to that commit, and results are published as statuses on the exact commit. The executor polls the forge for pull requests not opened from it.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md"]
+    },
+    {
+      "id": "INT-005",
+      "kind": "requirement",
+      "text": "Validation reuse is a prerequisite (issue #453). A receipt binds the exact head, the tested tree and base, the check manifest, the executor identity and platform, and the tool and image pins. Stale, missing, changed, untrusted or unsupported evidence never counts as success.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md", "docs/specs/dbsctr_v3_lifecycle/features/dagger-ci-cutover.md"]
+    },
+    {
+      "id": "INT-006",
+      "kind": "decision",
+      "text": "Pull requests are gated by a selective affected suite. The full suite runs nightly. A red nightly blocks merges, and a pull request needs a passing nightly on its current base to merge.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md"]
+    },
+    {
+      "id": "INT-007",
+      "kind": "decision",
+      "text": "The x86 lane runs nightly and non-blocking as the same module on a GitHub-hosted x86 runner.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md"]
+    },
+    {
+      "id": "INT-008",
+      "kind": "decision",
+      "text": "Full parity: every hosted test still runs in Dagger, with privileged execution where a test needs it. On the workstation only the owner's own pull requests run privileged; fork or other-actor pull requests use the hosted fallback.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md"]
+    },
+    {
+      "id": "INT-009",
+      "kind": "risk",
+      "text": "Privileged CI execution runs before its hardening plan exists. The owner deferred that plan; it must exist before the cutover slice launches, which is the review condition.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/dbsctr_v3_lifecycle/features/dagger-ci-cutover.md"]
+    },
+    {
+      "id": "INT-010",
+      "kind": "decision",
+      "text": "The integration coordinator runs with the CI executor under its own operating-system identity, inside the same isolation boundary. Its merge credential exists only inside that boundary. It accepts statuses from the registered CI identity.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/dbsctr_v3_lifecycle/features/dagger-ci-cutover.md"]
+    },
+    {
+      "id": "INT-011",
+      "kind": "decision",
+      "text": "One rule per forge: a status counts only if the registered CI identity created it on the exact commit. GitHub uses a GitHub App where the repository owner permits it, otherwise a credential the repository admin issues. Forgejo uses a dedicated machine account with a scoped token.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md", "docs/specs/dbsctr_v3_lifecycle/features/dagger-ci-cutover.md"]
+    },
+    {
+      "id": "INT-012",
+      "kind": "decision",
+      "text": "The publisher is hand-written standard-library Python, timer-driven, running under the CI identity. No workflow orchestrator is introduced.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md"]
+    },
+    {
+      "id": "INT-013",
+      "kind": "requirement",
+      "text": "An in-progress run is never interrupted to make room for a new one.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md"]
+    },
+    {
+      "id": "INT-014",
+      "kind": "decision",
+      "text": "The existing hosted CI keeps running as a non-blocking reference and fallback until the owner retires it. A performance comparison against it is recorded before retirement.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md", "docs/specs/dbsctr_v3_lifecycle/features/dagger-ci-cutover.md"]
+    },
+    {
+      "id": "INT-015",
+      "kind": "decision",
+      "text": "Provisioning is authorized for end-to-end delivery (owner, 2026-12-09). Each external or irreversible action is confirmed with the owner when it happens.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/dotfiles_ai_distribution/features/ci-executor-bootstrap.md"]
+    },
+    {
+      "id": "INT-016",
+      "kind": "decision",
+      "text": "The guest disk grows by at least 40 GiB. The executor reserves about 25 GiB and the engine cache is capped so it cannot push the disk under its floor.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/dotfiles_ai_distribution/features/ci-executor-bootstrap.md"]
+    },
+    {
+      "id": "INT-017",
+      "kind": "decision",
+      "text": "This Initiative supersedes, at the cutover slice, \"GitHub Actions is authoritative; Dagger is an advisory default-off shadow\" for test execution and the hosted-runner requirement of linux-ci-cutover INT-001.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/dbsctr_v3_lifecycle/features/dagger-ci-cutover.md"]
+    },
+    {
+      "id": "INT-018",
+      "kind": "non-goal",
+      "text": "Pull request #458, the confinement observer fixture, the PR-Agent review, the team-repository topology, macOS, and removing a required check before parity.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md"]
+    },
+    {
+      "id": "INT-019",
+      "kind": "constraint",
+      "text": "Dagger native checks exist in the pinned 0.21.10 (dagger check since v0.19.7). The pin changes only through the requalification the continuous validation Profile requires.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md"]
+    },
+    {
+      "id": "INT-020",
+      "kind": "risk",
+      "text": "Nested-capability parity gaps: bubblewrap user namespaces, a systemd boot, or sockets may fail in Dagger even with privileges. Mitigation: a capability census and privileged execution in the foundation slice, and an explicit exception list before the cutover.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md"]
+    },
+    {
+      "id": "INT-021",
+      "kind": "risk",
+      "text": "A status-writing credential lives on the executor. Mitigation: a dedicated CI identity with the narrowest scope, a separate operating-system identity, and the fact that only identities with write access can create statuses.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md"]
+    },
+    {
+      "id": "INT-022",
+      "kind": "risk",
+      "text": "Development and CI contend for the same VM. Mitigation: an admission budget with interactive work first, and INT-013.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md"]
+    },
+    {
+      "id": "INT-023",
+      "kind": "constraint",
+      "text": "A team repository's CI identity needs its repository administrator. Deferred to that repository's adoption.",
+      "disposition": "deferred",
+      "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md"]
+    },
+    {
+      "id": "INT-024",
+      "kind": "constraint",
+      "text": "The owner confirms the current required contexts in repository settings before the cutover slice. The assumed set is the five Linux contexts recorded by linux-ci-cutover.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/dbsctr_v3_lifecycle/features/dagger-ci-cutover.md"]
+    },
+    {
+      "id": "INT-025",
+      "kind": "requirement",
+      "text": "The shard runner takes its identity from the validated snapshot, not from a Git checkout inside the container.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md"]
+    },
+    {
+      "id": "INT-026",
+      "kind": "decision",
+      "text": "A dedicated CI operating-system user owns the engine, receipts and credentials. Rootless Podman is the default substrate; rootful Podman is the fallback if privileged parity fails.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/dotfiles_ai_distribution/features/ci-executor-bootstrap.md"]
+    }
+  ],
+  "slices": [
+    {
+      "id": "ci-executor-bootstrap",
+      "context": "dotfiles_ai_distribution",
+      "state": "ready",
+      "execution_owner": "build",
+      "requirements": ["INT-002", "INT-015", "INT-016", "INT-026"],
+      "depends_on": [],
+      "release_group": "cutover",
+      "artifacts": [
+        "docs/initiatives/dagger-ci-cutover/README.md",
+        "docs/initiatives/dagger-ci-cutover/MANIFEST.json",
+        "docs/specs/dotfiles_ai_distribution/features/ci-executor-bootstrap.md"
+      ]
+    },
+    {
+      "id": "dagger-ci-foundation",
+      "context": "continuous_validation",
+      "state": "discovering",
+      "execution_owner": "build",
+      "requirements": ["INT-001", "INT-008", "INT-019", "INT-020", "INT-022", "INT-025"],
+      "depends_on": ["ci-executor-bootstrap"],
+      "release_group": "cutover",
+      "artifacts": [
+        "docs/initiatives/dagger-ci-cutover/README.md",
+        "docs/specs/continuous_validation/features/dagger-ci-cutover.md",
+        "docs/specs/continuous_validation/PROFILE.md"
+      ]
+    },
+    {
+      "id": "dagger-ci-parity",
+      "context": "continuous_validation",
+      "state": "discovering",
+      "execution_owner": "build",
+      "requirements": ["INT-004", "INT-006", "INT-007", "INT-013", "INT-014", "INT-022"],
+      "depends_on": ["dagger-ci-foundation"],
+      "release_group": "cutover",
+      "artifacts": [
+        "docs/initiatives/dagger-ci-cutover/README.md",
+        "docs/specs/continuous_validation/features/dagger-ci-cutover.md"
+      ]
+    },
+    {
+      "id": "dagger-ci-publication",
+      "context": "continuous_validation",
+      "state": "discovering",
+      "execution_owner": "build",
+      "requirements": ["INT-005", "INT-011", "INT-012", "INT-021"],
+      "depends_on": ["dagger-ci-parity"],
+      "release_group": "cutover",
+      "artifacts": [
+        "docs/initiatives/dagger-ci-cutover/README.md",
+        "docs/specs/continuous_validation/features/dagger-ci-cutover.md"
+      ]
+    },
+    {
+      "id": "dagger-ci-status-consumption",
+      "context": "dbsctr_v3_lifecycle",
+      "state": "discovering",
+      "execution_owner": "build",
+      "requirements": ["INT-005", "INT-010", "INT-011"],
+      "depends_on": ["dagger-ci-publication"],
+      "release_group": "cutover",
+      "artifacts": [
+        "docs/initiatives/dagger-ci-cutover/README.md",
+        "docs/specs/dbsctr_v3_lifecycle/features/dagger-ci-cutover.md",
+        "docs/initiatives/dbsctr-delivery-lifecycle/INTEGRATION-COORDINATOR.md"
+      ]
+    },
+    {
+      "id": "dagger-ci-cutover",
+      "context": "dbsctr_v3_lifecycle",
+      "state": "discovering",
+      "execution_owner": "build",
+      "requirements": ["INT-003", "INT-009", "INT-014", "INT-017", "INT-024"],
+      "depends_on": ["dagger-ci-status-consumption"],
+      "release_group": "cutover",
+      "artifacts": [
+        "docs/initiatives/dagger-ci-cutover/README.md",
+        "docs/specs/dbsctr_v3_lifecycle/features/dagger-ci-cutover.md",
+        "docs/initiatives/linux-ci-cutover/README.md",
+        "docs/specs/continuous_validation/README.md"
+      ]
+    }
+  ],
+  "release_groups": [
+    {
+      "id": "cutover",
+      "members": ["ci-executor-bootstrap", "dagger-ci-foundation", "dagger-ci-parity", "dagger-ci-publication", "dagger-ci-status-consumption", "dagger-ci-cutover"],
+      "state": "planning"
+    }
+  ]
+}
