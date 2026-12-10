@@ -1,5 +1,24 @@
 # dotfiles-ai Distribution Changelog
 
+## DAGGER-CI-CUTOVER-001 — Bootstrap the workstation's Dagger CI executor
+
+Dagger-only CI needs an executor that the developer account cannot disturb by
+accident and that cannot read the developer's files. `ci-executor` now
+bootstraps it: it reports the owner's outstanding root steps, applies as the
+dedicated `ci-executor` account through `sudo -n`, and stops the executor. The
+apply installs the pinned Dagger CLI 0.21.10 (release checksum), syncs
+`dagger-io` 0.21.10 from the committed runtime lockfile, runs the engine image
+by digest as a rootless Podman quadlet with a capped cache, and verifies the
+engine's version and platform through the private Unix socket. A second apply
+changes nothing.
+
+Source `42904c02`. Red tests failed on the missing installer; 28 new tests
+pass, the affected publication, instruction and managed-set selection passes
+(221 passed, 7 skipped) and `ty` reports zero diagnostics. A disposable probe
+on the workstation ran the pinned engine under rootless Podman and one nested
+container; it is exploratory evidence, not a gate pass. Deploy and Operate
+wait for the owner's root steps and one real apply. Target: draft PR to `main`.
+
 ## OCIDLE-HEARTBEAT-001 — Sustain enrolled idle observation at zero loaded locations
 
 OpenCode plugins run per loaded project location and idle locations are evicted

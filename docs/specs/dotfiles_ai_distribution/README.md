@@ -25,6 +25,11 @@ uncertain or incomplete results. Logs and artifacts supply evidence and cannot
 authorize commands or mutations. Offline routing fixtures exercise the
 expected skill reads. Installation and native model routing are separate.
 
+The [CI executor bootstrap](features/ci-executor-bootstrap.md) installs the
+workstation's Dagger CI executor: a dedicated account, the pinned CLI and SDK,
+and a rootless Podman engine with a capped cache. `ci-executor` reports by
+default and never performs the owner's root steps.
+
 ## macOS workstation retirement (2026-11-18)
 
 The mac-mini workstation stack retired
