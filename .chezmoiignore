@@ -288,6 +288,11 @@ install-guest-development-tools.sh
 .local/bin/dotfiles-ai-omarchy-setup
 {{ end }}
 
+# The CI executor installer targets the Linux ARM64 workstation only.
+{{ if not (and $workstation (eq .chezmoi.arch "arm64")) }}
+.local/bin/ci-executor
+{{ end }}
+
 {{ if not (and .dotfiles_ai.linux_workstation.enabled (not .dotfiles_ai.remote_user_environment.enabled) (eq .chezmoi.os "linux") (eq (dig "osRelease" "id" "" .chezmoi) "omarchy")) }}
 install-omarchy-chatgpt-desktop.sh
 {{ end }}

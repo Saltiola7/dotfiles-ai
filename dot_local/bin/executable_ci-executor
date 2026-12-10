@@ -1,0 +1,584 @@
+#!/usr/bin/env -S python3 -I
+"""Bootstrap the workstation's CI executor; report unless --apply or --stop is given.
+
+The owner runs this script. It never performs a root step and never prompts for
+a password: an outstanding root step is printed and stops the run, and the CI
+user's part runs through `sudo -n`, which fails instead of asking. Only the CI
+user's home directory is written, and no credential is read or held.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import http.client
+import io
+import json
+import os
+from pathlib import Path
+import platform
+import pwd
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.request
+
+CI_USER = "ci-executor"
+DAGGER_VERSION = "0.21.10"
+# The archive digest is the upstream release checksum. The binary digest is of
+# the verified archive member, so an installed CLI is checked without a download.
+CLI_ARCHIVE_SHA256 = "d1b20d4b8815badc5a8478e7c8fc1031c355c02a7c1beb05509aff32965dc58e"
+CLI_BINARY_SHA256 = "67e1568cb0908ab99e279984a455dc6cacd2e98f8e06d10f2d634fea82c6b47f"
+CLI_ARCHIVE = f"dagger_v{DAGGER_VERSION}_linux_arm64.tar.gz"
+CLI_URL = f"https://github.com/dagger/dagger/releases/download/v{DAGGER_VERSION}/{CLI_ARCHIVE}"
+ENGINE_IMAGE = "registry.dagger.io/engine@sha256:2a7c054e0864e297671c24a0726ebf1c9747d70291b8843b1726daaff200a334"
+GIB = 2 ** 30
+# The engine's garbage-collection policy: the cache stops growing at 16 GiB and
+# collection aims to keep 8 GiB free, never reclaiming below the 1 GiB reserve.
+CACHE_CAP = {"gc": {"maxUsedSpace": 16 * GIB, "reservedSpace": GIB, "minFreeSpace": 8 * GIB}}
+HEADROOM_BYTES = 40 * GIB
+SUBID_COUNT = 65536
+ENGINE_MACHINE, ENGINE_PLATFORM = "aarch64", "linux/arm64"
+SYSTEM_PYTHON, SYSTEM_PATH = "/usr/bin/python3", "/usr/bin:/bin"
+RUNTIME_FILES = "private_dot_config/dotfiles-ai/continuous_validation/dagger_runtime"
+RECEIPT, STATE, UNITS = ".local/state/dagger-ci/last-run.json", ".local/share/dagger-ci", ".config/containers/systemd"
+SOCKET_WAIT_SECONDS = 120
+MAX_DOWNLOAD, MAX_OUTPUT = 128 * 2 ** 20, 4096
+EXIT_CODES = {"reported": 0, "applied": 0, "already_current": 0, "stopped": 0, "refused": 1, "root_step_required": 2}
+
+VOLUME_UNIT = """[Unit]
+Description=Dagger engine state for the CI executor
+
+[Volume]
+VolumeName=dagger-engine
+"""
+
+# Rootless Podman unit. The engine listens on /run/dagger/engine.sock, which the
+# last volume places inside the CI user's private state directory.
+CONTAINER_UNIT = f"""[Unit]
+Description=Dagger engine for the CI executor
+
+[Container]
+Image={ENGINE_IMAGE}
+ContainerName=dagger-engine
+Exec=--debug
+PodmanArgs=--privileged --pids-limit=16384 --stop-timeout=300
+Volume=dagger-engine.volume:/var/lib/dagger
+Volume=%h/{STATE}/engine.json:/etc/dagger/engine.json:ro
+Volume=%h/{STATE}/run:/run/dagger
+
+[Service]
+Restart=always
+TimeoutStopSec=330
+
+[Install]
+WantedBy=default.target
+"""
+
+PROBE = """
+import asyncio
+
+import dagger
+
+
+async def main():
+    async with dagger.Connection(dagger.Config(log_output=None)) as client:
+        print((await client.version()).lstrip("v"), await client.default_platform())
+
+
+asyncio.run(main())
+"""
+
+
+class Refused(Exception):
+    """A typed, non-secret reason that stopped the run."""
+
+    def __init__(self, reason: str, detail: str | None = None):
+        super().__init__(reason)
+        self.reason, self.detail, self.components = reason, detail, None
+
+
+def run(argv: list[str], *, env: dict | None = None, check: bool = True,
+        timeout: int = 600) -> tuple[int, str]:
+    """Run one command without a shell; return its exit code and bounded stdout."""
+    try:
+        process = subprocess.run(argv, capture_output=True, text=True, errors="replace",
+                                 env=env, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        if not check:
+            return 1, ""
+        raise Refused("command_unavailable", Path(argv[0]).name) from error
+    if check and process.returncode:
+        raise Refused("command_failed", f"{Path(argv[0]).name} {argv[1] if len(argv) > 1 else ''}: "
+                      f"{process.stderr.strip()[-300:]}")
+    return process.returncode, process.stdout[:MAX_OUTPUT]
+
+
+def download(url: str) -> bytes:
+    """Fetch the pinned release archive; it is the installer's only download."""
+    request = urllib.request.Request(url, headers={"User-Agent": "ci-executor"})
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:
+            data = response.read(MAX_DOWNLOAD + 1)
+    except (OSError, http.client.HTTPException) as error:
+        raise Refused("cli_download_failed") from error
+    if len(data) > MAX_DOWNLOAD:
+        raise Refused("cli_checksum_mismatch")
+    return data
+
+
+def read_text(path: str | Path) -> str | None:
+    try:
+        return Path(path).read_text()
+    except OSError:
+        return None
+
+
+def read_json(path: Path) -> dict | None:
+    text = read_text(path)
+    try:
+        value = json.loads(text) if text is not None else None
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def sha256_file(path: Path) -> str | None:
+    try:
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            for block in iter(lambda: stream.read(1 << 20), b""):
+                digest.update(block)
+        return digest.hexdigest()
+    except OSError:
+        return None
+
+
+def free_bytes(path: Path) -> int:
+    for candidate in (path, *path.parents):
+        try:
+            return shutil.disk_usage(candidate).free
+        except OSError:
+            continue
+    return 0
+
+
+def system(name: str) -> str | None:
+    """Resolve a host command on the system path, never from a private tool directory."""
+    return shutil.which(name, path=SYSTEM_PATH)
+
+
+def account_of(name: str) -> pwd.struct_passwd | None:
+    try:
+        return pwd.getpwnam(name)
+    except KeyError:
+        return None
+
+
+def write_if_changed(path: Path, content: str, mode: int = 0o600) -> bool:
+    """Replace a file atomically unless its content and mode already match."""
+    try:
+        if path.read_text() == content and stat.S_IMODE(path.stat().st_mode) == mode:
+            return False
+    except OSError:
+        pass
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
+    try:
+        with os.fdopen(descriptor, "w") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(temporary, mode)
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+    return True
+
+
+def private_directory(path: Path) -> None:
+    for parent in reversed((path, *path.parents)):
+        if not parent.is_dir():
+            parent.mkdir(mode=0o700)
+
+
+def pins() -> dict:
+    return {"cli": DAGGER_VERSION, "cli_sha256": CLI_BINARY_SHA256, "sdk": DAGGER_VERSION,
+            "engine": ENGINE_IMAGE, "cache_cap": CACHE_CAP}
+
+
+# The owner's side: read-only reporting, and the root steps that only the owner performs.
+
+def granted_subids(path: str) -> int:
+    fields = (line.split(":") for line in (read_text(path) or "").splitlines())
+    return sum(int(field[2]) for field in fields
+               if len(field) == 3 and field[0] == CI_USER and field[2].isdigit())
+
+
+def free_subid_block() -> tuple[int, int]:
+    """The first block of SUBID_COUNT IDs that no account holds in either file."""
+    ranges = sorted((int(field[1]), int(field[1]) + int(field[2]))
+                    for name in ("/etc/subuid", "/etc/subgid")
+                    for field in (line.split(":") for line in (read_text(name) or "").splitlines())
+                    if len(field) == 3 and field[1].isdigit() and field[2].isdigit())
+    start = 65536
+    for low, high in ranges:
+        if low < start + SUBID_COUNT and high > start:
+            start = high
+    return start, start + SUBID_COUNT - 1
+
+
+def disk_plan(target: Path) -> dict:
+    """Exact guest commands for a btrfs or ext4 root partition that can still grow."""
+    try:
+        source = run([system("findmnt") or "findmnt", "-n", "-o", "SOURCE", "-T", str(target)],
+                     check=False)[1].strip().split("[", 1)[0]
+        tree = json.loads(run([system("lsblk") or "lsblk", "--json", "--bytes", "--output",
+                                      "NAME,PATH,TYPE,SIZE,PKNAME,FSTYPE"], check=False)[1])["blockdevices"]
+    except (Refused, ValueError, KeyError, IndexError, AttributeError, TypeError):
+        return {"commands": [], "note": "layout_unavailable"}
+    devices = [device for parent in tree for device in (parent, *parent.get("children", []))]
+    partition = next((d for d in devices if d.get("path") == source and d.get("type") == "part"), None)
+    disk = next((d for d in devices if partition and d.get("path") == "/dev/" + str(partition.get("pkname"))
+                 and d.get("type") == "disk"), None)
+    number = re.search(r"[0-9]+$", str(partition.get("name"))) if partition else None
+    if not partition or not disk or not number:
+        return {"commands": [], "note": "layout_unrecognized", "source": source}
+    # Ask for the root step's 40 GiB beyond the partition, not only the current shortfall.
+    unallocated = disk["size"] - partition["size"]
+    if unallocated < HEADROOM_BYTES:
+        return {"commands": [], "note": "grow_the_virtual_disk_first", "grow_bytes": HEADROOM_BYTES - unallocated}
+    commands = [f"sudo parted --script {disk['path']} resizepart {number[0]} 100%",
+                f"sudo partx --update {disk['path']}"]
+    if partition.get("fstype") == "btrfs":
+        commands.append("sudo btrfs filesystem resize max /")
+    elif partition.get("fstype") == "ext4":
+        commands.append(f"sudo resize2fs {partition['path']}")
+    else:
+        return {"commands": [], "note": "unsupported_filesystem", "filesystem": partition.get("fstype")}
+    return {"commands": commands}
+
+
+def root_steps() -> list[dict]:
+    """The three owner root steps, each with its exact commands while outstanding."""
+    account = account_of(CI_USER)
+    home = Path(account.pw_dir) if account else Path("/home")
+    user: dict = {"id": "ci_user", "done": False, "commands": []}
+    if account is None:
+        user["commands"] = [f"sudo useradd --create-home --shell {system('nologin') or '/bin/false'}"
+                            f" --user-group {CI_USER}"]
+    elif not account.pw_uid or account.pw_uid == os.getuid():
+        user["reason"] = "unsafe_account"
+    elif min(granted_subids("/etc/subuid"), granted_subids("/etc/subgid")) < SUBID_COUNT:
+        low, high = free_subid_block()
+        user["commands"] = [f"sudo usermod --add-subuids {low}-{high} {CI_USER}",
+                            f"sudo usermod --add-subgids {low}-{high} {CI_USER}"]
+    else:
+        user["done"] = True
+    linger = ""
+    if account is not None:
+        linger = run([system("loginctl") or "loginctl", "show-user", CI_USER, "-P", "Linger", "--value"],
+                     check=False)[1].strip()
+    disk: dict = {"id": "disk", "free_bytes": free_bytes(home), "required_bytes": HEADROOM_BYTES}
+    disk["done"] = disk["free_bytes"] >= HEADROOM_BYTES
+    disk.update(disk_plan(home) if not disk["done"] else {"commands": []})
+    return [user, {"id": "linger", "done": linger == "yes",
+                   "commands": [] if linger == "yes" else [f"sudo loginctl enable-linger {CI_USER}"]}, disk]
+
+
+def host_facts() -> dict:
+    # Podman creates its configuration directory on any invocation, so its
+    # version probe runs against a scratch home and leaves the owner's alone.
+    facts: dict = {"machine": platform.machine()}
+    executable = system("podman")
+    if executable:
+        with tempfile.TemporaryDirectory(prefix="ci-executor-") as scratch:
+            environment = {"PATH": SYSTEM_PATH, "HOME": scratch, "XDG_CONFIG_HOME": scratch,
+                           "XDG_DATA_HOME": scratch, "LANG": "C.UTF-8"}
+            facts["podman"] = run([executable, "--version"], env=environment, check=False)[1].strip()
+    else:
+        facts["podman"] = None
+    return facts
+
+
+def runtime_files() -> dict:
+    """The committed SDK lockfile, read from this checkout or from the installed source."""
+    source = Path(__file__).resolve().parents[2] / RUNTIME_FILES
+    installed = Path.home() / ".config/dotfiles-ai/continuous_validation/dagger_runtime"
+    base = source if (source / "uv.lock").is_file() else installed
+    try:
+        files = {name: (base / name).read_text() for name in ("pyproject.toml", "uv.lock")}
+    except (OSError, UnicodeError) as error:
+        raise Refused("runtime_lockfile_unavailable") from error
+    if not re.search(r'^name = "dagger-io"\nversion = "' + re.escape(DAGGER_VERSION) + '"$',
+                     files["uv.lock"], re.M):
+        raise Refused("sdk_pin_mismatch")
+    return files
+
+
+def as_ci(phase: str, payload: dict) -> dict:
+    """Run one CI-user phase. `sudo -n` never prompts, so no password is requested here.
+
+    Both homes are private, so the installer hands over its own source and the
+    lockfile instead of sharing a path with the CI user.
+    """
+    try:
+        process = subprocess.run(
+            ["sudo", "-n", "-H", "-u", CI_USER, "--", SYSTEM_PYTHON, "-I", "-c",
+             Path(__file__).read_text(), "--as-ci", phase],
+            input=json.dumps(payload), capture_output=True, text=True, errors="replace", timeout=3600,
+            env={"PATH": SYSTEM_PATH, "HOME": str(Path.home()), "LANG": "C.UTF-8"})
+    except subprocess.TimeoutExpired:
+        raise Refused("ci_phase_timeout") from None
+    try:
+        outcome = json.loads(process.stdout)
+    except ValueError:
+        if "password" in process.stderr.lower():
+            raise Refused("sudo_credential_required", "Run `sudo -v` in this terminal first.") from None
+        raise Refused("ci_phase_failed", process.stderr.strip()[-300:] or None) from None
+    if not isinstance(outcome, dict) or outcome.get("result") not in EXIT_CODES:
+        raise Refused("ci_phase_failed", "unexpected CI phase result")
+    return outcome
+
+
+def report() -> dict:
+    steps = root_steps()
+    receipt = read_json(Path.home() / RECEIPT)
+    drift = ("not_applied" if receipt is None
+             else "none" if receipt.get("pins") == pins() else "installer_pins_changed")
+    return {"schema_version": 1, "result": "reported", "root_steps": steps, "host": host_facts(),
+            "pins": pins(), "pin_drift": {"status": drift, "last_apply": receipt},
+            "planned_changes": [f"root step: {step['id']}" for step in steps if not step["done"]]
+            + (["apply the installer pins to the executor"] if drift == "installer_pins_changed" else [])}
+
+
+def finish(outcome: dict) -> tuple[dict, int]:
+    """Stamp one owner-mode outcome, keep it as the private receipt, and return its exit code."""
+    outcome = {"schema_version": 1, "pins": pins(),
+               "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **outcome}
+    receipt = Path.home() / RECEIPT
+    private_directory(receipt.parent)
+    write_if_changed(receipt, json.dumps(outcome, sort_keys=True) + "\n")
+    return outcome, EXIT_CODES[outcome["result"]]
+
+def apply() -> tuple[dict, int]:
+    if platform.machine() != ENGINE_MACHINE:
+        raise Refused("unsupported_platform", platform.machine())
+    steps = root_steps()
+    outstanding = [step for step in steps if not step["done"]]
+    if outstanding:
+        return {"result": "root_step_required", "reason": outstanding[0]["id"],
+                "root_steps": steps}, EXIT_CODES["root_step_required"]
+    return finish(as_ci("apply", runtime_files()))
+
+
+def stop() -> tuple[dict, int]:
+    steps = root_steps()
+    if not steps[0]["done"]:
+        return {"result": "root_step_required", "reason": steps[0]["id"],
+                "root_steps": steps}, EXIT_CODES["root_step_required"]
+    return finish(as_ci("stop", {}))
+
+
+# The CI user's side: everything it writes stays below its own home directory.
+
+def ci_environment(home: Path) -> dict:
+    return {"HOME": str(home), "PATH": SYSTEM_PATH, "LANG": "C.UTF-8",
+            "XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}",
+            "XDG_CONFIG_HOME": str(home / ".config"), "XDG_DATA_HOME": str(home / ".local/share"),
+            "XDG_CACHE_HOME": str(home / ".cache")}
+
+
+def ensure_cli(home: Path, env: dict) -> str:
+    target = home / ".local/bin/dagger"
+    if sha256_file(target) == CLI_BINARY_SHA256:
+        return "already_current"
+    data = download(CLI_URL)
+    if hashlib.sha256(data).hexdigest() != CLI_ARCHIVE_SHA256:
+        raise Refused("cli_checksum_mismatch")
+    with tempfile.TemporaryDirectory(dir=target.parent) as directory:
+        try:
+            with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+                archive.extractall(directory, filter="data")
+            binary = Path(directory) / "dagger"
+            if sha256_file(binary) != CLI_BINARY_SHA256:
+                raise Refused("cli_binary_mismatch")
+            binary.chmod(0o755)
+            os.replace(binary, target)
+        except (OSError, tarfile.TarError, ValueError) as error:
+            raise Refused("cli_binary_mismatch") from error
+    if f"dagger v{DAGGER_VERSION} " not in run([str(target), "version"], env=env, timeout=60)[1]:
+        raise Refused("cli_version_mismatch")
+    return "applied"
+
+
+def package_version(python: Path) -> str | None:
+    code, out = run([str(python), "-I", "-c", "import importlib.metadata as m; print(m.version('dagger-io'))"],
+                    check=False, timeout=60)
+    return out.strip() if code == 0 else None
+
+
+def ensure_sdk(state: Path, payload: dict, env: dict) -> str:
+    project = state / "sdk"
+    changed = False
+    for name in ("pyproject.toml", "uv.lock"):
+        changed = write_if_changed(project / name, payload[name]) or changed
+    python = project / ".venv/bin/python"
+    if not changed and package_version(python) == DAGGER_VERSION:
+        return "already_current"
+    uv = system("uv")
+    if uv is None:
+        raise Refused("uv_unavailable")
+    run([uv, "sync", "--frozen", "--project", str(project), "--python", SYSTEM_PYTHON], env=env, timeout=1800)
+    if package_version(python) != DAGGER_VERSION:
+        raise Refused("sdk_version_mismatch")
+    return "applied"
+
+
+def ensure_engine(home: Path, state: Path, env: dict) -> str:
+    files = {state / "engine.json": json.dumps(CACHE_CAP, sort_keys=True) + "\n",
+             home / UNITS / "dagger-engine.volume": VOLUME_UNIT,
+             home / UNITS / "dagger-engine.container": CONTAINER_UNIT}
+    changed = False
+    for path, content in files.items():
+        changed = write_if_changed(path, content) or changed
+    digest, unit = ENGINE_IMAGE.split("@", 1)[1], ["systemctl", "--user"]
+    inspect = ["podman", "image", "inspect", ENGINE_IMAGE, "--format", "{{.Digest}}"]
+    if run(inspect, env=env, check=False)[1].strip() != digest:
+        run(["podman", "pull", ENGINE_IMAGE], env=env, timeout=1800)
+        if run(inspect, env=env, check=False)[1].strip() != digest:
+            raise Refused("engine_image_mismatch")
+        changed = True
+    if changed:
+        run(unit + ["daemon-reload"], env=env)
+    if run(unit + ["is-enabled", "dagger-engine.service"], env=env, check=False)[1].strip() != "enabled":
+        run(unit + ["enable", "dagger-engine.service"], env=env)
+        changed = True
+    active = run(unit + ["is-active", "dagger-engine.service"], env=env, check=False)[1].strip() == "active"
+    if changed or not active:
+        run(unit + ["restart" if active else "start", "dagger-engine.service"], env=env, timeout=600)
+    return "already_current" if not changed and active else "applied"
+
+
+def verify_engine(home: Path, state: Path, env: dict) -> dict:
+    socket = state / "run/engine.sock"
+    for _ in range(SOCKET_WAIT_SECONDS + 1):
+        if socket.exists():
+            break
+        time.sleep(1)
+    try:
+        details, directory = socket.stat(), socket.parent.stat()
+    except OSError:
+        raise Refused("engine_socket_missing") from None
+    # The probe below is the proof that an engine listens; this check is only who can reach the path.
+    if details.st_uid != os.getuid() or stat.S_IMODE(directory.st_mode) & 0o077:
+        raise Refused("engine_socket_exposed")
+    free = free_bytes(state)
+    if free < CACHE_CAP["gc"]["minFreeSpace"]:
+        raise Refused("disk_headroom_lost", str(free))
+    probe = {**env, "_EXPERIMENTAL_DAGGER_RUNNER_HOST": "unix://" + str(socket),
+             "_EXPERIMENTAL_DAGGER_CLI_BIN": str(home / ".local/bin/dagger"),
+             "DAGGER_NO_UPDATE_CHECK": "1", "DO_NOT_TRACK": "1", "DAGGER_NO_NAG": "1"}
+    code, out = run([str(state / "sdk/.venv/bin/python"), "-I", "-c", PROBE], env=probe, check=False, timeout=300)
+    version, _, machine = out.strip().rpartition(" ")
+    if code or version != DAGGER_VERSION:
+        raise Refused("engine_version_mismatch", out.strip()[-200:] or None)
+    if machine != ENGINE_PLATFORM:
+        raise Refused("engine_platform_mismatch", machine)
+    return {"version": version, "platform": machine, "socket_mode": oct(stat.S_IMODE(details.st_mode)),
+            "directory_mode": oct(stat.S_IMODE(directory.st_mode)), "free_bytes": free}
+
+
+def ci_apply(home: Path, payload: dict) -> dict:
+    if stat.S_IMODE(home.stat().st_mode) != 0o700:
+        home.chmod(0o700)
+    state = home / STATE
+    for directory in (home / ".local", home / ".local/bin", home / ".config", home / ".config/containers",
+                      home / UNITS, state, state / "run", state / "sdk"):
+        private_directory(directory)
+    env = ci_environment(home)
+    if not Path(env["XDG_RUNTIME_DIR"]).is_dir():
+        raise Refused("user_manager_unavailable")
+    results: dict = {}
+    stages = (("cli", lambda: ensure_cli(home, env)), ("sdk", lambda: ensure_sdk(state, payload, env)),
+              ("engine", lambda: ensure_engine(home, state, env)))
+    for name, ensure in stages:
+        try:
+            results[name] = {"result": ensure()}
+            if name == "engine":
+                results[name].update(verify_engine(home, state, env))
+        except Refused as error:
+            results[name] = {"result": "refused", "reason": error.reason}
+            error.components = results
+            raise
+    current = all(item["result"] == "already_current" for item in results.values())
+    return {"result": "already_current" if current else "applied", "components": results}
+
+
+def ci_stop(home: Path, payload: dict) -> dict:
+    env, unit = ci_environment(home), ["systemctl", "--user"]
+    run(unit + ["stop", "dagger-engine.service"], env=env, timeout=600)
+    active = run(unit + ["is-active", "dagger-engine.service"], env=env, check=False)[1].strip() == "active"
+    code, containers = run(["podman", "ps", "-q"], env=env, check=False)
+    units, running = run(unit + ["list-units", "--state=running", "--type=service,scope", "--no-legend", "--plain"],
+                         env=env, check=False)
+    if active or code or containers.strip() or units or running.strip():
+        first = (running.strip() or containers.strip() or "dagger-engine.service").splitlines()[0]
+        raise Refused("executor_still_running", first[:160])
+    return {"result": "stopped", "components": {"engine": {"result": "stopped"}}}
+
+
+def ci(phase: str, payload) -> dict:
+    account = account_of(CI_USER)
+    if account is None or os.getuid() != account.pw_uid:
+        raise Refused("wrong_user")
+    home = Path(account.pw_dir)
+    if not home.is_dir():
+        raise Refused("ci_home_missing")
+    if not isinstance(payload, dict) or set(payload) != ({"pyproject.toml", "uv.lock"} if phase == "apply" else set()):
+        raise Refused("payload_invalid")
+    return ci_apply(home, payload) if phase == "apply" else ci_stop(home, payload)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Report the workstation's CI executor, or apply or stop it.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--apply", action="store_true", help="install or verify the pinned components as the CI user")
+    mode.add_argument("--stop", action="store_true", help="stop the executor's units")
+    parser.add_argument("--as-ci", metavar="PHASE", choices=("apply", "stop"), help=argparse.SUPPRESS)
+    arguments = parser.parse_args(argv)
+    owner_mode = arguments.apply or arguments.stop
+    outcome: dict
+    try:
+        if arguments.as_ci:
+            payload = None
+            try:
+                payload = json.load(sys.stdin)
+            except ValueError:
+                pass
+            outcome = ci(arguments.as_ci, payload)
+        elif not owner_mode:
+            outcome = report()
+        else:
+            try:
+                outcome, _ = apply() if arguments.apply else stop()
+            except Refused as error:
+                outcome = {"result": "refused", "reason": error.reason, "detail": error.detail,
+                           "components": error.components or {}}
+            outcome, _ = finish(outcome)
+    except Refused as error:
+        outcome = {"schema_version": 1, "result": "refused", "reason": error.reason,
+                   "detail": error.detail, "components": error.components or {}}
+    except (OSError, ValueError, KeyError) as error:
+        outcome = {"schema_version": 1, "result": "refused", "reason": "installer_failed",
+                   "detail": type(error).__name__}
+    print(json.dumps(outcome, sort_keys=True))
+    return EXIT_CODES[outcome["result"]]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

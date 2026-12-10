@@ -46,6 +46,11 @@ executable for the owner.
 | Dagger SDK | `dagger-io` 0.21.10 from the committed runtime lockfile | The CI user's isolated environment |
 | Engine | Dagger engine 0.21.10 image, by digest | Rootless Podman under the CI user |
 
+The CLI digest is the official release's own published checksum: that release
+carries no signature or attestation (checked 2026-12-10), so the release itself
+is the trusted root. The engine image is pinned by registry digest and the SDK
+by the hash-locked committed lockfile.
+
 **Isolation and storage.**
 
 - Everything the executor owns lives under the CI user's home directory:
@@ -81,13 +86,100 @@ any forge credential, any workflow file, and any protection setting.
 - Retirement: stop the executor, then the owner removes the CI user. No other
   host state exists.
 
+## Interfaces
+
+- **Script.** `dot_local/bin/executable_ci-executor`, rendered as
+  `~/.local/bin/ci-executor` for the owner on a Linux ARM64 workstation and
+  ignored on every other target. Python standard library only.
+- **Modes.** No flag reports and changes nothing; `--apply` applies; `--stop`
+  stops. The output is one JSON object on standard output. The exit status is
+  `0` for `reported`, `applied`, `already_current` and `stopped`, `2` for
+  `root_step_required` and `1` for `refused`.
+- **Reaching the CI user.** Both home directories are private, so the owner's
+  run passes the installer's own source and the lockfile to the CI-user phase
+  through `sudo -n -u ci-executor`. The installer never prompts. Without cached
+  credentials it refuses with `sudo_credential_required`, and the owner runs
+  `sudo -v` in the same terminal first.
+- **Report basis.** The owner cannot read the CI user's home, so a report names
+  pin drift by comparing the installer's pins with the last apply receipt at
+  `~/.local/state/dagger-ci/last-run.json`. Only `--apply` probes the executor
+  itself.
+- **Layout under the CI user's home** (mode `0700`): `~/.local/bin/dagger` for
+  the CLI, `~/.local/share/dagger-ci/sdk/` for the lockfile and the SDK
+  environment, `~/.local/share/dagger-ci/engine.json` for the cache cap,
+  `~/.local/share/dagger-ci/run/engine.sock` for the engine socket, and
+  `~/.config/containers/systemd/dagger-engine.container` with
+  `dagger-engine.volume` for the engine unit and its named state volume.
+  Podman keeps the image and the volume in its own directories in that home.
+- **Engine unit.** A rootless Podman quadlet runs the pinned image with
+  `--privileged`, a raised process limit and a five-minute stop timeout. The
+  socket directory is bind-mounted into the engine, so the socket is owned by
+  the CI user inside a `0700` directory. No port is published.
+- **Apply order.** CLI, SDK environment, engine image and unit, then
+  verification: the socket's owner and directory mode, free disk above the
+  cap's floor, and the engine's version and default platform through the SDK.
+- **Limits.** Apply needs 40 GiB free on the CI user's filesystem. The cache
+  cap is `maxUsedSpace` 16 GiB, `reservedSpace` 1 GiB and `minFreeSpace`
+  8 GiB, and verification refuses once free disk falls below that floor.
+- **Disk step.** The step asks for 40 GiB beyond the partition, as the root
+  step says. Commands are printed only for a btrfs or ext4 filesystem on the
+  last partition of one disk, and only once that space exists. Any other
+  layout is reported, not resized by a printed command.
+- **What `--stop` proves.** The engine unit is inactive, no container of the
+  CI user exists, and no service or scope of the CI user's manager is running.
+  The user manager itself (lingering) and Podman's own runtime directory under
+  `/run/user/<uid>` remain; systemd and Podman create those, not the installer.
+
+## Failure semantics
+
+Every refusal prints a typed reason and stops before the next component.
+Components already verified stay in place.
+
+| Reason | Meaning |
+|---|---|
+| `unsupported_platform` | The machine is not the supported ARM64 workstation |
+| `runtime_lockfile_unavailable` | The committed SDK lockfile cannot be read |
+| `sdk_pin_mismatch` | The lockfile does not pin the installer's SDK version |
+| `ci_phase_timeout` | The CI-user phase did not finish within one hour |
+| `sudo_credential_required` | No cached sudo credential; run `sudo -v` first |
+| `ci_phase_failed` | The CI-user phase failed before printing its result |
+| `wrong_user` | The CI-user phase ran under another account |
+| `ci_home_missing` | The CI user's home directory does not exist |
+| `payload_invalid` | The CI-user phase did not receive exactly its expected input |
+| `user_manager_unavailable` | Lingering is not effective: the CI user's runtime directory is absent |
+| `command_unavailable` | A required host command is missing or timed out |
+| `command_failed` | A host command failed; bounded output is in `detail` |
+| `cli_download_failed` | The pinned CLI archive could not be downloaded |
+| `cli_checksum_mismatch` | The downloaded archive is not the pinned release archive |
+| `cli_binary_mismatch` | The verified archive does not hold the pinned binary |
+| `cli_version_mismatch` | The installed CLI does not report 0.21.10 |
+| `uv_unavailable` | No system `uv` is available to the CI user |
+| `sdk_version_mismatch` | The SDK environment does not report `dagger-io` 0.21.10 |
+| `engine_image_mismatch` | The pulled image does not match the pinned digest |
+| `engine_socket_missing` | The engine did not create its socket in time |
+| `engine_socket_exposed` | The socket is not owned by the CI user, or its directory is reachable by others |
+| `disk_headroom_lost` | Free disk fell below the cache cap's floor during apply |
+| `engine_version_mismatch` | The engine does not report 0.21.10 |
+| `engine_platform_mismatch` | The engine's default platform is not `linux/arm64` |
+| `executor_still_running` | A unit, scope or container of the CI user survived `--stop` |
+| `installer_failed` | An unexpected local error; its class name is in `detail` |
+
 ## Validation and maintenance
 
 - Unit tests drive the installer's report and plan logic with fake commands, so
   the suite never mutates a host. They cover: report-only mode, the refusal on
   an outstanding root step, a pin mismatch, insufficient headroom, the
   idempotent second apply, and stop.
-- The rendered script passes the context's shell syntax authority.
+- The installer is Python. The rendered script must compile under the isolated
+  interpreter, and every root command it prints must pass the context's shell
+  syntax authority (`bash -n`).
+- Publication, instruction and managed-set checks run over the complete staged
+  set with the locked test environment:
+  `python -m pytest tests/test_ci_executor_bootstrap.py
+  tests/test_portable_distribution.py tests/test_dbsctr_lifecycle.py
+  tests/test_linux_workstation.py tests/test_omarchy_try_distribution.py
+  tests/test_rhel_target.py tests/test_remote_user_environment.py
+  tests/test_headless_codex.py`.
 - The owner runs one real apply on the workstation and records the
   post-conditions privately: a second apply is a no-op and `--stop` leaves no
   process and nothing outside the CI user's home.
@@ -149,8 +241,8 @@ engine's version and platform. A second apply changes nothing.
 ```mermaid
 flowchart LR
     accTitle: CI executor deployment view
-    accDescr: The installer writes only inside the CI user's home, which holds the SDK environment, the socket, the engine and the capped cache, and depends on rootless Podman, subordinate ID ranges, lingering and disk headroom on the host.
-    DEP[Host: rootless Podman, subordinate ID ranges, lingering, 40 GiB headroom] --> HOME[CI user home]
+    accDescr: The installer writes only inside the CI user's home, which holds the SDK environment, the socket, the engine and the capped cache, and depends on rootless Podman, subordinate ID ranges, lingering, the system Python and uv, and 40 GiB headroom on the host.
+    DEP[Host: rootless Podman, subordinate ID ranges, lingering, system Python and uv, 40 GiB headroom] --> HOME[CI user home]
     INS[Installer] -->|writes only here| HOME
     HOME --> SDK[SDK environment]
     HOME --> SOCK[Private Unix socket]
@@ -161,7 +253,7 @@ flowchart LR
 **Text Equivalent:** The installer writes only inside the CI user's home, which
 holds the SDK environment, the private socket, the engine and the capped cache.
 The host must provide rootless Podman, subordinate ID ranges, lingering for the
-CI user, and at least 40 GiB of added disk.
+CI user, the system Python and uv, and at least 40 GiB of added disk.
 
 Canonical sources: this contract, the installer script, and the installer
 inventory. Owner: the distribution maintainers. Change trigger: a root step, a
