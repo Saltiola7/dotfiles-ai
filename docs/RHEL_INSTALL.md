@@ -95,7 +95,11 @@ test. A missing/stale report, or one showing a pending client, isn't clearance.
 
 Leave `remote_user_environment.idle_hold` off until the host owner has migrated
 the manual and sequence hold writers and provisioned the per-user runtime paths.
-Set it to `true` in the local answers to select the OpenCode server plugin. Its
+Set it to `true` in the local answers to select the OpenCode server plugin, for
+immediate turn, shell and job hold events, and `opencode-idle-hold.timer`. The timer
+is bound to `opencode-shared.service` and keeps the 60-second idle observation
+running even when no project location is open or after OpenCode evicts idle
+locations. Its
 separate service enrollment, fixed-port override, hold expiry and rollback order
 are in the [runtime contract](specs/dotfiles_ai_distribution/features/remote-agent-idle.md).
 Reapply does not restart a healthy service. Coordinate adoption of new service
@@ -112,8 +116,9 @@ before enrollment. To roll back, restore conservative host accounting first;
 keep the upgraded writers and reader until a normal write leaves a numeric
 slot. Never erase a live deadline to downgrade.
 
-The plugin logs to `journalctl --user -u opencode-shared.service` only when the
-observer changes state:
+The plugin and the timer log to
+`journalctl --user -u opencode-shared.service -u opencode-idle-hold.service` only
+when the observer changes state:
 - `OpenCode idle hold unavailable (reason=…)`: the host keeps the VM up.
 - `OpenCode idle observation slow (…)`: a sample used more than half its
   15-second deadline.

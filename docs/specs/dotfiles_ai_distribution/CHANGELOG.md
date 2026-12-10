@@ -1,5 +1,24 @@
 # dotfiles-ai Distribution Changelog
 
+## OCIDLE-HEARTBEAT-001 — Sustain enrolled idle observation at zero loaded locations
+
+OpenCode plugins run per loaded project location and idle locations are evicted
+after about an hour, so a freshly started or evicted service published no
+`idle-v1` marker (`locations=0`) and left enrolled hosts in `agent_unverified`.
+`opencode-idle-hold.timer` and `opencode-idle-hold.service` (upheld by and bound
+to `opencode-shared.service`) now run `opencode-idle-hold-tick.py` every minute
+under `observer.lock`, logging only bounded state transitions and exiting `0` on
+`unknown`. Foundation apply enables or disables the timer without restarting a
+healthy `opencode-shared.service`, the plugin keeps process-wide coordination
+alive across location eviction, and `remote-agent-hold.py` stays byte-identical
+(`f5ac3546…`).
+
+Source `0b6af6d5` / `7df22f24`. Red tests failed on missing timer/tick units and
+plugin eviction teardown; smoke-lane suites pass without bun, bun plugin and
+shard suites pass with it, and `ty` reports zero diagnostics. Target: draft PR
+to `main`; Deploy and Operate are deferred to owner-approved apply and the
+coordinator's two-user and natural-stop proof.
+
 ## COBS-FIXTURE-001 — Exercise checkout observation without host access
 
 The inert Linux fixture uses a local Unix socket, a disposable linked Git
