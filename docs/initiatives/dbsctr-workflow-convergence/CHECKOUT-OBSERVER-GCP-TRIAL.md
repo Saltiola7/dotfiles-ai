@@ -1,10 +1,34 @@
 # Proposed disposable GCP checkout-observer trial
 
-**Discovery proposal; not an execution grant.** This selects a disposable
-Compute Engine guest as the trial target described by
-[CHECKOUT-OBSERVER.md](CHECKOUT-OBSERVER.md). It does not establish that the
-reader can be confined, authorize a cloud operation, or change the live
-checkout-removal hook.
+**Deferred after feasibility review.** This records the proposed disposable
+Compute Engine trial for the [checkout observer](CHECKOUT-OBSERVER.md).
+No VM or boot disk was created. No guest payload, confinement policy or live
+hook change was tested.
+
+## Feasibility review: no-go for the current candidate
+
+A local synthetic test kept two processes alive and at least one descriptor
+open on the same file throughout. Each process was sampled while the other
+held the file. Two consecutive scans saw no holder in either process. Stable
+task identities and mount topology cannot establish that separately read
+descriptor tables describe the same instant. This was a local sampling test;
+the selected RHEL image and confinement policy were not exercised.
+
+| Candidate | Finding |
+|---|---|
+| Privileged `/proc` scan with a second pass | Broader access helps find positive holders. Neither pass establishes a complete holder-free observation. |
+| Filesystem events as a change detector | [Fanotify](https://man7.org/linux/man-pages/man7/fanotify.7.html#BUGS) does not report mapping activity and directory marks are not recursive. Broader marks do not supply a complete record of reference changes or establish who already held references when monitoring began. |
+| Freeze tasks during the scan | The [cgroup freezer](https://docs.kernel.org/admin-guide/cgroup-v2.html#core-interface-files) stops processes in the selected cgroup. That requires process control and a separately proven boundary containing all relevant tasks and references. |
+| Existing cooperative reservation | Serializes participating operations through removal. It cannot fence ordinary tools or other processes that never take the reservation. |
+
+**Closeout decision:** Defer INT-134 and stop before preparing a payload or
+provisioning a guest. A future candidate needs a supported way to prove stable
+coverage across the observation or detect relevant changes and answer `unknown`.
+Use the continuous-hold handoff as an admission case: `busy` or `unknown` is
+acceptable during the handoff; after the final release, the reader must still
+demonstrate a complete, confined `idle` on the selected guest. An access boundary
+that controls which processes can use a checkout from creation would be a
+separate design with different enrollment and compatibility requirements.
 
 ## Target and lifecycle
 
@@ -83,12 +107,11 @@ merely because a unit contains hardening options.
 
 ## Approval and prerequisites
 
-The merged fixture PR is a source prerequisite, not a native trial pass.
-Reconcile its verified delivery through the existing DBSCTR mechanism; do not
-manually declare a private receipt or a passing gate. The manifest currently
-lists the trial as captured and INT-134 as open. This proposal alone does not
-make the slice ready: the exact test payload, permission envelope, startup
-delivery, estimated cost, cleanup and failure path still need review.
+DBSCTR has verified and recorded delivery of fixture PR #462. That receipt
+covers source delivery only. The manifest records the trial and INT-134 as
+deferred. The feasibility finding blocked readiness before review of an exact
+test payload, permission envelope, startup delivery, cost, cleanup and failure
+path.
 
 After those are resolved, use the Initiative's native receipt and Begin
 preflight. Approval of its exact launch digest authorizes only the specified
