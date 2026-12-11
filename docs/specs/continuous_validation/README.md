@@ -248,10 +248,13 @@ The Dagger backend removes every inherited `DAGGER_*`, `OTEL_*`, `TRACEPARENT`,
 `TRACESTATE`, registry, container and SSH agent variable from the client
 environment. A check configuration may declare `telemetry_endpoint`, an absolute
 `unix:///` socket path without `.`/`..` segments (consumer Initiative
-`ci-vm-throughput`); only
-then does the client export, with exactly `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`,
-`OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` set to it and
-`OTEL_EXPORTER_OTLP_PROTOCOL=grpc`. Any other value is unavailable as
+`ci-vm-throughput`); only then does the client export, translating `unix:///path`
+to `http://unix:/path` for `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` and
+`OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` (the form `otel-go` gRPC resolves onto the
+Unix socket without `dns resolver: missing address`), setting
+`OTEL_EXPORTER_OTLP_PROTOCOL=grpc` and
+`OTEL_PYTHON_TRACER_PROVIDER=default_tracer_provider` (keeping the Python SDK's
+HTTP-only exporter off). Any other value is unavailable as
 `telemetry_endpoint_invalid` before a connection opens.
 
 Optional enrollment fields are `mode` (only `shadow`), `max_running` (default 2),

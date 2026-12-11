@@ -542,11 +542,13 @@ def test_declared_telemetry_endpoint_is_the_only_otel_value(backend, monkeypatch
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "PRIVATE_INHERITED")
     monkeypatch.setenv("TRACEPARENT", "PRIVATE_PARENT")
     endpoint = "unix:///run/fixture/o/operator/otlp.sock"
+    grpc_endpoint = "http://unix:/run/fixture/o/operator/otlp.sock"
     with backend._connection_environment("/fixture/dagger", "unix:///fixture.sock", endpoint):
         otel = {key: value for key, value in backend.os.environ.items() if key.startswith("OTEL_")}
-        assert otel == {"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": endpoint,
-                        "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT": endpoint,
-                        "OTEL_EXPORTER_OTLP_PROTOCOL": "grpc"}
+        assert otel == {"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": grpc_endpoint,
+                        "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT": grpc_endpoint,
+                        "OTEL_EXPORTER_OTLP_PROTOCOL": "grpc",
+                        "OTEL_PYTHON_TRACER_PROVIDER": "default_tracer_provider"}
         assert "TRACEPARENT" not in backend.os.environ
     with backend._connection_environment("/fixture/dagger", "unix:///fixture.sock"):
         assert not [key for key in backend.os.environ if key.startswith("OTEL_")]
@@ -564,7 +566,8 @@ def test_check_configuration_may_declare_telemetry_endpoint(backend, job, sdk):
     _, environments = sdk
     job["check"]["configuration"]["telemetry_endpoint"] = "unix:///run/fixture/otlp.sock"
     assert run(backend, job, enabled=True)["status"] == "passed"
-    assert environments[0]["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] == "unix:///run/fixture/otlp.sock"
+    assert environments[0]["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] == "http://unix:/run/fixture/otlp.sock"
+    assert environments[0]["OTEL_PYTHON_TRACER_PROVIDER"] == "default_tracer_provider"
 
 
 def test_invalid_declared_endpoint_is_unavailable_before_connection(backend, job, sdk):
