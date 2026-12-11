@@ -1,10 +1,12 @@
 # Is one checkout in use?
 
-**Decision for review:** prototype a host-owned, on-demand observer. The normal
-Worktrunk hook can ask about one registered linked checkout and learn **busy,
-idle or unknown**. Only the inert source fixture is ready for Build. A working
-local socket is not evidence that Linux will let the observer make a complete
-decision. No host installation or permission change has been selected.
+**Outcome:** The inert source fixture merged in PR #462 and its DBSCTR
+post-delivery receipt is verified. The proposed host observer would answer
+**busy, idle or unknown** for one registered linked checkout. The current
+reader design could miss a continuously held file in a sequential scan, so the
+[RHEL trial](CHECKOUT-OBSERVER-GCP-TRIAL.md#feasibility-review-no-go-for-the-current-candidate),
+hook integration and live activation are deferred. No host installation or
+permission change occurred.
 
 This extends [INT-109](../../specs/dbsctr_v3_lifecycle/features/operator-cli-fixes.md#mount-stat-warning-compatibility-int-109)
 and [INT-110](../../specs/dotfiles_ai_distribution/features/operator-cli-rollout.md#normal-user-cleanup-control-int-110)
@@ -92,7 +94,7 @@ listener, polling daemon, general process-inspection API, or change to the
 default user-only chezmoi install. No admin rights go to DBSCTR, the agent,
 `lsof`, a general interpreter, or the operator's ordinary shell.
 
-**Open feasibility question:** can an enforcing RHEL policy let that reader
+**Unverified feasibility for any future candidate:** can an enforcing RHEL policy let that reader
 inspect the necessary process *metadata* and still deny process control, memory
 and environment access, arbitrary file reads/writes, child command execution
 and network access? A broad capability such as `CAP_SYS_PTRACE` is not a
@@ -124,10 +126,10 @@ the VM owner makes host decisions. Reuse the distribution
 
 | Slice / writer | Dependency, owned work and acceptance |
 |---|---|
-| **1. `checkout-observer-fixture`** / distribution | Ready for a source-only draft PR. One writer owns the inert request handler and reader in `docs/specs/dotfiles_ai_distribution/fixtures/checkout-observer/` and `tests/checkout_observer/`. Use a disposable repo and synthetic task/mount inputs to exercise real local transport, target binding and all three answers, including wrong peer/enrollment, malformed/replayed response, rename/replacement and reader loss. No installed hook edits, system unit installation, new host, elevated run or live census. Passing this slice proves only the fixture and protocol. |
-| **2. `checkout-observer-rhel-trial`** / distribution | After verified fixture delivery and owner approval of a disposable RHEL target and its exact trial permissions. The distribution writer owns the native metadata reader, inactive unit/policy sources and trial runbook. Exercise a protected fixture process holding, then releasing, a tracked file while it remains opaque to the ordinary client. Also exercise cwd, deleted/mapped files, unknown mounts/namespaces, churn and confinement refusals. Require real busy, real idle, and unknown on lost visibility; a mock, container-only result, or skip is not host evidence. Freeze the tested payload and policy digests on success. Otherwise retain the result and block integration. |
-| **3. `checkout-observer-hook`** / lifecycle | After the trial establishes sufficient **and** confined visibility. One writer owns `workspace_processes`, its removal-check caller, `tests/test_workspace_remove_check.py` and the source-bound benchmark pin if needed. Handle both warning spellings, preserve all positive holders and other blockers, test ordinary unenrolled compatibility and enrolled service loss. Target a source-only draft PR. |
-| **4. `checkout-observer-activation`** / distribution + VM owner | After verified source delivery, exact owner-approved host delta and rollback. Both login and agent exercise the installed hook on disposable checkouts using the [normal-user controls](../../specs/dotfiles_ai_distribution/features/operator-cli-rollout.md#normal-user-cleanup-control-int-110); also disconnect the observer and require retention with branch intact. No retained operator checkout as test subject. |
+| **1. `checkout-observer-fixture`** / distribution | **Delivered in PR #462.** The inert request handler and test reader in `docs/specs/dotfiles_ai_distribution/fixtures/checkout-observer/`, with tests in `tests/checkout_observer/`, exercised real local transport, target binding and all three answers using synthetic observations. This qualified the fixture and protocol. |
+| **2. `checkout-observer-rhel-trial`** / distribution | **Deferred.** A new candidate must address the continuous-hold handoff before a trial can be proposed again. The [trial acceptance criteria](CHECKOUT-OBSERVER-GCP-TRIAL.md#acceptance-and-refusal) still require real busy, real idle, and unknown on lost visibility under confinement. |
+| **3. `checkout-observer-hook`** / lifecycle | **Deferred** until native evidence establishes sufficient and confined visibility. Preserve positive holders, existing blockers and unenrolled compatibility. |
+| **4. `checkout-observer-activation`** / distribution + VM owner | **Deferred** until verified hook delivery and exact owner approval of the host change and rollback. Any future rollout must pass the [normal-user controls](../../specs/dotfiles_ai_distribution/features/operator-cli-rollout.md#normal-user-cleanup-control-int-110) in both caller contexts. |
 
 The writers are serial: the protocol is shared, hook integration depends on
 native evidence, and activation depends on the exact delivered bytes. One
@@ -141,8 +143,17 @@ for 1, [lifecycle source](CORE-SOURCE.plan.json) for 3 and
 Behavior, Spec, Contract, Test-driven Implementation, Refactor, Review/Integrate
 and Maintain/Retire are required throughout. Release is N/A (no independent
 package). Deploy and Operate are N/A for source-only PRs, required on the
-selected disposable and live targets respectively. All results pending; no
-exceptions. An approval of slice 1 cannot authorize slices 2–4.
+selected disposable and live targets respectively. Required fixture gates
+passed; the deferred slices were not run. No exceptions. Approval of slice 1
+cannot authorize slices 2–4.
+
+## Cleanup closeout
+
+The existing managed removal check evaluated 22 linked worktrees. None passed
+all checks and none were removed. Existing preservation rules remain in use:
+Worktrunk removes only an eligible checkout, retains the local branch, and
+leaves the checkout in place if a check cannot verify safety. Revisit a retained
+checkout only when removal is needed.
 
 ## Visual Evidence
 
