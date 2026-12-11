@@ -1,5 +1,5 @@
 # dotfiles-ai
-
+[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/Saltiola7/dotfiles-ai)
 DeepWiki generated documentation: [https://deepwiki.com/Saltiola7/dotfiles-ai](https://deepwiki.com/Saltiola7/dotfiles-ai)
 
 Portable macOS configuration for DBSCTR, OpenCode, Herdr, and optional Hermes
