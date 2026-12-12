@@ -136,7 +136,8 @@ async function exchange(form: URLSearchParams, signal: AbortSignal) {
   if (response.status !== 200 || "error" in data || data.token_type !== "Bearer" ||
       !present(data.access_token) || !/^[a-zA-Z0-9._~+/-]+=*$/.test(data.access_token) ||
       typeof data.expires_in !== "number" || !Number.isSafeInteger(data.expires_in) || data.expires_in <= 0 ||
-      ("scope" in data && (typeof data.scope !== "string" || !data.scope.split(" ").includes(scope))) ||
+      ("scope" in data && (typeof data.scope !== "string" ||
+        !data.scope.split(" ").some(granted => granted === scope))) ||
       ("refresh_token" in data && data.refresh_token !== form.get("refresh_token")) ||
       ("rapt_token" in data && data.rapt_token !== form.get("rapt"))) throw new Error()
   return data.access_token

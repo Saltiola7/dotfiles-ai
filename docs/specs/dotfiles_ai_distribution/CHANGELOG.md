@@ -1,5 +1,14 @@
 # dotfiles-ai Distribution Changelog
 
+## OPENCODE-VERTEX-ISOLATION-002 — Clarify exact scope matching
+
+Compare each returned OAuth scope by equality. Build the escaped duplicate
+key fixture directly and verify that ordinary JSON parsing would hide it.
+The Bun cases in `c217c6c8` cover a grant with multiple scopes and a
+similar but distinct scope. Recheck the rendered route, rollback and
+retained OpenCode 2.5.0 sessions offline. Target the existing draft PR
+#468 at `f4f38677`; no deployment or Gate Exceptions.
+
 ## OPENCODE-VERTEX-ISOLATION-001 — Bind workstation Vertex requests to the isolated login
 
 The [Linux workstation route](features/opencode-vertex-isolation.md) uses
