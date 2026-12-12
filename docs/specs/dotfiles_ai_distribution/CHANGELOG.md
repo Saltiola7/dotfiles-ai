@@ -1,5 +1,23 @@
 # dotfiles-ai Distribution Changelog
 
+## GRAPHIFY-LINUX-001 — Linux Graphify bootstrap and repository runtime adapter
+
+`run_onchange_after_install-graphify.sh.tmpl` and `.chezmoiignore` now include
+the RHEL target (`remote_user_environment.enabled`) and Linux workstation
+(`linux_workstation.enabled`) alongside macOS ARM64, isolating runtime checks
+and OpenCode skill staging under `/usr/bin/bwrap` and preferring installed
+Python 3.12–3.13 before 3.14 so prebuilt `tree-sitter` wheels resolve without a
+compiler. `dbsctr-project-graphify` resolves repository-locked
+`tools/graphify/uv.lock` offline in a private `UV_PROJECT_ENVIRONMENT` after
+path safety checks, falls back to `PATH` `graphify` otherwise, and drops
+retired `boto3` from its grammar import check.
+
+Source `9995236e` / `2f93091b`. Red tests failed on excluded Linux targets,
+missing `tools/graphify` sync and `boto3` rejection; 152 distribution, adapter,
+RHEL target and publication tests plus isolated native `0.9.97` + OpenCode
+skill discovery passed. No gate exceptions. Target: draft PR to `main`; live
+`dotfiles-ai-update` rollout follows merge.
+
 ## OCIDLE-HEARTBEAT-001 — Sustain enrolled idle observation at zero loaded locations
 
 OpenCode plugins run per loaded project location and idle locations are evicted
