@@ -3314,6 +3314,9 @@ def read_cycle_record(root, path, label="Cycle Record", *, historical=False, max
     if "completion_reconciliation" in record:
         with local_completion_git_context():
             validate_completion_reconciliation(root, record)
+    if "post_publication" in record or (isinstance(record.get("applicability_plan"), dict)
+                                        and "post_publication" in record["applicability_plan"]):
+        validate_post_publication(record)
     validate_record_evidence_bindings(root, record)
     if isinstance(record.get("delivery"), dict) and "follow_up" in record["delivery"]:
         validate_follow_up(root, record)
@@ -8046,7 +8049,7 @@ def completion_requirement_dispositions(record, decisions):
 
 
 def validate_plan(root, context, intent, plan, recorded_profile=None):
-    if not set(plan) <= {"profile", "gates", "graphify", "evidence_policy", "completion"}:
+    if not set(plan) <= {"profile", "gates", "graphify", "evidence_policy", "completion", "post_publication"}:
         fail("applicability plan allows only profile, gates, optional graphify and evidence_policy; "
              "completion selects the verified-merge contract")
     profile = f"docs/specs/{context}/PROFILE.md"
@@ -8093,12 +8096,143 @@ def validate_plan(root, context, intent, plan, recorded_profile=None):
         graphify = validate_graphify_selection(root, plan["graphify"], require_clean=True)
     if "evidence_policy" in plan:
         validate_evidence_policy(plan["evidence_policy"], normalized)
+    if plan.get("post_publication") is not None:
+        declaration = validated_post_publication(plan["post_publication"])
+        if intent != "draft_pr" or "completion" in plan or "evidence_policy" in plan:
+            fail("post-publication deferral requires an ordinary GitHub draft_pr plan")
+        if (declaration["gate"] not in GATES or normalized[declaration["gate"]]["applicability"] != "required"
+                or GATES.index(declaration["gate"]) <= GATES.index("review_integrate")):
+            fail("post-publication deferral must name a required gate after Review/Integrate")
+        if declaration["target"] != "published_head":
+            fail("unsupported post-publication target binding")
+        if declaration["freshness"] != "after_publication":
+            fail("unsupported post-publication freshness rule")
     return expected_profile, blob, normalized, graphify
+
+
+POST_PUBLICATION_FIELDS = {"schema_version", "id", "gate", "reason", "owner", "predicate", "target",
+                           "freshness", "review_trigger"}
+
+
+def validated_post_publication(value):
+    """The one prospective deferral an approved plan may bind; None keeps an ordinary plan."""
+    if value is None:
+        return None
+    if (not isinstance(value, dict) or set(value) != POST_PUBLICATION_FIELDS
+            or type(value["schema_version"]) is not int or value["schema_version"] != 1
+            or not isinstance(value["id"], str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", value["id"])
+            or not isinstance(value["gate"], str) or not isinstance(value["target"], str)
+            or not isinstance(value["freshness"], str)
+            or any(not isinstance(value[name], str) or not value[name].strip() or len(value[name]) > 512
+                   for name in ("reason", "owner", "review_trigger"))
+            or not isinstance(value["predicate"], dict) or set(value["predicate"]) != {"authority", "result"}
+            or not isinstance(value["predicate"]["authority"], str)
+            or not 1 <= len(value["predicate"]["authority"]) <= 128
+            or value["predicate"]["result"] != "passed"):
+        fail("invalid post-publication declaration")
+    return value
+
+
+def post_publication_declaration(record):
+    """The plan-bound prospective deferral; None for an ordinary cycle."""
+    return (record.get("applicability_plan") or {}).get("post_publication")
+
+
+def post_publication_wait(record):
+    """True while the declared gate is an unexecuted obligation, before or after publication."""
+    declaration = post_publication_declaration(record)
+    gate = record["gates"][declaration["gate"]] if declaration else None
+    return gate is not None and gate["result"] == "pending" and "exception" not in gate
+
+
+def post_publication_review(record):
+    """The declared predicate as the receipt-core reader expects it on an owner's judgment."""
+    declaration = post_publication_declaration(record)
+    return {"schema_version": 1, "id": declaration["id"],
+            "predicate": {"gate": declaration["gate"], **declaration["predicate"]}}
+
+
+def post_publication_judged(record):
+    """The named owner's declared judgment on an unexecuted gate; never a passing execution."""
+    declaration = post_publication_declaration(record)
+    gate = record["gates"][declaration["gate"]] if declaration else None
+    return (gate is not None and gate["result"] == "pending" and valid_gate_exception(gate)
+            and gate["exception"].get("review") == post_publication_review(record))
+
+
+def post_publication_admission(record, name, result, evidence):
+    """Why one recorded observation cannot dispose the declared gate; None when it satisfies the declaration."""
+    declaration = post_publication_declaration(record)
+    if declaration is None or declaration["gate"] != name:
+        return None
+    item = record["evidence"]["items"].get(evidence) if evidence else None
+    publication = (record.get("post_publication") or {}).get("publication")
+    if not isinstance(item, dict) or item.get("gate") != name or item.get("result") != result:
+        return "evidence_mismatch"
+    if item.get("authority") != declaration["predicate"]["authority"]:
+        return "authority_mismatch"
+    if publication is None:
+        return "before_publication"
+    if item.get("head") != publication["head"]:
+        return "target_mismatch"
+    if (datetime.fromisoformat(item["started_at"].replace("Z", "+00:00"))
+            < datetime.fromisoformat(publication["verified_at"].replace("Z", "+00:00"))):
+        return "stale_evidence"
+    return None
+
+
+def post_publication_scope(record):
+    """The approved launch scope a publication binds: its plan and Initiative receipt."""
+    return continuation_digest({"plan": record["applicability_plan"], "initiative": record.get("initiative")})
+
+
+def validate_post_publication(record):
+    """A declared obligation reads only while its plan, gate and publication binding still agree."""
+    declaration = validated_post_publication(post_publication_declaration(record))
+    obligation = record.get("post_publication")
+    if declaration is None:
+        if obligation is not None:
+            fail("post-publication obligation has no plan declaration")
+        return
+    gate = record["gates"][declaration["gate"]]
+    if (record.get("delivery_intent") != "draft_pr" or gate["applicability"] != "required"
+            or "completion_contract" in record or "evidence_policy" in record["applicability_plan"]):
+        fail("post-publication deferral requires an ordinary GitHub draft_pr record")
+    if obligation is not None:
+        publication = obligation["publication"] if isinstance(obligation, dict) else None
+        pull = publication.get("pull_request") if isinstance(publication, dict) else None
+        if (not isinstance(obligation, dict) or set(obligation) != {"schema_version", "id", "gate", "scope", "publication"}
+                or type(obligation["schema_version"]) is not int or obligation["schema_version"] != 1
+                or obligation["id"] != declaration["id"] or obligation["gate"] != declaration["gate"]
+                or not isinstance(obligation["scope"], str) or not re.fullmatch(r"[0-9a-f]{64}", obligation["scope"])):
+            fail("post-publication obligation disagrees with its declaration")
+        if publication is not None and (
+                not isinstance(publication, dict) or set(publication) != {"head", "pull_request", "verified_at"}
+                or not external_oid(publication["head"]) or not external_timestamp(publication["verified_at"])
+                or not record["commits"] or publication["head"] != record["commits"][-1]["id"]
+                or not isinstance(pull, dict) or set(pull) != {"number", "url", "draft"}
+                or type(pull["number"]) is not int or not 1 <= pull["number"] < 2**53
+                or type(pull["draft"]) is not bool or not isinstance(pull["url"], str)
+                or not pull["url"].startswith("https://github.com/")):
+            fail("invalid post-publication binding")
+    if "exception" in gate and not post_publication_judged(record):
+        fail("invalid post-publication judgment")
+    if gate["result"] == "passed" and post_publication_admission(
+            record, declaration["gate"], "passed", gate.get("evidence")) is not None:
+        fail("post-publication gate passed without admissible evidence")
 
 
 def disposed(gate):
     return (gate["applicability"] == "not_applicable" or gate["result"] == "passed"
             or gate["result"] in ("failed", "unavailable") and "exception" in gate)
+
+
+def predecessor_disposed(record, name):
+    """A declared post-publication gate cannot block a later runnable gate while it stays pending."""
+    gate = record["gates"][name]
+    declaration = post_publication_declaration(record)
+    return disposed(gate) or (gate["result"] == "pending" and declaration is not None
+                              and declaration["gate"] == name)
 
 
 def invalidate_later(record, gate_name):
@@ -8112,9 +8246,16 @@ def invalidate_later(record, gate_name):
             record["metrics"]["gate_reopen_count"] += 1
 
 
-def apply_gate_result(record: dict, gate_name: str, result: str, evidence: str | None = None) -> None:
-    """Apply an admitted result without executing evidence or persisting state."""
+def apply_gate_result(record: dict, gate_name: str, result: str, evidence: str | None = None) -> str | None:
+    """Apply an admitted result without executing evidence or persisting state.
+
+    A declared post-publication gate takes a result only from an observation that satisfies
+    its declaration; otherwise the gate waits and the bounded reason is returned.
+    """
     gate = record["gates"][gate_name]
+    refused = None if result == "pending" else post_publication_admission(record, gate_name, result, evidence)
+    if refused:
+        return refused
     previous_result = gate["result"]
     was_disposed = disposed(gate)
     metrics = record.setdefault("metrics", {"gate_failure_count": 0, "gate_reopen_count": 0,
@@ -8147,6 +8288,8 @@ def apply_stricter_plan(root, record, plan):
         fail("evidence policy enrollment or revision requires approved initiative-amend")
     if plan_completion(record["delivery_intent"], plan) != record.get("completion_contract"):
         fail("completion contract is bound at registration and cannot change")
+    if plan.get("post_publication") != record["applicability_plan"].get("post_publication"):
+        fail("post-publication deferral is bound at registration and cannot change")
     profile_path, profile_blob, gates, graphify = validate_plan(
         root, record["context"], record["delivery_intent"], plan,
         record["engineering_profile"]["path"],
@@ -8180,7 +8323,8 @@ def apply_stricter_plan(root, record, plan):
         name: {key: value for key, value in gate.items() if key in ("applicability", "reason")}
         for name, gate in gates.items()
     }, **({"graphify": graphify} if graphify else {}),
-       **({"evidence_policy": plan["evidence_policy"]} if "evidence_policy" in plan else {})}
+       **({"evidence_policy": plan["evidence_policy"]} if "evidence_policy" in plan else {}),
+       **({"post_publication": plan["post_publication"]} if plan.get("post_publication") is not None else {})}
 
 
 def artifact_check(record):
@@ -8414,7 +8558,8 @@ def start_cycle(root, args, plan, git_env=None, discovery_import=None, initiativ
             name: {key: value for key, value in gate.items() if key in ("applicability", "reason")}
             for name, gate in gates.items()
         }, **({"graphify": graphify} if graphify else {}),
-           **({"evidence_policy": plan["evidence_policy"]} if "evidence_policy" in plan else {})},
+           **({"evidence_policy": plan["evidence_policy"]} if "evidence_policy" in plan else {}),
+           **({"post_publication": plan["post_publication"]} if plan.get("post_publication") is not None else {})},
         "git": {"head": git(root, "rev-parse", "HEAD").stdout.strip(), "branch": current_branch,
                 "upstream": current_upstream, "dirty_paths": dirty_paths,
                 "pre_cycle_ahead_commits": pre_cycle_ahead,
@@ -9214,7 +9359,8 @@ def begin_registration(args, *, auto_launch=None):
             name: {key: value for key, value in gate.items() if key in ("applicability", "reason")}
             for name, gate in gates.items()
         }, **({"graphify": graphify} if graphify else {}),
-           **({"evidence_policy": plan["evidence_policy"]} if "evidence_policy" in plan else {})}
+           **({"evidence_policy": plan["evidence_policy"]} if "evidence_policy" in plan else {}),
+           **({"post_publication": plan["post_publication"]} if plan.get("post_publication") is not None else {})}
         protected_base = record.get("delivery", {}).get(
             "base_branch" if args.delivery_intent == "draft_pr" or forge is not None else "protected_base_branch")
         expected_github = ({"host": "github.com", "account": args.github_account,
@@ -10981,6 +11127,12 @@ def command_status(args):
         print(json.dumps(record, sort_keys=True, separators=(",", ":")))
     else:
         suffix = " execution=native_workspace attribution=unavailable" if native else ""
+        obligation = record.get("post_publication")
+        if obligation is not None:
+            outcome = ("pending" if post_publication_wait(record) else
+                       "judged" if post_publication_judged(record) else record["gates"][obligation["gate"]]["result"])
+            suffix += (f" post_publication={obligation['gate']}:{outcome}:"
+                       + ("published" if obligation["publication"] else "unpublished"))
         print(f"{record['cycle_id']} {record['state']} {record['risk']} {record['delivery_intent']}" + suffix)
 
 
@@ -21423,7 +21575,7 @@ def command_record_evidence(args):
         if host_observation:
             finished = now()
         if result == "passed":
-            incomplete = [name for name in GATES[:GATES.index(args.gate)] if not disposed(record["gates"][name])]
+            incomplete = [name for name in GATES[:GATES.index(args.gate)] if not predecessor_disposed(record, name)]
             if incomplete:
                 fail("gate predecessors are incomplete: " + ", ".join(incomplete))
         # A program the sandbox probe cannot find is named; other spawn failures keep start_failed.
@@ -21455,7 +21607,7 @@ def command_record_evidence(args):
                 binding_error = "binding_custody_unavailable"
                 if host_observation:
                     result = envelope["result"] = envelope["summary"] = "unavailable"
-        apply_gate_result(record, args.gate, result, evidence_id)
+        refused = apply_gate_result(record, args.gate, result, evidence_id)
         if amendment_read(root, path) != admitted_bytes:
             # Keep a privately owned original execution even when a foreign writer
             # changed the record; never overwrite that writer to attach it.
@@ -21463,6 +21615,9 @@ def command_record_evidence(args):
             fail("record changed during evidence execution; execution retained privately")
         save(path, record)
         print(evidence_id)
+        if refused:
+            # The observation is retained; a declared post-publication gate keeps waiting for an admissible one.
+            fail("post-publication evidence not admitted: " + refused)
         if sandbox_error:
             fail("evidence isolation: " + sandbox_error + (f" ({sandbox_reason})" if sandbox_reason else ""))
         if missing_authority:
@@ -21494,7 +21649,9 @@ def command_set_gate(args):
         fail("not_applicable gates can only use not_run")
     if gate["applicability"] == "required" and args.result in ("passed", "failed", "unavailable") and not args.evidence:
         fail(f"{args.result} required gate needs evidence")
-    apply_gate_result(record, args.gate, args.result, args.evidence)
+    refused = apply_gate_result(record, args.gate, args.result, args.evidence)
+    if refused:
+        fail("post-publication evidence not admitted: " + refused)
     save(path, record)
 
 
@@ -21764,12 +21921,24 @@ def command_approve_exception(args):
     path, record = load(root)
     require_active(record)
     gate = record["gates"][args.gate]
-    if gate["applicability"] != "required" or gate["result"] not in ("failed", "unavailable"):
+    declaration = post_publication_declaration(record)
+    declared = declaration is not None and declaration["gate"] == args.gate
+    if declared:
+        if gate["result"] != "pending" or "exception" in gate:
+            fail("an executed post-publication gate is a recorded result, never a deferral")
+        if not (record.get("post_publication") or {}).get("publication"):
+            fail("post-publication judgment requires a verified publication")
+        if args.kind != "deferred" or args.owner != declaration["owner"]:
+            fail("post-publication judgment needs its declared owner and the deferred kind")
+    elif gate["applicability"] != "required" or gate["result"] not in ("failed", "unavailable"):
         fail("only a failed or unavailable required gate can receive an exception")
     gate["exception"] = {
         "kind": args.kind, "rationale": args.rationale, "owner": args.owner,
         "review_condition": args.review_condition, "approved_at": now(),
     }
+    if declared:
+        # The owner's judgment carries the declared predicate; it is never a passing execution.
+        gate["exception"]["review"] = post_publication_review(record)
     save(path, record)
 
 
@@ -22371,6 +22540,8 @@ def command_gate_commit(args):
     root = root_dir()
     path, record = load(root)
     require_active(record)
+    if (record.get("post_publication") or {}).get("publication"):
+        fail("published source is frozen while a post-publication obligation is bound")
     require_no_deferred_document_credit(record, args.paths)
     require_current_profile(root, record)
     reconciliation = reconciliation_candidate(root, record)
@@ -22718,7 +22889,7 @@ def command_reference_evidence(args):
         blobs = evidence_path_blobs(root, paths)
         if "paths" in item and blobs != {name: item["paths"][name] for name in blobs}:
             fail("evidence_scope_changed")
-        incomplete = [name for name in GATES[:GATES.index(gate)] if not disposed(record["gates"][name])]
+        incomplete = [name for name in GATES[:GATES.index(gate)] if not predecessor_disposed(record, name)]
         if incomplete:
             fail("gate predecessors are incomplete: " + ", ".join(incomplete))
         identifier = "ev-" + uuid.uuid4().hex
@@ -22741,7 +22912,9 @@ def command_reference_evidence(args):
             record["evidence"].setdefault("bindings", {})[identifier] = store_evidence_binding(
                 root, record, envelope, effective_evidence_policy(record),
                 {key: binding[key] for key in ("inputs", "toolchain", "environment")})
-        apply_gate_result(record, gate, "passed", identifier)
+        refused = apply_gate_result(record, gate, "passed", identifier)
+        if refused:
+            fail("post-publication evidence not admitted: " + refused)
         if amendment_read(root, path) != original:
             fail("active cycle changed")
         save(path, record)
@@ -27648,7 +27821,7 @@ def command_integration_source(args) -> None:
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))
 
 
-def require_completion_source(root, record):
+def require_completion_source(root, record, *, publishing=False):
     """Validate local source authority without invoking any delivery operation."""
     verify_discovery_import(root, record)
     require_initiative_section_tree(root, record, "HEAD")
@@ -27669,11 +27842,22 @@ def require_completion_source(root, record):
                         and not (policy is not None and name in policy["gates"]
                                  and decisions.get(name, {}).get("disposition") == "retained")):
                     fail(f"uncommitted gate evidence HEAD is stale: {name}")
-    if any(gate["applicability"] == "required" and gate["result"] != "passed"
-           and not (gate["result"] in {"failed", "unavailable"} and valid_gate_exception(gate)
-                    if local_only_cycle(record) else "exception" in gate)
-           for gate in record["gates"].values()):
+    declaration = post_publication_declaration(record)
+    for name, gate in record["gates"].items():
+        if gate["applicability"] != "required" or gate["result"] == "passed":
+            continue
+        if declaration is not None and declaration["gate"] == name:
+            # Only Final Push may pass an unexecuted declared gate, and only to hold it after publication.
+            if post_publication_judged(record) or publishing and post_publication_wait(record):
+                continue
+        elif gate["result"] in {"failed", "unavailable"} and (
+                valid_gate_exception(gate) if local_only_cycle(record) else "exception" in gate):
+            continue
         fail("required gates have not all passed")
+    if declaration is not None and record["gates"][declaration["gate"]]["result"] == "passed" and (
+            post_publication_admission(record, declaration["gate"], "passed",
+                                       record["gates"][declaration["gate"]].get("evidence")) is not None):
+        fail("declared post-publication gate passed without admissible evidence")
     completion_artifact_check(record)
     if status_paths(root):
         fail("worktree is not clean")
@@ -30080,7 +30264,7 @@ def finish_push(root, path, record):
         # An interrupted publication releases only its own pointer; nothing is published again.
         return release_publication(root, pointer, record)
     require_pushable(record)
-    require_completion_source(root, record)
+    require_completion_source(root, record, publishing=True)
     follow_up = validate_follow_up(root, record)
     baseline = record["git"]
     current_upstream = upstream(root)
@@ -30123,6 +30307,9 @@ def finish_push(root, path, record):
         for commit in recorded_commits
     )
     publication_mode = integration_publication_mode(root, record) if record["delivery_intent"] == "draft_pr" else None
+    declaration, obligation = post_publication_declaration(record), record.get("post_publication")
+    if declaration is not None and (follow_up is not None or publication_mode not in (None, "draft_pr")):
+        fail("post-publication deferral requires an ordinary draft publication")
     recovered_head = None
     qualified_base = target_head
     if (follow_up is not None and record["state"] == "finalizing" and publication_mode is None
@@ -30188,6 +30375,13 @@ def finish_push(root, path, record):
             fail("ahead commits are not exactly the recorded cycle commits")
     if not current_ahead and record["state"] != "finalizing":
         fail("ahead commits are not exactly the recorded cycle commits")
+    resumed = False
+    if obligation is not None and obligation["publication"] is not None:
+        # A verified existing draft is not published again; changed head or scope invalidates the binding.
+        if (obligation["scope"] != post_publication_scope(record)
+                or obligation["publication"]["head"] != git(root, "rev-parse", "HEAD").stdout.strip()):
+            fail("published head or approved scope changed; the post-publication binding is invalid")
+        resumed = True
     changed = set(git(root, "diff", "--no-renames", "--name-only", "-z",
                       cycle_base, "HEAD").stdout.split("\0")) - {""}
     changelog_path = record["artifact_reviews"]["CHANGELOG"]["path"]
@@ -30201,8 +30395,14 @@ def finish_push(root, path, record):
                                if "phase_profile" in record
                                else unavailable_phase_report(record["cycle_id"]))
     if current_ahead and recovered_head is None:
-        record["state"] = "finalizing"
-        save(path, record)
+        if not resumed:
+            record["state"] = "finalizing"
+            if declaration is not None and obligation is None:
+                # The declaration and its unexecuted pending gate are durable before the first outbound effect.
+                obligation = record["post_publication"] = {
+                    "schema_version": 1, "id": declaration["id"], "gate": declaration["gate"],
+                    "scope": post_publication_scope(record), "publication": None}
+            save(path, record)
         already_pushed = False
         if record["delivery_intent"] == "draft_pr":
             remote_ref = f"refs/heads/{remote_branch}"
@@ -30219,8 +30419,12 @@ def finish_push(root, path, record):
                 already_pushed = existing[0] == head
             if existing and git(root, "merge-base", "--is-ancestor", existing[0], "HEAD", check=False).returncode:
                 fail("feature branch changed remotely; normal push would not be safe")
+            if (declaration is not None and existing
+                    and existing[0] == git(root, "rev-parse", "HEAD").stdout.strip()):
+                # A possible earlier push is reconciled by this readback, never repeated.
+                already_pushed = True
         if record["delivery_intent"] == "draft_pr":
-            if not already_pushed:
+            if not already_pushed and not resumed:
                 with initiative_publication_fence(root, record, publication_mode):
                     push_github_branch(root, remote_url, remote_branch, delivery_env)
         else:
@@ -30232,6 +30436,11 @@ def finish_push(root, path, record):
         record["delivery"]["pull_request"] = observe_published_draft(
             root, record, follow_up, remote_url, delivery_env, recovered_head, target_head)
         link_improvement_pull_request(record, record["delivery"]["pull_request"], root, qualified_base)
+    elif resumed:
+        pull = observe_published_draft(root, record, obligation["publication"]["pull_request"], remote_url,
+                                       delivery_env, obligation["publication"]["head"], target_head)
+        if any(pull[key] != obligation["publication"]["pull_request"][key] for key in ("number", "url")):
+            fail("published draft is not the bound pull request")
     elif record["delivery_intent"] == "draft_pr":
         remote_head = github_remote_head(
             root, remote_url, f"refs/heads/{remote_branch}", delivery_env
@@ -30241,10 +30450,30 @@ def finish_push(root, path, record):
         with initiative_publication_fence(root, record, publication_mode):
             record["delivery"]["pull_request"] = deliver_draft_pr(root, record, delivery_env)
         link_improvement_pull_request(record, record["delivery"]["pull_request"], root, target_head)
+        if declaration is not None:
+            # Bind the actual draft and its exact published head on this verified native readback.
+            pull = record["delivery"]["pull_request"]
+            obligation["publication"] = {"head": git(root, "rev-parse", "HEAD").stdout.strip(),
+                                         "pull_request": {key: pull[key] for key in ("number", "url", "draft")},
+                                         "verified_at": pull["verified_at"]}
+            validate_post_publication(record)
     elif git(root, "rev-parse", "HEAD").stdout.strip() != git(root, "rev-parse", current_upstream).stdout.strip():
         fail("push did not synchronize upstream")
     if merge_completion(record):
         return publish_awaiting_merge(root, path, record, pointer, completion_decisions, completion_probes)
+    if declaration is not None and post_publication_wait(record):
+        # Draft delivery is not completion of the gate or cycle; the same obligation resumes.
+        record["state"] = "active"
+        save(path, record)
+        pull = record["delivery"]["pull_request"]
+        print(f"draft_pr {pull['url']} held {' '.join(recorded_commits)}"
+              f" post_publication={declaration['gate']}:pending")
+        print(f"Cycle holds: required gate {declaration['gate']} is pending and unexecuted "
+              f"(obligation {declaration['id']}, owner {declaration['owner']}). Record "
+              f"{declaration['predicate']['authority']} evidence after publication, or the declared owner "
+              "judgment, then rerun dbsctrctl final-push. The verified draft is not published again.",
+              file=sys.stderr)
+        return
     if reconciled and record["delivery_intent"] != "draft_pr":
         baseline["head"] = target_head
         baseline["reconciled_at"] = now()
@@ -30260,7 +30489,7 @@ def finish_push(root, path, record):
     pointer.unlink()
     prefix = "draft_pr " + record["delivery"]["pull_request"]["url"] + " " if record["delivery_intent"] == "draft_pr" else ""
     profile = json.dumps(record["phase_profile"], sort_keys=True, separators=(",", ":"))
-    result = "recovered " if recovered_head is not None else "pushed "
+    result = "resumed " if resumed else "recovered " if recovered_head is not None else "pushed "
     print(prefix + result + " ".join(recorded_commits) + " source_sync=" + source_sync["status"]
           + " profile=" + profile)
     print_draft_merge_guidance(record)

@@ -1,5 +1,35 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## INT117-POST-PUBLICATION-DEFERRALS-001 — Prospective post-publication deferral
+
+- An ordinary GitHub draft plan may bind one `post_publication` declaration: a
+  required gate after Review/Integrate with a stable obligation ID, named owner,
+  exact evidence authority and predicate, published-head target,
+  after-publication freshness rule and review trigger. It is approved launch
+  scope and cannot change after registration.
+- Final Push publishes once with that gate pending and unexecuted, binds the
+  draft and its exact published head on native readback, and holds the cycle
+  active. Draft delivery is not completion. A resumed `final-push` verifies the
+  existing draft and pushes or creates nothing; changed head or scope refuses.
+- Only fresh evidence from the declared authority at the published head settles
+  the gate. Earlier, stale and mismatched observations stay retained and
+  unadmitted; a later execution failure is a failure. After publication the
+  named owner may record the declared judgment, which carries the measurable
+  predicate for post-delivery receipts and is never a passing execution.
+- Bounds: one declaration per plan, target `published_head`, freshness
+  `after_publication`, predicate result `passed`, ordinary draft publication
+  only. It cannot combine with the verified-merge contract or an evidence
+  policy. Historical schemas and ordinary draft completion are unchanged.
+- Recorded evidence covers the publication and instruction contracts, the
+  adapter contracts, compilation and the focused admission checks. Run as the
+  direct local authority because a nested sandbox is unavailable inside recorded
+  evidence: the completion, receipt and lifecycle selection (560 passed, 1
+  skipped) and `tests/test_dbsctrctl.py` (257 passed, 122 subtests). The
+  checksum-pinned launcher benchmark runs on the committed tree and in required
+  CI. Discovery artifacts are approved imports and were not edited. Intended
+  delivery is a source-only draft PR into `main`. No release, deployment,
+  installation, gate exception or merge authority.
+
 ## GitHub Discovery link/read — Verify exact public issue identity
 
 Add a separate typed Discovery receipt and an offline-qualified, default-off

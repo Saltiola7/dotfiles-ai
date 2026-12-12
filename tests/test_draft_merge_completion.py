@@ -8,9 +8,12 @@ establishes production authentication, consent, CI or deployment acceptance.
 import contextlib
 import dataclasses
 import hashlib
+import importlib.machinery
+import importlib.util
 import json
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -705,3 +708,444 @@ def test_enrolled_evidence_policy_freezes_its_applicability_with_the_publication
         helper.read_cycle_record(root, path, historical=True)
     path.write_text(json.dumps(completed))
     assert helper.read_cycle_record(root, path, historical=True) == completed
+
+
+# ---- Prospective post-publication deferral (INT-117) ----
+
+DEFERRAL = {"schema_version": 1, "id": "hosted-green", "gate": "operate",
+            "reason": "The hosted check first runs on the published pull request",
+            "owner": post.OWNER, "predicate": {"authority": "hosted-check", "result": "passed"},
+            "target": "published_head", "freshness": "after_publication",
+            "review_trigger": "The owner may judge after a day without a hosted result"}
+HOSTED = ["--authority", "hosted-check", "--", sys.executable, "-c", "pass"]
+
+plain = pytest.mark.parametrize("cycle", [None], indirect=True)
+either = pytest.mark.parametrize("declared", ["operate", "maintain_retire"], indirect=True)
+
+
+@pytest.fixture
+def declared(request, monkeypatch):
+    """Let the shared `cycle` fixture register an approved plan that declares one gate."""
+    declaration = {**DEFERRAL, "gate": getattr(request, "param", "operate")}
+    original = harness.DbsctrctlTest.plan_path
+
+    def plan_path(self, intent="local"):
+        plan = original(self, intent)
+        if intent == "draft_pr":
+            plan.write_text(json.dumps({**json.loads(plan.read_text()), "post_publication": declaration}))
+        return plan
+
+    monkeypatch.setattr(harness.DbsctrctlTest, "plan_path", plan_path)
+
+
+def open_draft(ws):
+    """Describe the published draft natively: open, a draft, at the cycle head."""
+    ws.native.pull.update(state="open", draft=True, merged=False, merged_at=None, merge_commit_sha=None)
+    ws.native.pull["head"]["sha"] = ws.head
+
+
+@pytest.fixture
+def runnable(declared, cycle, monkeypatch, capsys):
+    """A declared cycle with every runnable gate passed; the declared gate is still unexecuted."""
+    ws = post.transport(cycle, monkeypatch, capsys)
+    ws.declaration = json.loads(ws.path.read_text())["applicability_plan"]["post_publication"]
+    ws.gate = ws.declaration["gate"]
+    ws.calls = []
+
+    def deliver(*_args, **_kwargs):
+        ws.calls.append("deliver")
+        return {"number": NUMBER, "url": URL, "draft": True, "state": "OPEN", "verified_at": ws.core.now()}
+
+    ws.deliver = deliver
+    monkeypatch.setattr(ws.core, "push_github_branch", lambda *_args, **_kwargs: ws.calls.append("push"))
+    monkeypatch.setattr(ws.core, "deliver_draft_pr", deliver)
+    transport = ws.core.git
+
+    def git_at_transport(target, *arguments, **kwargs):
+        if arguments[0] == "ls-remote" and "--get-url" not in arguments:
+            # Nothing is published until the push stub has run; then the remote holds the local head.
+            head = "" if "push" not in ws.calls else real("rev-parse", "HEAD", cwd=target)
+            return SimpleNamespace(returncode=0, stdout=f"{head}\t{arguments[-1]}\n" if head else "", stderr="")
+        return transport(target, *arguments, **kwargs)
+
+    monkeypatch.setattr(ws.core, "git", git_at_transport)
+    root = ws.root
+    (root / "tracked.txt").write_text("Delivered fixture change\n")
+    (root / "docs/specs/test/CHANGELOG.md").write_text("Delivered fixture change.\n")
+    paths = ["tracked.txt", "docs/specs/test/CHANGELOG.md"]
+    for gate in post.required_gates(ws):
+        if gate != ws.gate:
+            post.evidence(ws, gate, paths=paths)
+    ws.core.command_gate_commit(ws.core.parser().parse_args([
+        "gate-commit", "--message", "fixture delivery",
+        "--gates", *[gate for gate in post.required_gates(ws) if gate != ws.gate], "--paths", *paths]))
+    post.reviews(ws)
+    ws.head = real("rev-parse", "HEAD", cwd=ws.root)
+    ws.tree = real("rev-parse", "HEAD^{tree}", cwd=ws.root)
+    open_draft(ws)
+    capsys.readouterr()
+    return ws
+
+
+@pytest.fixture
+def held(runnable):
+    """One verified draft; the declared gate is still pending and unexecuted."""
+    assert runnable.invoke("final-push") == 0, runnable.capsys.readouterr().err
+    runnable.capsys.readouterr()
+    return runnable
+
+
+@pytest.mark.parametrize("cycle", [None, "initiative"], indirect=True)
+@either
+def test_declared_gate_publishes_one_verified_draft_and_stays_pending(held):
+    ws = held
+    record = json.loads(ws.path.read_text())
+    assert ws.calls == ["push", "deliver"]
+    assert record["state"] == "active" and "completed_at" not in record
+    assert record["gates"][ws.gate] == {"applicability": "required", "result": "pending"}
+    obligation = record["post_publication"]
+    assert obligation["id"] == ws.declaration["id"] and obligation["gate"] == ws.gate
+    publication = obligation["publication"]
+    assert set(publication) == {"head", "pull_request", "verified_at"}
+    assert publication["head"] == ws.head == record["commits"][-1]["id"]
+    assert publication["pull_request"] == {"number": NUMBER, "url": URL, "draft": True}
+    assert record["delivery"]["pull_request"]["number"] == NUMBER
+    assert ws.core.resolved_active_path(ws.root, bindings=False).exists()
+    # A later run rereads the record: the verified draft is not published again and nothing completes.
+    frozen = ws.path.read_bytes()
+    assert ws.invoke("final-push") == 0, ws.capsys.readouterr().err
+    output = ws.capsys.readouterr()
+    assert ws.calls == ["push", "deliver"] and ws.path.read_bytes() == frozen
+    assert f"post_publication={ws.gate}:pending" in output.out and URL in output.out
+    assert "dbsctrctl final-push" in output.err and "not published again" in output.err
+    assert ws.invoke("status") == 0
+    assert f"post_publication={ws.gate}:pending:published" in ws.capsys.readouterr().out
+
+
+@either
+@plain
+def test_evidence_recorded_before_publication_cannot_satisfy_the_declared_gate(runnable):
+    ws = runnable
+    ws.calls.clear()
+    assert ws.invoke("record-evidence", ws.gate, *HOSTED) == 1
+    output = ws.capsys.readouterr()
+    assert "post-publication evidence not admitted: before_publication" in output.err
+    retained = json.loads(ws.path.read_text())
+    assert retained["gates"][ws.gate]["result"] == "pending"
+    assert retained["evidence"]["items"][output.out.strip()]["result"] == "passed"
+    assert ws.calls == []
+
+
+@either
+@plain
+def test_matching_evidence_after_publication_completes_without_republishing(held):
+    ws = held
+    post.evidence(ws, ws.gate, authority="hosted-check")
+    assert json.loads(ws.path.read_text())["gates"][ws.gate]["result"] == "passed"
+    assert ws.invoke("final-push") == 0, ws.capsys.readouterr().err
+    ws.capsys.readouterr()
+    record = json.loads(ws.path.read_text())
+    assert record["state"] == "completed" and "completed_at" in record
+    assert record["gates"][ws.gate]["result"] == "passed"
+    assert record["post_publication"]["publication"]["head"] == ws.head
+    assert ws.calls == ["push", "deliver"]
+    assert not ws.core.resolved_active_path(ws.root, bindings=False).exists()
+
+
+@either
+@plain
+def test_mismatched_or_stale_observations_are_retained_and_never_admitted(runnable):
+    ws = runnable
+    assert ws.invoke("record-evidence", ws.gate, *HOSTED) == 1
+    early = ws.capsys.readouterr().out.strip()  # retained, but it predates the publication
+    assert ws.invoke("final-push") == 0, ws.capsys.readouterr().err
+    ws.capsys.readouterr()
+    calls = list(ws.calls)
+    items = len(json.loads(ws.path.read_text())["evidence"]["items"])
+    assert ws.invoke("record-evidence", ws.gate, "--authority", "fixture", "--",
+                     sys.executable, "-c", "pass") == 1
+    assert "post-publication evidence not admitted: authority_mismatch" in ws.capsys.readouterr().err
+    assert ws.invoke("set-gate", ws.gate, "--result", "passed", "--evidence", early) == 1
+    assert "post-publication evidence not admitted: stale_evidence" in ws.capsys.readouterr().err
+    record = json.loads(ws.path.read_text())
+    assert record["gates"][ws.gate]["result"] == "pending"
+    assert len(record["evidence"]["items"]) > items
+    assert ws.invoke("final-push") == 0 and ws.calls == calls  # still held
+
+
+@either
+@plain
+def test_execution_failure_is_a_failure_and_never_a_deferral(held):
+    ws = held
+    post.evidence(ws, ws.gate, authority="hosted-check", code=1)
+    gate = json.loads(ws.path.read_text())["gates"][ws.gate]
+    assert gate["result"] == "failed" and "exception" not in gate
+    before, calls = ws.path.read_bytes(), list(ws.calls)
+    judgment = ["approve-exception", ws.gate, "--kind", "deferred", "--rationale", "Accept the risk",
+                "--owner", ws.declaration["owner"], "--review-condition", "Recheck later"]
+    assert ws.invoke(*judgment) == 1 and "never a deferral" in ws.capsys.readouterr().err
+    assert ws.invoke("final-push") == 1
+    assert "required gates have not all passed" in ws.capsys.readouterr().err
+    assert ws.path.read_bytes() == before and ws.calls == calls
+
+
+@either
+@plain
+def test_only_the_named_owner_judges_an_unexecuted_obligation(held):
+    ws = held
+    before = ws.path.read_bytes()
+    judgment = ["approve-exception", ws.gate, "--rationale", "The hosted check stayed unavailable",
+                "--review-condition", "Recheck when the hosted check returns"]
+    for kind, owner in (("deferred", "someone-else"), ("accepted_risk", ws.declaration["owner"])):
+        assert ws.invoke(*judgment, "--kind", kind, "--owner", owner) == 1
+        assert ws.path.read_bytes() == before
+    assert ws.invoke(*judgment, "--kind", "deferred", "--owner", ws.declaration["owner"]) == 0
+    ws.capsys.readouterr()
+    gate = json.loads(ws.path.read_text())["gates"][ws.gate]
+    assert gate["result"] == "pending" and gate["exception"]["kind"] == "deferred"
+    assert gate["exception"]["review"] == {"schema_version": 1, "id": ws.declaration["id"],
+                                           "predicate": {"gate": ws.gate, **ws.declaration["predicate"]}}
+    assert ws.invoke("final-push") == 0, ws.capsys.readouterr().err
+    ws.capsys.readouterr()
+    assert json.loads(ws.path.read_text())["state"] == "completed" and ws.calls == ["push", "deliver"]
+    # The delivered receipt core reads that judgment as its declared measurable condition.
+    ws.native.pull.update(state="closed", merged=True, merged_at=external.MERGED_AT)
+    post.land(ws)
+    judged = post.condition(post.preview(ws), ws.gate)
+    assert judged["kind"] == "measurable" and judged["condition"] == ws.declaration["id"]
+    assert judged["predicate"] == {"gate": ws.gate, **ws.declaration["predicate"]}
+    selector = f"{ws.gate}:{ws.declaration['id']}"
+    accepted = post.condition(post.preview(ws, "--owner-review", selector), ws.gate)
+    assert accepted["disposition"] == "owner_accepted"
+
+
+@either
+@plain
+def test_changed_head_invalidates_the_binding_and_its_evidence(held):
+    ws = held
+    real("commit", "--allow-empty", "-m", "Later edit", cwd=ws.root)
+    calls = list(ws.calls)
+    assert ws.invoke("record-evidence", ws.gate, *HOSTED) == 1
+    assert "post-publication evidence not admitted: target_mismatch" in ws.capsys.readouterr().err
+    assert ws.invoke("final-push") == 1
+    assert "ahead commits are not exactly the recorded cycle commits" in ws.capsys.readouterr().err
+    assert json.loads(ws.path.read_text())["gates"][ws.gate]["result"] == "pending" and ws.calls == calls
+
+
+@either
+@plain
+def test_changed_approved_scope_invalidates_the_binding(held):
+    ws = held
+    record = json.loads(ws.path.read_text())
+    record["applicability_plan"]["post_publication"]["owner"] = "someone-else"
+    ws.path.write_text(json.dumps(record))
+    calls = list(ws.calls)
+    assert ws.invoke("final-push") == 1 and "approved scope changed" in ws.capsys.readouterr().err
+    assert ws.calls == calls
+
+
+@plain
+def test_a_draft_that_is_no_longer_open_holds_without_republishing(held):
+    ws = held
+    ws.native.pull["state"] = "closed"
+    calls = list(ws.calls)
+    assert ws.invoke("final-push") == 1
+    assert "native PR or account identity mismatch" in ws.capsys.readouterr().err
+    assert ws.calls == calls and json.loads(ws.path.read_text())["state"] == "active"
+
+
+@plain
+def test_interrupted_publication_reconciles_by_readback_without_a_second_push(runnable, monkeypatch):
+    ws = runnable
+
+    def ambiguous(*_args, **_kwargs):
+        ws.calls.append("deliver")
+        ws.core.fail("GitHub returned ambiguous pull requests for the feature branch")
+
+    monkeypatch.setattr(ws.core, "deliver_draft_pr", ambiguous)
+    assert ws.invoke("final-push") == 1
+    assert "ambiguous pull requests" in ws.capsys.readouterr().err
+    record = json.loads(ws.path.read_text())
+    # A missing readback after a possible write holds; nothing completes.
+    assert record["state"] == "finalizing" and record["post_publication"]["publication"] is None
+    assert "completed_at" not in record and ws.calls == ["push", "deliver"]
+    monkeypatch.setattr(ws.core, "deliver_draft_pr", ws.deliver)
+    assert ws.invoke("final-push") == 0, ws.capsys.readouterr().err
+    ws.capsys.readouterr()
+    assert ws.calls == ["push", "deliver", "deliver"]
+    record = json.loads(ws.path.read_text())
+    assert record["state"] == "active" and record["post_publication"]["publication"]["head"] == ws.head
+
+
+@either
+@plain
+def test_another_runnable_gate_still_blocks_publication(runnable):
+    ws = runnable
+    post.write_record(ws, lambda record: ws.core.apply_gate_result(record, "review_integrate", "pending"))
+    before, calls = snapshot(ws), list(ws.calls)
+    assert ws.invoke("final-push") == 1
+    assert "required gates have not all passed" in ws.capsys.readouterr().err
+    assert snapshot(ws) == before and ws.calls == calls
+
+
+@plain
+def test_an_undeclared_pending_gate_refuses_publication_without_writes(cycle, monkeypatch, capsys):
+    ws = post.transport(cycle, monkeypatch, capsys)
+    calls = []
+    monkeypatch.setattr(ws.core, "push_github_branch", lambda *_args, **_kwargs: calls.append("push"))
+    post.prepare(ws, deferred=())
+    post.write_record(ws, lambda record: ws.core.apply_gate_result(record, "operate", "pending"))
+    before = snapshot(ws)
+    assert ws.invoke("final-push") == 1
+    assert "required gates have not all passed" in ws.capsys.readouterr().err
+    assert snapshot(ws) == before and calls == []
+
+
+@plain
+def test_ordinary_draft_completion_is_unchanged(cycle, monkeypatch, capsys):
+    record = post.deliver(post.transport(cycle, monkeypatch, capsys))
+    assert "post_publication" not in record and "post_publication" not in record["applicability_plan"]
+
+
+def test_plan_declaration_is_refused_outside_an_ordinary_github_draft():
+    fixture = harness.DbsctrctlTest()
+    fixture.setUp()
+    try:
+        fixture.prepare_native_checkout()
+        plan = fixture.plan_path("draft_pr")
+        start = ["start", "--cycle-id", "cycle-1", "--context", "test", "--risk", "routine",
+                 "--plan", str(plan), "--base-branch", "main",
+                 "--github-account", external.ACCOUNT, "--github-repository", external.REPOSITORY]
+        ordinary = json.loads(plan.read_text())
+        for change, message in (
+                ({"gate": "review_integrate"}, "must name a required gate after Review/Integrate"),
+                ({"gate": "release"}, "must name a required gate after Review/Integrate"),
+                ({"target": "merge"}, "unsupported post-publication target binding"),
+                ({"freshness": "any_time"}, "unsupported post-publication freshness rule"),
+                ({"predicate": {"authority": "hosted-check", "result": "failed"}}, "invalid post-publication"),
+                ({"id": "Hosted"}, "invalid post-publication"),
+                ({"review_trigger": " "}, "invalid post-publication")):
+            plan.write_text(json.dumps({**ordinary, "post_publication": {**DEFERRAL, **change}}))
+            result = harness.run(fixture.repo, *start, "--delivery-intent", "draft_pr", ok=False)
+            assert result.returncode == 1 and message in result.stderr, change
+        for plan_value in ({**ordinary, "post_publication": DEFERRAL, "completion": CONTRACT},
+                           {**json.loads(fixture.plan_path("local").read_text()), "post_publication": DEFERRAL}):
+            plan.write_text(json.dumps(plan_value))
+            result = harness.run(fixture.repo, *start, "--delivery-intent",
+                                 "draft_pr" if "completion" in plan_value else "local", ok=False)
+            assert result.returncode == 1 and "requires an ordinary GitHub draft_pr plan" in result.stderr
+        assert not (fixture.git_common / "dbsctr/cycles/cycle-1.json").exists()
+    finally:
+        fixture.tearDown()
+
+
+@either
+@plain
+def test_the_declaration_is_bound_at_registration(runnable):
+    ws = runnable
+    plan = Path(ws.fixture.temp.name) / "plan.json"
+    value = json.loads(plan.read_text())
+    for declaration in (None, {**DEFERRAL, "owner": "someone-else"}):
+        plan.write_text(json.dumps({**value, "post_publication": declaration}))
+        before = ws.path.read_bytes()
+        assert ws.invoke("update-plan", "--plan", str(plan)) == 1
+        assert "bound at registration" in ws.capsys.readouterr().err and ws.path.read_bytes() == before
+
+
+@plain
+def test_published_source_is_frozen_and_a_changed_binding_does_not_read(held):
+    ws = held
+    before = ws.path.read_bytes()
+    assert ws.invoke("gate-commit", "--message", "late", "--gates", ws.gate, "--paths", "tracked.txt") == 1
+    assert "published source is frozen" in ws.capsys.readouterr().err and ws.path.read_bytes() == before
+    record = json.loads(before)
+    record["post_publication"]["publication"]["head"] = "0" * 40
+    ws.path.write_text(json.dumps(record))
+    assert ws.invoke("status", "--json") == 1
+    assert "invalid post-publication binding" in ws.capsys.readouterr().err
+
+
+def helper():
+    """The real helper in process; these rules need no Git, evidence sandbox or registration."""
+    loader = importlib.machinery.SourceFileLoader("post_publication_rules", str(harness.SCRIPT))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    core = importlib.util.module_from_spec(spec)
+    loader.exec_module(core)
+    return core
+
+
+def declared_record(core, item=None, *, published=True):
+    """The smallest record the declaration helpers read: every gate passed but `operate`."""
+    record = {"delivery_intent": "draft_pr", "gates": {}, "evidence": {"version": 1, "items": {}},
+              "applicability_plan": {"profile": "docs/specs/test/README.md",
+                                     "gates": {name: {"applicability": "required"} for name in core.GATES},
+                                     "post_publication": dict(DEFERRAL)},
+              "commits": [{"id": "a" * 40, "gates": []}]}
+    for name in core.GATES:
+        record["gates"][name] = {"applicability": "required", "result": "passed", "evidence": name}
+        record["evidence"]["items"][name] = {"gate": name, "result": "passed"}
+    record["gates"]["operate"] = {"applicability": "required", "result": "pending"}
+    if published:
+        record["post_publication"] = {
+            "schema_version": 1, "id": DEFERRAL["id"], "gate": "operate", "scope": core.post_publication_scope(record),
+            "publication": {"head": "a" * 40, "verified_at": "2026-12-10T00:00:00Z",
+                            "pull_request": {"number": NUMBER, "url": URL, "draft": True}}}
+    if item is not None:
+        record["evidence"]["items"]["observation"] = item
+    return record
+
+
+def observation(**changes):
+    return {"gate": "operate", "result": "passed", "authority": "hosted-check", "head": "a" * 40,
+            "started_at": "2026-12-10T01:00:00Z", **changes}
+
+
+def test_only_a_matching_fresh_observation_at_the_published_head_is_admitted():
+    core = helper()
+    admitted = declared_record(core, observation())
+    assert core.post_publication_admission(admitted, "operate", "passed", "observation") is None
+    assert core.apply_gate_result(admitted, "operate", "passed", "observation") is None
+    assert admitted["gates"]["operate"]["result"] == "passed" and core.validate_post_publication(admitted) is None
+    # A matching execution that fails after publication is a recorded failure, never a deferral.
+    failed = declared_record(core, observation(result="failed"))
+    assert core.apply_gate_result(failed, "operate", "failed", "observation") is None
+    assert failed["gates"]["operate"]["result"] == "failed" and "exception" not in failed["gates"]["operate"]
+    for item, result, published, reason in (
+            (observation(authority="fixture"), "passed", True, "authority_mismatch"),
+            (observation(head="b" * 40), "passed", True, "target_mismatch"),
+            (observation(started_at="2026-12-09T23:00:00Z"), "passed", True, "stale_evidence"),
+            (observation(), "failed", True, "evidence_mismatch"),
+            (None, "passed", True, "evidence_mismatch"),
+            (observation(), "passed", False, "before_publication")):
+        record = declared_record(core, item, published=published)
+        assert core.post_publication_admission(record, "operate", result, "observation") == reason
+        assert core.apply_gate_result(record, "operate", result, "observation") == reason
+        assert record["gates"]["operate"] == {"applicability": "required", "result": "pending"}
+    # An ordinary gate keeps its existing admission.
+    ordinary = declared_record(core)
+    assert core.post_publication_admission(ordinary, "spec", "passed", "spec") is None
+
+
+def test_an_unexecuted_obligation_waits_and_only_its_declared_judgment_resolves_it():
+    core = helper()
+    record = declared_record(core)
+    assert core.post_publication_wait(record) and not core.post_publication_judged(record)
+    # The waiting gate cannot block a later runnable gate, and a failed one still does.
+    assert core.predecessor_disposed(record, "operate") and core.predecessor_disposed(record, "maintain_retire")
+    record["gates"]["maintain_retire"]["result"] = "pending"
+    assert not core.predecessor_disposed(record, "maintain_retire")
+    assert core.validate_post_publication(record) is None
+    record["gates"]["operate"]["exception"] = {
+        "kind": "deferred", "rationale": "The hosted check stayed unavailable", "owner": post.OWNER,
+        "review_condition": "Recheck when it returns", "approved_at": "2026-12-11T00:00:00Z",
+        "review": core.post_publication_review(record)}
+    assert not core.post_publication_wait(record) and core.post_publication_judged(record)
+    assert record["gates"]["operate"]["result"] == "pending" and core.validate_post_publication(record) is None
+    # A judgment of another obligation, or a gate that passed without admissible evidence, does not read.
+    record["gates"]["operate"]["exception"]["review"]["id"] = "another-obligation"
+    with pytest.raises(RuntimeError, match="invalid post-publication judgment"):
+        core.validate_post_publication(record)
+    passed = declared_record(core)
+    passed["gates"]["operate"] = {"applicability": "required", "result": "passed", "evidence": "spec"}
+    with pytest.raises(RuntimeError, match="passed without admissible evidence"):
+        core.validate_post_publication(passed)

@@ -205,3 +205,42 @@ The helper previews their relationship, then records the approved observation on
 Later information can extend the chain without changing earlier conclusions.
 Owner: lifecycle maintainer; update these tables with any change to receipt
 identity, proof, authority or retry behavior.
+
+## Proposed successor contract — prospective post-publication deferral
+
+This section specifies INT-117 only. The delivered receipt-core behavior above
+remains unchanged until the successor has its own approved implementation.
+
+The approved slice declares a stable obligation ID and required gate, why it
+first becomes executable after draft publication, its named owner, exact
+evidence authority and predicate, target binding, freshness rule, and review
+trigger. It binds the declaration to the approved launch scope. A declaration
+is not an exception or successful execution. Undeclared checks, applicable
+pre-publication checks, known failures, conflicting declarations and an
+unsupported evidence authority hold the normal publication path.
+
+Ordinary Review/Integrate and Final Push still apply, including all runnable
+prerequisites. Persist the approved declaration and the unexecuted pending
+gate before the first outbound effect, using the Cycle Record and native
+serialization. Bind the actual draft and exact published head on verified
+native readback. Draft delivery is not completion of the gate or cycle.
+On restart, use the same cycle, obligation ID and publication binding. A
+verified existing draft is not published again. A missing or ambiguous
+publication readback after a possible write holds for reconciliation.
+Changed head or scope invalidates the affected binding and evidence. It does
+not silently carry authority forward.
+
+Pending remains required until native admission accepts fresh evidence matching
+the exact authority, gate, target and predicate, or the named owner records a
+judgment where that judgment was explicitly declared. Owner judgment is not a
+passing execution. Record a subsequent execution failure as a failure, never
+as a deferral. Retain all failed, stale and conflicting observations without
+allowing them to replace admitted evidence. Normal completion stays held until
+the required gates are genuinely resolved under their declared result rules.
+Existing post-delivery receipts still attach only to completed records and
+cannot be used to satisfy an active gate or retroactively rewrite history.
+Identical resume or evidence replay has no duplicate effect.
+
+Visual evidence is provided by the accompanying Discovery review note's state
+flow. This contract adds no deployment, readiness change, merge authority,
+gate waiver, or automated receipt issuance.
