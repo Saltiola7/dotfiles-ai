@@ -1,0 +1,16 @@
+{
+  "profile": "docs/specs/dotfiles_ai_distribution/PROFILE.md",
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {"applicability": "not_applicable", "reason": "The distribution delivers chezmoi source in a draft PR, with no independent release artifact."},
+    "deploy": {"applicability": "not_applicable", "reason": "Rendering and inverse checks use disposable homes. Installed configuration and service activation require separate approval."},
+    "operate": {"applicability": "not_applicable", "reason": "The native server is a network-isolated fixture; no real login, provider request or workstation operation is qualified."},
+    "maintain_retire": {"applicability": "required"}
+  }
+}

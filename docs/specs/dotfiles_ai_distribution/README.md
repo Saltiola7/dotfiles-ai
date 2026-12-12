@@ -1228,6 +1228,10 @@ feature branch with a draft pull request; the operator retains merge authority.
 
 ### Isolated Vertex Reauthentication
 
+- The [Linux workstation OpenCode route](features/opencode-vertex-isolation.md)
+  consumes this same isolated credential. A retained session must pick up a
+  valid replacement on its next request. Its shell, tools and MCP servers
+  continue to use their ordinary Google environment.
 - Given an expired isolated Vertex ADC, when `vertex-reauth` starts interactive
   renewal, then gcloud uses its hosted authorization-code flow and never opens or
   binds a localhost OAuth callback.
