@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "id": "graphify-linux-runtime",
+  "title": "Linux Graphify bootstrap and repository runtime adapter",
+  "state": "ready",
+  "coordinator_repository": "Saltiola7/dotfiles-ai",
+  "statements": [
+    {"id":"INT-001","kind":"requirement","text":"Enable run_onchange_after_install-graphify.sh.tmpl by default on the RHEL target (linux with remote_user_environment.enabled) and Linux workstation target (linux with linux_workstation.enabled) in addition to macOS ARM64, while keeping headless_server, Intel macOS and unselected bare Linux excluded in both the hook and .chezmoiignore.","disposition":"ready","artifacts":["docs/initiatives/graphify-linux-runtime/README.md","docs/specs/dotfiles_ai_distribution/features/graphify-ownership.md","docs/specs/dotfiles_ai_distribution/features/rhel-target.md","docs/RHEL_INSTALL.md"]},
+    {"id":"INT-002","kind":"requirement","text":"Isolate Linux runtime verification and native OpenCode skill staging in run_onchange_after_install-graphify.sh.tmpl with root-owned non-setuid /usr/bin/bwrap (--unshare-user --disable-userns --unshare-pid --unshare-net --unshare-ipc --die-with-parent --cap-drop ALL --ro-bind / / --proc /proc --dev /dev --bind <scratch> <scratch>); retain macOS /usr/bin/sandbox-exec unchanged.","disposition":"ready","artifacts":["docs/initiatives/graphify-linux-runtime/README.md","docs/specs/dotfiles_ai_distribution/features/graphify-ownership.md"]},
+    {"id":"INT-003","kind":"decision","text":"Prefer installed system Python >=3.12,<3.14 before falling back to >=3.12,<3.15 during Graphify bootstrap so Linux hosts with Python 3.12 or 3.13 resolve prebuilt tree-sitter wheels without requiring a C compiler, while still supporting Python 3.14-only hosts without downloading interpreters.","disposition":"ready","artifacts":["docs/initiatives/graphify-linux-runtime/README.md","docs/specs/dotfiles_ai_distribution/features/graphify-ownership.md","docs/UPDATES.md"]},
+    {"id":"INT-004","kind":"requirement","text":"Extend dot_local/bin/executable_dbsctr-project-graphify so that when tools/graphify/uv.lock exists at the target repository root (after output and graphify-out path validation), the adapter validates tools/graphify, syncs it offline without Python downloads into a private temporary UV_PROJECT_ENVIRONMENT cleaned up on exit, and uses that environment's graphify and python; repositories without tools/graphify/uv.lock retain PATH graphify resolution.","disposition":"ready","artifacts":["docs/initiatives/graphify-linux-runtime/README.md","docs/specs/dotfiles_ai_distribution/features/graphify-ownership.md","docs/UPDATES.md"]},
+    {"id":"INT-005","kind":"decision","text":"Drop retired boto3 from dbsctr-project-graphify's runtime import check, requiring tree_sitter_hcl, tree_sitter_language_pack and tree_sitter_sql so repository-pinned runtimes without AWS Bedrock dependencies pass while global bootstrap retains its existing recipe.","disposition":"ready","artifacts":["docs/initiatives/graphify-linux-runtime/README.md","docs/specs/dotfiles_ai_distribution/features/graphify-ownership.md","docs/UPDATES.md"]},
+    {"id":"INT-006","kind":"constraint","text":"Preserve all existing dbsctr-project-graphify safety invariants: output path and graphify-out validation run before any tool sync or execution, worktree files outside graphify-out remain untouched, DVC operations stay frozen and offline, and finalize rollback restores graphify-out and index on failure.","disposition":"ready","artifacts":["docs/specs/dotfiles_ai_distribution/features/graphify-ownership.md"]},
+    {"id":"INT-007","kind":"requirement","text":"Enable Linux execution of tests/test_graphify_installation.py where /usr/bin/bwrap namespaces are available, add adapter tests for tools/graphify/uv.lock resolution, unsafe tools/graphify rejection and boto3-free runtimes, and adapt tests/rhel_target_smoke.sh's container-only bwrap stand-in to exec past -- when unprivileged UBI 10 lacks user namespaces.","disposition":"ready","artifacts":["docs/initiatives/graphify-linux-runtime/README.md","docs/specs/dotfiles_ai_distribution/features/graphify-ownership.md"]},
+    {"id":"INT-008","kind":"non-goal","text":"No changes to disabled hash-pinned DKS Graphify 0.9.48, dbsctrctl schemas, or existing macOS runtime ownership.","disposition":"ready","artifacts":["docs/initiatives/graphify-linux-runtime/README.md"]},
+    {"id":"INT-009","kind":"decision","text":"Deliver as one elevated-risk build slice under dotfiles_ai_distribution (SOURCE.plan.json) with kernel, Review/Integrate and Maintain/Retire gates required and Release/Deploy/Operate not applicable to source delivery.","disposition":"ready","artifacts":["docs/initiatives/graphify-linux-runtime/README.md","docs/initiatives/graphify-linux-runtime/SOURCE.plan.json"]}
+  ],
+  "contexts": [
+    {"id":"dotfiles_ai_distribution","repository":"Saltiola7/dotfiles-ai","status":"ready","depends_on":[]}
+  ],
+  "slices": [
+    {
+      "id": "linux-runtime-source",
+      "context": "dotfiles_ai_distribution",
+      "state": "ready",
+      "execution_owner": "build",
+      "requirements": ["INT-001","INT-002","INT-003","INT-004","INT-005","INT-006","INT-007","INT-008","INT-009"],
+      "depends_on": [],
+      "artifacts": [
+        "docs/initiatives/graphify-linux-runtime/README.md",
+        "docs/initiatives/graphify-linux-runtime/MANIFEST.json",
+        "docs/initiatives/graphify-linux-runtime/SOURCE.plan.json",
+        "docs/specs/dotfiles_ai_distribution/features/graphify-ownership.md",
+        "docs/specs/dotfiles_ai_distribution/features/rhel-target.md",
+        "docs/specs/dotfiles_ai_distribution/PROFILE.md",
+        "docs/specs/dotfiles_ai_distribution/PRODUCT.md",
+        "docs/RHEL_INSTALL.md",
+        "docs/UPDATES.md"
+      ],
+      "release_group": "graphify-linux-runtime"
+    }
+  ],
+  "release_groups": [
+    {"id":"graphify-linux-runtime","members":["linux-runtime-source"],"state":"ready"}
+  ]
+}

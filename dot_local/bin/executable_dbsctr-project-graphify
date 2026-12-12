@@ -48,13 +48,11 @@ print(path)
 PY
 }
 
-GRAPHIFY=$(resolve_tool graphify) || die "cannot resolve graphify"
 GIT=$(resolve_tool git) || die "cannot resolve git"
 UV=$(resolve_tool uv) || die "cannot resolve uv"
-GRAPHIFY_PYTHON=${GRAPHIFY%/*}/python
-resolve_tool "$GRAPHIFY_PYTHON" >/dev/null || die "cannot resolve the Graphify Python runtime"
-LOCAL_PATH=$(printf '%s:%s:%s:%s:/usr/bin:/bin' \
-  "${GRAPHIFY%/*}" "${GIT%/*}" "${UV%/*}" "${PYTHON%/*}")
+LOCAL_PATH=$(printf '%s:%s:%s:/usr/bin:/bin' \
+  "${GIT%/*}" "${UV%/*}" "${PYTHON%/*}")
+RUNTIME_PROJECT_ENV=""
 
 run_local() {
   # Pre-pin upstream's seed so its module re-exec cannot import project graphify.py.
@@ -63,6 +61,7 @@ run_local() {
     TMPDIR="${TMPDIR:-/tmp}" \
     PATH="$LOCAL_PATH" \
     UV_CACHE_DIR="${UV_CACHE_DIR:-$HOME/.cache/uv}" \
+    ${RUNTIME_PROJECT_ENV:+UV_PROJECT_ENVIRONMENT="$RUNTIME_PROJECT_ENV"} \
     LANG=C.UTF-8 \
     LC_ALL=C \
     DVC_NO_ANALYTICS=1 \
@@ -85,20 +84,6 @@ run_checked() {
   fi
   return "$status"
 }
-
-LAST_OUTPUT=""
-run_checked "cannot read Graphify version" "$GRAPHIFY" --version ||
-  die "cannot read Graphify version"
-version_matches=0
-while IFS= read -r line; do
-  if [[ $line == "graphify $DBSCTR_GRAPHIFY_VERSION" || $line == "$DBSCTR_GRAPHIFY_VERSION" ]]; then
-    ((++version_matches))
-  fi
-done <<<"$LAST_OUTPUT"
-((version_matches == 1)) || die "Graphify version mismatch: ${LAST_OUTPUT: -1000}"
-run_local "$GRAPHIFY_PYTHON" -I -B -c \
-  'import boto3, tree_sitter_hcl, tree_sitter_language_pack, tree_sitter_sql' >/dev/null 2>&1 ||
-  die "Graphify runtime additions are missing"
 
 repo_root=$(run_local "$GIT" rev-parse --show-toplevel) || die "not a Git worktree"
 git_dir=$(run_local "$GIT" rev-parse --absolute-git-dir) || die "cannot resolve Git directory"
@@ -196,6 +181,7 @@ stage_device=""
 stage_inode=""
 finalize_backup=""
 finalize_index=""
+runtime_stage=""
 success=0
 if [[ $DBSCTR_GRAPHIFY_MODE == "finalize" && ${DBSCTR_GRAPHIFY_TRANSACTION:-} != "controller" ]]; then
   finalize_index=$(run_local "$GIT" rev-parse --git-path index) || die "cannot resolve Git index"
@@ -244,6 +230,14 @@ import sys
 shutil.rmtree(Path(sys.argv[1]), ignore_errors=True)
 PY
   fi
+  if [[ -n $runtime_stage ]]; then
+    run_local "$PYTHON" - "$runtime_stage" <<'PY' >/dev/null 2>&1 || true
+from pathlib import Path
+import shutil
+import sys
+shutil.rmtree(Path(sys.argv[1]), ignore_errors=True)
+PY
+  fi
   [[ $DBSCTR_GRAPHIFY_MODE == "check" && $success == 0 ]] || return 0
   run_local "$PYTHON" - "$stage" "$output" "$stage_device" "$stage_inode" <<'PY' >/dev/null 2>&1 || true
 from pathlib import Path
@@ -271,6 +265,78 @@ PY
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM
+
+has_repo_runtime=$(run_local "$PYTHON" - "$repo_root" <<'PY' || die "tools/graphify contains an unsafe path"
+import os
+from pathlib import Path
+import stat
+import sys
+
+repo = Path(sys.argv[1])
+tools_dir = repo / "tools"
+project_dir = tools_dir / "graphify"
+lock_path = project_dir / "uv.lock"
+if not os.path.lexists(lock_path):
+    print("0")
+    raise SystemExit
+for directory in (tools_dir, project_dir):
+    details = directory.lstat()
+    if (directory.is_symlink() or not stat.S_ISDIR(details.st_mode)
+            or details.st_uid != os.getuid() or details.st_mode & 0o022):
+        raise SystemExit(1)
+pending = [project_dir]
+while pending:
+    current = pending.pop()
+    with os.scandir(current) as entries:
+        for entry in entries:
+            if current == project_dir and entry.name == ".venv":
+                continue
+            details = entry.stat(follow_symlinks=False)
+            if (entry.is_symlink() or details.st_uid != os.getuid()
+                    or details.st_mode & 0o022):
+                raise SystemExit(1)
+            if stat.S_ISDIR(details.st_mode):
+                pending.append(Path(entry.path))
+            elif not stat.S_ISREG(details.st_mode):
+                raise SystemExit(1)
+if not (project_dir / "pyproject.toml").is_file() or not lock_path.is_file():
+    raise SystemExit(1)
+print("1")
+PY
+)
+if [[ $has_repo_runtime == "1" ]]; then
+  runtime_stage=$(run_local "$PYTHON" - <<'PY' || die "cannot stage repository Graphify runtime"
+import tempfile
+print(tempfile.mkdtemp(prefix="dbsctr-graphify-runtime-"))
+PY
+  )
+  RUNTIME_PROJECT_ENV="$runtime_stage/venv"
+  run_checked "Repository Graphify sync failed" \
+    "$UV" sync --frozen --offline --no-python-downloads --project "$repo_root/tools/graphify" ||
+    die "Repository Graphify sync failed"
+  RUNTIME_PROJECT_ENV=""
+  GRAPHIFY=$(resolve_tool "$runtime_stage/venv/bin/graphify") || die "cannot resolve repository graphify"
+  GRAPHIFY_PYTHON="$runtime_stage/venv/bin/python"
+else
+  GRAPHIFY=$(resolve_tool graphify) || die "cannot resolve graphify"
+  GRAPHIFY_PYTHON=${GRAPHIFY%/*}/python
+fi
+resolve_tool "$GRAPHIFY_PYTHON" >/dev/null || die "cannot resolve the Graphify Python runtime"
+LOCAL_PATH=$(printf '%s:%s' "${GRAPHIFY%/*}" "$LOCAL_PATH")
+
+LAST_OUTPUT=""
+run_checked "cannot read Graphify version" "$GRAPHIFY" --version ||
+  die "cannot read Graphify version"
+version_matches=0
+while IFS= read -r line; do
+  if [[ $line == "graphify $DBSCTR_GRAPHIFY_VERSION" || $line == "$DBSCTR_GRAPHIFY_VERSION" ]]; then
+    ((++version_matches))
+  fi
+done <<<"$LAST_OUTPUT"
+((version_matches == 1)) || die "Graphify version mismatch: ${LAST_OUTPUT: -1000}"
+run_local "$GRAPHIFY_PYTHON" -I -B -c \
+  'import tree_sitter_hcl, tree_sitter_language_pack, tree_sitter_sql' >/dev/null 2>&1 ||
+  die "Graphify runtime additions are missing"
 
 primary_root=$(run_local "$GIT" worktree list --porcelain -z | run_local "$PYTHON" -c '
 import os, sys
