@@ -75,8 +75,11 @@ for (const headers of [
 await refused(event(url, {}, "GET"), "route refused")
 await refused({...event(), model:{id:gemini, providerID:"other"}}, "route refused")
 
+// A normal JSON parse silently drops the escaped duplicate in favor of input.type.
+const duplicateType = String.raw`{"t\u0079pe":"other",${JSON.stringify(input).slice(1)}`
+assert.deepEqual(JSON.parse(duplicateType), input)
 for (const data of [
-  "{", null, [], " ".repeat(65537), JSON.stringify(input).replace("{", '{"t\\u0079pe":"other",'),
+  "{", null, [], " ".repeat(65537), duplicateType,
   ...[{type:"service_account"}, {client_id:""}, {client_secret:0}, {refresh_token:""},
     {quota_project_id:"fixture-work"}, {account:"other@example.com"}, {universe_domain:"other.invalid"},
     {token_uri:"https://other.invalid/token"}, {rapt_token:42},
@@ -120,6 +123,10 @@ assert.equal(sent!.has("rapt"), false)
 assert.equal(process.env.GOOGLE_CLOUD_PROJECT, "fixture-work")
 assert.equal(readFileSync(work, "utf8"), ordinary)
 
+reply = async () => response({...success, scope:`openid ${scope} email`})
+await authorize(event())
+reply = async () => response({...success, scope:`openid ${scope}.read-only`})
+await refused(event(), "temporarily unavailable", 1)
 reply = async () => { writeFileSync(adc, JSON.stringify(input)); return response(success) }
 await refused(event(), "credential unavailable", 1)
 reply = async () => { replace(); return response(success) }
