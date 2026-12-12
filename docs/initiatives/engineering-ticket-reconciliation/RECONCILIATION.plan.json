@@ -1,0 +1,26 @@
+{
+  "profile": "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
+  "completion": {"schema_version": 1, "contract": "verified_merge"},
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {
+      "applicability": "not_applicable",
+      "reason": "The offline planner is repository source only; it publishes no separate package, image or versioned release."
+    },
+    "deploy": {
+      "applicability": "not_applicable",
+      "reason": "The planner is tested with projected fixtures. Managed installation, enrollment and activation belong to later slices."
+    },
+    "operate": {
+      "applicability": "not_applicable",
+      "reason": "The pure decision function starts no service and has no live tracker, journal or external operations to monitor."
+    },
+    "maintain_retire": {"applicability": "required"}
+  }
+}

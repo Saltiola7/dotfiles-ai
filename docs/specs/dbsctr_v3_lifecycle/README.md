@@ -869,7 +869,10 @@ receipts, audits, DKS, or autonomous R&D.
 
 Opted-in [engineering ticket upkeep](features/engineering-ticket-upkeep.md)
 projects Discovery-approved work into a native tracker without granting tracker
-state authority over readiness, gates, receipts, or delivery.
+state authority over readiness, gates, receipts, or delivery. Its
+[reconciliation contract](features/ticket-reconciliation.md) groups slices by
+reportable outcome, supports standalone cycles, and preserves closed Stories
+across sprints. The first delivery is an offline proposal, not a live sync.
 
 Applicability plans are checkout-local inputs under Git-ignored
 `.dbsctr/plans/`. Managed cycle state remains under the Git common directory at
