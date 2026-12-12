@@ -1,5 +1,20 @@
 # dotfiles-ai Distribution Changelog
 
+## WORKER-POLICY-001 — Set independent Linux Initiative preferences
+
+New Omarchy and RHEL policies default to exact Discovery approval reuse,
+YOLO continuation and Auto delivery. [Each setting](features/workflow-storage-policy.md#initiative-preferences)
+can be disabled separately. Legacy policies keep their previous behavior.
+Preferences cannot grant worker permission or enroll a merge target.
+
+Discovery `1cbba9d2`, contracts `900a6c3e` and `3939005b`, implementation
+`08124103`. Both example profiles passed isolated rendering, override and
+reversal checks. Tests cover stale and swapped bindings, storage activation,
+registration and delivery. Restore the matched readers and policy together
+for rollback. Draft PR to `main` with verified merge required. No Gate
+Exceptions. The paired rollout owns deployment after controller and
+permission changes land.
+
 ## OPENCODE-VERTEX-ISOLATION-002 — Clarify exact scope matching
 
 Compare each returned OAuth scope by equality. Build the escaped duplicate
