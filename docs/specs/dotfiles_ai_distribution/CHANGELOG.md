@@ -1,5 +1,20 @@
 # dotfiles-ai Distribution Changelog
 
+## OPENCODE-VERTEX-ISOLATION-001 — Bind workstation Vertex requests to the isolated login
+
+The [Linux workstation route](features/opencode-vertex-isolation.md) uses
+OpenCode V2's native Gemini and Vertex Claude catalog. The local plugin
+reads the isolated ADC on each request and refuses missing, changed or
+rejected credentials. The modifier migrates matching legacy settings and
+preserves independent providers and plugins. Disable the registration
+before retiring the package; restore matched preimages for rollback.
+
+Discovery `129fe7b5`, compatibility baseline `781d885e`. Offline checks cover
+chezmoi migration and reversal, Bun request handling and OpenCode 2.5.0
+retained sessions with synthetic token replies. Ordinary shell, tool and
+MCP clients keep their Google environment. Draft PR to `main`; no live
+provider requests, deployment or Gate Exceptions.
+
 ## GRAPHIFY-LINUX-001 — Linux Graphify bootstrap and repository runtime adapter
 
 `run_onchange_after_install-graphify.sh.tmpl` and `.chezmoiignore` now include

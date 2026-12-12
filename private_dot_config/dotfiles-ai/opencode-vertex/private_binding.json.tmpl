@@ -1,0 +1,8 @@
+{{- with .dotfiles_ai.opencode -}}
+{
+  "project": {{ .vertex_project | toJson }},
+  "location": {{ .vertex_location | toJson }},
+  "credentials": {{ .vertex_credentials | toJson }},
+  "account": {{ .vertex_account | toJson }}
+}
+{{- end }}

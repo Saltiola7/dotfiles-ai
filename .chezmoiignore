@@ -6,6 +6,11 @@ uv.lock
 .config/dotfiles-ai/runtime/dvc/requirements.in
 {{ $linux := eq .chezmoi.os "linux" }}
 {{ $workstation := and $linux .dotfiles_ai.linux_workstation.enabled }}
+{{ $vertex := and $workstation (not .dotfiles_ai.remote_user_environment.enabled) (not .dotfiles_ai.headless_server.enabled) .dotfiles_ai.opencode.vertex_project }}
+{{ if not $vertex }}
+.config/dotfiles-ai/opencode-vertex
+.config/dotfiles-ai/opencode-vertex/**
+{{ end }}
 {{ if not (and $workstation (not .dotfiles_ai.remote_user_environment.enabled)) }}
 install-herdr-session-parker.sh
 {{ end }}
@@ -236,6 +241,10 @@ install-dbsctr-quality-services.sh
 !.config/dotfiles-ai/continuous_validation
 .config/dotfiles-ai/continuous_validation/*
 !.config/dotfiles-ai/continuous_validation/feedback.py
+{{ if $vertex }}
+!.config/dotfiles-ai/opencode-vertex
+!.config/dotfiles-ai/opencode-vertex/**
+{{ end }}
 {{ if or .dotfiles_ai.remote_user_environment.enabled $workstation }}
 !.config/dotfiles-ai/workflow-policy.json
 {{ end }}
