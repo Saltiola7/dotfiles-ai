@@ -70,7 +70,8 @@ def test_rhel_target_adds_drop_ins_and_leaves_shell_files_to_personal_dotfiles()
 def test_rhel_target_installs_stock_herdr_service_and_retires_the_controller():
     targets = managed(rhel_data())
     for path in (".config/systemd/user/herdr.service", "install-05-herdr-service.sh",
-                 ".local/bin/dotfiles-ai-update", ".local/bin/dotfiles-ai-herdr-cutover"):
+                 ".local/bin/dotfiles-ai-update", ".local/bin/dotfiles-ai-herdr-cutover",
+                 "install-graphify.sh"):
         assert path in targets, path
     for path in (".local/bin/remote-herdr", ".local/bin/remote-herdr-core", ".local/bin/remote-user-bootstrap",
                  ".local/bin/remote-user-foundation", ".local/bin/remote-agent-readiness",

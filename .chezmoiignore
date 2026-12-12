@@ -92,7 +92,7 @@ configure-cline-vertex.sh
 !.config/opencode/plugins/continuation.ts
 .config/opencode/skills
 
-{{ if not (and (eq .chezmoi.os "darwin") (eq .chezmoi.arch "arm64")) }}
+{{ if or .dotfiles_ai.headless_server.enabled (not (or (and (eq .chezmoi.os "darwin") (eq .chezmoi.arch "arm64")) (and $linux (or .dotfiles_ai.remote_user_environment.enabled .dotfiles_ai.linux_workstation.enabled)))) }}
 install-graphify.sh
 {{ end }}
 

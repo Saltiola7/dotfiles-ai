@@ -1,10 +1,11 @@
 #!/bin/bash
 set -euo pipefail
-{{ if not (and (eq .chezmoi.os "darwin") (eq .chezmoi.arch "arm64")) -}}
+{{ $linux := and (eq .chezmoi.os "linux") (or .dotfiles_ai.remote_user_environment.enabled .dotfiles_ai.linux_workstation.enabled) -}}
+{{ if or .dotfiles_ai.headless_server.enabled (not (or (and (eq .chezmoi.os "darwin") (eq .chezmoi.arch "arm64")) $linux)) -}}
 exit 0
 {{ else -}}
 UV=$(type -P uv) || { echo 'Graphify requires uv from its existing installer owner.' >&2; exit 1; }
-PYTHON=$("$UV" python find --system --offline --no-python-downloads '>=3.12,<3.15') || {
+PYTHON=$("$UV" python find --system --offline --no-python-downloads '>=3.12,<3.14' 2>/dev/null || "$UV" python find --system --offline --no-python-downloads '>=3.12,<3.15') || {
     echo 'Graphify requires installed Python 3.12–3.14; no interpreter was downloaded.' >&2
     exit 1
 }
@@ -38,9 +39,20 @@ def refuse(message):
 def run(*arguments, env=environment, cwd=None, private=False):
     command = arguments
     if private:
-        profile = ('(version 1) (allow default) (deny network*) (deny file-write*) '
-                   '(allow file-write* (subpath %s))') % json.dumps(str(Path(env["HOME"]).resolve()))
-        command = ("/usr/bin/sandbox-exec", "-p", profile, *arguments)
+        writable = str(Path(env["HOME"]).resolve())
+        if sys.platform == "darwin":
+            profile = ('(version 1) (allow default) (deny network*) (deny file-write*) '
+                       '(allow file-write* (subpath %s))') % json.dumps(writable)
+            command = ("/usr/bin/sandbox-exec", "-p", profile, *arguments)
+        elif sys.platform.startswith("linux"):
+            command = (
+                "/usr/bin/bwrap", "--unshare-user", "--disable-userns", "--unshare-pid",
+                "--unshare-net", "--unshare-ipc", "--die-with-parent", "--cap-drop", "ALL",
+                "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev",
+                "--bind", writable, writable, "--", *arguments,
+            )
+        else:
+            refuse("unsupported Graphify sandbox platform")
     result = subprocess.run(command, env=env, cwd=cwd, stdin=subprocess.DEVNULL,
                             capture_output=True, text=True)
     if result.returncode:
@@ -68,8 +80,18 @@ def directory(path):
 
 
 try:
-    if not os.access("/usr/bin/sandbox-exec", os.X_OK):
-        refuse("native macOS sandbox is unavailable")
+    if sys.platform == "darwin":
+        if not os.access("/usr/bin/sandbox-exec", os.X_OK):
+            refuse("native macOS sandbox is unavailable")
+    elif sys.platform.startswith("linux"):
+        bwrap = Path("/usr/bin/bwrap")
+        if not os.access(bwrap, os.X_OK):
+            refuse("native Linux bubblewrap sandbox is unavailable")
+        bwrap_stat = bwrap.stat()
+        if bwrap_stat.st_uid != 0 or bwrap_stat.st_mode & 0o6022:
+            refuse("unsafe Linux bubblewrap sandbox owner or permissions")
+    else:
+        refuse("unsupported Graphify platform")
     destination = home / ".config/opencode/skills/graphify"
     config = destination.parent.parent
     for path in (config, destination.parent, destination, config / "graphify-backups"):
