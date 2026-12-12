@@ -19,6 +19,10 @@ managed_dvc = true
 [data.dotfiles_ai.workspaces]
 schema_version = 1
 root = "~/.local/state/worktrees"
+# Independent opt-outs for new Initiatives (defaults: true, true, "auto").
+# reuse_discovery_approval = false
+# yolo = false
+# delivery_preference = "draft_pr"
 
 [data.dotfiles_ai.herdr]
 launchagent = false

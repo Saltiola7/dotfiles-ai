@@ -16,6 +16,10 @@ idle_hold = false
 [data.dotfiles_ai.workspaces]
 schema_version = 1
 root = "/home/you/.local/state/worktrees"
+# Independent opt-outs for new Initiatives (defaults: true, true, "auto").
+# reuse_discovery_approval = false
+# yolo = false
+# delivery_preference = "draft_pr"
 
 # Optional features are off unless chosen; change one, then run dotfiles-ai-update.
 [data.dotfiles_ai.personal_ai]
