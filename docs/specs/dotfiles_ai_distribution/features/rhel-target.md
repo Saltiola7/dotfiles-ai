@@ -35,7 +35,7 @@ sign-in stays interactive and user-owned.
 | Term | Meaning |
 |---|---|
 | RHEL target | dotfiles-ai rendered for one user on any RHEL 10 x86_64 machine, personal or client, selected by the existing `[data.dotfiles_ai.remote_user_environment] enabled = true` key (kept for compatibility) |
-| Core | Installed for every user: stock Herdr and its user unit, OpenCode with the shared service, DBSCTR and its skills, mise and uv, managed DVC, Worktrunk |
+| Core | Installed for every user: stock Herdr and its user unit, OpenCode with the shared service, DBSCTR and its skills, Graphify and its OpenCode skill, mise and uv, managed DVC, Worktrunk |
 | Optional feature | Chosen per user at setup and off by default (INT-097, INT-108) |
 | Host prerequisite | A root-level package or setting the user cannot provide; the machine owner supplies it (INT-093) |
 | Machine environment | Values a machine owner exports for every user, for example the company `GOOGLE_VERTEX_PROJECT` and `GOOGLE_VERTEX_LOCATION` (INT-094) |
