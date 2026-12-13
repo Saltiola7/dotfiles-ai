@@ -74,11 +74,30 @@ def render_generation(source, home, template, options=None, *, profile=None):
     return result.stdout
 
 
+@pytest.mark.parametrize("role", ["linux_workstation", "remote_user_environment", "headless_server"])
+@pytest.mark.parametrize("literal", ['"false"', '""', "1", "0", "[]"])
+def test_invalid_linux_profile_flag_refuses_policy_render(generation_source, storage_home, role, literal):
+    # A valid workstation must not short-circuit validation of the other flags.
+    config = storage_home / "chezmoi.toml"
+    workstation = "linux_workstation.enabled = true\n" if role != "linux_workstation" else ""
+    config.write_text(f"[data.dotfiles_ai]\n{workstation}{role}.enabled = {literal}\n")
+    result = subprocess.run(
+        ["chezmoi", "-S", str(generation_source), "--config", str(config), "--override-data",
+         json.dumps({"chezmoi": {"homeDir": str(storage_home)}}), "execute-template"],
+        input='{{ includeTemplate "workflow-policy.tmpl" . }}', text=True, capture_output=True, timeout=20,
+    )
+    assert result.returncode != 0
+    assert f"{role}.enabled must be boolean" in result.stderr
+    assert not result.stdout
+
+
 @pytest.mark.parametrize("role", ["linux_workstation", "remote_user_environment"])
 def test_managed_worker_preferences_are_independent_of_storage(generation_source, storage_home, role):
     template = '{{ includeTemplate "workflow-policy.tmpl" . }}'
     profile = {role: {"enabled": True}}
     legacy = json.loads(render_generation(generation_source, storage_home, template))
+    disabled = {role: {"enabled": False}}
+    assert json.loads(render_generation(generation_source, storage_home, template, profile=disabled)) == legacy
     headless = {**profile, "headless_server": {"enabled": True}}
     assert json.loads(render_generation(generation_source, storage_home, template, profile=headless)) == legacy
     defaults = {"reuse_discovery_approval": True, "yolo": True, "delivery_preference": "auto"}

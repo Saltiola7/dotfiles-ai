@@ -1,5 +1,14 @@
 # dotfiles-ai Distribution Changelog
 
+## WORKER-POLICY-002 — Reject malformed Linux profile flags
+
+Validate all three profile `enabled` flags before selecting worker defaults.
+If rendering names an invalid flag, use TOML `true` or `false` and preview
+again. The renderer tests reject strings, integers and arrays, including
+when a valid workstation would otherwise hide a second invalid flag.
+Follow up `b3c429e6` on draft PR #470 into `main`. No deployment or Gate
+Exceptions.
+
 ## WORKER-POLICY-001 — Set independent Linux Initiative preferences
 
 New Omarchy and RHEL policies default to exact Discovery approval reuse,

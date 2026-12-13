@@ -1,7 +1,18 @@
 {{- /* One source-selected validator; previews never provision or activate roots. */ -}}
 {{- $options := index .dotfiles_ai "workspaces" -}}
-{{- $managed := or (dig "linux_workstation" "enabled" false .dotfiles_ai) (dig "remote_user_environment" "enabled" false .dotfiles_ai) -}}
-{{- if and (eq .chezmoi.os "linux") $managed (not (dig "headless_server" "enabled" false .dotfiles_ai)) -}}
+{{- $managed := false -}}
+{{- if eq .chezmoi.os "linux" -}}
+  {{- $profiles := dict -}}
+  {{- range $name := list "linux_workstation" "remote_user_environment" "headless_server" -}}
+    {{- $enabled := dig $name "enabled" false $.dotfiles_ai -}}
+    {{- if not (kindIs "bool" $enabled) -}}
+      {{- fail (printf "workflow-policy: %s.enabled must be boolean" $name) -}}
+    {{- end -}}
+    {{- $_ := set $profiles $name $enabled -}}
+  {{- end -}}
+  {{- $managed = and (or $profiles.linux_workstation $profiles.remote_user_environment) (not $profiles.headless_server) -}}
+{{- end -}}
+{{- if $managed -}}
   {{- $defaults := dict "yolo" true "reuse_discovery_approval" true "delivery_preference" "auto" -}}
   {{- if hasKey .dotfiles_ai "workspaces" -}}
     {{- /* Never supply a missing schema version or replace an explicit false. */ -}}
