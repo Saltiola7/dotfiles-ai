@@ -10,15 +10,17 @@ from urllib.parse import unquote, urlsplit
 {{ end -}}
 
 managed = json.loads({{ includeTemplate "opencode.json.tmpl" . | toJson }})
-{{ if $vertex.isolated -}}
+atlassian = managed["mcp"]["servers"].get("atlassian")
+
 
 def unique_object(pairs):
     result = dict(pairs)
     if len(result) != len(pairs):
-        raise ValueError()
+        sys.exit("OpenCode configuration has duplicate keys; original left unchanged")
     return result
 
 
+{{ if $vertex.isolated -}}
 def vertex_package(entry):
     value = entry[0] if isinstance(entry, list) and entry else entry
     value = value.get("package") if isinstance(value, dict) else value
@@ -112,7 +114,8 @@ def migrate_vertex(local):
 {{ end -}}
 try:
     source = sys.stdin.read()
-    local = json.loads(source{{ if $vertex.isolated }}, object_pairs_hook=unique_object{{ end }}) if source.strip() else {}
+    hook = unique_object{{ if not $vertex.isolated }} if atlassian else None{{ end }}
+    local = json.loads(source, object_pairs_hook=hook) if source.strip() else {}
     if not isinstance(local, dict):
         raise ValueError()
 {{ if $vertex.isolated }}    migrate_vertex(local)
@@ -143,6 +146,23 @@ elif any(isinstance(value, dict) and "type" in value for name, value in mcp.item
     sys.exit("OpenCode MCP mixes native and legacy declarations; original left unchanged")
 if not isinstance(mcp["servers"], dict):
     sys.exit("OpenCode MCP servers must be an object; original left unchanged")
+if atlassian:
+    # Check the full declaration before legacy normalization can hide a conflict.
+    endpoints = [atlassian["url"]] + [
+        "https://mcp.atlassian.com/v1/mcp" + suffix for suffix in ("", "/", "/authv2", "/authv2/")
+    ]
+    if "atlassian" in mcp:
+        sys.exit("OpenCode MCP mixes native and legacy declarations; original left unchanged")
+    for name, server in mcp["servers"].items():
+        if name != "atlassian":
+            if isinstance(server, dict) and server.get("url") in endpoints:
+                sys.exit("OpenCode MCP atlassian endpoint has another name; original left unchanged")
+            continue
+        if (not isinstance(server, dict) or server.get("type") != "remote"
+                or server.get("url") not in endpoints
+                or server.keys() - {"type", "url"} not in (set(), {"disabled"}, {"enabled"})
+                or server.get("enabled", True) is not True or server.get("disabled", False) is not False):
+            sys.exit("OpenCode MCP atlassian conflicts with managed entry; original left unchanged")
 for server in mcp["servers"].values():
     if not isinstance(server, dict):
         sys.exit("OpenCode MCP server must be an object; original left unchanged")

@@ -39,6 +39,7 @@ FEATURES = {
     "personal-ai": "personal_ai",
     "onepassword": "onepassword",
     "pm-kernel": "pm_kernel",
+    "atlassian-mcp": "atlassian_mcp",
     "prefect-mcp": "prefect_mcp",
     "jfrog-cli": "jfrog_cli",
     "history-projection": "history_projection",
@@ -102,9 +103,9 @@ def install_chezmoi(base: Path) -> Path:
         raise InstallError("chezmoi download does not match the pinned SHA-256; nothing installed")
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
         member = tar.getmember("chezmoi")
-        if not member.isfile():
+        if not member.isfile() or (executable := tar.extractfile(member)) is None:
             raise InstallError("chezmoi archive has no regular chezmoi file")
-        data = tar.extractfile(member).read()
+        data = executable.read()
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as handle:
         handle.write(data)
