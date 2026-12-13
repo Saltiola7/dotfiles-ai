@@ -23,6 +23,10 @@ channel = "stable"
 [dotfiles_ai.jfrog_cli]
 enabled = false
 
+[dotfiles_ai.engineering_ticket_upkeep]
+enabled = false
+install_acli = false
+
 [dotfiles_ai.prefect_mcp]
 enabled = false
 profiles_path = ""

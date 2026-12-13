@@ -241,7 +241,6 @@ install-dbsctr-quality-services.sh
 .local/bin/pm-jira
 .config/dotfiles-ai/*
 !.config/dotfiles-ai/integration_coordinator
-!.config/dotfiles-ai/integration_coordinator/*.py
 !.config/dotfiles-ai/continuous_validation
 .config/dotfiles-ai/continuous_validation/*
 !.config/dotfiles-ai/continuous_validation/feedback.py
@@ -275,6 +274,27 @@ install-dbsctr-quality-services.sh
 !.config/dotfiles-ai/runtime/prefect-mcp
 !.config/dotfiles-ai/runtime/prefect-mcp/**
 {{ end }}
+{{ end }}
+
+{{ $tracker := dict "eligible" false "settings" (dict "enabled" false "install_acli" false) }}
+{{ if and $linux (or $workstation .dotfiles_ai.remote_user_environment.enabled) }}
+{{ $tracker = includeTemplate "engineering-ticket-upkeep.tmpl" . | fromJson }}
+{{ end }}
+{{ if $tracker.eligible }}
+!.config/dotfiles-ai/engineering-ticket-upkeep.json
+{{ else }}
+.config/dotfiles-ai/engineering-ticket-upkeep.json
+{{ end }}
+{{ if $tracker.settings.enabled }}
+!.config/dotfiles-ai/engineering_ticket_upkeep
+.config/dotfiles-ai/engineering_ticket_upkeep/*
+!.config/dotfiles-ai/engineering_ticket_upkeep/*.py
+{{ else }}
+.config/dotfiles-ai/engineering_ticket_upkeep/
+.config/dotfiles-ai/integration_coordinator/discovery_link_receipt.py
+{{ end }}
+{{ if not $tracker.settings.install_acli }}
+install-tracker-acli.sh
 {{ end }}
 
 {{ if eq .chezmoi.os "darwin" }}

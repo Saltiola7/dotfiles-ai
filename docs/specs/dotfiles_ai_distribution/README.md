@@ -1,5 +1,10 @@
 # dotfiles-ai Distribution
 
+[Tracker distribution](features/tracker-distribution.md) gives Linux
+workstation and RHEL remote users a default-off engineering ticket package.
+Managed Atlassian CLI requires a second choice. Disabling retains local state.
+Lifecycle and the consumer separately own enrollment and permission to write.
+
 [Forgejo controller isolation](features/forgejo-controller-isolation.md) specifies an
 opt-in Linux service for the Forgejo reads used by DBSCTR preflight and approved
 registration. Each enrolled teammate gets a separate non-login controller
@@ -1068,6 +1073,7 @@ is specified in [`features/codex-cli.md`](features/codex-cli.md).
 
 | Concern | Decision | Review question | Canonical source | Owner/change trigger |
 |---|---|---|---|---|
+| Tracker boundary, trust and installation | required: host selection and installation tables | Which files can be installed, retained or used? | [Tracker distribution](features/tracker-distribution.md#visual-evidence) | Distribution owner; opt-in or installer changes |
 | Boundary | required: host/workspace trust flowchart plus Codex feature topology | Which runtime owns orchestration, implementation, presentation, lifecycle, and credentials? | Bounded Context, Constraints in PRODUCT.md, and `features/codex-cli.md` | Distribution owner; runtime or trust boundary changes |
 | Interaction | required: approval-handoff sequence | Where must automation stop for human authority? | Autonomous R&D Worker and Collaborative Git Delivery | Distribution owner; approval or delivery flow changes |
 | State | not_applicable: claim and cycle states are authoritative in the lifecycle specification | - | `dbsctr_v3_lifecycle` | Lifecycle owner |
