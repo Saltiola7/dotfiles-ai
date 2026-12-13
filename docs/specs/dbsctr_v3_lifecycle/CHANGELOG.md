@@ -1,5 +1,27 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## SHARED-LANDING-002 — Guard recovery, failed-gate drift and schema-3 metadata
+
+Follow-up after independent review of the merged offline frozen-batch-claim
+implementation on `main` (`53be5bba`). Fixes four contract violations and two
+hardening gaps, each covered by red-first regression tests:
+
+- Verify exclusive marker ownership before settling pending intents or
+  unresolved authorizations.
+- Recheck ownership and drift after a failed evidence decision so stale
+  surroundings invalidate instead of blaming the member, and lost markers hold.
+- Invalidate cleanly as `member_changed` when a frozen source branch is deleted
+  from `origin` instead of crashing on `git fetch`.
+- Enforce closed schema-3 fields, duplicate-key rejection and the 1 MiB record
+  bound in `load_batch`.
+- Report orphaned `.drained` seals and unresolved authorizations as `unsettled`
+  in `batch_claim_status` and `batch_claim_require_settled`, and fail closed on
+  unreadable cycle records in `batch_claim_view`.
+
+No gate exceptions, installation, provider call, live landing or publication.
+Rollback restores the previous commit; no record is migrated. Intended delivery
+is a draft PR into `main`, with completion at verified merge.
+
 ## SHARED-LANDING-001-R1 — Recheck custody before each landing
 
 Follow-up on draft #473 after #471, #472, #474 and #470 landed; the
