@@ -16,11 +16,15 @@ grants serial across target branches and rechecks expiry after Git resolves
 the push URL. Auto verifies the frozen PR through Cycle Record completion.
 A promoted or merged draft can release its slot after checkout retirement
 only when the retained registration, publication and native PR agree.
+`1ab43761` restores direct external completion retries without a publication
+snapshot. Published cycles still require the snapshot and matching merge proof.
 
 Validation covered 650 reconciliation cases, 440 integration cases, eight
 host-run publication and launch cases, and 124 instruction and publication
-checks. Fresh processes recovered both fixture workers without duplicate
-effects. The benchmark fingerprint matched. Scoped typing found no new diagnostics.
+checks. The final reader change passed 260 isolated and 59 host-run tests,
+including interrupted retries and conflicting receipts. Fresh processes
+recovered both fixture workers without duplicate effects. The benchmark
+fingerprint matched. Scoped typing found no new diagnostics.
 No gate exceptions or deployment. On rollback, stop new effects and
 retain journals, claims and receipts for a compatible reader.
 Intended delivery: draft PR into `main`, completed at verified merge.
