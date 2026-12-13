@@ -918,6 +918,80 @@ def test_revocation_during_final_read_and_lower_wake_limit(setup, monkeypatch):
     assert not service.posts
 
 
+@pytest.mark.parametrize("returning", [False, True])
+@pytest.mark.parametrize("sid", [ORIGIN, A])
+@pytest.mark.parametrize("change", ["checkout", "role", "service"])
+def test_identity_change_during_availability_preserves_the_wake(setup, monkeypatch, returning, sid, change):
+    reopen, initial, local, policy = setup
+    remote = Service("rhel")
+    plan = replace(initial, recipients=(remote.client.route(A),), wake_limit=2)
+    policy.allowed = plan.digest
+    runtime = reopen()
+    runtime.hosts = {"omarchy": local.client, "rhel": remote.client}
+    key = runtime.start(plan)
+    if returning:
+        runtime.step(key)
+        remote.answer(A, remote.consume(A)["metadata"]["request"])
+    destination = local if returning else remote
+    changing = local if sid == ORIGIN else remote
+    get = destination.request
+
+    def switch(method, path, payload=None):
+        response = get(method, path, payload)
+        if method == "GET" and response.status == 404:
+            if change == "service":
+                changing.witness = replace(changing.witness, pid=changing.witness.pid + 1)
+            elif change == "role":
+                changing.sessions[sid]["agent"] = "plan"
+            else:
+                changing.sessions[sid]["location"] = {"directory": "/other"}
+        return response
+
+    monkeypatch.setattr(destination, "request", switch)
+    held = runtime.step(key)
+    assert held["usage"]["wakes"] == int(returning) and not destination.posts
+    if returning:
+        assert held["return"] == "pending" and held["return_hold"]
+    else:
+        assert held["items"][0]["state"] == "pending" and held["items"][0]["hold"]
+    monkeypatch.setattr(destination, "request", get)
+    changing.sessions[sid] = session(sid)
+    changing.witness = changing.client.witness
+    resumed = reopen()
+    resumed.hosts = runtime.hosts
+    resumed.step(key)
+    resumed.step(key)
+    assert [who for who, _ in destination.posts] == [ORIGIN if returning else A]
+
+
+@pytest.mark.parametrize("change", ["outstanding", "answer"])
+def test_changed_digest_input_during_availability_keeps_return_pending(setup, monkeypatch, change):
+    reopen, plan, service, _ = setup
+    key = reopen().start(plan)
+    reopen().step(key)
+    answer = service.answer(A, service.consume(A)["metadata"]["request"], kind="question")
+    part = answer["content"][1]
+    original = part["text"]
+    available = service.client.available
+
+    def change_input(route, mid):
+        ready = available(route, mid)
+        if change == "answer":
+            part["text"] = original.replace("Ready", "Changed")
+        else:
+            service.sessions[B]["agent"] = "plan"
+        return ready
+
+    monkeypatch.setattr(service.client, "available", change_input)
+    held = reopen().step(key)
+    assert held["return"] == "pending" and held["usage"]["wakes"] == 2
+    monkeypatch.setattr(service.client, "available", available)
+    service.sessions[B]["agent"] = "build"
+    part["text"] = original
+    reopen().step(key)
+    assert [sid for sid, _ in service.posts] == [A, B, ORIGIN]
+
+
 @pytest.mark.parametrize("sid", [ORIGIN, A])
 def test_changed_role_during_final_availability_read_holds_the_claim(setup, monkeypatch, sid):
     reopen, initial, service, policy = setup

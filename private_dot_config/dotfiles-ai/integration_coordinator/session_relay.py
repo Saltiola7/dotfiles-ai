@@ -560,7 +560,29 @@ class Relay:
         return text, {r: (row["message"], row["since"], row["payload"])
                       for r, row in replies.items() if row["kind"] != "progress"}
 
-    def _claim(self, plan: Plan, route: Route, approved: Check) -> tuple[dict, Summary | None] | None:
+    def _check_send(self, plan: Plan, route: Route, summary: Summary | None, approved: Check) -> Native:
+        """Repeat the same native checks before spending a wake and before posting."""
+        client = self.hosts[route.host]
+        if not client.available(route, ic._native_id("msg_", plan.request(route))):
+            raise core.Unavailable("relay_busy")
+        # Availability includes several GETs. Rebind both ends afterwards.
+        if summary is None:
+            self.hosts[plan.origin.host].verify(plan.origin)
+        else:
+            for peer in plan.recipients:
+                source = self.hosts[peer.host]
+                if peer in summary[1]:
+                    mid, since, payload = summary[1][peer]
+                    data, _ = source.answer(peer, mid, since, self._worker(plan))
+                    core._require(l.canonical(data) == payload, "relay_answer_changed")
+                else:
+                    source.verify(peer, self._worker(plan))
+        client.verify(route, self._worker(plan) if route != plan.origin else None)
+        for source_route in plan.recipients if summary is not None else (plan.origin,):
+            self._allow(plan, source_route, approved)
+        return client
+
+    def _claim(self, plan: Plan, route: Route, summary: Summary | None, approved: Check) -> dict | None:
         request, returning = plan.request(route), route == plan.origin
         with self.store._connect(write=True) as db:
             rows = db.execute("SELECT * FROM relay_send WHERE exchange_id=? ORDER BY ordinal",
@@ -571,8 +593,7 @@ class Relay:
                 return None
             if returning and any(r["ordinal"] and r["state"] not in ("queued", "consumed") for r in rows):
                 return None
-            summary = self._summary(db, plan) if returning else None
-            if returning and summary is None:
+            if returning and (summary is None or self._summary(db, plan) != summary):
                 return None
             prompt = _prompt(plan, route, summary[0] if summary else None)
             self._allow(plan, route, approved)
@@ -580,16 +601,18 @@ class Relay:
                 WHERE request=? AND message=? AND state='pending'""",
                                  (l.canonical(prompt), request, prompt["id"])).rowcount
             core._require(changed == 1, "relay_claim")
-        return prompt, summary
+        return prompt
 
     def _issue(self, plan: Plan, route: Route) -> None:
         request, returning = plan.request(route), route == plan.origin
         with self.store._connect() as db:
             if not db.execute("SELECT 1 FROM relay_send WHERE request=? AND state='pending'", (request,)).fetchone():
                 return
+            summary = None
             unconfirmed = []
             if returning:
-                if self._summary(db, plan) is None:
+                summary = self._summary(db, plan)
+                if summary is None:
                     return
                 unconfirmed = db.execute("""SELECT ordinal FROM relay_send
                     WHERE exchange_id=? AND ordinal>0 AND state='claimed'""", (plan.key,)).fetchall()
@@ -597,32 +620,24 @@ class Relay:
         # Prove queuing or consumption before spending the one return.
         for item in unconfirmed:
             self._readback(plan, plan.recipients[item["ordinal"] - 1], claimed_only=True)
+        if unconfirmed:
+            with self.store._connect() as db:
+                summary = self._summary(db, plan)
+                if summary is None:
+                    return
         phase = "pending"
         try:
-            worker = None if returning else self._worker(plan)
-            client = self.hosts[route.host]
             with self.authority.guard(plan, "digest" if returning else "request") as approved:
                 self._allow(plan, route, approved)
                 if not returning:
                     self.hosts[plan.origin.host].verify(plan.origin)
-                    client.verify(route, worker)
-                if not client.available(route, ic._native_id("msg_", request)):
-                    raise core.Unavailable("relay_busy")
-                claim = self._claim(plan, route, approved)
-                if claim is None:
+                    self.hosts[route.host].verify(route, self._worker(plan))
+                self._check_send(plan, route, summary, approved)
+                prompt = self._claim(plan, route, summary, approved)
+                if prompt is None:
                     return
                 phase = "claimed"
-                prompt, summary = claim
-                if not client.available(route, prompt["id"]):
-                    raise core.Unavailable("relay_claim_held")
-                if summary:
-                    for producer, (mid, since, payload) in summary[1].items():
-                        data, _ = self.hosts[producer.host].answer(producer, mid, since, self._worker(plan))
-                        core._require(l.canonical(data) == payload, "relay_answer_changed")
-                        self._allow(plan, producer, approved)
-                else:
-                    self.hosts[plan.origin.host].verify(plan.origin)
-                client.verify(route, worker)
+                client = self._check_send(plan, route, summary, approved)
                 # Serialize the final decision with observations, not the POST.
                 with self.store._connect(write=True) as db:
                     if db.execute("""SELECT 1 FROM relay_send WHERE exchange_id=? AND
