@@ -247,15 +247,25 @@ def _configured_cli(config):
 
 
 def _telemetry_environment(endpoint):
-    """Client OTLP export only to a declared absolute unix socket; inherited OTEL values never pass."""
+    """Client OTLP export only to a declared absolute unix socket; inherited OTEL values never pass.
+
+    Dagger's otel-go gRPC exporters strip ``unix://`` from ``unix:///path`` into a bare ``/path``
+    that gRPC's DNS resolver rejects (``dns resolver: missing address``); ``http://unix:/path``
+    strips ``http://`` leaving ``unix:/path``, which dials the socket cleanly. Setting
+    ``OTEL_PYTHON_TRACER_PROVIDER=default_tracer_provider`` keeps the Python SDK's HTTP-only
+    exporter off so it does not stall trying to POST to a unix-socket URL on shutdown.
+    """
     if endpoint is None:
         return {}
     if (not isinstance(endpoint, str) or not re.fullmatch(r"unix:///[A-Za-z0-9._/-]{1,240}", endpoint)
             or endpoint.endswith("/") or "//" in endpoint[len("unix:///"):]
             or {".", ".."} & set(endpoint[len("unix://"):].split("/"))):
         raise _Unavailable("telemetry_endpoint_invalid")
-    return {"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": endpoint, "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT": endpoint,
-            "OTEL_EXPORTER_OTLP_PROTOCOL": "grpc"}
+    grpc_endpoint = "http://unix:" + endpoint[len("unix://"):]
+    return {"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": grpc_endpoint,
+            "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT": grpc_endpoint,
+            "OTEL_EXPORTER_OTLP_PROTOCOL": "grpc",
+            "OTEL_PYTHON_TRACER_PROVIDER": "default_tracer_provider"}
 
 
 @contextmanager

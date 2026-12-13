@@ -6,6 +6,11 @@ uv.lock
 .config/dotfiles-ai/runtime/dvc/requirements.in
 {{ $linux := eq .chezmoi.os "linux" }}
 {{ $workstation := and $linux .dotfiles_ai.linux_workstation.enabled }}
+{{ $vertex := and $workstation (not .dotfiles_ai.remote_user_environment.enabled) (not .dotfiles_ai.headless_server.enabled) .dotfiles_ai.opencode.vertex_project }}
+{{ if not $vertex }}
+.config/dotfiles-ai/opencode-vertex
+.config/dotfiles-ai/opencode-vertex/**
+{{ end }}
 {{ if not (and $workstation (not .dotfiles_ai.remote_user_environment.enabled)) }}
 install-herdr-session-parker.sh
 {{ end }}
@@ -92,7 +97,7 @@ configure-cline-vertex.sh
 !.config/opencode/plugins/continuation.ts
 .config/opencode/skills
 
-{{ if not (and (eq .chezmoi.os "darwin") (eq .chezmoi.arch "arm64")) }}
+{{ if or .dotfiles_ai.headless_server.enabled (not (or (and (eq .chezmoi.os "darwin") (eq .chezmoi.arch "arm64")) (and $linux (or .dotfiles_ai.remote_user_environment.enabled .dotfiles_ai.linux_workstation.enabled)))) }}
 install-graphify.sh
 {{ end }}
 
@@ -241,6 +246,10 @@ install-dbsctr-quality-services.sh
 .config/dotfiles-ai/continuous_validation/dagger_runtime/*
 !.config/dotfiles-ai/continuous_validation/dagger_runtime/pyproject.toml
 !.config/dotfiles-ai/continuous_validation/dagger_runtime/uv.lock
+{{ end }}
+{{ if $vertex }}
+!.config/dotfiles-ai/opencode-vertex
+!.config/dotfiles-ai/opencode-vertex/**
 {{ end }}
 {{ if or .dotfiles_ai.remote_user_environment.enabled $workstation }}
 !.config/dotfiles-ai/workflow-policy.json

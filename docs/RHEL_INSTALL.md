@@ -23,8 +23,8 @@ installer checks them and stops before writing anything if one is missing.
 ## 2. Choose your features
 
 Core is always installed: stock Herdr with its `herdr.service` user unit, OpenCode
-with the shared service, DBSCTR and its skills, mise and uv, managed DVC, and
-Worktrunk. These optional features are off unless you choose them:
+with the shared service, DBSCTR and its skills, Graphify and its OpenCode skill,
+mise and uv, managed DVC, and Worktrunk. These optional features are off unless you choose them:
 
 | `--feature` | What you get |
 |---|---|

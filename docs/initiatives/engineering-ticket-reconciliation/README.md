@@ -1,0 +1,170 @@
+# Engineering ticket reconciliation
+
+`offline-reconciliation` landed in #469; DBSCTR verified delivery.
+`enrollment-and-events` is the next specification-ready slice.
+[Manifest and dependencies](MANIFEST.json) · [Outcome contract](../../specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md) · [Enrollment plan](ENROLLMENT.plan.json)
+
+The operator currently reconstructs sprint outcomes from Git history and
+manually aligns the backlog. Instead, propose Stories during planning, keep
+them current as work lands, and use sprint refinement to find exceptions.
+Success means a reviewer can identify each delivered outcome once, the
+evidence for it and what remains, without tracing every implementation cycle.
+
+## Contexts and consumer boundaries
+
+| Home | Responsibility |
+|---|---|
+| [DBSCTR Lifecycle](../../specs/dbsctr_v3_lifecycle/PROFILE.md) in dotfiles-ai | Own the outcome mapping, planning decisions, post-lock events, issue adapters, journal and reporting. Consume verified delivery from the existing coordinator. |
+| [Distribution](../../specs/dotfiles_ai_distribution/PROFILE.md) in dotfiles-ai | Own the default-off installation, host opt-in and declared Jira CLI. Follow [Product Intent](../../specs/dotfiles_ai_distribution/PRODUCT.md) for preview, activation, upgrades and rollback. |
+| Each consumer repository | Own its root declaration, approved bindings and local evidence. The public coordinator carries roles and synthetic examples only. |
+
+**Text Equivalent:** Lifecycle decides what belongs on a Story, Distribution
+ships the tools, and consumers control destinations and data. The coordinator
+updates this map with the manifest when responsibility changes.
+
+Keep the existing rollout order: a GitHub-hosted consumer using Jira Stories,
+then dotfiles-ai using GitHub Issues, then the private dotfiles consumer using
+Forgejo Issues. The source forge does not select the tracker. Resolve the
+private repository, instance, project, account and workflow in the corresponding
+consumer only. No consumer enrollment is asserted here.
+
+Use [existing upkeep](../../specs/dbsctr_v3_lifecycle/features/engineering-ticket-upkeep.md)
+for declaration, approval, renderer, exact readback and interrupted-create
+semantics. Its offline fixtures, isolated reads and loopback create candidates
+do not prove comprehensive search or a live writer. Existing GitHub link/read
+authority cannot adopt or mutate a ticket. There is no PM Kernel integration,
+CI runner change or dependency on continuous validation being installed.
+
+## Proposed Story grouping
+
+These are planning estimates for review, not board assignments or point writes.
+The supplied estimate covers the outcome, not each row of its slice backlog.
+Re-estimate after provider qualification; unknown external effort stays visible.
+
+| Outcome | Slice backlog | Initial estimate | Acceptance |
+|---|---|---:|---|
+| Preview the backlog from approved work | `offline-reconciliation`, `enrollment-and-events` | 3 | An operator can see what would change and why, including conflicts and missing work. |
+| Keep an enrolled backlog current | `guarded-upkeep`, `tracker-distribution` | 5 | Replays, restarts and partial results preserve ownership and pending work; the host can opt out. |
+| Report accepted delivery | `ready-merge-delivery` | Pending delivery-owner assessment | A published PR alone never closes work; review and repair retain ordinary protections. |
+| Qualify each native destination | `jira-pilot`, `github-issues`, `forgejo-issues` | Estimate separately per consumer | Each consumer accepts its own read, write, lineage and recovery proofs. No shared cross-consumer ticket. |
+
+Allocation and production Jira fallback are later decisions. The table is
+neither a request to populate a tracker nor the source of runtime mappings.
+
+## Offline planner handoff: TICKET-RECONCILE-001
+
+Method Revision 3.30. `dbsctr_v3_lifecycle`, elevated risk, Python and Security.
+First slice: a deterministic read-only planner in
+`private_dot_config/dotfiles-ai/engineering_ticket_upkeep/` with synthetic tests
+under `tests/test_engineering_ticket_*.py`. Its input is projected facts, not
+raw Git or tracker data. Its output is a proposal. Do not instantiate the
+SQLite coordinator to preview work. No CLI, adapter, journal, skill, installer,
+policy, enrollment, real issue, board or delivery changes in this slice.
+
+One lifecycle writer owns the shared decision rules, tests and eventual
+cycle changelog. Start with a failing test for many slices mapped to one Story
+and a late follow-up after closure. Exercise the same contract for all three
+providers. The rest of the first slice's acceptance matrix is:
+
+| Given | When | Required observation |
+|---|---|---|
+| One approved group of many slices plus a standalone cycle | Approval, launch, opt-out and duplicate events arrive out of order | One proposed Story per distinct approved outcome, automatic standalone coverage unless opted out, stable order and no effects. |
+| A pre-existing backlog | Search is complete, incomplete, ambiguous, mismatched or text-only | Update only an approved exact open match; distinguish proposed adoption, held ambiguity, no change, pending uncertainty and a proven gap. |
+| A prior unconfirmed create | The issue is absent from a later scan | Pending, never a second create. |
+| Active, retired, rejected and reviewing members | One of several required PRs merges | Preserve remaining scope; no Blocked inference, early Done or retirement-driven cancellation. |
+| Verified delivery and acceptance | A correction is pending, explicitly separate, or starts after closure | Keep the original open for same-scope corrections; new linked work never rewrites a closed Story. |
+| A reporting period with partial, zero, unknown or full acceptance | Refinement also finds untracked Git changes | Split, carry, hold or complete respectively. Propose uncovered work once, without backdating or double credit. |
+| Disabled binding, stale evidence, a conflicting target or an unavailable provider | The planner is called | No lookup, mutation, fallback or gate decision. Other independently valid outcomes retain their decisions. |
+
+The [applicability plan](RECONCILIATION.plan.json) binds the existing profile.
+Domain, Behavior, Spec, Contract, Test-driven Implementation, Refactor,
+Review/Integrate and Maintain/Retire are required and pending. Release, Deploy
+and Operate are inapplicable for the stated source-only reasons. No exceptions.
+Review backward compatibility with existing fixtures; rollback removes the
+unused planner without migrating records or affecting an in-flight intent.
+
+Before receipt, stage the exact Discovery set and run the repository's
+[early publication checks](../../specs/dbsctr_v3_lifecycle/features/early-delivery-checks.md).
+Check the manifest and referenced artifacts. For later implementation use
+the frozen Python 3.14 test environment, compile changed modules, and run
+`uv run --frozen --python 3.14 --group test pytest tests/test_engineering_ticket_*.py tests/test_synthetic_jira_reported_shape.py -q`.
+Retain native CI and review requirements. Discovery checks give no Build gate
+credit. Reopen Discovery for a material contract change.
+
+**Delivery for `TICKET-RECONCILE-001` only:** The operator selected a draft PR
+to `main` while coordinator qualification proceeds separately. Use
+`--delivery-intent draft_pr --integration-mode draft_pr` with the existing
+[verified merge](../../specs/dbsctr_v3_lifecycle/features/draft-merge-completion.md)
+completion contract. Publication releases the checkout and leaves the cycle
+awaiting merge. After ordinary protected review and merge, verify delivery
+through the external completion route. Ready PRs remain the default for
+future slices, subject to qualification. Preflight is not registration or
+approval.
+
+## Subsequent work and open proofs
+
+* **[Enrollment and events](ENROLLMENT-AND-EVENTS.md).** After the planner lands, resolve pinned artifact
+  projections and trusted enrollment. Preview mappings and drift read-only
+  before wiring approval, standalone launch, successful post-lock checkpoints,
+  review, verified delivery and refinement. Recheck freshness before effects.
+  Tracker failures leave the original lifecycle result intact.
+* **Guarded upkeep and distribution.** Once that interface is stable,
+  independent writers can qualify journal/adapter behavior and managed
+  installation in separate checkouts. One owns the shared lifecycle writer;
+  the other owns distribution templates and installer tests. Qualify ACLI
+  availability, version support, structured output, lossless Jira readback and
+  operation coverage before selecting the live path. MCP reference access
+  does not establish unattended capability. Verify disabled, opt-in, rollback
+  and unavailable-tool behavior. Installation alone never enables writes.
+* **Ready PR delivery** is independent Discovery in the existing
+  [forge parity](../dbsctr-auto-forge-parity/README.md) and
+  [consumer delivery](../dbsctr-forgejo-consumer-auto/README.md) work.
+  Reuse the [integration coordinator](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md).
+  Publish ready by default; drafts only on explicit request. Reconcile exact
+  candidate CI until verified merge. At a repair limit or an external
+  impediment, report and retain pending work for resumption. Release the waiting checkout
+  under the existing contract. No scheduler or parallelism redesign.
+  Ordinary merge for both dotfiles repositories. The only possible admin
+  exception is the privately designated Jira consumer's GitHub repository,
+  with the enrolled operator both authenticated actor and verified PR author.
+  Require exact policy, native protection and check evidence. Missing or
+  mismatched authority refuses the exception. Critical risk; no grant here.
+* **Provider rollout.** After the shared dependencies, separately verify the
+  intended issue destination, complete coverage, status transitions, labels
+  or native type, fresh narrow writes, lost-response recovery, competing edits,
+  evidence comment and linked follow-up. Start read-only; require separate
+  sandbox and activation authority per target. Jira workflow and board facts
+  remain unverified. One writer per destination; retain uncertain operations
+  when disabling. Board writes and production fallback remain deferred.
+
+## Visual Evidence
+
+| Concern | Decision |
+|---|---|
+| Boundary and data/trust | required: context table above and outcome contract's authority flow |
+| Interaction and state | required: outcome contract's decision, convergence and status rules |
+| Dependency/deployment | required: qualification order below |
+| Schema | not_applicable: use the existing Initiative manifest and Cycle Record schemas |
+| Quantitative | not_applicable: estimates are proposals, not measured throughput |
+
+**Which work may proceed independently?**
+
+```mermaid
+flowchart LR
+    accTitle: Ticket delivery dependencies
+    accDescr: Offline planning precedes enrollment, then writer and distribution qualification. Delivery proof joins both before Jira, GitHub and Forgejo rollout in order.
+    P[Offline planner] --> E[Enrollment and events]
+    E --> W[Guarded upkeep]
+    E --> D[Distribution]
+    W --> J[Jira pilot]
+    D --> J
+    M[Ready PR delivery qualification] --> J
+    J --> G[GitHub Issues]
+    G --> F[Forgejo Issues]
+```
+
+**Text Equivalent:** Lifecycle owns the shared planner and event interface.
+After that interface, writer and distribution work may proceed independently.
+The delivery owner can assess merge proof separately. All three qualifications
+precede the Jira pilot, then GitHub and Forgejo. Consumer data stays with its
+owner. The coordinator updates this view when dependencies in the manifest change.

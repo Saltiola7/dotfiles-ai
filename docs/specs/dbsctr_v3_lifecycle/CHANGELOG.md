@@ -1,5 +1,32 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## TICKET-ENROLLMENT-001-R1 — Restore the CLI benchmark smoke test
+
+The event hook changed the helper digest, so the smoke test on #471 stopped
+before running its workloads. Gate Commit `d4ce9ac3` pins the reviewed helper
+while preserving the workloads and expected output. All 62 performance tests
+passed on Python 3.14. No gate exceptions or deployment. Update draft #471
+for verified merge into `main`; revert the pin with the hook on rollback.
+
+## TICKET-ENROLLMENT-001 — Preview enrolled lifecycle events
+
+Gate Commit `d2587037` checks enrolled issue bindings and pinned source before
+passing saved lifecycle facts to the offline planner. The source harness
+exercises the successful post-lock Gate Commit boundary without changing
+continuous validation. Validation covers 22 synthetic preview cases and scoped
+typing. No gate exceptions, live tracker access, or deployment. Removing the
+preview and its call site requires no migration. Intended delivery is a draft
+PR into `main`, with completion at verified merge.
+
+## TICKET-RECONCILE-001 — Preview Story reconciliation offline
+
+Plan deterministic Story proposals from projected lifecycle, issue coverage,
+and sprint facts. Preserve closed Stories and hold ambiguous coverage or an
+uncertain prior effect. Gate Commit `4e021d72` adds the planner and 25 synthetic
+cases; 357 affected tests and scoped typing passed. No gate exceptions or
+deployment. Rollback removes unused source without migrating any records.
+Intended delivery is a draft PR into `main`; completion requires verified merge.
+
 ## GitHub Discovery link/read — Verify exact public issue identity
 
 Add a separate typed Discovery receipt and an offline-qualified, default-off

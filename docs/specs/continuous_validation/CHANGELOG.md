@@ -1,5 +1,17 @@
 # Continuous Validation Changelog
 
+## 2026-12-11 — CV-OTLP-UNIX-001: translate client OTLP unix socket for otel-go gRPC
+
+- Fixed `_telemetry_environment()` in `continuous_validation/dagger_backend.py`
+  so a declared `unix:///path` `telemetry_endpoint` is exported to Dagger's
+  `otel-go` gRPC exporters as `http://unix:/path` (avoiding `dns resolver:
+  missing address` and the 300 s session shutdown hang when flushing traces and
+  metrics) and sets `OTEL_PYTHON_TRACER_PROVIDER=default_tracer_provider` so
+  the Python SDK's HTTP-only exporter stays inert on Unix sockets.
+- Validation: `tests/test_continuous_validation_dagger.py` passes (71 tests);
+  Ruff clean; no release artifact (consumers re-provision from merged `main`).
+- Target: draft PR to `main`.
+
 ## 2026-12-04 — CVTP-VMRUN-001: VM-resident runner mode on main
 
 Initiative `ci-vm-throughput` (coordinated by the consuming repository), slice
