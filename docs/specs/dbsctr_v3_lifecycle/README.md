@@ -4307,3 +4307,10 @@ defines the first implemented foundation: immutable records, guarded transitions
 expected-head append input and bounded offline validation/status. Native adapters,
 lifecycle hooks and runtime enrollment remain separate. Source JSON and fixture
 receipts confer no native check, merge, completion or cleanup authority.
+
+The [frozen batch claim](features/integration-coordinator.md#frozen-batch-claim)
+specifies offline shared landing in the existing local batch owner. It fixes
+membership before the first effect, reconciles each sealed result and tests
+the next member against the actual landed tip. Its
+[acceptance and ownership handoff](../../initiatives/dbsctr-delivery-lifecycle/INTEGRATION-COORDINATOR.md#offline-shared-landing)
+keeps local custody separate from protected PR ordering and live CI production.

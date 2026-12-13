@@ -1,5 +1,20 @@
 # DBSCTR Delivery Lifecycle
 
+## Local Git and shared landing
+
+For #452, [the frozen batch contract](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#frozen-batch-claim)
+defines how to land an ordered set of completed sources once, even across
+interruption. The [Build handoff](INTEGRATION-COORDINATOR.md#offline-shared-landing)
+maps the work to existing local custody, the evidence interface and the
+separate protected target owner. [Applicability plan](SHARED-LANDING.plan.json)
+· [Readiness ledger](MANIFEST.json) · INT-117–INT-125.
+
+Only `shared-landing-offline` is in this amendment. Its acceptance target is
+a disposable repository. Existing Worktrunk development and local recovery
+are the starting point. A real local producer and native provider enforcement
+remain separate qualifications. Reissue affected receipts on the amended
+manifest; existing registrations keep their original authority.
+
 ## Rebased delivery amendment
 
 [Rebased delivery and validation handoff](REBASED-DELIVERY.md) records the
@@ -98,6 +113,7 @@ The user approved this complete context map and automatic-after-CI policy on
 | `checkout-independent-continuation-core` | `build` | Delivered core source in PR #178; independent review deferred until before rollout/live v2 activation | `canonical-continuation-core` |
 | `checkout-independent-continuation-opencode` | `build` | Typed release/diagnostics and qualified same-session routing | `checkout-independent-continuation-core` |
 | `checkout-independent-continuation-rollout` | `build` | Compatible targeted host deployment and live release/reattach recovery | `checkout-independent-continuation-opencode` |
+| `shared-landing-offline` | `build` | Frozen local selection, per-member evidence and restart without duplicate effects | Existing #455 custody; independent of hosted adapters and CI cutover |
 
 ## Safety Boundary
 
