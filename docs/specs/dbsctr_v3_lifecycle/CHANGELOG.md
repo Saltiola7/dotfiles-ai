@@ -1,5 +1,15 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## TICKET-ENROLLMENT-001 — Preview enrolled lifecycle events
+
+Gate Commit `d2587037` checks enrolled issue bindings and pinned source before
+passing saved lifecycle facts to the offline planner. The source harness
+exercises the successful post-lock Gate Commit boundary without changing
+continuous validation. Validation covers 22 synthetic preview cases and scoped
+typing. No gate exceptions, live tracker access, or deployment. Removing the
+preview and its call site requires no migration. Intended delivery is a draft
+PR into `main`, with completion at verified merge.
+
 ## TICKET-RECONCILE-001 — Preview Story reconciliation offline
 
 Plan deterministic Story proposals from projected lifecycle, issue coverage,
