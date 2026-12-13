@@ -1,5 +1,13 @@
 # dotfiles-ai Distribution Changelog
 
+## WORKER-POLICY-003 — Reconcile the CLI benchmark after #471
+
+Update the benchmark checksum for the CLI that combines the worker
+policy readers from `1a608061` with the ticket preview hook from `73e77baf`.
+Validation covers the benchmark smoke run, Linux preferences and rollback,
+and ticket preview isolation. Source-only update to PR #470 into `main`.
+No deployment or Gate Exceptions.
+
 ## WORKER-POLICY-002 — Reject malformed Linux profile flags
 
 Validate all three profile `enabled` flags before selecting worker defaults.

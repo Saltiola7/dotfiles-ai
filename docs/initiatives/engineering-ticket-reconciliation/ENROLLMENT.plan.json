@@ -1,0 +1,26 @@
+{
+  "profile": "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
+  "completion": {"schema_version": 1, "contract": "verified_merge"},
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {
+      "applicability": "not_applicable",
+      "reason": "The proposal source ships no separate versioned package or release."
+    },
+    "deploy": {
+      "applicability": "not_applicable",
+      "reason": "The preview uses injected fixture authorities and activates no consumer or provider."
+    },
+    "operate": {
+      "applicability": "not_applicable",
+      "reason": "The read-only preview starts no service or background queue and has no live tracker operations."
+    },
+    "maintain_retire": {"applicability": "required"}
+  }
+}
