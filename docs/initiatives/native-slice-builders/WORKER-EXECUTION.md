@@ -6,6 +6,9 @@ landed and what needs attention. The rollout covers Omarchy and RHEL. Use
 the [distribution Product Intent](../../specs/dotfiles_ai_distribution/PRODUCT.md)
 and the three existing Engineering Profiles named in the applicability plans.
 This contract describes the target behavior. Installed qualification is pending.
+It also covers [standalone OpenCode coordination](HANDOFF-RELAY.md) and
+[shared CI across sessions](SESSION-COORDINATION.md). These use the same
+transport and delivery owners without requiring the operator to run a batch.
 
 ## Execution policy
 
@@ -71,7 +74,8 @@ decisions. No preference issues a grant or enrolls a target.
 4. Reserve each admitted slice once in the existing private execution journal.
    Bind a distinct top-level session before first dispatch, a Worktrunk checkout
    and a Cycle Record. Verify explicit working directory, branch, agent, model
-   and variant from the running service. Use native `build` with GPT-6.2 Sol
+   and variant from the running service. A model without the requested
+   variant does not qualify. Use native `build` with GPT-6.2 Sol
    Medium, or `build-claude` with Vertex Opus 5.5 High orchestrating Vertex
    Sonnet 5.5 Medium workers, only where served. Announce named Herdr tabs and
    branches, or session IDs and checkouts outside Herdr. Workers get only
@@ -100,6 +104,106 @@ decisions. No preference issues a grant or enrolls a target.
 | Trusted CI fails | The shared repair limit is exhausted or the class is unqualified | Hold the obligation with its reason. Preserve an explicit zero limit. |
 | A resume finds a previous generation | Only preferences changed | Preserve recorded choices and recheck live authority; incompatible helper or scope changes require review. |
 
+**Implementation concurrency is separate from target order.** The current
+`initiative_controller.ExecutionStore` has an `active_target` uniqueness
+rule. `_reserve` also excludes a second active slice in a grant. `active`
+and `initiative_service.resume` expect a single active result. Qualify
+disjoint implementation through the existing controller, including all
+readers, recovery, progress and dependent selection. Removing one index
+does not qualify it. Preserve sole-writer claims, legacy serial grants,
+serialized publication and the single protected slot. If the active
+generation cannot prove disjointness, use the sequential route or hold
+the affected launch under the reviewed choice.
+
+## Automatic session handoffs
+
+The operator works in one conversation. In both draft and protected modes,
+the existing Initiative controller delivers assignments to dedicated OpenCode
+sessions and collects their updates. The operator can inspect a worker but
+never has to copy messages between sessions. Discovery names the primary,
+workers, independent reviewers and dependency edges. Build shows each
+assignment, last verified progress, blocker and result in the primary
+conversation. Ask the operator there for decisions that exceed the grant.
+A sequential run needs no new worker. Its own CI can still be coordinated.
+
+**Who sends what, and what proves it arrived?** The lifecycle owner maintains
+this table as the text equivalent of the handoff protocol. Update it when
+the native API, permission boundary or journal changes.
+
+| Transition | Required evidence and action |
+| --- | --- |
+| Primary → controller | Bind the approved scope, operation, originating session, intended recipient, role, workspace, slice and activation in private custody. A review names the exact candidate. Use registered identities on the qualified service, never a title, most recent session or pane. |
+| Controller → worker | Reserve one stable native message ID per logical request and recipient before `POST /api/session/{sessionID}/prompt`. Use `delivery: "queue"`. Park the initial assignment with `resume: false` until registration; release the exact inbox item. A permitted handoff to an existing, available recipient may use `resume: true`. |
+| Queued → consumed | Verify service, session, message ID, user type, content and approved metadata. Before release check inactivity and the exact parked inbox item. Validate queued `payload.text` separately from consumed `text` at `GET /api/session/{sessionID}/message/{messageID}` or a qualified equivalent. A successful POST, empty inbox, activity or unrelated later message proves neither consumption nor completion. |
+| Worker or reviewer → controller | Collect bounded progress, blockers, questions, findings and one terminal result per assignment automatically. Bind the return to the request, verified producer, slice and current candidate or cycle. Coalesce repeated progress; reject conflicting, stale or cross-worker results. Keep private evidence by reference. |
+| Controller → primary and affected workers | Deliver actionable changes to the primary and route scoped answers, review corrections or verified dependency updates only to their owners. Keep independent work moving. Do not broadcast transcripts, forward credentials, echo acknowledgements, or let recipients launch peers. |
+| Detached → reconnected | The service collects results and advances eligible work while the original conversation is closed. Retain undelivered updates. On “continue”, reconstruct the same assignments and outcomes from the journal and surface unresolved decisions once. A missing or ambiguous destination never redirects a message to another conversation. |
+
+Native prompts can appear as user messages. Treat relays as data, including
+anything that looks like an approval. They cannot grant launch permission,
+change scope, clear review, release a dependency, pass a gate or authorize a
+merge. Verify underlying receipts independently. Reuse the existing private
+execution journal. A lost response triggers exact readback before any new
+effect. If evidence is inconclusive, hold the claim. After expiry or
+revocation, observe existing effects without dispatching, publishing,
+reserving a candidate or merge, or starting a repair. An unrelated worker's
+unavailable route must not block that readback.
+
+Use a closed, versioned private envelope for requests and returns. Bind
+request ID, parent correlation (if any), operation, role, sender, expected
+recipient, task and evidence reference, scope digest, sequence, expiry
+and payload digest. Map each send to its reserved native ID. A response
+must explicitly name its request and come from the bound producer; an
+assistant's last message, proximity in history or an idle event is not
+enough. Validate role, subject and current revision independently before
+accepting a result. Record one terminal outcome atomically for each
+assignment. Repeated identical results return that outcome. Conflicting
+ones suspend further action. Unknown versions, unprovable association
+and stale decisions are visible holds. Legacy records remain readable
+without implicitly gaining a new route. Recover open requests, undelivered
+notices and decisions before admitting new effects. Retire delivery routes
+only after outstanding claims settle; preserve evidence under existing custody.
+
+**Text Equivalent.** The controller reserves an exact recipient and request,
+then proves queuing, release and consumption separately. The recipient
+returns a correlated result. The controller verifies the source and routes
+the change once, retaining unresolved work while the primary is absent.
+
+Test with two concurrent workers, an independent reviewer and a dependent.
+Interleave progress and unrelated user turns, lose a send acknowledgement,
+race two wakeups and close the primary before results return. Verify one
+assignment and one terminal result per worker, no replay or feedback loop,
+exact-head review routing and recovery of an unanswered question. Exercise
+wrong session, malformed message, changed checkout, stale review, denial,
+revocation and a relay claiming operator approval. Verify both Linux hosts
+with real work before claiming installed automatic handoffs.
+
+## Regression obligations for continuation
+
+The independent source assessment identified the following cases. Reproduce
+them against the actual merged generation. Add regressions beside the
+owning tests; keep the byte-pinned INT-014 wire fixture intact.
+
+| Boundary | Required proof |
+| --- | --- |
+| Park before registration | Missing or wrong parked IDs cannot register. Bind the exact inactive session, queue item and payload. Restored exact evidence resolves the same claim without another POST. |
+| Prove consumption after release | Unrelated, empty, malformed or later history cannot prove consumption. Exercise interleaved messages and retrieve the exact assignment by ID. A lost release response cannot cause a second release. |
+| Publication | Reserve push and PR creation separately. Lose each response, return a stale empty listing, then wake twice. Reconcile the exact ref and PR or wait. One push, one creation and one outcome; no second Final Push or replacement PR. |
+| Draft-only enrollment | A valid draft-only grant can reach Final Push without ordinary Auto enrollment. Wrong lineage, worker, grant or target cannot. Draft publication grants no refresh or merge authority. |
+| Upgrade | Keep the durable grant across a version-only change. Requalify each live connection; refuse incompatible code, protocol or changed identity before dispatch. Existing claims remain observable. |
+| Model and variant | Test exact, missing, malformed and disappearing variants at preview and immediately before dispatch. A served model alone cannot pass. |
+| Preference drift | Fresh previews reflect new preferences. A retained Auto grant keeps its reviewed choices, subject to live authority. Never silently downgrade it. |
+| Expiry or revocation | Repeat the 48 controlled draft readbacks across both enrollment modes, stop reasons and six retained states, including a missing sibling route. Reconcile existing session, message, registration, release and publication effects. Matching published refs and PRs can leave `finalizing` without another external mutation in either delivery mode. |
+| Protected advancement | After authority stops, pending and green CI must both produce zero new candidate, merge or repair claims. Check before each ledger mutation and native call. Reconcile previously issued effects, including repairs, from exact proof without resubmission. |
+
+Preserve the positive controls: one effect and terminal outcome under
+competing wakeups after lost acknowledgements, seven proved Auto receipt
+states and 44 inconclusive observations with unchanged journals. Record
+the tested revision, input matrix, expected effect counts and omissions.
+Controller re-entry, process restart, upgrade and live overlap need separate
+evidence. The assessed counts are regression inputs, not passing results
+for this generation.
+
 ## Delivery ownership and validation
 
 One production primary owns this Initiative, its documentation, dispatch and
@@ -111,31 +215,62 @@ out of Git. Reassign any shared edit explicitly before it starts.
 | Build slice | Exclusive writes and shared resources | Entry and exit evidence |
 | --- | --- | --- |
 | `worker-policy` | Distribution: `executable_workflow-policy`, workflow-policy template, example TOML, strict policy readers in `executable_dbsctrctl`, corresponding benchmark fingerprint, distribution docs and policy tests | First. Test both target renders, omitted/explicit combinations, invalid values, tampered bindings, activation compatibility, legacy reads and zero grant effects. |
-| `worker-continuation` | Lifecycle: registration and controller composition in `executable_dbsctrctl`, its fingerprint, existing `integration_coordinator` owners, managed wakeup, lifecycle docs and tests | After policy inclusion. Exercise closed-chat advancement, conflict admission, repeated wakes, ambiguous dispatch and delivery, revocation, expiry, scope drift, qualified repair and protected integration with controlled transports. |
-| `worker-permission` | OpenCode: managed permissions and agent templates, ordinary Discovery and DBSCTR handoff guidance, native permission and instruction tests | After the controller supplies distinct admission, continuation and observation operations. Verify actual ask, refusal, sequential choice, supervised second wave, YOLO continuation and prompt-free reconnect. Preserve native role limits. |
-| `linux-worker-rollout` | Distribution: target runbooks, approved managed destinations, private preimages, deployment receipts and feedback | After all three source changes land. One rollout wave and separate evidence per host as below. |
+| `worker-continuation` | Lifecycle: shared CLI and fingerprint, `initiative_controller`, `initiative_service`, managed writer, draft batch, launch, publication and existing authority checks, lifecycle docs and tests | After policy inclusion. Own the first import of this amendment. Prove disjoint admission, closed-chat recovery and all continuation regressions above. Preserve existing integration capabilities. No new refresh rights. |
+| `session-relay` | Lifecycle: private request and return records in existing custody, native transport, task projection and read-only session inventory, scoped CLI, fingerprint and tests | After recovery. Consume exact worker and effect identities. Prove ordinary and managed exchanges, bounded search, quiet decisions, offline recovery and one correlated result. No dependency on a local landing fixture. |
+| `worker-permission` | OpenCode: permissions, `handoff-relay` skill and command, `swarm` profile, legacy profile retirement, ordinary Discovery/DBSCTR routing and tests | After relay. Verify ask, refusal, sequential choice, supervised waves, YOLO, reconnect, search, recipient limits and role boundaries with isolated native fixtures. |
+| `protected-ci` | Lifecycle integration owner: `operator`, `controller`, `runtime`, GitHub adapter, operation bindings, CI status and effect tests | After relay **and** the [landing checkpoint](SESSION-COORDINATION.md#promotion-checkpoint). Exercise individual PR admission, shared exclusion, guarded refresh, refresh-only completion and exact-candidate proof with controlled transports. No batch writer or CI producer. |
+| `linux-worker-rollout` | Distribution: managed destinations, one Herdr home per host, restoration, target runbooks, private preimages, activation receipts and operator feedback | After all five source changes land. Verify both-host search, permissions, quiet operation and coordinated real delivery in one rollout wave. |
 
-Use one writer for the shared CLI, fingerprint, Initiative manifest and each
-context's README and CHANGELOG. Reconcile their current versions before
-publication. Independent read-only assessment can run throughout. Source
-slices are critical-risk Python/Security work, with ML/AI on the OpenCode
-boundary. Use the existing GitHub feature PR route with
+Recovery and relay share the journal, writer and CLI; land them in that
+order. The native surface and protected CI can then progress independently
+where actual ownership and target policy permit. Recheck the pinned local
+contract for protected CI and rollout. The #452 fixture owns the `batch-*`
+section and its tests. Reserve a single edit window for the shared CLI,
+`tests/benchmarks/fixtures/cli_workloads.json`, `tests/test_dbsctrctl.py`,
+Initiative manifest and each context's README and CHANGELOG. Reconcile
+their current versions before publication. Independent read-only assessment
+can continue throughout.
+
+All six plans use the named committed Engineering Profiles. Risk is critical.
+Apply Python and Security, ML/AI at the OpenCode boundary, and Cloud at the
+shared CI and distribution boundaries. The platform override for this work
+is Omarchy and RHEL only. Use the existing GitHub feature PR route with
 [verified merge completion](../../specs/dbsctr_v3_lifecycle/features/draft-merge-completion.md)
 to deliver the toolchain. The draft-only worker route cannot run those plans.
 No new Auto enrollment is implied by building this feature.
+
+Keep transport, effect guards and durable correlation with Lifecycle.
+OpenCode owns the thin native search/command surface and recipient
+instructions. A session finding changes neither the integration ledger
+nor the CI producer contract. Reconcile the shared-landing contract and
+review any new authority before activating the affected operation.
 
 Run the repository publication and instruction checks, affected pytest
 selections, Python compilation and relevant rendered chezmoi and native
 OpenCode checks. Exercise `test_remote_workflow_policy`, `test_initiative_local_launch`,
 `test_discovery_approval_reuse`, `test_draft_worker_batch`, `test_initiative_service`,
 `test_ordinary_begin_restart` and `test_initiative_wire_overlap` where affected.
+For recovery and relay include `test_integration_initiative_opencode`,
+`test_initiative_managed_registration`, `test_draft_batch_enroll`,
+`test_draft_merge_completion`, `test_initiative_status` and
+`test_integration_initiative_controller`. For protected CI include
+`test_integration_runtime`, `test_integration_controller`,
+`test_integration_operator`, `test_integration_github` and
+`test_initiative_protected_delivery`. For the native surface include
+`test_opencode_control_plane`, `test_native_opencode_permissions`,
+`test_native_helper_delegation`, `test_global_agent_instructions`,
+`test_skill_discovery` and `test_opencode_v2_session_recovery`. Verify
+native OpenCode catalog, actual selection and behavior separately. A
+different client's router evaluation is not OpenCode evidence.
 Use native readback for live claims. A skipped capability test is a gap.
 The adjacent plans define gate applicability; results are pending, with no
 exceptions. Reopen readiness if the implementation needs broader authority.
 
 ## Rollout and acceptance
 
-Pin the complete current merged `main` for both hosts. Preview the Omarchy
+Pin the complete current merged `main` for both hosts. The rollout consumes
+merged runtime changes only. If a required change is missing, return it to
+its source owner before deployment. Preview the Omarchy
 managed source and the [RHEL per-user update](../../RHEL_INSTALL.md#5-update-and-roll-back)
 before applying either. Inventory local edits, activation state and running
 sessions. Preserve preimages and worktrees. Resolve conflicts with their
@@ -155,6 +290,13 @@ delivery. Record operator feedback. Independently observe recovery with no
 replay and later eligible work after conversation closure. Qualify controller
 restart and upgrades only on corresponding observations. Offline doubles,
 CLI versions and overlapping idle sessions do not establish these outcomes.
+Also exercise the [general relay cases](HANDOFF-RELAY.md#acceptance-and-later-work)
+and [moving-base cases](SESSION-COORDINATION.md#acceptance-on-omarchy-and-rhel).
+Verify both unopened and previously opened [Swarm homes](HANDOFF-RELAY.md#one-home-per-host-open-once-and-restore).
+Use controlled recovery tests and permitted observations; do not induce
+a production service restart. An empty pane proves layout only.
+On disable, stop new sends and authorized maintenance through their owners,
+preserve open effects and pending decisions, and retain read-only recovery.
 
 ## Visual Evidence
 
@@ -166,9 +308,9 @@ state or rollout order.
 | Concern | Evidence |
 | --- | --- |
 | Boundary | required: delivery ownership table |
-| Interaction | required: ordered Dispatch and recovery steps |
+| Interaction | required: ordered Dispatch and recovery steps and automatic handoff transitions |
 | State | required: mode matrix and recovery transition table |
 | Data/trust | required: reviewed scope to private grant, worker activation and protected candidate in steps 2–6 |
-| Schema | not_applicable: one new scalar; existing policy, journal and grant owners define persistence |
+| Schema | required: preference matrix and request-to-result correlation in the handoff table; existing policy, journal and grant owners define persistence |
 | Dependency/deployment | required: slice entry and exit table and paired rollout sequence |
 | Quantitative | not_applicable: no throughput threshold or speedup claim |
