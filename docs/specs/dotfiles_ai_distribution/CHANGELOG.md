@@ -2,22 +2,32 @@
 
 ## DAGGER-CI-CUTOVER-001 — Bootstrap the workstation's Dagger CI executor
 
-Dagger-only CI needs an executor that the developer account cannot disturb by
-accident and that cannot read the developer's files. `ci-executor` now
-bootstraps it: it reports the owner's outstanding root steps, applies as the
-dedicated `ci-executor` account through `sudo -n`, and stops the executor. The
-apply installs the pinned Dagger CLI 0.21.10 (release checksum), syncs
-`dagger-io` 0.21.10 from the committed runtime lockfile, runs the engine image
-by digest as a rootless Podman quadlet with a capped cache, and verifies the
-engine's version and platform through the private Unix socket. A second apply
-changes nothing.
+Dagger-only CI needs an executor isolated from the developer account.
+`ci-executor` and the frozen `dagger_runtime/{pyproject.toml,uv.lock}` inputs
+are delivered on the Linux ARM64 workstation only. `ci-executor` reports
+read-only by default (treating inaccessible CI-owned evidence as `unknown`),
+never performs the owner's root steps, applies as `ci-executor` through
+`sudo -n`, and verifies `--stop` independently of disk capacity while
+permitting lingering OS services. Apply verifies the pinned Dagger CLI 0.21.10
+(archive and binary SHA-256), frozen `dagger-io` 0.21.10 SDK, engine index and
+`linux/arm64` manifest digests, generated Quadlet units and `default.target`
+dependency (never `systemctl enable`), running container isolation, private
+`AF_UNIX` socket and SDK probe, then atomically writes `last-success.json`
+only under `ci-executor`. Initial provisioning verifies at least 40 GiB guest
+disk growth (150 to >= 190 GiB), last-partition/filesystem extension and
+40 GiB initial free space once; reapply budgets total CI usage within 25 GiB
+plus an 8 GiB free floor and leaves unchanged state and receipt bytes untouched.
 
-Source `42904c02`. Red tests failed on the missing installer; 28 new tests
-pass, the affected publication, instruction and managed-set selection passes
-(221 passed, 7 skipped) and `ty` reports zero diagnostics. A disposable probe
-on the workstation ran the pinned engine under rootless Podman and one nested
-container; it is exploratory evidence, not a gate pass. Deploy and Operate
-wait for the owner's root steps and one real apply. Target: draft PR to `main`.
+Source `42904c02` / amended authority `f3c99a89` / hardened implementation
+`748f5e18`. Red tests (`ev-bc14bf81`) failed on missing managed SDK selection,
+legacy `enable` mocks, owner-side receipt writes and storage geometry; 45
+bootstrap tests (including isolated chezmoi render without checkout access,
+Quadlet generator dry-run and `bash -n` on printed commands) and affected
+distribution, publication and instruction suites pass (287 passed, 8 skipped;
+`ty` zero diagnostics). Earlier disposable probe ran the pinned engine under
+rootless Podman and one nested container; it is exploratory evidence only.
+Deploy, Operate and Maintain/Retire wait for owner-confirmed workstation
+provisioning and real dedicated-user qualification. Target: draft PR to `main`.
 
 ## OCIDLE-HEARTBEAT-001 — Sustain enrolled idle observation at zero loaded locations
 
