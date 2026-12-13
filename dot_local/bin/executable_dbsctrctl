@@ -24386,15 +24386,20 @@ def load_batch(root, identifier):
     if not path.is_file() or path.is_symlink():
         fail("batch is missing")
     try:
-        value = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError):
+        raw = path.read_bytes()
+        if len(raw) > BATCH_CLAIM_RECORD:
+            fail("batch metadata is invalid")
+        value = json.loads(raw.decode("utf-8"), object_pairs_hook=no_duplicate_keys)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, RuntimeError):
         fail("batch metadata is invalid")
-    if (value.get("schema_version") not in (1, 2, 3) or value.get("batch_id") != identifier
+    if (not isinstance(value, dict) or value.get("schema_version") not in (1, 2, 3)
+            or value.get("batch_id") != identifier
             or value.get("branch") != f"rnd/batch/{identifier}"
             or value.get("worktree") != str(batch_worktree(root, identifier))
-            # Schema 3 is readable only with every open field and its checkpoint reference.
+            # Schema 3 is readable only with its closed field set and checkpoint reference.
             or (value["schema_version"] == 3 and not (
-                BATCH_OPEN_FIELDS <= set(value) and claim_positive(value.get("generation"))
+                BATCH_OPEN_FIELDS <= set(value) <= BATCH_SCHEMA3_FIELDS
+                and claim_positive(value.get("generation"))
                 and claim_digest(value.get("claim_digest"))))):
         fail("batch metadata is invalid")
     return path, value
@@ -24404,6 +24409,8 @@ def load_batch(root, identifier):
 BATCH_OPEN_FIELDS = frozenset({
     "batch_id", "branch", "base", "worktree", "sources", "state", "graphify", "graphify_policy_set",
     "github", "created_at"})
+BATCH_SCHEMA3_FIELDS = BATCH_OPEN_FIELDS | frozenset({
+    "schema_version", "generation", "claim_digest", "updated_at"})
 
 
 def batch_claimed(value):
@@ -25381,10 +25388,7 @@ def batch_claim_view(root):
     """Next-selection view rebuilt from durable deliveries. Nothing is queued or written."""
     deliveries = {}
     for path in (cycle_dir(root) / "cycles").glob("*.json"):
-        try:
-            record = read_cycle_record(root, path)
-        except (OSError, json.JSONDecodeError):
-            continue
+        record = read_cycle_record(root, path)
         delivery = record.get("delivery")
         if (record.get("state") == "completed" and record.get("delivery_intent") == "draft_pr"
                 and isinstance(delivery, dict) and isinstance(delivery.get("branch"), str)
@@ -25643,8 +25647,8 @@ def batch_claim_drift(root, worktree, value, checkpoint, position):
     member, record = checkpoint["members"][position], None
     for item in checkpoint["members"]:
         name = item["ref"].removeprefix("refs/heads/")
-        git(root, "fetch", "origin", name)
-        if git(root, "rev-parse", f"refs/remotes/origin/{name}").stdout.strip() != item["head"]:
+        if (git(root, "fetch", "origin", name, check=False).returncode
+                or git(root, "rev-parse", f"refs/remotes/origin/{name}", check=False).stdout.strip() != item["head"]):
             return "member_changed", None
         try:
             eligible = batch_claim_eligible(root, name, item["head"])
@@ -25667,6 +25671,8 @@ def batch_claim_land(root, identifier, policy, plan, gate):
         worktree = Path(value["worktree"])
         if not worktree.is_dir() or branch(worktree) != value["branch"] or status_paths(worktree):
             fail("batch worktree is missing, dirty, or not on its owned branch")
+        if os.path.lexists(batch_intent_path(path)) or batch_claim_state(root, value, checkpoint)["status"] != "closed":
+            batch_claim_guard(root, worktree, value, checkpoint)
         recovery = batch_claim_settle(root, path, value, checkpoint)
         if recovery is not None:
             value = load_batch(root, identifier)[1]
@@ -25710,16 +25716,16 @@ def batch_claim_land(root, identifier, policy, plan, gate):
             # An injected producer port: unreadable evidence is unknown, never a failure.
             reply = None
         decision, qualification = batch_claim_decision(request, plan, reply)
-        if decision == "failed":
-            return batch_claim_close(root, checkpoint, position, "failed", "check_failed", tip)
-        if decision != "qualified":
+        if decision not in ("qualified", "failed"):
             # Stale, pending or missing evidence waits without spending a repair.
             return {"batch_id": identifier, "status": decision, "position": position}
-        # A slow producer returns to a changed world: authorize only what was just rechecked.
+        # A slow producer returns to a changed world: act only on what was just rechecked.
         batch_claim_guard(root, worktree, value, checkpoint)
         reason, _record = batch_claim_drift(root, worktree, value, checkpoint, position)
         if reason is not None:
             return batch_claim_close(root, checkpoint, position, "invalidated", reason, tip)
+        if decision == "failed":
+            return batch_claim_close(root, checkpoint, position, "failed", "check_failed", tip)
         batch_claim_store(root, claims / "qualifications" / f"{continuation_digest(qualification)}.json",
                           qualification)
         proposed = {**value, "sources": [*value["sources"], *entries], "graphify": incoming,
@@ -25754,6 +25760,20 @@ def batch_claim_land(root, identifier, policy, plan, gate):
                 "position": position, "tip": candidate, "claim": state["status"]}
 
 
+def batch_claim_unsettled(root, path, value):
+    """True when an intent, drain seal or unresolved authorization still awaits settlement."""
+    pending = batch_intent_path(path)
+    if os.path.lexists(pending) or os.path.lexists(batch_drained_path(pending)):
+        return True
+    claims, claim = batch_claim_root(root, value["batch_id"]), value["claim_digest"]
+    resolved = {item["authorization_digest"] for item in batch_claim_records(
+        root, claims / "resolutions", CLAIM_RESOLUTION, "resolution")
+        if item["claim_digest"] == claim and item["authorization_digest"] is not None}
+    return any(continuation_digest(item) not in resolved for item in batch_claim_records(
+        root, claims / "authorizations", CLAIM_AUTHORIZATION, "authorization")
+        if item["claim_digest"] == claim)
+
+
 def batch_claim_status(root, identifier):
     """Read one claim under its lock; an unsettled effect is reported, never reconciled."""
     with batch_lock(root, identifier):
@@ -25764,14 +25784,14 @@ def batch_claim_status(root, identifier):
         report = {"batch_id": identifier, "generation": value["generation"],
                   "claim_digest": value["claim_digest"],
                   "position": len(value["sources"]) - checkpoint["start_count"]}
-        if os.path.lexists(batch_intent_path(path)):
+        if batch_claim_unsettled(root, path, value):
             return {**report, "status": "unsettled", "outcome": None, "reason": None}
         return {**report, **batch_claim_state(root, value, checkpoint)}
 
 
 def batch_claim_require_settled(root, value):
     """Ordinary finalization and publication wait for a closed generation and no pending effect."""
-    if (os.path.lexists(batch_intent_path(batch_path(root, value["batch_id"])))
+    if (batch_claim_unsettled(root, batch_path(root, value["batch_id"]), value)
             or batch_claim_state(root, value, batch_claim_checkpoint(root, value))["status"] != "closed"):
         fail("claimed batch has an open generation or unsettled effect; finalization and publication are blocked")
 
