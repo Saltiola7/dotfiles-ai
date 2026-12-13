@@ -40,6 +40,11 @@ def search(args: argparse.Namespace, readers: dict[str, view.Reader] | None = No
     cursor = None
     if args.cursor is not None:
         cursor = l.object_value(wire._json(l.text(args.cursor, 2048)))
+    selection = None
+    if args.grant is not None or args.draft_grant is not None:
+        selection = l.digest(["draft" if args.draft_grant is not None else "auto",
+                              l.hex_value(args.grant or args.draft_grant),
+                              assignment[0].activation_id if assignment else None])
     if readers is None:
         readers = {}
         try:
@@ -51,7 +56,7 @@ def search(args: argparse.Namespace, readers: dict[str, view.Reader] | None = No
                 readers[host] = reader
         except (*UNAVAILABLE, subprocess.SubprocessError):
             pass  # The view reports the missing service explicitly.
-    return view.search(readers, query, cursor)
+    return view.search(readers, query, cursor, selection=selection)
 
 
 def existing(args: argparse.Namespace, custody: l.Custody) -> dict:

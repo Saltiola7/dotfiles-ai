@@ -9,7 +9,7 @@ from .initiative_controller import Activation
 
 
 HOSTS = ("omarchy", "rhel")
-UNAVAILABLE = (OSError, RuntimeError, ValueError, KeyError, TypeError, RecursionError)
+UNAVAILABLE = (OSError, RuntimeError, ValueError, KeyError, TypeError, OverflowError, RecursionError)
 
 
 def identifier(pattern: str, value: object) -> str:
@@ -157,7 +157,7 @@ class Native:
         if rows:
             return None
         created = l.object_value(row["time"])["created"]
-        if type(created) is not int or created <= 0:
+        if type(created) is not int or not 0 < created <= core.MAX_INTEGER:
             raise core.Invalid("relay_native_timestamp")
         return created
 
@@ -167,7 +167,9 @@ class Native:
         # exact GET so a concurrent move cannot validate an old answer.
         producer = self.verify(route, worker)
         text = final_text(item)
-        core._require(text is not None and len(text.encode()) <= 2048 and item["time"]["created"] >= since
+        core._integer(item["time"]["created"], since)
+        core._integer(item["time"]["completed"], item["time"]["created"])
+        core._require(text is not None and len(text.encode()) <= 2048
                       and item["agent"] == route.agent and item["model"] == producer["model"], "relay_answer")
         usage = item.get("tokens")
         total = usage.get("total") if isinstance(usage, dict) else None

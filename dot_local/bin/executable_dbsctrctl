@@ -32911,7 +32911,7 @@ def parser():
         binding.add_argument("--draft-grant", help="known draft worker grant for this checkout")
     relay_status = relay_actions.add_parser("status", help="read a private exchange offline")
     relay_status.add_argument("exchange")
-    relay_status.add_argument("--offset", type=int, default=0)
+    relay_status.add_argument("--offset", default="0", metavar="CURSOR", help="cursor from this status snapshot")
     relay_status.add_argument("--draft", nargs=2, metavar=("GRANT", "SLICE"))
     relay_preview = relay_actions.add_parser("preview", help="inspect an exchange plan from stdin; grants no authority")
     relay_preview.add_argument("--offset", type=int, default=0)

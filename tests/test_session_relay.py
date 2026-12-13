@@ -5,7 +5,7 @@ from dataclasses import asdict, replace
 import json
 from pathlib import Path
 import sys
-from threading import Barrier
+from threading import Barrier, Event
 
 import pytest
 
@@ -306,6 +306,24 @@ def test_another_answer_referencing_this_request_does_not_block_recovery(setup):
     assert not reopen().step(key)["items"][0]["conflict"]
 
 
+def test_decode_request_identity_before_matching_prose_and_escaped_json(setup):
+    reopen, plan, service, _ = setup
+    key = reopen().start(plan)
+    reopen().step(key)
+    req = {sid: service.consume(sid)["metadata"]["request"] for sid in (A, B)}
+    prose = service.answer(A, req[A])
+    prose["content"][1]["text"] = "{draft} See " + req[A]
+    service.answer(A, req[A], summary="First")
+    service.answer(B, req[B], summary="Second")
+    later = service.answer(B, req[B], 2, summary="Replacement")
+    text = later["content"][1]["text"]
+    later["content"][1]["text"] = text.replace(req[B], f"\\u{ord(req[B][0]):04x}" + req[B][1:])
+    first, second = reopen().step(key)["items"]
+    assert first["summary"] == "First" and first["hold"] is None
+    assert second["summary"] == "Second" and second["conflict"]
+    assert [sid for sid, _ in service.posts] == [A, B]
+
+
 def test_earlier_sequence_cannot_finish_a_newer_round_of_progress(setup):
     reopen, initial, service, policy = setup
     plan = replace(initial, recipients=initial.recipients[:1], wake_limit=2)
@@ -348,6 +366,44 @@ def test_all_outstanding_decisions_remain_visible_across_status_pages(setup):
     closed = reopen().step(key)
     assert [row["kind"] for row in closed["items"]] == ["result", "blocker"]
     assert closed["decisions"] == 1 and [s for s, _ in service.posts].count(ORIGIN) == 1
+
+
+def test_status_cursor_refuses_replaced_decisions_even_with_identical_counts(setup):
+    reopen, plan, service, _ = setup
+    key = reopen().start(plan)
+    reopen().step(key)
+    req = {sid: service.consume(sid)["metadata"]["request"] for sid in (A, B)}
+    service.answer(A, req[A], 1, "finding")
+    for n in range(2, 5):
+        service.answer(A, req[A], n, "question", f"A{n}")
+    for n in range(1, 11):
+        service.answer(B, req[B], n, "question", f"B{n}")
+    first = reopen().step(key)
+    assert first["cursor"] and relay.status(reopen().store, key, first["cursor"])["items"]
+    service.answer(A, req[A], 5)
+    for n in range(11, 14):
+        service.answer(B, req[B], n, "question", f"B{n}")
+    changed = reopen().step(key)
+    assert changed["total"] == first["total"] == 14
+    assert changed["decisions"] == first["decisions"] == 13
+    with pytest.raises(core.Conflict):
+        relay.status(reopen().store, key, first["cursor"])
+
+
+def test_invalid_consumed_time_holds_only_its_worker_after_expiry(setup):
+    reopen, plan, service, policy = setup
+    key = reopen().start(plan)
+    reopen().step(key)
+    first = service.consume(A)
+    first["time"]["created"] = 2**63
+    service.answer(B, service.consume(B)["metadata"]["request"])
+    policy.now = plan.expires_at
+    held, other = reopen().step(key)["items"]
+    assert held["hold"] and held["state"] != "consumed" and other["kind"] == "result"
+    first["time"]["created"] = 1000
+    service.answer(A, first["metadata"]["request"])
+    assert reopen().step(key)["items"][0]["kind"] == "result"
+    assert [s for s, _ in service.posts] == [A, B]
 
 
 def test_out_of_range_usage_cannot_strand_another_recipient(setup):
@@ -400,7 +456,7 @@ def test_progress_is_silent_and_a_stopped_authority_cannot_notify(setup):
 
 
 @pytest.mark.parametrize("problem", ["producer", "role", "revision", "subject", "version", "sequence",
-                                      "schema", "earlier", "tool", "finish", "approval"])
+                                      "schema", "earlier", "timestamp", "tool", "finish", "approval"])
 def test_stale_or_unbound_review_cannot_become_a_result(setup, problem):
     reopen, initial, service, policy = setup
     plan = replace(initial, recipients=initial.recipients[:1], operation="review", wake_limit=2)
@@ -421,6 +477,8 @@ def test_stale_or_unbound_review_cannot_become_a_result(setup, problem):
         answer["content"][1]["text"] = answer["content"][1]["text"].replace('"sequence": 1', '"sequence": true')
     if problem == "earlier":
         answer["time"]["created"] = 999
+    if problem == "timestamp":
+        answer["time"]["completed"] = 2**63
     if problem == "tool":
         answer["content"][1]["type"] = "tool"
     if problem == "finish":
@@ -472,7 +530,7 @@ def test_changed_role_during_final_availability_read_holds_the_claim(setup, monk
     assert not service.posts and row["state"] == "claimed" and row["hold"]
 
 
-@pytest.mark.parametrize("change", ["conflict", "producer", "revision"])
+@pytest.mark.parametrize("change", ["conflict", "producer", "revision", "answer"])
 def test_digest_rechecks_its_sources_after_claim_before_post(setup, monkeypatch, change):
     reopen, initial, service, policy = setup
     plan = replace(initial, recipients=initial.recipients[:1], wake_limit=2)
@@ -480,7 +538,7 @@ def test_digest_rechecks_its_sources_after_claim_before_post(setup, monkeypatch,
     key = reopen().start(plan)
     reopen().step(key)
     request = service.consume(A)["metadata"]["request"]
-    service.answer(A, request, summary="First")
+    reply = service.answer(A, request, summary="First")
     available = service.client.available
     reads = []
 
@@ -494,6 +552,9 @@ def test_digest_rechecks_its_sources_after_claim_before_post(setup, monkeypatch,
                 assert reopen().step(key)["items"][0]["conflict"]
             elif change == "producer":
                 service.sessions[A]["agent"] = "plan"
+            elif change == "answer":
+                part = reply["content"][1]
+                part["text"] = part["text"].replace("First", "Changed")
             else:
                 policy.revision = "a" * 40
         return ready
@@ -506,6 +567,65 @@ def test_digest_rechecks_its_sources_after_claim_before_post(setup, monkeypatch,
     policy.revision = HEAD
     reopen().step(key)
     assert [sid for sid, _ in service.posts] == [A]
+
+
+@pytest.mark.parametrize("stale_page", [False, True])
+def test_concurrent_unchanged_rescan_cannot_consume_the_return_budget(setup, monkeypatch, stale_page):
+    reopen, plan, service, _ = setup
+    key = reopen().start(plan)
+    reopen().step(key)
+    for sid in (A, B):
+        service.answer(sid, service.consume(sid)["metadata"]["request"])
+    competing = reopen()
+    scanned, release = Event(), Event()
+    fetched, resume = Event(), Event()
+    scan, available = relay.Relay._scan, service.client.available
+    reads, futures = [], []
+
+    def delay_page(sid, cursor):
+        result = service.client.page(sid, cursor)
+        if sid == A:
+            fetched.set()
+            assert resume.wait(10)
+        return result
+
+    def pause(self, client, route, row):
+        result = scan(self, client, route, row)
+        if self is competing and route.session == A:
+            scanned.set()
+            assert release.wait(10)
+        return result
+
+    def interleave(route, mid):
+        ready = available(route, mid)
+        reads.append(mid)
+        if len(reads) == 2:
+            if stale_page:
+                resume.set()
+            else:
+                futures.append(pool.submit(competing.step, key))
+            assert scanned.wait(10)
+        return ready
+
+    monkeypatch.setattr(relay.Relay, "_scan", pause)
+    monkeypatch.setattr(service.client, "available", interleave)
+    with ThreadPoolExecutor(1) as pool:
+        try:
+            if stale_page:
+                # A scan fetched the original page just before the sender
+                # proved both answers. It resumes after the digest claim.
+                reader = native.Native("omarchy", service.witness, service)
+                monkeypatch.setattr(reader, "page", delay_page)
+                competing.hosts = {"omarchy": reader}
+                futures.append(pool.submit(competing.step, key))
+                assert fetched.wait(10)
+            reopen().step(key)
+        finally:
+            resume.set()
+            release.set()
+        futures[0].result()
+    assert reopen().step(key)["return"] == "queued"
+    assert [sid for sid, _ in service.posts] == [A, B, ORIGIN]
 
 
 def test_direct_single_turn_and_bounded_preview(setup):

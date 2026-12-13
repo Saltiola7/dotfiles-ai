@@ -16,7 +16,7 @@ def public_text(value: object, maximum: int = 256) -> str:
     """Refuse private-looking material rather than truncating or rewriting it."""
     text = l.text(value, maximum)
     if (not text.isprintable() or not text.strip()
-            or re.search(r"(?i)(?:https?://|(?<![\w.-])[~/]|@|-----BEGIN|bearer\s|"
+            or re.search(r"(?i)(?:https?://|(?<![\w.-])(?:-[\w-]+)?(?:[~/]|\.{1,2}/)|@|-----BEGIN|bearer\s|"
                          r"(?:secret|password|credential|api[-_ ]?key|token|authorization)\s*[:= ]|"
                          r"(?:gh[pousr]_|sk-|xox[baprs]-|AKIA)[\w-]+|[a-z0-9_+=-]{40,})", text)):
         raise core.Invalid("relay_private_text")
@@ -187,9 +187,16 @@ def _read(db: sqlite3.Connection, key: str) -> Plan:
 
 
 def _latest(db: sqlite3.Connection, request: str) -> sqlite3.Row | None:
-    return db.execute("""SELECT * FROM relay_answer WHERE request=? AND accepted=1
+    return db.execute("""SELECT a.*,s.since FROM relay_answer a JOIN relay_send s USING(request)
+        WHERE request=? AND accepted=1
         ORDER BY kind='result' DESC, kind IN ('question','blocker','finding') DESC, sequence DESC LIMIT 1""",
                       (request,)).fetchone()
+
+
+def _boundary(db: sqlite3.Connection, row: sqlite3.Row) -> str:
+    last = db.execute("SELECT message FROM relay_answer WHERE request=? ORDER BY rowid DESC LIMIT 1",
+                      (row["request"],)).fetchone()
+    return last["message"] if last else row["message"]
 
 
 def _visible(db: sqlite3.Connection, key: str, offset: int) -> list[sqlite3.Row]:
@@ -222,22 +229,40 @@ def _item(answer: sqlite3.Row, row: sqlite3.Row, route: Route) -> dict:
             "summary": value.summary if value else None, "evidence": value.evidence if value else None}
 
 
-def status(store: ic.ExecutionStore, key: str, offset: int = 0) -> dict:
+def _position(cursor: str | int, snapshot: str) -> int:
+    if cursor == "0" or (type(cursor) is int and cursor == 0):
+        return 0
+    if not isinstance(cursor, str) or not re.fullmatch(r"[1-9][0-9]{0,15}:[0-9a-f]{64}", cursor):
+        raise core.Invalid("relay_cursor")
+    position, signature = cursor.split(":")
+    offset = int(position)
+    core._integer(offset)
+    if signature != l.digest([snapshot, offset]):
+        raise core.Conflict("relay_status_snapshot_changed")
+    return offset
+
+
+def status(store: ic.ExecutionStore, key: str, offset: str | int = 0) -> dict:
     """Read one consistent snapshot without creating or advancing the journal."""
-    core._integer(offset, 0)
     with store._connect() as db:
         db.execute("BEGIN")
         plan = _read(db, key)
         rows = db.execute("SELECT * FROM relay_send WHERE exchange_id=? ORDER BY ordinal", (key,)).fetchall()
-        page = _visible(db, key, offset)
-        core._require(len(rows) == len(plan.recipients) + 1 and bool(page), "relay_cursor")
+        core._require(len(rows) == len(plan.recipients) + 1, "relay_recipient_changed")
         for index, route in enumerate((plan.origin, *plan.recipients)):
             core._require(rows[index]["ordinal"] == index and rows[index]["request"] == plan.request(route),
                           "relay_recipient_changed")
         duplicates = db.execute("SELECT duplicates FROM relay_exchange WHERE id=?", (key,)).fetchone()[0]
-        usage = db.execute("""SELECT CASE WHEN count(*)>0 AND count(tokens)=count(*) AND total(tokens)<=?
-            THEN CAST(total(tokens) AS INTEGER) END FROM relay_answer
-            JOIN relay_send USING(request) WHERE exchange_id=?""", (core.MAX_INTEGER, key)).fetchone()[0]
+        # The answer journal is append-only. Bind pagination to its watermark
+        # and the mutable delivery facts, not just a count of visible records.
+        usage, watermark = db.execute("""SELECT CASE WHEN count(*)>0 AND count(tokens)=count(*) AND total(tokens)<=?
+            THEN CAST(total(tokens) AS INTEGER) END, max(relay_answer.rowid) FROM relay_answer
+            JOIN relay_send USING(request) WHERE exchange_id=?""", (core.MAX_INTEGER, key)).fetchone()
+        snapshot = l.digest([plan.digest, watermark, duplicates,
+                             [(r["state"], r["hold"], r["conflict"]) for r in rows]])
+        start = _position(offset, snapshot)
+        page = _visible(db, key, start)
+        core._require(bool(page), "relay_cursor")
         sent = [r for r in rows if r["state"] != "pending" and not (
             plan.operation == "assignment" and r["ordinal"] == 1)]
         report = {"schema_version": 1, "exchange": key, "task": plan.task, "revision": plan.revision,
@@ -249,13 +274,13 @@ def status(store: ic.ExecutionStore, key: str, offset: int = 0) -> dict:
         for answer in page:
             ordinal = answer["ordinal"]
             item = _item(answer, rows[ordinal], plan.recipients[ordinal - 1])
-            if len(l.canonical({**report, "items": [*report["items"], item]})) > 4080:
+            if len(l.canonical({**report, "items": [*report["items"], item]})) > 4000:
                 break
             report["items"].append(item)
         core._require(bool(report["items"]), "relay_record_over_budget")
-        following = offset + len(report["items"])
+        following = start + len(report["items"])
         if following < report["total"]:
-            report["cursor"] = following
+            report["cursor"] = f"{following}:{l.digest([snapshot, following])}"
         return report
 
 
@@ -350,9 +375,7 @@ class Relay:
         """Native pages are newest first. Keep only IDs until the prior boundary is proved."""
         request = row["request"]
         with self.store._connect() as db:
-            last = db.execute("SELECT message FROM relay_answer WHERE request=? ORDER BY rowid DESC LIMIT 1",
-                              (request,)).fetchone()
-        boundary = last["message"] if last else row["message"]
+            boundary = _boundary(db, row)
         messages, cursor = client.page(route.session, row["cursor"])
         pending = []
         for item in messages:
@@ -363,8 +386,15 @@ class Relay:
             text = final_text(item)
             # A different answer may cite this request as evidence. Only its
             # own request field can enroll the ID in the verification queue.
-            if (text and len(text.encode()) <= 2048 and text.lstrip().startswith("{") and request in text
-                    and l.object_value(wire._json(text)).get("request") == request):
+            if not text or not text.lstrip().startswith("{") or len(text.encode()) > 2048:
+                continue
+            try:
+                value = wire._json(text)
+            except (ValueError, RecursionError):
+                if re.search(r'"request"\s*:\s*"' + request + '"', text):
+                    raise core.Invalid("relay_malformed_answer") from None
+                continue
+            if isinstance(value, dict) and value.get("request") == request:
                 pending.append((request, mid))
         else:
             if cursor is None:
@@ -372,6 +402,17 @@ class Relay:
         # The drain marker cannot be a native cursor. A racing reader must not
         # append a page to a scan another tick already advanced.
         with self.store._connect(write=True) as db:
+            if _boundary(db, row) != boundary:
+                # A competing scan can drain and reset the cursor while the
+                # native page is in flight. Do not stage those IDs again.
+                return False
+            if cursor is None and not pending and not db.execute(
+                    "SELECT 1 FROM relay_pending WHERE request=? LIMIT 1", (request,)).fetchone():
+                # No new answer means no verification phase. A transient
+                # scanning hold here could strand a concurrently claimed digest.
+                db.execute("UPDATE relay_send SET cursor=NULL,hold=NULL WHERE request=? AND cursor IS ?",
+                           (request, row["cursor"]))
+                return False
             if not db.execute("UPDATE relay_send SET cursor=?,hold='scanning' WHERE request=? AND cursor IS ?",
                               (cursor or ":verify", request, row["cursor"])).rowcount:
                 return False
@@ -421,7 +462,7 @@ class Relay:
             self._collect(plan, route, row, worker)
 
     @staticmethod
-    def _summary(db: sqlite3.Connection, plan: Plan) -> tuple[str, dict[Route, str]] | None:
+    def _summary(db: sqlite3.Connection, plan: Plan) -> tuple[str, dict[Route, tuple[str, int, bytes]]] | None:
         replies = {r: row for r in plan.recipients if (row := _latest(db, plan.request(r))) is not None}
         done = sum(row["kind"] == "result" for row in replies.values())
         needs = sum(row["kind"] in ("blocker", "question", "finding") for row in replies.values())
@@ -429,7 +470,8 @@ class Relay:
         if not needs and done != total:
             return None
         text = f"{done}/{total} results, {needs} need attention, {total-done-needs} outstanding."
-        return text, {r: row["message"] for r, row in replies.items() if row["kind"] != "progress"}
+        return text, {r: (row["message"], row["since"], row["payload"])
+                      for r, row in replies.items() if row["kind"] != "progress"}
 
     def _issue(self, plan: Plan, route: Route, worker: ic.Activation | None) -> None:
         request, returning = plan.request(route), route == plan.origin
@@ -465,8 +507,9 @@ class Relay:
             if not client.available(route, prompt["id"]):
                 raise core.Unavailable("relay_claim_held")
             if summary:
-                for producer in summary[1]:
-                    self.hosts[producer.host].verify(producer, self._worker(plan))
+                for producer, (mid, since, payload) in summary[1].items():
+                    data, _ = self.hosts[producer.host].answer(producer, mid, since, self._worker(plan))
+                    core._require(l.canonical(data) == payload, "relay_answer_changed")
                     self._allow(plan, producer, approved)
             else:
                 self.hosts[plan.origin.host].verify(plan.origin)

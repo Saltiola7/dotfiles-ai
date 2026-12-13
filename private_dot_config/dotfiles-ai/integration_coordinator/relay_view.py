@@ -224,7 +224,8 @@ class Reader:
         if assignment is None:
             return {}
         activation, facts = assignment
-        if (not activation.managed or row.get("parent") is not None or row.get("fork") is not None
+        if (not activation.managed or activation.writer_digest != self.client.witness.writer_digest
+                or row.get("parent") is not None or row.get("fork") is not None
                 or facts.get("owner") != activation.session_id or facts["cycle"]["status"] != "verified"):
             return {}
         try:
@@ -289,10 +290,11 @@ class Reader:
         return matches, next_page, gaps
 
 
-def search(readers: Mapping[str, Reader], query: Query, cursor: dict | None = None) -> dict:
+def search(readers: Mapping[str, Reader], query: Query, cursor: dict | None = None, *,
+           selection: str | None = None) -> dict:
     """One finite native page per service. Resuming a split page verifies its membership."""
     hosts = (query.host,) if query.host else HOSTS
-    scope = l.digest(asdict(query))
+    scope = l.digest([asdict(query), selection])
     pages = {host: {"archived": False, "cursor": None} for host in hosts}
     offset = 0
     gaps: dict[str, list[str]] = {}
@@ -319,7 +321,10 @@ def search(readers: Mapping[str, Reader], query: Query, cursor: dict | None = No
     for host, page in pages.items():
         try:
             _check_time(deadline)
-            hits, following, problems = readers[host].read(query, host, page, deadline)
+            reader = readers[host]
+            hits, following, problems = reader.read(query, host, page, deadline)
+            if selection is not None and not reader.tasks:
+                problems.append("task_context_unavailable")
             matches.extend(hits)
             count += 1
             if following:
@@ -329,7 +334,7 @@ def search(readers: Mapping[str, Reader], query: Query, cursor: dict | None = No
         except UNAVAILABLE:
             gaps[host] = sorted(set(gaps.get(host, []) + ["service_unavailable"]))
     matches.sort(key=lambda v: (v["owner"] is None, v["parent"] is not None, v["host"], v["session"]))
-    snapshot = l.digest([(m["host"], m["session"]) for m in matches])
+    snapshot = l.digest([(m["host"], m["session"], m["owner"], m["role"], m["parent"], m["task"]) for m in matches])
     if cursor and offset and (cursor["snapshot"] != snapshot or offset >= len(matches)):
         raise core.Conflict("relay_search_snapshot_changed")
     report = {"schema_version": 1, "scope": list(hosts), "observed_at": int(time.time()), "gaps": gaps,

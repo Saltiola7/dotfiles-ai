@@ -1,5 +1,6 @@
 """Projection boundaries: service-local filtering and independently sourced task facts."""
-from dataclasses import replace
+from argparse import Namespace
+from dataclasses import asdict, replace
 import json
 import subprocess
 import sys
@@ -77,7 +78,8 @@ def test_excerpts_require_narrow_permission_and_filter_tools_and_private_data():
         view.Query(excerpts=True)
 
 
-@pytest.mark.parametrize("label", ["cwd=/private/checkout", "see '/private/checkout'", "source=~/private/checkout"])
+@pytest.mark.parametrize("label", ["cwd=/private/checkout", "see '/private/checkout'", "source=~/private/checkout",
+                                   "-I/private/checkout/include", "cd ../private/checkout"])
 def test_embedded_local_paths_are_not_titles_or_excerpts(label):
     s = Service()
     s.sessions[A]["title"] = label
@@ -149,9 +151,26 @@ def test_last_page_cannot_erase_an_unavailable_service():
     assert last["scope"] == ["omarchy", "rhel"] and last["gaps"] == first["gaps"]
 
 
+def test_split_search_is_bound_to_its_private_grant_selector():
+    service = Service()
+    service.sessions = {f"ses_Row{i}": session(f"ses_Row{i}") for i in range(12)}
+    readers = {"omarchy": view.Reader(service.client)}
+    grant = "a" * 64
+    args = Namespace(**asdict(view.Query(host="omarchy")), grant=grant, draft_grant=None, cursor=None)
+    first = relay_cli.search(args, readers)
+    assert first["cursor"] and grant not in str(first)
+    args.cursor = json.dumps(first["cursor"])
+    last = relay_cli.search(args, readers)
+    assert last["coverage"] == "partial" and last["gaps"] == {"omarchy": ["task_context_unavailable"]}
+    for args.grant, args.draft_grant in ((None, None), ("b" * 64, None), (None, grant)):
+        with pytest.raises(core.Invalid):
+            relay_cli.search(args, readers)
+
+
 def test_linked_task_joins_only_verified_authorities_and_never_exports_local_join_keys():
     target = ic.Target("https://forge.example.invalid", "example/fixture", "refs/heads/main")
-    approval = ic.Approval("1" * 64, target, "b" * 64, "c" * 64, (ic.Slice("index"),))
+    service = Service()
+    approval = ic.Approval("1" * 64, target, "b" * 64, service.witness.writer_digest, (ic.Slice("index"),))
     launch = ic.Launch("d" * 64, "2" * 40, "/private/linked", "cycle", "build")
     activation = ic.Activation.from_launch(approval, "index", launch, managed=True)
     git = view.Checkout("/private/linked", target.repository, "main", "task", HEAD, "origin/main", "2" * 40, None,
@@ -174,7 +193,6 @@ def test_linked_task_joins_only_verified_authorities_and_never_exports_local_joi
     assert facts["discovery"]["depends_on"] == ["plan"] and facts["execution"]["remaining"] == 0
     assert facts["discovery"]["write_set"] == ["cli.py"]
     assert all(v not in str(facts) for v in ("private_body", launch.checkout, approval.grant_id, "https://"))
-    service = Service()
     sid = activation.session_id
     worker = session(sid, agent=launch.agent, location={"directory": launch.checkout})
     reader = view.Reader(service.client, tasks={sid: (activation, facts)})
@@ -190,6 +208,11 @@ def test_linked_task_joins_only_verified_authorities_and_never_exports_local_joi
         else:
             assert match["owner"] == sid and match["task"] == "index"
         assert launch.checkout not in str(page)
+    service.sessions = {sid: worker}
+    service.witness = replace(service.witness, writer_digest="d" * 64)
+    reader.client = type(service.client)("omarchy", service.witness, service)
+    changed = view.search({"omarchy": reader}, query)
+    assert changed["items"][0]["owner"] is None and "task_context_unavailable" in changed["gaps"]["omarchy"]
     assert view.task(10, git, record)["owner"] is None
     assert view.task(10, git, None)["cycle"]["status"] == "unknown"
     moved = view.task(10, replace(git, checkout="/different"), record, activation=activation)
