@@ -18,6 +18,7 @@ Restart without `--offset` to see the current decisions.
 and uses the launcher's writer identity to find assigned sessions.
 `6131ae63` waits for unfinished replies and checks for newer answers after
 an interruption. Restart a paged assignment search if its writer changes.
+`ce1aa211` prevents an older read from clearing or restoring a newer hold.
 
 Controlled tests covered lost replies, competing resumes, changed roles,
 unavailable workers and disconnected callers. A return grants no authority.

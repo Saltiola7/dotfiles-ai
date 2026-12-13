@@ -116,9 +116,14 @@ range. Remember its ID, not unrelated text.
 After a multi-page scan, interrupted verification or recovery of an older
 journal without a checkpoint, `confirming` means the next tick must check
 for newer messages before sending. An unchanged page cannot put verified
-replies back into the queue. After claiming the digest, recheck each
-contributing producer and exact reply, then the journal and permission.
-A changed result or conflict stops the send.
+replies back into the queue.
+
+Number each read per request before contacting the service. Only the latest
+read may advance that request or set a hold. Wait for the latest scans of
+consumed requests to finish before claiming a digest. After the claim,
+recheck each contributing producer and exact reply, then the journal and
+permission. A concurrent read alone cannot cancel the return. A changed
+result, new hold or conflict stops the send.
 Replays cannot spend a wake twice. A return goes only to its original owner.
 
 | Concern | Decision |
