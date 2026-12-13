@@ -1,5 +1,20 @@
 # dotfiles-ai Distribution Changelog
 
+## RHEL-OPENCODE-VERTEX-001 — Use the remote user's isolated Vertex login
+
+The [RHEL route](features/rhel-target.md#opencode-int-086-int-094-int-107)
+binds Gemini and Vertex Claude to the current isolated ADC. Machine settings
+win per field. Re-render after a machine change. Only exact legacy entries
+migrate; resolve conflicts before applying. Withdraw the registration before
+retiring the package, or restore the matched package and config preimages.
+
+Discovery import `6fe93c55`, profile checks `47591292`. Offline OpenCode
+2.5.0 used ordinary ADC with the legacy filename. With the shared adapter,
+retained and fresh sessions picked up replacements while tools, shell and
+MCP kept their ordinary environment. Checks cover Bun refusal cases, idle
+coexistence, migration and reversal. Draft PR to `main`; no deployment,
+live inference or Gate Exceptions.
+
 ## OPENCODE-VERTEX-ISOLATION-002 — Clarify exact scope matching
 
 Compare each returned OAuth scope by equality. Build the escaped duplicate

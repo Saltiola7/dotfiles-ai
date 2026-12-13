@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from test_opencode_vertex import ADC, CONFIG, install
+from test_opencode_vertex import ADC, CONFIG, PACKAGE, chezmoi, install
 
 
 pytestmark = pytest.mark.skipif(not os.environ.get("OPENCODE_V2_BINARY"), reason="exact V2 candidate not selected")
@@ -108,10 +108,12 @@ def ready(server, address):
         assert part
         banner += part
         assert len(banner) < 16384
+    return banner
 
 
+@pytest.mark.parametrize("remote", [False, True])
 @pytest.mark.parametrize("location,explicit", [("global", False), ("us-central1", True)])
-def test_retained_and_fresh_vertex_with_ordinary_work_tools(tmp_path, location, explicit):
+def test_retained_and_fresh_vertex_with_ordinary_work_tools(tmp_path, location, explicit, remote):
     assert sys.platform == "linux" and {name for _, name in socket.if_nameindex()} == {"lo"}
     binary = Path(os.environ["OPENCODE_V2_BINARY"]).resolve(strict=True)
     home = tmp_path
@@ -121,14 +123,21 @@ def test_retained_and_fresh_vertex_with_ordinary_work_tools(tmp_path, location, 
            "OPENCODE_DISABLE_MODELS_FETCH": "true", "NO_COLOR": "1", "SHELL": "/bin/bash",
            "OPENCODE_PASSWORD": "fixture-local-only", "GOOGLE_CLOUD_PROJECT": "fixture-work",
            "FIXTURE_PYTHON": sys.executable, "TMPDIR": str(home)}
-    config = install(home, location=location)
+    machine = {"GOOGLE_VERTEX_PROJECT": "fixture-ai", "GOOGLE_VERTEX_LOCATION": location} if remote else {}
+    env.update(machine)
+    isolated = home / ("custom/application_default_credentials.json" if explicit and remote else ADC)
+    options = dict(remote=remote, workstation=not remote, idle=remote, machine=machine,
+                   project="local-ai" if remote else "fixture-ai", location="global" if remote else location,
+                   credentials="" if remote and not explicit else str(isolated))
+    config = install(home, **options)
+    if remote:
+        chezmoi(home, "apply", str(home / PACKAGE.with_name("opencode-idle-hold")), **options)
     (home / "work.py").write_text(WORK)
     config["mcp"] = {"servers": {"fixture": {"type": "local", "disabled": False,
                       "command": [sys.executable, "-IB", str(home / "work.py"), "mcp"]}}}
     config["plugins"] = [package(home, "before", BEFORE), *config["plugins"], package(home, "after", AFTER)]
     (home / CONFIG).write_text(json.dumps(config))
     ordinary = home / ".config/gcloud/application_default_credentials.json"
-    isolated = home / ADC
     for path in (ordinary, isolated):
         path.parent.mkdir(parents=True)
     user = {"type": "authorized_user", "client_id": "fixture", "client_secret": "fixture-secret",
@@ -139,9 +148,9 @@ def test_retained_and_fresh_vertex_with_ordinary_work_tools(tmp_path, location, 
         override.write_text(json.dumps({**user, "refresh_token": "override"}))
         env["GOOGLE_APPLICATION_CREDENTIALS"] = str(override)
 
-    def replace(identity):
+    def replace(identity, quota="fixture-ai"):
         next_file = home / "next"
-        next_file.write_text(json.dumps({**user, "refresh_token": identity}))
+        next_file.write_text(json.dumps({**user, "refresh_token": identity, "quota_project_id": quota}))
         next_file.chmod(0o600)
         next_file.replace(isolated)
 
@@ -150,12 +159,13 @@ def test_retained_and_fresh_vertex_with_ordinary_work_tools(tmp_path, location, 
         port = str(sock.getsockname()[1])
     base = f"http://127.0.0.1:{port}"
     model = "gemini-3.5-flash"
+    claude = "claude-sonnet-5-5@default"
+    sensitive = ("synthetic-first", "synthetic-second", "fixture-secret", "fixture-proof", str(isolated))
 
     def run(*args):
         p = subprocess.run([str(binary), *args], env=env, cwd=cwd, stdin=subprocess.DEVNULL,
                            capture_output=True, text=True, timeout=20)
-        for sensitive in ("synthetic-first", "synthetic-second", "fixture-secret", "fixture-proof", str(isolated)):
-            assert sensitive not in p.stdout + p.stderr
+        assert all(value not in p.stdout + p.stderr for value in sensitive)
         return p
 
     def api(suffix, data):
@@ -177,16 +187,21 @@ def test_retained_and_fresh_vertex_with_ordinary_work_tools(tmp_path, location, 
                           env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT) as server:
         try:
-            ready(server, base)
+            banner = ready(server, base)
             retained = session()
+            retained_claude = session()
             replace("first")
             submit(retained)
+            submit(retained_claude, claude)
             replace("second")
             submit(retained)
+            submit(retained_claude, claude)
             command = shlex.join([sys.executable, "-IB", str(home / "work.py"), "shell"])
             api(f"/{retained}/shell", {"command": command})
             submit(session())
-            submit(session(), "claude-sonnet-5-5@default")
+            submit(session(), claude)
+            replace("second", quota="fixture-work")
+            submit(retained_claude, claude, expected="Vertex: credential unavailable")
             isolated.unlink()
             submit(retained, expected="Vertex: credential unavailable")
             isolated.write_text("{")
@@ -197,15 +212,18 @@ def test_retained_and_fresh_vertex_with_ordinary_work_tools(tmp_path, location, 
         finally:
             server.terminate()
             try:
-                server.wait(timeout=4)
+                tail, _ = server.communicate(timeout=4)
             except subprocess.TimeoutExpired:
                 server.kill()
+                tail, _ = server.communicate(timeout=4)
+    assert all(value.encode() not in banner + tail for value in sensitive)
     assert all((home / name).exists() for name in ("child", "shell", "mcp"))
     observed = home / "observed"
     server_calls = observed.read_text().splitlines()
     assert server_calls == [
-        "exchange first", f"primary {model} first", "exchange second", f"primary {model} second",
-        "exchange second", f"primary {model} second", "exchange second", "primary claude-sonnet-5-5@default second",
+        "exchange first", f"primary {model} first", "exchange first", f"primary {claude} first",
+        "exchange second", f"primary {model} second", "exchange second", f"primary {claude} second",
+        "exchange second", f"primary {model} second", "exchange second", f"primary {claude} second",
         "exchange rejected",
     ]
     # V2 2.5.0 tries a minimal title then its default variant after the synthetic
@@ -221,6 +239,25 @@ def test_retained_and_fresh_vertex_with_ordinary_work_tools(tmp_path, location, 
         "exchange second", "exchange second", "exchange second", "native title default", "native title minimal",
         f"primary {model} second", f"title {model} second", f"title {model} second",
     ]
+    if remote:
+        def refused():
+            p = run("--standalone", "run", "--title", "Fixture", "-m", "google-vertex/" + model, "offline fixture")
+            assert p.returncode and "Vertex: route refused" in p.stderr, p.stderr
+            assert observed.read_text().splitlines() == [*server_calls, *auxiliary]
+
+        del env["GOOGLE_VERTEX_LOCATION"]
+        refused()
+        env.update(machine)
+        env["GOOGLE_VERTEX_PROJECT"] = "changed-ai"
+        refused()
+        # A workspace literal must not hide drift in a referenced machine input.
+        workspace = cwd / "opencode.json"
+        workspace.write_text(json.dumps({"providers": {"google-vertex": {"settings": {"project": "fixture-ai"}}}}))
+        refused()
+        env.update(machine)
+        workspace.write_text(json.dumps({"providers": {"google-vertex": {"settings": {"project": "other-ai"}}}}))
+        refused()
+        workspace.unlink()
     # Without the adapter, the native provider must still send only the inert marker.
     del config["plugins"][1]
     (home / CONFIG).write_text(json.dumps(config))
