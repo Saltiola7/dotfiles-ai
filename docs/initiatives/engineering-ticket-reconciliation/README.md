@@ -1,9 +1,11 @@
 # Engineering ticket reconciliation
 
-DBSCTR verified delivery of `offline-reconciliation` in #469 and
-`enrollment-and-events` in #471 (`73e77baf`), including the benchmark repair.
-[Guarded upkeep](GUARDED-UPKEEP.md) is ready for Build preflight.
-[Manifest and dependencies](MANIFEST.json) · [Outcome contract](../../specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md) · [Guarded upkeep plan](GUARDED-UPKEEP.plan.json)
+DBSCTR verified three of ten slices: `offline-reconciliation` in #469,
+`enrollment-and-events` in #471 (`73e77baf`) including the benchmark repair,
+and [guarded upkeep](GUARDED-UPKEEP.md) in #474 (`09255100`).
+[Tracker distribution](../../specs/dotfiles_ai_distribution/features/tracker-distribution.md)
+is ready for Build preflight.
+[Manifest and dependencies](MANIFEST.json) · [Outcome contract](../../specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md) · [Distribution plan](TRACKER-DISTRIBUTION.plan.json)
 
 The operator currently reconstructs sprint outcomes from Git history and
 manually aligns the backlog. Instead, propose Stories during planning, keep
@@ -108,14 +110,13 @@ approval.
   previews approved work from pinned artifacts and saved lifecycle events.
   It exercises the post-lock Gate Commit handoff with injected readers.
   Other event sources and live consumers still require qualification.
-* **[Guarded upkeep](GUARDED-UPKEEP.md) and distribution.** The shared
-  prerequisite is delivered. Lifecycle can build the guarded writer while
-  Distribution prepares a separate installation and opt-in handoff. Keep
-  distribution templates and installer tests in that checkout. Qualify ACLI
-  availability, version support, structured output, lossless Jira readback and
-  operation coverage before selecting the live path. MCP reference access
-  does not establish unattended capability. Verify disabled, opt-in, rollback
-  and unavailable-tool behavior. Installation alone never enables writes.
+* **[Tracker distribution](../../specs/dotfiles_ai_distribution/features/tracker-distribution.md).**
+  The writer uses injected adapters. Distribution can now ship the package
+  and, by separate choice, managed ACLI on Linux. Disabling retains the code,
+  binary and journal. These are the two halves of the same five-point outcome.
+  The Jira pilot must still verify runtime support, structured output, lossless
+  readback and each operation. Neither installation nor MCP reference access
+  qualifies an unattended writer.
 * **Ready PR delivery** is independent Discovery in the existing
   [forge parity](../dbsctr-auto-forge-parity/README.md) and
   [consumer delivery](../dbsctr-forgejo-consumer-auto/README.md) work.

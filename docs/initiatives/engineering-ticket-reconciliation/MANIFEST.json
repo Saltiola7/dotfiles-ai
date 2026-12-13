@@ -129,11 +129,16 @@
       "id": "INT-025", "kind": "non-goal", "disposition": "ready",
       "text": "No PM Kernel changes, skill invocation side effects, tracker migration pass, CI runner installation or worktree scheduler redesign.",
       "artifacts": ["docs/initiatives/engineering-ticket-reconciliation/README.md"]
+    },
+    {
+      "id": "INT-026", "kind": "decision", "disposition": "ready",
+      "text": "Distribute the tracker on Linux workstations and RHEL remote users only. Manage pinned user-local ACLI under a second opt-in. On disable refresh the host setting and retain optional files and private state.",
+      "artifacts": ["docs/specs/dotfiles_ai_distribution/features/tracker-distribution.md"]
     }
   ],
   "contexts": [
-    {"id": "dbsctr_v3_lifecycle", "repository": "Saltiola7/dotfiles-ai", "status": "discovering", "depends_on": []},
-    {"id": "dotfiles_ai_distribution", "repository": "Saltiola7/dotfiles-ai", "status": "discovering", "depends_on": ["dbsctr_v3_lifecycle"]}
+    {"id": "dbsctr_v3_lifecycle", "repository": "Saltiola7/dotfiles-ai", "status": "building", "depends_on": []},
+    {"id": "dotfiles_ai_distribution", "repository": "Saltiola7/dotfiles-ai", "status": "ready", "depends_on": ["dbsctr_v3_lifecycle"]}
   ],
   "slices": [
     {
@@ -151,7 +156,7 @@
       "release_group": "enrollment"
     },
     {
-      "id": "guarded-upkeep", "context": "dbsctr_v3_lifecycle", "state": "ready", "execution_owner": "build",
+      "id": "guarded-upkeep", "context": "dbsctr_v3_lifecycle", "state": "delivered", "execution_owner": "build",
       "requirements": ["INT-001", "INT-003", "INT-004", "INT-005", "INT-006", "INT-007", "INT-008", "INT-009", "INT-011", "INT-012", "INT-013", "INT-014", "INT-015", "INT-017", "INT-025"],
       "depends_on": ["enrollment-and-events"],
       "artifacts": [
@@ -164,10 +169,15 @@
       "release_group": "managed-upkeep"
     },
     {
-      "id": "tracker-distribution", "context": "dotfiles_ai_distribution", "state": "captured", "execution_owner": "build",
-      "requirements": ["INT-011", "INT-016", "INT-025"],
+      "id": "tracker-distribution", "context": "dotfiles_ai_distribution", "state": "ready", "execution_owner": "build",
+      "requirements": ["INT-011", "INT-016", "INT-017", "INT-025", "INT-026"],
       "depends_on": ["enrollment-and-events"],
-      "artifacts": ["docs/initiatives/engineering-ticket-reconciliation/README.md"],
+      "artifacts": [
+        "docs/initiatives/engineering-ticket-reconciliation/README.md",
+        "docs/initiatives/engineering-ticket-reconciliation/TRACKER-DISTRIBUTION.plan.json",
+        "docs/specs/dotfiles_ai_distribution/README.md",
+        "docs/specs/dotfiles_ai_distribution/features/tracker-distribution.md"
+      ],
       "release_group": "managed-upkeep"
     },
     {
