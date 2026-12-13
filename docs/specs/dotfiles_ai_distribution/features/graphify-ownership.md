@@ -45,8 +45,8 @@ do not claim hash-complete reproducibility or inherit DKS's separate guarantee.
 
 | Order | Given / when | Required action and boundary |
 |---|---|---|
-| 1 | Default non-Mac, Intel Mac or headless profile | Exclude the new hook; existing supported-platform behavior remains unchanged |
-| 2 | Supported Mac ARM64 profile | Resolve existing CLI, actual interpreter and native ownership before managed runtime/skill writes; missing uv or compatible installed Python refuses visibly |
+| 1 | Headless server, Intel Mac or unselected bare Linux profile | Exclude the hook; unsupported/unselected platform behavior remains unchanged |
+| 2 | Supported Mac ARM64, RHEL (`remote_user_environment`) or Linux workstation (`linux_workstation`) profile | Resolve sandbox prerequisite (`/usr/bin/sandbox-exec` on macOS; root-owned non-setuid `/usr/bin/bwrap` on Linux), existing CLI, actual interpreter (preferring installed Python 3.12–3.13 before 3.14) and native ownership before managed runtime/skill writes; missing prerequisite refuses visibly |
 | 3 | CLI/runtime is broken, ownership ambiguous, or a required module is missing | Fail visibly before managed writes; never force replacement, repair dependencies silently or select a second environment |
 | 4a | CLI absent and no conflicting installation/receipt remains | Bootstrap the exact recipe once with native uv and installed Python; prohibit Python downloads and propagate failures |
 | 4b | Existing CLI/runtime is healthy and unambiguously owned | Retain its actual version/interpreter/dependencies, even when different from the bootstrap candidate; no requested upgrade, downgrade, reinstall or ownership migration |
@@ -54,8 +54,9 @@ do not claim hash-complete reproducibility or inherit DKS's separate guarantee.
 | 6 | Identical reapply | Preserve runtime/version and unrelated targets; matching skill bytes remain stable, with no project-local side effects |
 | 7 | Operator later requests a native update | Follow the runbook's exact-candidate qualification, active-cycle preservation and separate exact approval; reapply is not update authority |
 
-**Text Equivalent:** Excluded profiles do nothing. Supported Mac ARM64 resolves
-real ownership and prerequisites first. Broken or ambiguous state refuses before
+**Text Equivalent:** Excluded profiles do nothing. Supported Mac ARM64, RHEL and
+Linux workstation profiles resolve sandbox prerequisites, real ownership and
+installed Python (3.12–3.13 preferred before 3.14) first. Broken or ambiguous state refuses before
 managed writes. Only a genuinely absent installation may bootstrap the candidate;
 healthy existing versions remain installed. Only a healthy actual runtime may
 refresh its matching packaged OpenCode skill from private scratch. Reapply never
@@ -89,6 +90,17 @@ snapshot hard-codes `v{version}-s2`; the 0.9.97 candidate uses schema 29 plus a
 grammar fingerprint. Recognize the actual qualified cache generation without
 counting another schema/fingerprint or partial entry as a hit. Existing fake
 0.9.50 fixtures alone cannot qualify the candidate.
+
+When `tools/graphify/uv.lock` exists at the target repository root (checked only
+after `--output-dir` and `graphify-out` path validation), the adapter validates
+`tools/graphify` for symlink/ownership/mode safety, runs
+`uv sync --frozen --offline --no-python-downloads --project <repo>/tools/graphify`
+into a private temporary `UV_PROJECT_ENVIRONMENT` cleaned up on exit, and uses
+that environment's `graphify` and `python` without writing into the checkout.
+Repositories without `tools/graphify/uv.lock` retain `PATH` `graphify` lookup.
+The adapter's runtime-addition import check requires `tree_sitter_hcl`,
+`tree_sitter_language_pack` and `tree_sitter_sql` (retired `boto3` is not required
+by the adapter, while the global bootstrap recipe retains its `ADDITIONS`).
 
 Preserve the exact CLI/options and mode/version environment contract; six-file
 bounded graph output; report/receipt provenance; `cache_hits` and `cache_misses`

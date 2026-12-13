@@ -7,12 +7,16 @@ must have switched to this presenter. Importing this module has no effects.
 """
 import argparse
 from base64 import b64encode
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from dataclasses import dataclass
 import fcntl
-from http.client import HTTPConnection, HTTPException
+import hashlib
+from http.client import HTTPException, HTTPResponse
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import stat
 import sys
@@ -27,24 +31,41 @@ ReadActivity = Callable[[str, dict[str, str] | None], object]
 SHELL_STATES = {"running", "exited", "timeout", "killed"}
 Send = Callable[[tuple[str, int], int, str, str, str, float], object]
 ACTIVITY_ROUTES = {"/api/session/active", "/api/experimental/job", "/api/debug/location", "/api/shell"}
+IDLE_RECORD = re.compile(rb"idle-v1 [0-9a-f]{32} (?:0|[1-9][0-9]{0,15})\n")
+MAX_OBSERVATION_MS = 90_000
+
+
+@dataclass(frozen=True, repr=False)
+class Service:
+    target: tuple[str, int]
+    pid: int
+    authorization: str
+
+
+class PeerUnverified(ValueError):
+    """The connected endpoint is not proven to be the registered service."""
+
+
+class IdentityMismatch(ValueError):
+    """The authenticated service reported another process identity."""
 
 
 def verify_connected_peer(sock: socket.socket, pid: int, deadline: float) -> None:
     """Prove this TCP connection terminates in the registered same-user process.
 
     Checking a listening port before connect races service replacement. Verify
-    the server end of this established connection before writing any HTTP bytes.
-    The managed RHEL target is Linux x86-64 on IPv4 loopback.
+    the server end of this established connection before writing anything but
+    the fixed method token. The managed RHEL target is Linux x86-64 on IPv4 loopback.
     """
     client, client_port = sock.getsockname()
     server, server_port = sock.getpeername()
     if server != "127.0.0.1" or client != server:
-        raise ValueError("connected peer is not loopback")
+        raise PeerUnverified("connected peer is not loopback")
     pair = [f"0100007F:{server_port:04X}", f"0100007F:{client_port:04X}"]
     proc = Path("/proc") / str(pid)
     uid = os.getuid()
     if proc.stat().st_uid != uid:
-        raise ValueError("registered process has wrong owner")
+        raise PeerUnverified("registered process has wrong owner")
     while time.monotonic() < deadline:
         with Path("/proc/net/tcp").open() as table:
             expected = {f"socket:[{f[9]}]" for line in table if len(f := line.split()) >= 10
@@ -59,33 +80,50 @@ def verify_connected_peer(sock: socket.socket, pid: int, deadline: float) -> Non
         # connect() may complete before the service's accept(). Never credit a
         # listening socket, another user's socket or an unobservable peer.
         time.sleep(0.01)
-    raise ValueError("connected peer identity unavailable")
+    raise PeerUnverified("connected peer identity unavailable")
 
 
 def send_local(target: tuple[str, int], pid: int, method: str, path: str, auth: str, timeout: float) -> object:
-    conn = HTTPConnection(*target, timeout=timeout)
-    try:
-        deadline = time.monotonic() + timeout
-        conn.connect()
-        if conn.sock is None:
-            raise OSError("local OpenCode connection unavailable")
-        verify_connected_peer(conn.sock, pid, deadline)
-        conn.request(method, path, headers={"Authorization": auth, "Accept": "application/json"})
-        response = conn.getresponse()
-        if response.status != 200:
-            raise OSError("local OpenCode response unavailable")
-        data = response.read(1_048_577)
-        if len(data) > 1_048_576:
-            raise ValueError("oversized activity response")
-        return json.loads(data)
-    except HTTPException as exc:
-        raise OSError("invalid local OpenCode response") from exc
-    finally:
-        conn.close()
+    """GET one activity route from the verified local service.
+
+    The native listener defers accept() until client data arrives, so proving
+    the peer before writing cost about a second per request. Only the constant
+    method token precedes the proof; path, query and credentials follow it.
+    """
+    if method != "GET":
+        raise ValueError("unsupported activity method")
+    deadline = time.monotonic() + timeout
+    with socket.create_connection(target, timeout=timeout) as sock:
+        sock.sendall(b"GET ")
+        verify_connected_peer(sock, pid, deadline)
+        sock.sendall(
+            f"{path} HTTP/1.1\r\nHost: {target[0]}:{target[1]}\r\nAccept-Encoding: identity\r\n"
+            f"Authorization: {auth}\r\nAccept: application/json\r\nConnection: close\r\n\r\n".encode("ascii"))
+        response = HTTPResponse(sock, method=method)
+        try:
+            response.begin()
+            if response.status != 200:
+                raise OSError("local OpenCode response unavailable")
+            data = response.read(1_048_577)
+        except HTTPException as exc:
+            raise OSError("invalid local OpenCode response") from exc
+        finally:
+            response.close()
+    if len(data) > 1_048_576:
+        raise ValueError("oversized activity response")
+    return json.loads(data)
 
 
-def runtime_reader(registration: Path, *, send: Send = send_local) -> ReadActivity:
-    """Authenticate directly to the registered loopback service without proxy or redirect."""
+def failure_reason(error: BaseException) -> str:
+    """Bounded class of an observation failure; never its message."""
+    if isinstance(error, TimeoutError):
+        return "deadline"
+    if isinstance(error, (PeerUnverified, ConnectionError)):
+        return "peer"
+    return "identity" if isinstance(error, IdentityMismatch) else "response"
+
+
+def registered_service(registration: Path) -> Service:
     with owned_file(registration, max_bytes=65536) as stream:
         server = json.loads(stream.read(65537))
     if not isinstance(server, dict):
@@ -100,19 +138,24 @@ def runtime_reader(registration: Path, *, send: Send = send_local) -> ReadActivi
     if (endpoint.scheme != "http" or endpoint.hostname != "127.0.0.1" or not endpoint.port
             or endpoint.username is not None or endpoint.path or endpoint.query or endpoint.fragment):
         raise ValueError("not a managed loopback endpoint")
-    target = ("127.0.0.1", endpoint.port)
     auth = "Basic " + b64encode(f"opencode:{password}".encode()).decode("ascii")
+    return Service(("127.0.0.1", endpoint.port), pid, auth)
+
+
+def authenticated_reader(service: Service, send: Send) -> ReadActivity:
+    """Authenticate directly to the registered loopback service without proxy or redirect."""
     deadline = time.monotonic() + 15
 
     def get(route: str, query: dict[str, str] | None) -> object:
         left = deadline - time.monotonic()
         if left <= 0:
             raise TimeoutError("activity observation deadline exceeded")
-        return send(target, pid, "GET", route + ("?" + urlencode(query) if query else ""), auth, min(left, 3))
+        path = route + ("?" + urlencode(query) if query else "")
+        return send(service.target, service.pid, "GET", path, service.authorization, min(left, 3))
 
     info = get("/api/info", None)
-    if not isinstance(info, dict) or info.get("pid") != pid or not isinstance(info.get("version"), str):
-        raise ValueError("native service identity mismatch")
+    if not isinstance(info, dict) or info.get("pid") != service.pid or not isinstance(info.get("version"), str):
+        raise IdentityMismatch("native service identity mismatch")
 
     def read(route: str, query: dict[str, str] | None) -> object:
         if route not in ACTIVITY_ROUTES:
@@ -120,6 +163,28 @@ def runtime_reader(registration: Path, *, send: Send = send_local) -> ReadActivi
         return get(route, query)
 
     return read
+
+
+def runtime_reader(registration: Path, *, send: Send = send_local) -> ReadActivity:
+    return authenticated_reader(registered_service(registration), send)
+
+
+def service_generation(pid: int, proc: Path) -> str:
+    """Public process-instance tag; credentials and endpoint never enter the preimage."""
+    uid = os.getuid()
+    boot = (proc / "sys/kernel/random/boot_id").read_bytes().removesuffix(b"\n")
+    if not re.fullmatch(rb"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", boot):
+        raise ValueError("boot identity unavailable")
+    with (proc / str(pid) / "stat").open("rb") as stream:
+        if os.fstat(stream.fileno()).st_uid != uid:
+            raise ValueError("service ownership changed")
+        row = stream.read(8192)
+    # Kernel comm may contain spaces and parentheses. Field 3 follows its final ') '.
+    fields = row.rpartition(b") ")[2].split()
+    if not row.startswith(f"{pid} (".encode("ascii")) or len(fields) <= 19 or not fields[19].isdigit():
+        raise ValueError("service start time unavailable")
+    data = (b"opencode-idle-v1", boot, str(uid).encode(), str(pid).encode(), str(int(fields[19])).encode())
+    return hashlib.sha256(b"\0".join(data)).hexdigest()[:32]
 
 
 def response_data(value: object) -> object:
@@ -158,32 +223,43 @@ def global_activity(read: ReadActivity) -> Activity:
     return "busy" if jobs else "idle"
 
 
-def observe_activity(read: ReadActivity) -> Activity:
-    """Read native activity metadata only; missing scope is not evidence of idle."""
+def unknown(note: dict, reason: str) -> Activity:
+    note["reason"] = reason
+    return "unknown"
+
+
+def observe_activity(read: ReadActivity, note: dict | None = None) -> Activity:
+    """Read native activity metadata only; missing scope is not evidence of idle.
+
+    `note` receives the bounded failure reason and the loaded-location count.
+    """
+    note = {} if note is None else note
     try:
         activity = global_activity(read)
         if activity != "idle":
-            return activity
+            return unknown(note, "response") if activity == "unknown" else activity
         locations = loaded_locations(read("/api/debug/location", None))
+        note["locations"] = len(locations)
         for directory in sorted(locations):
             result = read("/api/shell", {"location[directory]": directory})
             if not isinstance(result, dict) or result.get("location") != {"directory": directory}:
-                return "unknown"
+                return unknown(note, "response")
             shells = response_data(result)
             if not isinstance(shells, list):
-                return "unknown"
+                return unknown(note, "response")
             for shell in shells:
                 if not isinstance(shell, dict) or shell.get("status") not in SHELL_STATES:
-                    return "unknown"
+                    return unknown(note, "response")
                 if shell["status"] == "running":
                     return "busy"
         if loaded_locations(read("/api/debug/location", None)) != locations:
-            return "unknown"
+            return unknown(note, "location_changed")
         # Recheck global work after reading location-scoped shells. This is a
         # bounded snapshot, not proof that no work can start after it returns.
-        return global_activity(read)
-    except (OSError, ValueError, TypeError):
-        return "unknown"
+        activity = global_activity(read)
+        return unknown(note, "response") if activity == "unknown" else activity
+    except (OSError, ValueError, TypeError) as error:
+        return unknown(note, failure_reason(error))
 
 
 def refresh_activity(state: Path, spool: Path, request: Path, read: ReadActivity, now: int) -> Activity:
@@ -211,16 +287,18 @@ def owned_file(path: Path, flags: int = os.O_RDONLY, *, max_bytes: int = 256) ->
         raise
 
 
-def load_request(path: Path) -> int:
+def read_request(path: Path) -> tuple[bytes | None, int]:
     try:
         with owned_file(path) as stream:
             data = stream.read(65)
+            if IDLE_RECORD.fullmatch(data):
+                return data, 0  # A marker never contributes a deadline, even during writer recovery.
             value = data.removesuffix(b"\n")
             if not (len(value) <= 16 and value.isdigit()):
                 raise ValueError("invalid existing hold")
-            return min(int(value), int(os.fstat(stream.fileno()).st_ctime) + CAPS["manual"])
+            return data, min(int(value), int(os.fstat(stream.fileno()).st_ctime) + CAPS["manual"])
     except FileNotFoundError:
-        return 0
+        return None, 0
 
 
 def load_sources(path: Path, legacy: int) -> dict[str, int]:
@@ -247,38 +325,109 @@ def replace(path: Path, content: bytes, staging: Path) -> None:
         Path(name).unlink(missing_ok=True)
 
 
-def present(state: Path, spool: Path, request: Path, source: str, seconds: int, now: int) -> int:
-    """Update one source; publish the maximum, including any migrated manual hold."""
-    if (
-        source not in CAPS
-        or type(seconds) is not int
-        or not 0 <= seconds <= CAPS[source]
-        or type(now) is not int
-        or not 0 <= now < 10**16 - max(CAPS.values())
-    ):
-        raise ValueError("invalid hold update")
+def check_paths(state: Path, spool: Path, request: Path) -> None:
     for directory in (state, spool):
         info = directory.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise ValueError("hold directories must be private and user-owned")
     if spool.resolve().is_relative_to(request.parent.resolve()) or spool.stat().st_dev != request.parent.stat().st_dev:
         raise ValueError("hold spool must be outside the scan and support atomic publication")
-    with owned_file(state / "lock", os.O_RDWR | os.O_CREAT) as lock:
+
+
+@contextmanager
+def locked(path: Path) -> Generator[None, None, None]:
+    with owned_file(path, os.O_RDWR | os.O_CREAT) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        state_file = state / "deadlines.json"
-        deadlines = {
-            name: deadline for name, deadline in load_sources(state_file, load_request(request)).items()
-            if deadline > now
-        }
+        yield
+
+
+def publish_locked(state: Path, spool: Path, request: Path, now: int, *,
+                   source: str | None = None, seconds: int = 0, idle: bytes | None = None) -> int:
+    """Under the writer lock, update only the selected source; any live hold wins."""
+    if type(now) is not int or not 0 <= now < 10**16 - max(CAPS.values()):
+        raise ValueError("invalid hold time")
+    state_file = state / "deadlines.json"
+    previous, legacy = read_request(request)
+    saved = load_sources(state_file, legacy)
+    deadlines = {name: end for name, end in saved.items() if end > now}
+    if source is not None:
         if seconds:
             deadline = now + seconds
             deadlines[source] = max(deadlines.get(source, 0), deadline) if source == "agent" else deadline
         else:
             deadlines.pop(source, None)
-        expires = max(deadlines.values(), default=0)
+    if source is not None or deadlines != saved:
         replace(state_file, json.dumps(deadlines, sort_keys=True).encode(), state)
-        replace(request, f"{expires}\n".encode("ascii"), spool)
+    expires = max(deadlines.values(), default=0)
+    content = idle if idle is not None and not expires else f"{expires}\n".encode("ascii")
+    # Idle or unknown must not appear to renew a live numeric hold, even by touching its inode.
+    if source is not None or previous != content:
+        replace(request, content, spool)
     return expires
+
+
+def present(state: Path, spool: Path, request: Path, source: str, seconds: int, now: int) -> int:
+    """Update one source; publish the maximum, including any migrated manual hold."""
+    if source not in CAPS or type(seconds) is not int or not 0 <= seconds <= CAPS[source]:
+        raise ValueError("invalid hold update")
+    check_paths(state, spool, request)
+    with locked(state / "lock"):
+        return publish_locked(state, spool, request, now, source=source, seconds=seconds)
+
+
+def sample_registered(state: Path, spool: Path, request: Path, registration: Path, *,
+                      proc: Path = Path("/proc"), send: Send = send_local,
+                      wall: Callable[[], float] = time.time,
+                      monotonic_ns: Callable[[], int] = time.monotonic_ns,
+                      note: dict | None = None) -> Activity:
+    """The opted-in observer. Serialize samples, but never hold the writer lock during HTTP."""
+    note = {} if note is None else note
+    check_paths(state, spool, request)
+    with locked(state / "observer.lock"):
+        started = monotonic_ns() // 1_000_000
+        service = None
+        generation = None
+        try:
+            service = registered_service(registration)
+            generation = service_generation(service.pid, proc)
+        except (OSError, ValueError, TypeError, RecursionError):
+            activity = unknown(note, "registration")
+        else:
+            try:
+                activity = observe_activity(authenticated_reader(service, send), note)
+            except (OSError, ValueError, TypeError, RecursionError) as error:
+                activity = unknown(note, failure_reason(error))
+        with locked(state / "lock"):
+            if activity != "unknown" and service is not None:
+                try:
+                    age = monotonic_ns() // 1_000_000 - started
+                    if (not 0 <= started < 10**16 or not 0 <= age <= MAX_OBSERVATION_MS
+                            or registered_service(registration) != service
+                            or service_generation(service.pid, proc) != generation):
+                        activity = unknown(note, "generation_changed")
+                except (OSError, ValueError, TypeError, RecursionError):
+                    activity = unknown(note, "generation_changed")
+            now = int(wall())
+            if activity == "busy":
+                publish_locked(state, spool, request, now, source="agent", seconds=CAPS["agent"])
+            else:
+                marker = f"idle-v1 {generation} {started}\n".encode("ascii") if activity == "idle" else None
+                publish_locked(state, spool, request, now, idle=marker)
+            return activity
+
+
+def diagnosed_sample(state: Path, spool: Path, request: Path, registration: Path) -> Activity:
+    """Enrolled sample plus one bounded stderr line; stdout and exit status are unchanged."""
+    note = {"reason": "none", "locations": 0}
+    started = time.monotonic()
+    try:
+        activity = sample_registered(state, spool, request, registration, note=note)
+    except (OSError, ValueError, TypeError, RecursionError):
+        activity = unknown(note, "publication")
+    elapsed = round((time.monotonic() - started) * 1000)
+    print(f"observation={activity} reason={note['reason']} elapsed_ms={elapsed} "
+          f"locations={note['locations']}", file=sys.stderr)
+    return activity
 
 
 def main() -> int:
@@ -299,10 +448,14 @@ def main() -> int:
             seconds = args.manual if args.manual is not None else args.sequence
             print(present(args.state, args.spool, request, source, seconds, int(time.time())))
             return 0
-        activity = refresh_activity(
-            args.state, args.spool, request,
-            runtime_reader(args.registration), int(time.time()),
-        )
+        if (os.environ.get("DOTFILES_AI_IDLE_HOLD_ENABLED") == "1"
+                and os.environ.get("DOTFILES_AI_IDLE_OBSERVATION_V1") == "1"):
+            activity = diagnosed_sample(args.state, args.spool, request, args.registration)
+        else:
+            activity = refresh_activity(
+                args.state, args.spool, request,
+                runtime_reader(args.registration), int(time.time()),
+            )
     except (OSError, ValueError, TypeError):
         activity = "unknown"
     print(activity)

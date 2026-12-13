@@ -1,0 +1,13 @@
+[Unit]
+Description=Sustain OpenCode enrolled idle observation across zero loaded locations
+BindsTo=opencode-shared.service
+After=opencode-shared.service
+
+[Timer]
+OnActiveSec=10s
+OnUnitActiveSec=60s
+AccuracySec=5s
+Persistent=no
+
+[Install]
+UpheldBy=opencode-shared.service

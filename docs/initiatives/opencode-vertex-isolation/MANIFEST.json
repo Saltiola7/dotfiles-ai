@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "id": "opencode-vertex-isolation",
+  "title": "Isolated Vertex credentials for OpenCode on Linux workstations and RHEL remote users",
+  "state": "ready",
+  "coordinator_repository": "Saltiola7/dotfiles-ai",
+  "statements": [
+    {"id":"INT-001","kind":"requirement","text":"Use the Linux workstation's configured Vertex project, location and isolated user ADC for Gemini on the native google-vertex provider. Preserve managed Vertex Claude compatibility and provider affinity.","disposition":"ready","artifacts":["docs/specs/dotfiles_ai_distribution/features/opencode-vertex-isolation.md"]},
+    {"id":"INT-002","kind":"requirement","text":"Follow the next valid credential replacement in retained and new sessions. Reject unavailable, unsafe, changed, wrong-quota or rejected input without stale reuse or ambient fallback.","disposition":"ready","artifacts":["docs/specs/dotfiles_ai_distribution/features/opencode-vertex-isolation.md"]},
+    {"id":"INT-003","kind":"decision","text":"Use a provider-scoped V2 HTTP boundary with a non-credential marker, validated endpoints, bounded noninteractive token acquisition, redirect refusal and no replay by the adapter.","disposition":"ready","artifacts":["docs/specs/dotfiles_ai_distribution/features/opencode-vertex-isolation.md"]},
+    {"id":"INT-004","kind":"constraint","text":"Keep login and ADC writes with the existing owner. Keep ordinary tools, shell, MCP, other providers and global Google environment independent. Do not persist credential material or reveal it in diagnostics.","disposition":"ready","artifacts":["docs/specs/dotfiles_ai_distribution/features/opencode-vertex-isolation.md"]},
+    {"id":"INT-005","kind":"requirement","text":"Preserve opt-in, existing private TOML inputs, unrelated settings and other platform behavior. Migrate and retire only identifiable managed settings, with tested reversal.","disposition":"ready","artifacts":["docs/specs/dotfiles_ai_distribution/features/opencode-vertex-isolation.md"]},
+    {"id":"INT-006","kind":"requirement","text":"Qualify a rendered disposable generation against the native V2 runtime with invented stores and intercepted transport. No real sign-in, inference, application checks, account changes or service activation.","disposition":"ready","artifacts":["docs/specs/dotfiles_ai_distribution/features/opencode-vertex-isolation.md"]},
+    {"id":"INT-007","kind":"decision","text":"One critical distribution source slice delivers a reviewed draft PR. Preserve public-content checks, offline evidence, rollback and separate activation ownership.","disposition":"ready","artifacts":["docs/initiatives/opencode-vertex-isolation/README.md","docs/initiatives/opencode-vertex-isolation/SOURCE.plan.json"]},
+    {"id":"INT-008","kind":"requirement","text":"Extend the isolated V2 request boundary to the RHEL remote-user role for Gemini and Vertex Claude. Use the current per-user login on the next retained or fresh request without restarting sessions.","disposition":"ready","artifacts":["docs/specs/dotfiles_ai_distribution/features/rhel-target.md","docs/specs/dotfiles_ai_distribution/features/opencode-vertex-isolation.md"]},
+    {"id":"INT-009","kind":"constraint","text":"Preserve machine-first project and location, field-specific local fallback, the isolated helper default and explicit credential overrides. Refuse inconsistent route, user or quota evidence before dispatch. Never use VM identity or ordinary ADC as fallback.","disposition":"ready","artifacts":["docs/specs/dotfiles_ai_distribution/features/rhel-target.md"]},
+    {"id":"INT-010","kind":"requirement","text":"Migrate only identified managed remote settings, preserve unrelated providers, user options, idle integration, personal AI and existing non-target behavior. Verify conflict refusal, repeated apply, removal and inverse.","disposition":"ready","artifacts":["docs/specs/dotfiles_ai_distribution/features/rhel-target.md"]},
+    {"id":"INT-011","kind":"risk","text":"A legacy filename or successful interactive login cannot establish the native request identity. Reproduce the gap offline, test intercepted requests and replacement with distinct invented stores and keep host cause and entitlement unverified.","disposition":"ready","artifacts":["docs/initiatives/opencode-vertex-isolation/README.md"]},
+    {"id":"INT-012","kind":"non-goal","text":"No login automation, global environment mutation, session recovery, live host operation, paid inference, service restart or change of provider, shell, MCP or power ownership.","disposition":"ready","artifacts":["docs/specs/dotfiles_ai_distribution/features/opencode-vertex-isolation.md","docs/initiatives/opencode-vertex-isolation/README.md"]},
+    {"id":"INT-013","kind":"decision","text":"Deliver the critical RHEL source change as its own draft PR after the workstation route. Keep host qualification and activation separate.","disposition":"ready","artifacts":["docs/initiatives/opencode-vertex-isolation/RHEL.plan.json","docs/initiatives/opencode-vertex-isolation/README.md"]}
+  ],
+  "contexts": [
+    {"id":"dotfiles_ai_distribution","repository":"Saltiola7/dotfiles-ai","status":"ready","depends_on":[]}
+  ],
+  "slices": [
+    {
+      "id": "workstation-vertex",
+      "context": "dotfiles_ai_distribution",
+      "state": "delivered",
+      "execution_owner": "build",
+      "requirements": ["INT-001","INT-002","INT-003","INT-004","INT-005","INT-006","INT-007"],
+      "depends_on": [],
+      "artifacts": [
+        "docs/initiatives/opencode-vertex-isolation/README.md",
+        "docs/initiatives/opencode-vertex-isolation/SOURCE.plan.json",
+        "docs/specs/dotfiles_ai_distribution/PROFILE.md",
+        "docs/specs/dotfiles_ai_distribution/PRODUCT.md",
+        "docs/specs/dotfiles_ai_distribution/README.md",
+        "docs/specs/dotfiles_ai_distribution/features/opencode-vertex-isolation.md",
+        "docs/specs/opencode_control_plane/PROFILE.md"
+      ],
+      "release_group": "workstation-vertex"
+    },
+    {
+      "id": "rhel-vertex",
+      "context": "dotfiles_ai_distribution",
+      "state": "ready",
+      "execution_owner": "build",
+      "requirements": ["INT-002","INT-003","INT-004","INT-005","INT-006","INT-008","INT-009","INT-010","INT-011","INT-012","INT-013"],
+      "depends_on": ["workstation-vertex"],
+      "artifacts": [
+        "docs/initiatives/opencode-vertex-isolation/README.md",
+        "docs/initiatives/opencode-vertex-isolation/RHEL.plan.json",
+        "docs/specs/dotfiles_ai_distribution/PROFILE.md",
+        "docs/specs/dotfiles_ai_distribution/PRODUCT.md",
+        "docs/specs/dotfiles_ai_distribution/README.md",
+        "docs/specs/dotfiles_ai_distribution/features/opencode-vertex-isolation.md",
+        "docs/specs/dotfiles_ai_distribution/features/rhel-target.md",
+        "docs/specs/dotfiles_ai_distribution/features/remote-opencode-service.md",
+        "docs/specs/opencode_control_plane/PROFILE.md"
+      ],
+      "release_group": "rhel-vertex"
+    }
+  ],
+  "release_groups": [
+    {"id":"workstation-vertex","members":["workstation-vertex"],"state":"delivered"},
+    {"id":"rhel-vertex","members":["rhel-vertex"],"state":"ready"}
+  ]
+}

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Generator
-from contextlib import AbstractContextManager, closing, contextmanager
+from collections.abc import Callable, Generator
+from contextlib import AbstractContextManager, closing, contextmanager, nullcontext
 from dataclasses import asdict, dataclass
 from hashlib import sha256
 import json
@@ -337,8 +337,6 @@ class ExecutionStore:
                         id TEXT PRIMARY KEY, target TEXT NOT NULL, grant_id TEXT NOT NULL, slice_id TEXT NOT NULL,
                         payload BLOB NOT NULL, state TEXT NOT NULL, admission BLOB, delivery BLOB, reason TEXT
                     );
-                    CREATE UNIQUE INDEX IF NOT EXISTS active_target ON activation(target)
-                    WHERE state NOT IN ('delivered', 'stopped', 'superseded');
                     CREATE UNIQUE INDEX IF NOT EXISTS retained_slice ON activation(grant_id, slice_id)
                     WHERE state != 'superseded';
                     CREATE TABLE IF NOT EXISTS event (
@@ -415,14 +413,21 @@ class ExecutionStore:
             """, (_target_key(target), slice_id)).fetchall()
         return tuple(execution for row in rows if (execution := self._decode(row)) is not None)
 
-    def active(self, grant_id: str) -> Execution | None:
+    def active(self, grant_id: str) -> tuple[Execution, ...]:
         with self._connect() as database:
             rows = database.execute("""
                 SELECT * FROM activation WHERE grant_id=?
-                AND state NOT IN ('delivered', 'stopped', 'superseded') LIMIT 2
+                AND state NOT IN ('delivered', 'stopped', 'superseded') ORDER BY rowid
             """, (grant_id,)).fetchall()
-        core._require(len(rows) <= 1, "initiative_execution_grant_has_multiple_activations")
-        return self._decode(rows[0] if rows else None)
+        return tuple(execution for row in rows if (execution := self._decode(row)) is not None)
+
+    def worker_busy(self, *, except_grant: str | None = None) -> bool:
+        """Worker permission covers this common-Git journal, not just one target ref."""
+        with self._connect() as database:
+            return database.execute("""
+                SELECT 1 FROM activation WHERE grant_id IS NOT ?
+                AND state NOT IN ('delivered', 'stopped', 'superseded') LIMIT 1
+            """, (except_grant,)).fetchone() is not None
 
     def history(self, activation_id: str) -> tuple[Event, ...]:
         with self._connect() as database:
@@ -430,20 +435,38 @@ class ExecutionStore:
                                     (activation_id,)).fetchall()
         return tuple(Event(row["state"], row["receipt_digest"], row["reason"]) for row in rows)
 
-    def _reserve(self, activation: Activation) -> bool:
+    def _reserve(self, activation: Activation, *, disjoint: frozenset[str] = frozenset()) -> bool:
+        """BEGIN IMMEDIATE keeps the ownership check and first claim indivisible.
+
+        Only workers from the same reviewed graph can share the implementation
+        slot. Other grants (including older serial writers) still see it busy.
+        """
+        target = _target_key(activation.target)
         with self._connect(write=True) as database:
             busy = database.execute("""
-                SELECT 1 FROM activation WHERE id=?
-                OR (target=? AND state NOT IN ('delivered', 'stopped', 'superseded'))
-                OR (grant_id=? AND ((slice_id=? AND state != 'superseded')
-                    OR state NOT IN ('delivered', 'stopped', 'superseded')))
-            """, (activation.activation_id, _target_key(activation.target),
-                  activation.grant_id, activation.slice_id)).fetchone()
+                SELECT 1 FROM activation WHERE id=? OR (grant_id=? AND slice_id=? AND state != 'superseded')
+            """, (activation.activation_id, activation.grant_id, activation.slice_id)).fetchone()
             if busy is not None:
                 return False
+            rows = database.execute("""
+                SELECT * FROM activation WHERE state NOT IN ('delivered', 'stopped', 'superseded')
+            """)
+            for row in rows:
+                current = self._decode(row)
+                assert current is not None
+                other = current.activation
+                if (not activation.managed or not other.managed or other.grant_id != activation.grant_id
+                        or activation.target != other.target or {activation.slice_id, other.slice_id} - disjoint
+                        or activation.launch.cycle_id == other.launch.cycle_id
+                        or activation.launch.checkout == other.launch.checkout):
+                    return False
+            if disjoint:
+                # Migrate the old singleton constraint only on admitted write,
+                # never on status or when reopening a serial execution.
+                database.execute("DROP INDEX IF EXISTS active_target")
             database.execute("""
                 INSERT INTO activation (id, target, grant_id, slice_id, payload, state) VALUES (?, ?, ?, ?, ?, 'reserved')
-            """, (activation.activation_id, _target_key(activation.target), activation.grant_id,
+            """, (activation.activation_id, target, activation.grant_id,
                   activation.slice_id, canonical(asdict(activation))))
             database.execute("INSERT INTO event (activation_id, state) VALUES (?, 'reserved')", (activation.activation_id,))
         return True
@@ -523,8 +546,11 @@ def _report(activation: Activation, state: str, reason: str | None = None) -> Re
 
 class InitiativeController:
     def __init__(self, store: ExecutionStore, authority: Authority, writer: Writer, provider: Provider, *,
-                 registration: Registration | None = None) -> None:
+                 registration: Registration | None = None,
+                 reserve_guard: Callable[[str, str], AbstractContextManager[None]] | None = None,
+                 launch_guard: Callable[[str], AbstractContextManager[None]] | None = None) -> None:
         self.store, self.authority, self.writer, self.provider = store, authority, writer, provider
+        self.reserve_guard, self.launch_guard = reserve_guard, launch_guard
         self.registration = registration
         self.managed_writer = writer if registration is not None and isinstance(writer, ManagedWriter) else None
         if registration is not None and self.managed_writer is None:
@@ -674,7 +700,8 @@ class InitiativeController:
             return _report(activation, "uncertain", "initiative_execution_mode_changed")
         try:
             if state in {"reserved", "session_ready"}:
-                return self._mutate(execution)
+                with self.launch_guard(activation.grant_id) if self.launch_guard else nullcontext():
+                    return self._mutate(execution)
             if state == "session_claimed":
                 if _session_matches(activation, self.writer.observe_session(activation)):
                     return self._record(execution, "session_ready")
@@ -703,15 +730,23 @@ class InitiativeController:
 
     def advance(self, grant_id: str) -> Report:
         """Reconcile or make one native mutation for an approved Initiative."""
+        reports = self.advance_wave(grant_id)
+        return reports[0]
+
+    def advance_wave(self, grant_id: str, disjoint: frozenset[str] = frozenset()) -> tuple[Report, ...]:
+        """One step per retained worker; only a qualified managed graph admits siblings."""
         core._digest(grant_id)
         existing = self.store.active(grant_id)
-        if existing is not None:
-            return self._advance_active(existing)
+        reports = [self._advance_active(execution) for execution in existing]
+        if existing and not disjoint:
+            return tuple(reports)
         try:
             approval = self._approval(grant_id)
             if approval.mutation_stop is not None:
-                return Report("blocked", reason=approval.mutation_stop)
+                return tuple(reports) or (Report("blocked", reason=approval.mutation_stop),)
             selected = {item.slice_id for item in approval.slices}
+            if disjoint and (not selected <= disjoint or self.registration is None):
+                raise core.Invalid("initiative_worker_claims_unproved")
             all_delivered = True
             stopped: Report | None = None
             for item in approval.slices:
@@ -726,17 +761,40 @@ class InitiativeController:
                         )
                     continue
                 all_delivered = False
-                if not all(self._dependency_delivered(approval, selected, dependency) for dependency in item.depends_on):
+                try:
+                    if not all(self._dependency_delivered(approval, selected, dependency) for dependency in item.depends_on):
+                        continue
+                    guard = self.reserve_guard(grant_id, item.slice_id) if self.reserve_guard else nullcontext()
+                    with guard:
+                        # Recheck under the shared admission lock: preflight can
+                        # fast-forward a prepared checkout before SQLite admission.
+                        if (self.store.execution(grant_id, item.slice_id) is not None
+                                or self.store.worker_busy(except_grant=grant_id if disjoint else None)):
+                            reports.append(Report("target_busy", item.slice_id, reason="execution_slot_owned"))
+                            if not disjoint:
+                                break
+                            continue
+                        launch = self.authority.preflight(approval, item.slice_id)
+                        if launch is None:
+                            stopped = stopped or Report("discovery_reopened", item.slice_id,
+                                                        reason="initiative_execution_material_drift")
+                            continue
+                        activation = Activation.from_launch(approval, item.slice_id, launch,
+                                                            managed=self.registration is not None)
+                        reserved = self.store._reserve(activation, disjoint=disjoint)
+                except _OBSERVATION_ERRORS:
+                    if not disjoint:
+                        raise
+                    reports.append(Report("blocked", item.slice_id, reason="initiative_execution_authority_unavailable"))
                     continue
-                launch = self.authority.preflight(approval, item.slice_id)
-                if launch is None:
-                    stopped = stopped or Report("discovery_reopened", item.slice_id,
-                                                reason="initiative_execution_material_drift")
-                    continue
-                activation = Activation.from_launch(approval, item.slice_id, launch, managed=self.registration is not None)
-                if not self.store._reserve(activation):
-                    return _report(activation, "target_busy", "execution_slot_owned")
-                return self._advance_active(Execution(activation, "reserved", None, None))
+                if not reserved:
+                    reports.append(_report(activation, "target_busy", "execution_slot_owned"))
+                else:
+                    reports.append(self._advance_active(Execution(activation, "reserved", None, None)))
+                if not disjoint:
+                    break
         except _OBSERVATION_ERRORS:
-            return Report("blocked", reason="initiative_execution_authority_unavailable")
-        return stopped or Report("complete" if all_delivered else "waiting")
+            return tuple(reports) or (Report("blocked", reason="initiative_execution_authority_unavailable"),)
+        if stopped is not None:
+            reports.append(stopped)
+        return tuple(reports) or (Report("complete" if all_delivered else "waiting"),)

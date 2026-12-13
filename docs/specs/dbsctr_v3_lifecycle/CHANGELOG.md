@@ -1,5 +1,247 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## Service qualification after restart
+
+A completed Deploy or Operate record identifies one service activation.
+After a restart, keep that record and use the
+[consumer plan](../../initiatives/lifecycle-tooling-reconciliation/CONSUMER-OPERATE.plan.json)
+in a new approved online cycle. Record both gates against the new activation.
+Completion must recheck it within five minutes; if a binding expires, capture
+fresh evidence before completing. Keep the host observations private.
+
+On RHEL, the installed controller matched the reviewed checksum and mode
+(`0755`) after scoped managed rollout, and the sandboxed validator received
+`EPERM` on Unix socket creation. Both completion observations matched the same
+live service activation (superseding `#443` after host restart and controller
+update).
+
+## Recover runtime gates after an interrupted feature publication
+
+`final-push --recover-published-runtime HEAD` can close an already-published
+follow-up after fresh, isolated Deploy/Operate checks at its exact recorded tip.
+Keep the original evidence and PR state. A newer default still needs its own CI.
+The [recovery procedure](features/published-feature-followup.md#recover-an-already-published-runtime-qualification)
+describes how to preserve the installed checksum. Source-only change.
+
+## SHARED-LANDING-002 — Guard recovery, failed-gate drift and schema-3 metadata
+
+Reconciled cleanly with `#476` on `main` (`e87b4564`) in `SHARED-LANDING-002-R2`.
+
+Follow-up after independent review of the merged offline frozen-batch-claim
+implementation on `main` (`53be5bba`). Fixes four contract violations and two
+hardening gaps, each covered by red-first regression tests:
+
+- Verify exclusive marker ownership before settling pending intents or
+  unresolved authorizations.
+- Recheck ownership and drift after a failed evidence decision so stale
+  surroundings invalidate instead of blaming the member, and lost markers hold.
+- Invalidate cleanly as `member_changed` when a frozen source branch is deleted
+  from `origin` instead of crashing on `git fetch`.
+- Enforce closed schema-3 fields, duplicate-key rejection and the 1 MiB record
+  bound in `load_batch`.
+- Report orphaned `.drained` seals and unresolved authorizations as `unsettled`
+  in `batch_claim_status` and `batch_claim_require_settled`, and fail closed on
+  unreadable cycle records in `batch_claim_view`.
+
+No gate exceptions, installation, provider call, live landing or publication.
+Rollback restores the previous commit; no record is migrated. Intended delivery
+is a draft PR into `main`, with completion at verified merge.
+## WORKER-CONTINUATION-001 — Resume the original worker after a lost reply
+
+`97b8dae5` imports the reviewed scope; `22f8b71a` defines the recovery
+proofs. `4d016df9` binds disjoint assignments to one approved recipe and
+checks the exact native message, feature ref and PR before recording an
+outcome. Expired or revoked grants can still reconcile issued effects.
+Only verified protected delivery releases dependent work. Older recipes
+stay serial. Live multi-session launch still requires native permission.
+
+`01d9610f` reconciles #473. `628d7469` verifies consumed messages on
+the exact session route. `71c9e694` checks the authenticated GitHub actor
+and selects the enabled route by native ID. `32c26f26` keeps separate
+grants serial across target branches and rechecks expiry after Git resolves
+the push URL. Auto verifies the frozen PR through Cycle Record completion.
+A promoted or merged draft can release its slot after checkout retirement
+only when the retained registration, publication and native PR agree.
+`1ab43761` restores direct external completion retries without a publication
+snapshot. Published cycles still require the snapshot and matching merge proof.
+
+Validation covered 650 reconciliation cases, 440 integration cases, eight
+host-run publication and launch cases, and 124 instruction and publication
+checks. The final reader change passed 260 isolated and 59 host-run tests,
+including interrupted retries and conflicting receipts. Fresh processes
+recovered both fixture workers without duplicate effects. The benchmark
+fingerprint matched. Scoped typing found no new diagnostics.
+No gate exceptions or deployment. On rollback, stop new effects and
+retain journals, claims and receipts for a compatible reader.
+Intended delivery: draft PR into `main`, completed at verified merge.
+
+## SHARED-LANDING-001-R1 — Recheck custody before each landing
+
+Follow-up on draft #473 after #471, #472, #474 and #470 landed; the
+reconciliation merge `fa24e637` is the first commit. Three corrections keep
+the implementation inside its approved contract, each confirmed failing before
+the change. Records of one exact source head count as one delivery only while
+they agree on what admission reads; a disagreeing pair is refused and left out
+of the next-claim view. Exclusive ownership of the worktree and every marker is
+rechecked before an effect, so a lost, corrupt or foreign marker holds the next
+member without evidence or a ref move. Base, tip, frozen heads and eligibility
+are checked again after the evidence call, so a change during that wait
+invalidates the claim before anything is authorized.
+
+Validation: batch group, publication and instruction checks, the benchmark
+fingerprint and scoped typing on the committed tree; the full helper suite
+(260 tests, 122 subtests) on a tree identical in every file but this entry.
+No gate exceptions or deployment; no installation, provider call, live landing
+or publication. No record is migrated; rollback restores the previous Gate
+Commit. Intended delivery is the same draft PR into `main`, with completion at
+verified merge.
+
+## TICKET-JIRA-CONTENT-001 — Preserve Story progress in Jira
+
+`ba84f1f6` imports the approved contract. `4f069967` preserves literal checklist
+rows under Progress through offline Jira encoding and readback. Edited or
+missing rows cannot confirm a pending write. Verified delivery still comes
+from saved evidence.
+
+All 548 affected tests passed, including generated round trips and lost-reply
+recovery. Compilation and scoped typing passed. No exceptions or deployment.
+Rollback restores the earlier refusal and retains pending work. Intended
+delivery: draft PR into `main`, completed at verified merge.
+
+## TICKET-GUARDED-UPKEEP-001 — Resume Story updates without duplicates
+
+Gate Commit `5c372f37` journals each approved Story change before dispatch and
+verifies its native result before advancing. `75c208aa` rechecks the completion
+comment and delivery proof after a lost close reply. All 510 affected tests
+and scoped typing passed with synthetic adapters, real Git and SQLite.
+No gate exceptions or deployment. The writer defaults off. On rollback, keep
+it disabled and retain unresolved claims for a compatible reader. Intended
+delivery is a draft PR into `main`, with completion at verified merge.
+
+## SHARED-LANDING-001 — Land a frozen local batch once, in order
+
+The existing local batch owner can freeze 1–32 completed sources and land one
+tested merge at a time on its own ref. An injected offline gate must echo the
+exact candidate; stale evidence waits and a confirmed failure closes the claim
+with the proven prefix retained. Recovery reconciles each sealed intent once
+from its matching authorization and never replays the writer. Ordinary
+integration, finalization and publication refuse claimed custody until the
+claim is closed. Batch schema 3 keeps schemas 1 and 2, unclaimed preview,
+recovery and composition unchanged.
+
+One Gate Commit carries the protocol, its interruption fixture and the
+repinned CLI benchmark. Validation: 260 helper tests with 122 subtests,
+102 publication and instruction checks, 62 performance regressions, and
+scoped typing with no new findings. No gate exceptions, installation,
+provider call, live landing or publication. Rollback removes the protocol;
+no record is migrated. Intended delivery is a draft PR into `main`; completion
+requires verified merge.
+
+## TICKET-ENROLLMENT-001-R1 — Restore the CLI benchmark smoke test
+
+The event hook changed the helper digest, so the smoke test on #471 stopped
+before running its workloads. Gate Commit `d4ce9ac3` pins the reviewed helper
+while preserving the workloads and expected output. All 62 performance tests
+passed on Python 3.14. No gate exceptions or deployment. Update draft #471
+for verified merge into `main`; revert the pin with the hook on rollback.
+
+## TICKET-ENROLLMENT-001 — Preview enrolled lifecycle events
+
+Gate Commit `d2587037` checks enrolled issue bindings and pinned source before
+passing saved lifecycle facts to the offline planner. The source harness
+exercises the successful post-lock Gate Commit boundary without changing
+continuous validation. Validation covers 22 synthetic preview cases and scoped
+typing. No gate exceptions, live tracker access, or deployment. Removing the
+preview and its call site requires no migration. Intended delivery is a draft
+PR into `main`, with completion at verified merge.
+
+## TICKET-RECONCILE-001 — Preview Story reconciliation offline
+
+Plan deterministic Story proposals from projected lifecycle, issue coverage,
+and sprint facts. Preserve closed Stories and hold ambiguous coverage or an
+uncertain prior effect. Gate Commit `4e021d72` adds the planner and 25 synthetic
+cases; 357 affected tests and scoped typing passed. No gate exceptions or
+deployment. Rollback removes unused source without migrating any records.
+Intended delivery is a draft PR into `main`; completion requires verified merge.
+
+## GitHub Discovery link/read — Verify exact public issue identity
+
+Add a separate typed Discovery receipt and an offline-qualified, default-off
+public issue read. Require exact receipt and native identity before accepting
+an issue link. The 383-case focused suite covers synthetic authority, the
+two-GET public transport, and malformed or mismatched responses. No issue
+writes, production routing, installation, or live receipt issuance.
+
+## GitHub issue inventory — Separate PRs from the issue budget
+
+Keep the GitHub all-state scan bounded while counting only issues against the
+issue budget. Incomplete or ambiguous listings still hold before create.
+Forgejo limits are unchanged. The offline create coordinator prevents replay
+within one journal, not across independent owners. This source-only change
+does not adopt existing issues or enable live routing or writes.
+
+## LOCAL-COMPOSITION-001 — Recover exact local batches without replay
+
+- Pin local apply to its ordered preview and preserve the batch lock until the
+  exact Git ref writer has exited. Recovery records only the sealed result.
+- Validation covers disposable CLI interruptions, refusal controls, lifecycle
+  tests, and the checksum-pinned benchmark. Intended target is a source-only
+  draft PR into `main`. No release, activation, or deployment.
+
+- CI follow-up: detect detached trial conflicts from the unmerged Git index,
+  independent of the output stream. Preserve bounded diagnostics and ref
+  writer custody. Validate stdout-only conflict and unrelated-error refusal.
+
+## offline-issue-create — Qualify issue creation offline
+
+Exercise GitHub and Forgejo issue creation and bounded marker reconciliation
+through loopback. Do not retry an uncertain POST or enable description writes
+or live routing. The two-file feature Gate Commit is `9e42ea7c`.
+Local validation passed 317 focused tests and scoped typing. Intended delivery
+is a draft PR into `main`. No release or deployment.
+
+## ORDINARY-BEGIN-RESTART-001
+
+- Compose ordinary Begin with a pinned private restart selection, with status-only
+  reporting and no fallback when retained Discovery authority is unavailable.
+- Validate against disposable native registration and reuse tests. Source only.
+  Startup and managed rollout are not enabled. Target: a standalone draft PR.
+
+## WIRE-OVERLAP-BASE-001 — Refresh offline evidence onto current main
+
+- Preserve the tracker changelog and both wire-overlap records. The Initiative
+  manifest and INT-014 stay byte-identical to the prior draft.
+- Revalidate affected offline checks on the reconciled tree. No deployment,
+  gate exceptions, or native OpenCode qualification.
+- Intended delivery is a fast-forward update to existing draft PR #446.
+
+## WIRE-OVERLAP-FORMAT-001 — Preserve Initiative manifest formatting
+
+- Restore compact entries without changing INT-014, its slice, or its release
+  group. The parsed manifest is unchanged from the published PR head.
+- Verify the corrected manifest and affected offline checks. Discovery import
+  `d1d8d930`. No deployment or gate exceptions.
+- Intended delivery is an update to draft PR #446. Native OpenCode
+  qualification is unchanged.
+
+## WIRE-OVERLAP-OFFLINE-001 — Offline worker overlap evidence
+
+- Exercise the DBSCTR batch and writer through a local protocol double. Prove
+  disjoint fixture overlap and recover the original activation after a lost reply.
+- Scoped regression, disclosure, and lifecycle checks pass. Discovery import
+  `bde43e94` and test commit `1c5450ea`. No gate exceptions or deployment.
+- Intended delivery is a draft pull request targeting `main`. Native OpenCode
+  execution and concurrency remain unqualified.
+
+## offline-tracker-readback — Qualify issue readback
+
+Add source-only Jira, GitHub and Forgejo readback and a default-off Forgejo
+GET-only proof. The eleven-file feature Gate Commit is `af87f968`.
+Local validation passed 293 focused tests, including the public-tree check,
+and scoped typing passed. The historical one-shot proof does not enable
+writes, boards or production routing. Intended delivery is a draft PR into
+`main`; no release or deployment.
+
 ## DISCOVERY-APPROVAL-REUSE-FOLLOWUP-001
 
 Include Discovery approval reuse in the parity manifest's expected ready slices.

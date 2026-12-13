@@ -70,7 +70,8 @@ def test_rhel_target_adds_drop_ins_and_leaves_shell_files_to_personal_dotfiles()
 def test_rhel_target_installs_stock_herdr_service_and_retires_the_controller():
     targets = managed(rhel_data())
     for path in (".config/systemd/user/herdr.service", "install-05-herdr-service.sh",
-                 ".local/bin/dotfiles-ai-update", ".local/bin/dotfiles-ai-herdr-cutover"):
+                 ".local/bin/dotfiles-ai-update", ".local/bin/dotfiles-ai-herdr-cutover",
+                 "install-graphify.sh"):
         assert path in targets, path
     for path in (".local/bin/remote-herdr", ".local/bin/remote-herdr-core", ".local/bin/remote-user-bootstrap",
                  ".local/bin/remote-user-foundation", ".local/bin/remote-agent-readiness",
@@ -94,9 +95,11 @@ def test_rhel_commands_are_not_rendered_on_other_targets():
         assert path not in targets, path
 
 
-def test_idle_plugin_opt_in_preserves_other_server_plugins_and_can_be_removed(tmp_path):
+def test_idle_plugin_opt_in_preserves_other_server_plugins_and_can_be_removed(tmp_path, monkeypatch):
     from test_opencode_v2_control_plane import project
 
+    monkeypatch.delenv("GOOGLE_VERTEX_PROJECT", raising=False)
+    monkeypatch.delenv("GOOGLE_VERTEX_LOCATION", raising=False)
     config = tmp_path / '.config/opencode/opencode.json'
     config.parent.mkdir(parents=True)
     other = {'package': 'fixture-plugin', 'options': {'local': True}}
@@ -121,14 +124,14 @@ def test_herdr_unit_and_config_resume_agents_without_a_client():
 
 def test_google_vertex_follows_the_machine_environment():
     config = opencode_config(rhel_data(opencode={"vertex_project": ""}), env=MACHINE)
-    provider = config["provider"]
-    assert "google-vertex-anthropic" not in provider
-    assert provider["google-vertex"]["options"]["project"] == "{env:GOOGLE_VERTEX_PROJECT}"
-    assert provider["google-vertex"]["options"]["location"] == "{env:GOOGLE_VERTEX_LOCATION}"
-    key = provider["google-vertex"]["options"]["googleAuthOptions"]["keyFilename"]
-    assert key.endswith("/.config/gcloud-vertex/application_default_credentials.json")
+    assert not {"google-vertex", "google-vertex-anthropic"} & config["provider"].keys()
+    assert config["providers"]["google-vertex"]["settings"] == {
+        "project": "{env:GOOGLE_VERTEX_PROJECT}", "location": "{env:GOOGLE_VERTEX_LOCATION}",
+        "transport": "http", "accessToken": "dotfiles-ai.isolated-vertex.v1",
+    }
     targets = managed(rhel_data(opencode={"vertex_project": ""}), env=MACHINE)
-    assert {".config/opencode/agents/build-claude.md", ".local/bin/vertex-reauth"} <= targets
+    assert {".config/opencode/agents/build-claude.md", ".local/bin/vertex-reauth",
+            ".config/dotfiles-ai/opencode-vertex/binding.json"} <= targets
     reauth = render(rhel_data(opencode={"vertex_project": ""}), "execute-template", env=MACHINE,
                     template=(ROOT / "dot_local/bin/executable_vertex-reauth.tmpl").read_text()).stdout
     assert 'PROJECT=${GOOGLE_VERTEX_PROJECT:-""}' in reauth
@@ -136,10 +139,11 @@ def test_google_vertex_follows_the_machine_environment():
 
 def test_google_vertex_uses_local_answers_or_is_omitted():
     local = opencode_config(rhel_data(opencode={"vertex_project": "personal-project", "vertex_location": "europe-west4"}))
-    assert local["provider"]["google-vertex"]["options"]["project"] == "personal-project"
-    assert local["provider"]["google-vertex"]["options"]["location"] == "europe-west4"
+    assert local["providers"]["google-vertex"]["settings"]["project"] == "personal-project"
+    assert local["providers"]["google-vertex"]["settings"]["location"] == "europe-west4"
     neither = opencode_config(rhel_data(opencode={"vertex_project": ""}))
     assert not {"google-vertex", "google-vertex-anthropic"} & set(neither["provider"])
+    assert "google-vertex" not in neither.get("providers", {})
     assert ".config/opencode/agents/build-claude.md" not in managed(rhel_data(opencode={"vertex_project": ""}))
 
 
@@ -180,8 +184,15 @@ def test_no_company_values_in_rhel_sources():
     # The render embeds the test machine's own home directory; only source values matter.
     texts = [repr(opencode_config(rhel_data(), env=MACHINE)).replace(str(Path.home()), "~")]
     for relative in ("install/rhel.py", "docs/RHEL_INSTALL.md", ".chezmoidata.toml",
+                     ".chezmoitemplates/vertex-project.tmpl", ".chezmoitemplates/opencode.json.tmpl",
+                     "private_dot_config/opencode/modify_private_opencode.json.tmpl",
+                     "private_dot_config/dotfiles-ai/opencode-vertex/private_binding.json.tmpl",
+                     "private_dot_config/dotfiles-ai/opencode-vertex/vertex.ts",
                      "dot_local/bin/executable_dotfiles-ai-update", "run_after_install-05-herdr-service.sh.tmpl",
                      "dot_local/bin/executable_dotfiles-ai-herdr-cutover.tmpl",
+                     "dot_local/share/dotfiles-ai/opencode-idle-hold-tick.py",
+                     "private_dot_config/systemd/user/opencode-idle-hold.service",
+                     "private_dot_config/systemd/user/opencode-idle-hold.timer",
                      "private_dot_config/systemd/user/herdr.service", "config.remote-user.example.toml",
                      "dot_agents/skills/dotfiles-ai-install/SKILL.md",
                      "docs/specs/dotfiles_ai_distribution/features/rhel-target.md"):
@@ -197,14 +208,17 @@ def test_live_opencode_config_drops_the_old_vertex_entry_only_on_rhel(remote):
     data["dotfiles_ai"]["remote_user_environment"]["enabled"] = remote
     script = render(data, "execute-template", env=MACHINE,
                     template=(ROOT / "private_dot_config/opencode/modify_private_opencode.json.tmpl").read_text()).stdout
-    live = {"provider": {"google-vertex-anthropic": {"options": {"project": "old"}}, "local-only": {"name": "kept"}},
+    # The pre-RHEL declaration used local answers even on a machine with overrides.
+    old = {"project": "local-project", "location": "global",
+           "googleAuthOptions": {"keyFilename": str(Path.home() / ".config/gcloud-vertex/application_default_credentials.json")}}
+    live = {"provider": {"google-vertex-anthropic": {"options": old}, "local-only": {"name": "kept"}},
             "theme": "kept"}
     result = subprocess.run([sys.executable, "-"], input=script.replace("sys.stdin.read()", repr(json.dumps(live))),
                             text=True, capture_output=True, check=True)
     config = json.loads(result.stdout)
     assert config["provider"]["local-only"] == {"name": "kept"} and config["theme"] == "kept"
     assert ("google-vertex-anthropic" in config["provider"]) is not remote
-    assert ("google-vertex" in config["provider"]) is remote
+    assert ("google-vertex" in config.get("providers", {})) is remote
 
 
 # --- Installer -----------------------------------------------------------------------------

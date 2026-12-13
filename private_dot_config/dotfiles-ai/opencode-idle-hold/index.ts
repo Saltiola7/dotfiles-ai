@@ -1,6 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { execFile } from "node:child_process"
 import { isAbsolute, join } from "node:path"
+import { nextObserverState, type ObserverState } from "./diagnostics.ts"
 
 const eventTypes = [
   "session.execution.started", "session.execution.succeeded",
@@ -12,38 +13,26 @@ const eventTypes = [
 function coordinator(args: string[]) {
   let active = false
   let pending = false
-  let refs = 0
-  let failed = false
-  const signal = new AbortController()
+  let state: ObserverState = "ok"
   const sample = () => {
-    if (signal.signal.aborted) return
     if (active) {
       pending = true
       return
     }
     pending = false
     active = true
-    execFile("/usr/bin/python3", args, { signal: signal.signal, timeout: 18_000 }, (error) => {
+    execFile("/usr/bin/python3", args, { timeout: 18_000 }, (error, _stdout, stderr) => {
       active = false
-      if (signal.signal.aborted) return
-      if (error && !failed) console.warn("OpenCode idle hold unavailable")
-      failed = Boolean(error)
+      const [next, message] = nextObserverState(state, Boolean(error), stderr)
+      state = next
+      if (message) console.warn(message)
       if (pending) sample()
     })
   }
   const timer = setInterval(sample, 60_000)
   timer.unref()
   sample()
-  return {
-    sample,
-    retain() { refs++ },
-    release() {
-      if (--refs > 0) return false
-      clearInterval(timer)
-      signal.abort()
-      return true
-    },
-  }
+  return { sample }
 }
 
 const key = Symbol.for("dotfiles-ai.opencode-idle-hold")
@@ -59,8 +48,9 @@ export default Plugin.define({
       ![HOME, state, spool, requests, registration].every(isAbsolute)) return
     const args = ["-I", join(HOME, ".local/share/dotfiles-ai/remote-agent-hold.py"),
       "--state", state, "--spool", spool, "--requests", requests, "--registration", registration]
-    const shared = processState[key] ??= coordinator(args)
-    shared.retain()
+    const existing = processState[key]
+    const shared = existing ?? (processState[key] = coordinator(args))
+    if (existing) shared.sample()
     const events = new AbortController()
     void (async () => {
       for await (const _ of ctx.event.subscribe({ types: [...eventTypes], signal: events.signal })) {
@@ -71,7 +61,6 @@ export default Plugin.define({
     })
     return () => {
       events.abort()
-      if (shared.release()) delete processState[key]
     }
   },
 })

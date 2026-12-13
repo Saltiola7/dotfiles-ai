@@ -20,7 +20,7 @@ merge is an explicit override and invalidates an outstanding candidate.
 The first release preserves all current CI triggers and check obligations. It
 addresses moving-base invalidation among cooperating mergers, not the separate
 runner-capacity problem. It neither gates expensive suites until admission nor
-promises shorter runner queues. Batching, speculative candidates, altered matrix
+promises shorter runner queues. Hosted batching, speculative candidates, altered matrix
 coverage and result reuse remain later qualified changes.
 
 GitHub Actions is authoritative. Dagger remains a separately enrolled, default-off
@@ -135,6 +135,102 @@ this amendment adds no failure waiver or new global production policy.
 
 ## Delivery slices and dependencies
 
+### Offline shared landing
+
+**#452 · `shared-landing-offline` · `SHARED-LANDING-001`.** The first
+question is whether local Git can finish A exactly once after a lost reply
+and require B to pass on A's actual result. The
+[frozen batch claim](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#frozen-batch-claim)
+is the sole contract for domain terms, records, transitions and refusals.
+
+- **D1 — local custody.** Keep claim acquisition, per-source exclusion and
+  member sequencing with the local batch owner. The protected target's
+  existing FIFO still orders individual PRs. No second coordinator.
+- **D2 — amend this Initiative.** INT-117–INT-125 narrow only the offline
+  batching deferral in INT-085. Its original wording, hosted scope and
+  speculation deferral stand. This is a new slice; the
+  [active-cycle amendment procedure](../../specs/dbsctr_v3_lifecycle/features/initiative-authority-amendment.md)
+  does not rebind any existing registration.
+
+**Starting evidence.** #451 closed the local workflow work. #455
+(`bb4d55f15057256ee2e26cf9ebbfdcd30fd09e17`) supplied ordered preview,
+intent, lock-holding ref writer and sealed recovery. In
+`dot_local/bin/executable_dbsctrctl`, `batch_lock` serializes only one
+batch ID, `completed_source` checks one exact published delivery, and
+`command_batch_integrate` applies a whole suffix. `batch_reconcile_local`
+validates the suffix digest and drained writer; `recover_batch_merges`
+can infer legacy history. None of these alone establishes a frozen claim
+or proves per-member qualification. Keep the existing
+[local workflow](../../../dot_agents/skills/dbsctr-integrate/SKILL.md)
+and [CI obligations](../../specs/dbsctr_v3_lifecycle/features/workflow-integration-ci.md)
+as the compatibility baseline.
+
+**Which tasks can proceed together?**
+
+| Owner | Work and entry condition | Evidence or handoff |
+|---|---|---|
+| Lifecycle Build, one writer | After receipt, preflight and exact approval, own the `batch-*` section of `dot_local/bin/executable_dbsctrctl`, `tests/test_dbsctrctl.py`, the corresponding `tests/benchmarks/fixtures/cli_workloads.json` fingerprint and lifecycle completion entry. | One implementation draft carrying the Discovery import. Keep the writer, recovery and interruption fixture together because they share the same pending intent. |
+| Worker recovery, relay and CI owners | Independent planning, read-only assessment and disjoint work can continue. Serialize edits to the CLI, fingerprint, tests, lifecycle README/CHANGELOG and coordinator contract. | Reconcile against the actual merged base before the next writer. Swarm consumes a pinned reference and reports facts. The existing integration owner guards refresh at reservation and before effect. |
+| Validation owner | The fixture injects exact check observations. A real local candidate producer needs separate qualification. | #453 receipt reuse, #454 concurrency and Dagger adoption are independent. No workflow, CI map or trigger edits here. |
+| Native delivery owners | Individual protected PRs retain the existing coordinator. The GitHub pilot and Forgejo guard own separate provider proofs. | No hosted batch, credential, enrollment, permission, service, skill, installation or live delivery work in this slice. |
+
+**Text Equivalent:** One local writer proves order and restart in isolation.
+Validation supplies evidence, and protected delivery enforces native guards.
+Shared files have one writer at a time. The lifecycle owner maintains this
+handoff with the feature and manifest when eligibility or ownership changes.
+
+**Build acceptance.** Extend the disposable Git interruption harness in
+`test_batch_local_recovery_after_killed_cli`. Count ref-writer invocations
+and actual movements independently; final trees alone cannot prove no replay.
+
+1. Start red: preview all of `[A,B]` at O, freeze it and introduce C.
+   Restart and observe C only in the next-selection view. Reject duplicate,
+   missing, ineligible, reordered or replaced members. A conflicting full
+   trial must leave O intact before admission.
+2. Prove one exact T1 for A. Kill after Git moves the ref but before the
+   caller records success. Recover twice. Require one invocation, one move,
+   one proven prefix and no duplicate result. Interrupt after authorization
+   but before intent (`not_issued`), after intent without a seal (hold),
+   after a drained no-op (`not_applied`), during writer custody and after
+   record replacement. A missing or mismatched authorization must block
+   even a sealed result.
+3. Reject B at O without failing B. Vary ref, head, object, parent order,
+   check coverage, definition, producer, plan, generation, run, attempt and
+   conclusion separately. Only fresh success for B at T1 permits T2. Select
+   C under a new generation on that same ref at T2.
+4. Race two processes on the same batch and different IDs sharing one
+   source, including a changed head and interrupted marker acquisition.
+   An unresolved A, missing or wrong seal, inconsistent intent or unexplained
+   tip must preserve custody with zero additional calls. Try manual apply,
+   ancestry-only recovery, finalization and publication while claimed.
+   After settlement verify that only the ordinary operator route can be
+   considered; exercise no live publication.
+5. Separately test a confirmed failure of B, drift after A, outside base
+   advance, old writers, malformed records and absent gate. Compare batch
+   bytes, marker ownership, refs, counts and retained reasons before and
+   after refusal. Verify unclaimed preview, recovery and normal composition
+   still work. No provider call, remote write or CI cancellation.
+
+**Readiness and delivery.** Use the [committed profile](../../specs/dbsctr_v3_lifecycle/PROFILE.md)
+and [plan](SHARED-LANDING.plan.json). Critical risk, Python and Security.
+All eight required gates are pending at Discovery; no exceptions. Release,
+Deploy and Operate are inapplicable for the source-only reasons in the plan.
+Run `initiative-check`, check links and import coverage, stage exactly the
+intended files and run the [publication and instruction checks](../../specs/dbsctr_v3_lifecycle/features/early-delivery-checks.md)
+from `.github/workflows/test.yml` before receipt. Commit Discovery locally.
+Use a clean Worktrunk task checkout at the fetched base; refresh the receipt
+and `begin --preflight` on any changed input. Require exact launch approval.
+
+For Build use the frozen Python 3.14 test group, compile changed Python,
+check affected files with the locked `ty`, run
+`pytest tests/test_dbsctrctl.py -k batch`, the affected lifecycle and
+`tests/test_python_performance.py` regressions, and `git diff --check`.
+Retain the exact tested tree, commands and results. Reopen Discovery on
+material drift. Use a supervised GitHub draft PR to `main` with
+[verified merge completion](../../specs/dbsctr_v3_lifecycle/features/draft-merge-completion.md).
+Publication, protected inclusion and later activation are distinct. No
+Discovery or fixture result grants a gate pass or live landing authority.
+
 ### Runtime-adapter consolidation, 2026-11-12
 
 The operator now authorizes completing lifecycle/current-Actions adoption and
@@ -181,6 +277,7 @@ would be sufficient for live adoption.
 | integration-distribution-policy | Versioned existing repository policy and targeted compatible module installation | After source interfaces; no competing policy or credential owner |
 | integration-hosted-rollout | Enrollment, control-state initialization, exact hosted identity and both native-route qualification | Separate target-bound deployment approval |
 | integration-runtime-adapters | Consolidated lifecycle, native worker, compatible policy and durable-v2 source after delivered offline core | Critical shared source draft; target activation follows actual qualification |
+| shared-landing-offline | Local batch owner and disposable interruption fixture | Independent of hosted adoption; no provider or producer qualification |
 | dagger-delivery-adoption | Shared candidate references and explicit shadow observations only in the first adoption stage | Existing validation owner; no queue fork or cutover |
 
 The adjacent consumer persists its own adapter feature and launch plan against the

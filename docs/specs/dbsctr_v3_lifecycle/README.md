@@ -1,5 +1,9 @@
 # DBSCTR V3 Lifecycle
 
+The [ordinary Begin restart contract](../../initiatives/dbsctr-auto-forge-parity/ORDINARY-BEGIN-RESTART.md)
+binds a protected retained-approval checkpoint to native Begin. No live startup
+trigger or fresh approval issuer is provided.
+
 For a prepared GitHub Initiative, `draft-worker-batch preview` binds the selected
 slices and worker routes to one expiring draft-only approval. Build may accept
 the operator-reviewed digest and resume its durable grant. See the
@@ -7,16 +11,32 @@ the operator-reviewed digest and resume its durable grant. See the
 With `--source`, `--manifest`, `--base-branch`, `--github-account` and
 `--writer-agent`, the batch is draft-only: its recipe is derived from committed
 Discovery material, the native service is qualified live, and no owner recipe,
-qualification file or protected-delivery enrollment exists. The grant binds
-the qualified OpenCode version and installed helper code; worker routes must
-be served by the running service at approval and launch. The writer is not
-pinned to an OpenCode release: a parked, released or delivered prompt is
-proven from the session inbox and first message, never from an event log,
-so an upgraded or restarted service resumes a batch and an incompatible
-release fails closed at the step it changes. OpenCode's state directory may
+qualification file or protected-delivery enrollment exists. New draft-only
+grants bind installed code and the exact-message protocol. The writer is
+not pinned to an OpenCode release. Each connection must prove the live
+service identity and version. Check the exact model and variant at review
+and before issue. A parked assignment needs its reserved inbox ID and
+payload; consumption needs that same user message by ID with its text and
+metadata. A version-only upgrade can resume compatible grants. Older
+version-bound grants keep their original checks. OpenCode's state directory may
 be an alias owned by root or the user when its target is owned the same way
 and private itself or below a private ancestor. Run the opt-in
 `test_initiative_opencode_live.py` check to qualify a new host.
+
+[Worker continuation](features/worker-continuation.md) adds optional GitHub
+recipe schema 6. Review the worker claims, including generated and imported
+paths, before accepting a grant. The controller advances disjoint assignments
+in one journal and reports each slice through `initiative-auto status`. Older
+recipes stay serial. Native multi-session admission remains a separate
+qualification: use a single worker while that permission is unavailable.
+
+After a lost reply, resume the same grant. Final Push retains separate
+claims for the feature push and PR creation. A missing or mismatched result
+holds the claim. After expiry or revocation, the controller can verify
+issued effects and finish recording an existing publication. Only verified
+protected delivery releases a dependency. A native merge observation alone
+leaves a pending ledger reservation in place. On rollback, stop new effects
+and keep the journal, claims and receipts for a compatible reader.
 
 [Completion at verified merge](features/draft-merge-completion.md) specifies
 the plan-bound `draft_pr` contract, implemented in source: publication freezes
@@ -304,6 +324,9 @@ with digest-bound Initiative approval, or the approved applicability plan of a
 plain cycle, and accepted-default reconciliation. It
 preserves prior completed cycles and does not claim installed qualification or
 waive native CI, exact-head merge approval, managed activation or data safeguards.
+If a push succeeded but its readback was interrupted, the same feature describes
+how to recapture expired host gates for the exact published tip while preserving
+the installed writer and the PR's draft or ready state.
 
 [Digest-bound authority amendment](features/initiative-authority-amendment.md)
 defines the narrow source interface for explicitly updating effective
@@ -865,7 +888,10 @@ receipts, audits, DKS, or autonomous R&D.
 
 Opted-in [engineering ticket upkeep](features/engineering-ticket-upkeep.md)
 projects Discovery-approved work into a native tracker without granting tracker
-state authority over readiness, gates, receipts, or delivery.
+state authority over readiness, gates, receipts, or delivery. Its
+[reconciliation contract](features/ticket-reconciliation.md) groups slices by
+reportable outcome, supports standalone cycles, and preserves closed Stories
+across sprints. The first delivery is an offline proposal, not a live sync.
 
 Applicability plans are checkout-local inputs under Git-ignored
 `.dbsctr/plans/`. Managed cycle state remains under the Git common directory at
@@ -4300,3 +4326,10 @@ defines the first implemented foundation: immutable records, guarded transitions
 expected-head append input and bounded offline validation/status. Native adapters,
 lifecycle hooks and runtime enrollment remain separate. Source JSON and fixture
 receipts confer no native check, merge, completion or cleanup authority.
+
+The [frozen batch claim](features/integration-coordinator.md#frozen-batch-claim)
+specifies offline shared landing in the existing local batch owner. It fixes
+membership before the first effect, reconciles each sealed result and tests
+the next member against the actual landed tip. Its
+[acceptance and ownership handoff](../../initiatives/dbsctr-delivery-lifecycle/INTEGRATION-COORDINATOR.md#offline-shared-landing)
+keeps local custody separate from protected PR ordering and live CI production.

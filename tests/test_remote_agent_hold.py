@@ -1,9 +1,15 @@
 """Fixture-only tests for the per-user OpenCode keep-awake presenter."""
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+import json
 import os
+import re
 import runpy
+import socket
 import subprocess
 import sys
+from threading import Event, Thread
+from urllib.parse import parse_qs
 
 import pytest
 
@@ -109,7 +115,7 @@ def test_unrecognized_sources_and_out_of_bounds_expiries_do_not_write(paths, sou
 
 
 def runtime(locations, shells, sessions=None, jobs=None):
-    def read(route, query=None):
+    def read(route, query: dict[str, str] | None = None):
         if route == '/api/session/active':
             return {'data': {} if sessions is None else sessions}
         if route == '/api/experimental/job':
@@ -117,7 +123,7 @@ def runtime(locations, shells, sessions=None, jobs=None):
             return {'data': [] if jobs is None else jobs}
         if route == '/api/debug/location':
             return [{'directory': directory} for directory in next(locations)]
-        assert route == '/api/shell'
+        assert route == '/api/shell' and query is not None
         directory = query['location[directory]']
         return {'location': {'directory': directory}, 'data': shells[directory]}
     return read
@@ -194,26 +200,513 @@ def test_native_reader_never_connects_to_an_unqualified_endpoint(tmp_path, url):
         READ_RUNTIME(registration, send=lambda *_: pytest.fail('unqualified connection'))
 
 
-def test_no_authorization_sent_before_connected_peer_is_verified(monkeypatch):
-    """An HTTP reply cannot by itself attest the identity of the listener."""
+REASONS = ('none', 'registration', 'peer', 'identity', 'deadline', 'response',
+           'location_changed', 'generation_changed', 'publication')
+
+
+def read_request(conn):
+    data = b''
+    while b'\r\n\r\n' not in data and (chunk := conn.recv(4096)):
+        data += chunk
+    return data
+
+
+def reply(conn, body):
+    payload = json.dumps(body).encode()
+    conn.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n'
+                 b'Content-Length: %d\r\nConnection: close\r\n\r\n' % len(payload) + payload)
+
+
+def test_credentials_follow_successful_peer_verification(monkeypatch):
+    """An HTTP reply cannot attest the listener; only the method token precedes proof."""
     send = HOLD['send_local']
-    events = []
+    seen = {}
+    with socket.create_server(('127.0.0.1', 0)) as server:
+        def serve(conn):
+            with conn:
+                seen['rest'] = read_request(conn)
+                reply(conn, {'pid': 200, 'version': '2.3.2'})
 
-    class Connection:
-        sock = object()
+        def verify(_sock, pid, _deadline):
+            assert pid == 200
+            conn, _ = server.accept()
+            conn.settimeout(5)
+            seen['before'] = conn.recv(64)
+            Thread(target=serve, args=(conn,), daemon=True).start()
 
-        def __init__(self, *_args, **_kwargs): pass
-        def connect(self): events.append('connect')
-        def request(self, *_args, **_kwargs): pytest.fail('sent authorization before proving peer')
-        def close(self): events.append('close')
+        monkeypatch.setitem(send.__globals__, 'verify_connected_peer', verify)
+        result = send(server.getsockname(), 200, 'GET', '/api/info', 'Basic fixture-only', 3)
+    assert result == {'pid': 200, 'version': '2.3.2'}
+    assert seen['before'] == b'GET '
+    assert seen['rest'].startswith(b'/api/info HTTP/1.1\r\n')
+    assert b'\r\nAuthorization: Basic fixture-only\r\n' in seen['rest']
 
-    def reject(_sock, pid, _deadline):
-        assert pid == 200
-        events.append('verify')
-        raise ValueError('connected peer identity unavailable')
 
-    monkeypatch.setitem(send.__globals__, 'HTTPConnection', Connection)
-    monkeypatch.setitem(send.__globals__, 'verify_connected_peer', reject)
-    with pytest.raises(ValueError, match='peer'):
-        send(('127.0.0.1', 24000), 200, 'GET', '/api/info', 'fixture', 3)
-    assert events == ['connect', 'verify', 'close']
+def test_unverified_listener_receives_only_the_method_token(paths, tmp_path):
+    """Another process on the registered endpoint never gets a path, location or credential."""
+    state, spool, request = paths
+    received = []
+    with socket.create_server(('127.0.0.1', 0)) as server, \
+            subprocess.Popen(['sleep', '30']) as registered:
+        def listen():
+            conn, _ = server.accept()
+            with conn:
+                conn.settimeout(10)
+                data = b''
+                while chunk := conn.recv(64):
+                    data += chunk
+                received.append(data)
+
+        thread = Thread(target=listen, daemon=True)
+        thread.start()
+        registration = tmp_path / 'service.json'
+        registration.write_text(json.dumps({
+            'pid': registered.pid, 'url': f'http://127.0.0.1:{server.getsockname()[1]}',
+            'password': 'fixture-secret'}))
+        registration.chmod(0o600)
+        note = {'reason': 'none', 'locations': 0}
+        try:
+            assert HOLD['sample_registered'](state, spool, request, registration, note=note) == 'unknown'
+        finally:
+            registered.kill()
+        thread.join(10)
+    assert received == [b'GET ']
+    assert note == {'reason': 'peer', 'locations': 0}
+    assert not request.exists() or b'idle' not in request.read_bytes()
+
+
+@pytest.mark.skipif(not hasattr(socket, 'TCP_DEFER_ACCEPT'), reason='Linux listener option')
+def test_deferred_accept_listener_completes_a_many_location_idle_observation():
+    """Like the native service, accept only after client data; 50 locations fit the deadline."""
+    locations = [f'/fixture/location-{index:02}' for index in range(50)]
+    shells = []
+
+    def body(path):
+        route, _, query = path.partition('?')
+        if route == '/api/info':
+            return {'pid': os.getpid(), 'version': '2.3.2'}
+        if route == '/api/session/active':
+            return {'data': {}}
+        if route == '/api/experimental/job':
+            return {'data': []}
+        if route == '/api/debug/location':
+            return [{'directory': directory} for directory in locations]
+        shells.append(directory := parse_qs(query)['location[directory]'][0])
+        return {'location': {'directory': directory}, 'data': [{'status': 'exited'}]}
+
+    with socket.create_server(('127.0.0.1', 0)) as server:
+        server.setsockopt(socket.IPPROTO_TCP, socket.TCP_DEFER_ACCEPT, 1)
+        server.settimeout(0.2)
+        stop = Event()
+
+        def serve():
+            while not stop.is_set():
+                try:
+                    conn, _ = server.accept()
+                except TimeoutError:
+                    continue
+                with conn:
+                    conn.settimeout(5)
+                    reply(conn, body(read_request(conn).split(b' ', 2)[1].decode()))
+
+        thread = Thread(target=serve, daemon=True)
+        thread.start()
+        try:
+            service = HOLD['Service'](server.getsockname(), os.getpid(), 'Basic fixture-only')
+            assert OBSERVE(HOLD['authenticated_reader'](service, HOLD['send_local'])) == 'idle'
+        finally:
+            stop.set()
+            thread.join(5)
+    assert sorted(shells) == locations
+
+
+def test_observer_lost_before_authentication_revokes_idle_but_not_a_hold(paths):
+    state, spool, slot = paths
+    request = slot.with_name(str(os.getuid()))
+    marker = b'idle-v1 ' + b'a' * 32 + b' 123456\n'
+    request.write_bytes(marker)
+    request.chmod(0o600)
+    command = [sys.executable, '-I', str(ROOT / 'dot_local/share/dotfiles-ai/remote-agent-hold.py'),
+               '--state', str(state), '--spool', str(spool), '--requests', str(request.parent)]
+    sample = [*command, '--registration', str(state / 'missing')]
+    env = dict(os.environ, DOTFILES_AI_IDLE_HOLD_ENABLED='1', DOTFILES_AI_IDLE_OBSERVATION_V1='1')
+    lost = subprocess.run(sample, env=env, capture_output=True, text=True)
+    assert (lost.returncode, lost.stdout.strip()) == (75, 'unknown')
+    assert re.fullmatch(r'observation=unknown reason=registration elapsed_ms=\d+ locations=0\n', lost.stderr)
+    assert request.read_bytes() == b'0\n'
+    deadline = subprocess.check_output([*command, '--manual', '1800'], env=env)
+    assert int(deadline) > 0
+    info = request.stat()
+    assert subprocess.run(sample, env=env, capture_output=True).returncode == 75
+    assert request.read_bytes() == deadline
+    assert (request.stat().st_ino, request.stat().st_ctime_ns) == (info.st_ino, info.st_ctime_ns)
+
+    for flag in ('DOTFILES_AI_IDLE_HOLD_ENABLED', 'DOTFILES_AI_IDLE_OBSERVATION_V1'):
+        request.write_bytes(marker)
+        legacy = env.copy()
+        del legacy[flag]
+        assert subprocess.run(sample, env=legacy, capture_output=True).returncode == 75
+        assert request.read_bytes() == marker  # Default-off sampling never writes an idle record.
+
+
+def test_cli_reports_a_publication_failure_in_one_bounded_line(paths):
+    state, _, request = paths
+    nested = request.parent / 'private'
+    nested.mkdir(mode=0o700)
+    command = [sys.executable, '-I', str(ROOT / 'dot_local/share/dotfiles-ai/remote-agent-hold.py'),
+               '--state', str(state), '--spool', str(nested), '--requests', str(request.parent),
+               '--registration', str(state / 'missing')]
+    env = dict(os.environ, DOTFILES_AI_IDLE_HOLD_ENABLED='1', DOTFILES_AI_IDLE_OBSERVATION_V1='1')
+    result = subprocess.run(command, env=env, capture_output=True, text=True)
+    assert (result.returncode, result.stdout) == (75, 'unknown\n')
+    assert re.fullmatch(r'observation=unknown reason=publication elapsed_ms=\d+ locations=0\n', result.stderr)
+
+
+def test_writers_can_recover_from_a_marker_but_cannot_attest_idle(paths):
+    state, spool, request = paths
+    request.write_bytes(b'idle-v1 ' + b'1' * 32 + b' 0\n')
+    request.chmod(0o600)
+    assert PRESENT(state, spool, request, 'sequence', 120, 100_000) == 100120
+    assert PRESENT(state, spool, request, 'manual', 1200, 100_001) == 101201
+    assert PRESENT(state, spool, request, 'sequence', 0, 100_002) == 101201
+    assert PRESENT(state, spool, request, 'manual', 0, 100_003) == 0
+    assert request.read_bytes() == b'0\n'
+
+
+@pytest.mark.parametrize('body', [b'A'*32 + b' 1\n', b'a'*31 + b' 1\n', b'a'*32 + b' 01\n',
+                                  b'a'*32 + b' 1', b'a'*32 + b' 1\n0\n', b'a'*32 + b' ' + b'1'*17 + b'\n'])
+def test_malformed_marker_is_not_an_empty_deadline(paths, body):
+    state, spool, request = paths
+    original = b'idle-v1 ' + body
+    request.write_bytes(original)
+    request.chmod(0o600)
+    with pytest.raises(ValueError):
+        PRESENT(state, spool, request, 'manual', 60, 100_000)
+    assert request.read_bytes() == original
+
+
+@pytest.fixture
+def native(tmp_path, paths):
+    """Controlled native API and kernel identity, with independent wall and monotonic clocks."""
+    state, spool, request = paths
+    proc = tmp_path / 'proc'
+    boot = '12345678-abcd-1234-89ab-0123456789ef'
+    boot_file = proc / 'sys/kernel/random/boot_id'
+    boot_file.parent.mkdir(parents=True)
+    boot_file.write_text(boot + '\n')
+    stat_file = proc / '42/stat'
+    stat_file.parent.mkdir()
+    stat_file.write_text('42 (UI ) service) S ' + '0 ' * 18 + '98765 0\n')
+    reg = tmp_path / 'registration'
+    reg.write_text(json.dumps(dict(pid=42, url='http://127.0.0.1:27000', password='fixture')))
+    reg.chmod(0o600)
+    clock = {'wall': 100_000, 'start': 1234, 'end': 1258}
+    tag = sha256(b'\0'.join(x.encode() for x in
+                 ('opencode-idle-v1', boot, str(os.getuid()), '42', '98765'))).hexdigest()[:32]
+
+    def idle(_target, pid, _method, path, _auth, _timeout):
+        if path == '/api/info':
+            return {'pid': pid, 'version': '2.3.2'}
+        if path == '/api/session/active':
+            return {'data': {}}
+        if path == '/api/experimental/job?status=running':
+            return {'data': []}
+        assert path == '/api/debug/location'
+        return []
+
+    def sample(send=idle, **kwargs):
+        clock_ms = iter((clock['start'], clock['end']))
+        return HOLD['sample_registered'](state, spool, request, reg, proc=proc, send=send,
+                                         wall=lambda: clock['wall'],
+                                         monotonic_ns=lambda: next(clock_ms) * 1_000_000, **kwargs)
+    return sample, idle, clock, tag, reg, stat_file
+
+
+@pytest.mark.parametrize('reason', [reason for reason in REASONS if reason != 'publication'])
+def test_each_sample_reports_one_bounded_reason(native, reason):
+    sample, idle, _, _, reg, stat_file = native
+    inventories = iter((['/a'], ['/a', '/b']))
+
+    def send(*args):
+        path = args[3]
+        if reason == 'identity' and path == '/api/info':
+            return {'pid': 41, 'version': '2.3.2'}
+        if reason == 'peer' and path == '/api/info':
+            raise ConnectionRefusedError('fixture listener absent')
+        if reason == 'deadline' and path == '/api/session/active':
+            raise TimeoutError('fixture deadline')
+        if reason == 'response' and path == '/api/session/active':
+            return {'unexpected': {}}
+        if reason == 'location_changed' and path == '/api/debug/location':
+            return [{'directory': directory} for directory in next(inventories)]
+        if reason == 'location_changed' and path.startswith('/api/shell?'):
+            return {'location': {'directory': '/a'}, 'data': []}
+        if reason == 'generation_changed' and path == '/api/info':
+            stat_file.write_bytes(stat_file.read_bytes().replace(b'98765', b'98766'))
+        return idle(*args)
+
+    if reason == 'registration':
+        reg.unlink()
+    note = {'reason': 'none', 'locations': 0}
+    expected = ('idle', 'none') if reason == 'none' else ('unknown', reason)
+    assert (sample(send, note=note), note['reason']) == expected
+    assert note['locations'] == (1 if reason == 'location_changed' else 0)
+
+
+def test_diagnostic_vocabulary_matches_the_contract_and_plugin():
+    spec = (ROOT / 'docs/specs/dotfiles_ai_distribution/features/remote-agent-idle.md').read_text()
+    listed = spec.split('`REASON` is one of', 1)[1].split('.', 1)[0]
+    assert tuple(re.findall(r'`([a-z_]+)`', listed)) == REASONS
+    plugin = ROOT / 'private_dot_config/dotfiles-ai/opencode-idle-hold'
+    grammar = re.search(r'reason=\(([a-z_|]+)\)', (plugin / 'diagnostics.ts').read_text())
+    assert grammar is not None and tuple(grammar[1].split('|')) == REASONS
+    assert 'nextObserverState(state, Boolean(error), stderr)' in (plugin / 'index.ts').read_text()
+
+
+def test_idle_marker_uses_start_of_complete_sample_and_yields_to_every_deadline(paths, native):
+    state, spool, request = paths
+    sample, idle, clock, tag, _, _ = native
+    assert sample() == 'idle'
+    assert request.read_text() == f'idle-v1 {tag} 1234\n'
+    def busy(*args):
+        return {'data': {'fixture': {'type': 'running'}}} if args[3] == '/api/session/active' else idle(*args)
+    assert sample(busy) == 'busy' and request.read_bytes() == b'100600\n'
+    PRESENT(state, spool, request, 'manual', 1800, clock['wall'])
+    assert sample() == 'idle' and request.read_bytes() == b'101800\n'
+    clock['wall'] += 1800
+    clock['start'] = clock['end'] = 1_801_234
+    assert sample() == 'idle' and request.read_text() == f'idle-v1 {tag} 1801234\n'
+
+
+@pytest.mark.parametrize(('start', 'end', 'outcome'), [(50, 90_050, 'idle'), (50, 90_051, 'unknown'),
+                                                       (50, 49, 'unknown'), (10**16, 10**16, 'unknown')])
+def test_unusable_sample_clock_cannot_certify_idle(paths, native, start, end, outcome):
+    sample, _, clock, tag, _, _ = native
+    clock.update(start=start, end=end)
+    assert sample() == outcome
+    assert paths[2].read_text() == (f'idle-v1 {tag} {start}\n' if outcome == 'idle' else '0\n')
+
+
+@pytest.mark.parametrize('change', ['pid-reuse', 'registration-rotation', 'vanished'])
+def test_changed_generation_or_binding_during_observation_revokes_previous_idle(paths, native, change):
+    sample, idle, _, _, reg, stat_file = native
+    assert sample() == 'idle'
+    def replace(*args):
+        if args[3] == '/api/info':
+            if change == 'pid-reuse':
+                stat_file.write_bytes(stat_file.read_bytes().replace(b'98765', b'98766'))
+            elif change == 'registration-rotation':
+                reg.write_bytes(reg.read_bytes().replace(b'fixture', b'rotated'))
+            else:
+                stat_file.unlink()
+        return idle(*args)
+    assert sample(replace) == 'unknown' and paths[2].read_bytes() == b'0\n'
+
+
+def test_slow_sample_cannot_hide_a_concurrent_writer_or_restore_idle_after_loss(paths, native):
+    state, spool, request = paths
+    sample, idle, clock, _, _, _ = native
+    reading, finish, requested = Event(), Event(), Event()
+    def slow_idle(*args):
+        if args[3] == '/api/info':
+            reading.set()
+            assert finish.wait(5)
+        return idle(*args)
+    def lost(*_):
+        raise OSError('observer unavailable')
+    def later_sample():
+        requested.set()
+        return sample(lost)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        first = pool.submit(sample, slow_idle)
+        assert reading.wait(5)
+        try:
+            second = pool.submit(later_sample)
+            assert requested.wait(5)
+            # Both source changes must complete while authenticated observation is blocked.
+            assert pool.submit(PRESENT, state, spool, request, 'sequence', 600, clock['wall']).result(3) == 100600
+            assert pool.submit(PRESENT, state, spool, request, 'manual', 300, clock['wall']).result(3) == 100600
+            assert pool.submit(PRESENT, state, spool, request, 'sequence', 0, clock['wall']).result(3) == 100300
+        finally:
+            finish.set()
+        assert first.result(5) == 'idle' and second.result(5) == 'unknown'
+    assert request.read_bytes() == b'100300\n'
+    clock['wall'] = 100300
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        reading.clear(); finish.clear(); requested.clear()
+        first = pool.submit(sample, slow_idle)
+        assert reading.wait(5)
+        second = pool.submit(later_sample)
+        assert requested.wait(5)
+        finish.set()
+        assert first.result(5) == 'idle' and second.result(5) == 'unknown'
+    assert request.read_bytes() == b'0\n'
+
+
+def test_interrupted_publication_cannot_replace_or_refresh_previous_record(paths, native, monkeypatch):
+    sample, _, clock, _, _, _ = native
+    assert sample() == 'idle'
+    request = paths[2]
+    token = request.read_bytes(), request.stat().st_ino, request.stat().st_mtime_ns
+    clock.update(start=7777, end=7780)
+    replace = os.replace
+    def interrupt(src, dest):
+        if dest == request:
+            raise OSError('fixture publication interrupted')
+        replace(src, dest)
+    monkeypatch.setattr(os, 'replace', interrupt)
+    with pytest.raises(OSError, match='interrupted'):
+        sample()
+    assert (request.read_bytes(), request.stat().st_ino, request.stat().st_mtime_ns) == token
+    assert not list(paths[1].iterdir())
+
+
+def test_presenter_digest_remains_pinned_for_host_writers():
+    presenter = ROOT / 'dot_local/share/dotfiles-ai/remote-agent-hold.py'
+    assert sha256(presenter.read_bytes()).hexdigest() == (
+        'f5ac3546171aade258f7a499359b57a8fc535fe0ee783a72f407376486550e08'
+    )
+
+
+def test_heartbeat_tick_is_inert_without_complete_opt_in(tmp_path):
+    tick = ROOT / 'dot_local/share/dotfiles-ai/opencode-idle-hold-tick.py'
+    assert tick.is_file()
+    base = {
+        'HOME': str(tmp_path),
+        'DOTFILES_AI_IDLE_HOLD_ENABLED': '1',
+        'DOTFILES_AI_IDLE_HOLD_STATE': str(tmp_path / 'state'),
+        'DOTFILES_AI_IDLE_HOLD_SPOOL': str(tmp_path / 'spool'),
+        'DOTFILES_AI_IDLE_HOLD_REQUESTS': str(tmp_path / 'requests'),
+        'DOTFILES_AI_IDLE_HOLD_REGISTRATION': str(tmp_path / 'service.json'),
+    }
+    for change in (
+        {'DOTFILES_AI_IDLE_HOLD_ENABLED': '0'},
+        {'DOTFILES_AI_IDLE_HOLD_ENABLED': ''},
+        {'DOTFILES_AI_IDLE_HOLD_STATE': 'relative/state'},
+        {'DOTFILES_AI_IDLE_HOLD_REGISTRATION': ''},
+    ):
+        result = subprocess.run(
+            [sys.executable, '-I', str(tick)],
+            env=base | change, text=True, capture_output=True, check=False,
+        )
+        assert result.returncode == 0
+        assert result.stdout == '' and result.stderr == ''
+    assert not list(tmp_path.iterdir())
+
+
+def test_heartbeat_tick_publishes_zero_location_marker_and_logs_only_state_transitions(tmp_path):
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    tick_path = ROOT / 'dot_local/share/dotfiles-ai/opencode-idle-hold-tick.py'
+    assert tick_path.is_file()
+    tick = runpy.run_path(str(tick_path))
+    steps = [
+        (False, 'observation=idle reason=none elapsed_ms=812 locations=0\n'),
+        (True, 'observation=unknown reason=deadline elapsed_ms=15012 locations=0\n'),
+        (True, 'observation=unknown reason=deadline elapsed_ms=15020 locations=0\n'),
+        (False, 'observation=idle reason=none elapsed_ms=8100 locations=0\n'),
+        (False, 'observation=busy reason=none elapsed_ms=900 locations=0\n'),
+        (True, 'Traceback: /home/fixture/private observation=unknown reason=peer elapsed_ms=3 locations=0\n'),
+        (False, 'fixture-unparsed-output\n'),
+    ]
+    state_name = 'ok'
+    messages = []
+    for failed, stderr in steps:
+        state_name, message = tick['next_observer_state'](state_name, failed, stderr)
+        messages.append(message)
+    assert messages == [
+        None,
+        'OpenCode idle hold unavailable (reason=deadline, elapsed_ms=15012, locations=0)',
+        None,
+        'OpenCode idle observation slow (elapsed_ms=8100 of 15000, locations=0)',
+        'OpenCode idle hold restored (elapsed_ms=900, locations=0)',
+        'OpenCode idle hold unavailable (reason=unreported)',
+        'OpenCode idle hold restored',
+    ]
+
+    home = tmp_path / 'home'
+    share = home / '.local/share/dotfiles-ai'
+    share.mkdir(parents=True, mode=0o700)
+    (share / 'remote-agent-hold.py').write_bytes(
+        (ROOT / 'dot_local/share/dotfiles-ai/remote-agent-hold.py').read_bytes()
+    )
+    state, spool, requests = (tmp_path / name for name in ('state', 'spool', 'requests'))
+    for directory in (state, spool, requests):
+        directory.mkdir(mode=0o700)
+
+    class ZeroLocations(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *_args: object) -> None:
+            pass
+
+        def do_GET(self):
+            bodies = {
+                '/api/info': {'pid': os.getpid(), 'version': '2.4.6'},
+                '/api/session/active': {'data': {}},
+                '/api/debug/location': [],
+                '/api/experimental/job?status=running': {'data': []},
+            }
+            payload = json.dumps(bodies[self.path]).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    registration = tmp_path / 'service.json'
+    env = {
+        'HOME': str(home),
+        'DOTFILES_AI_IDLE_HOLD_ENABLED': '1',
+        'DOTFILES_AI_IDLE_HOLD_OBSERVATION_V1': '1',
+        'DOTFILES_AI_IDLE_HOLD_V1_IGNORE': '1',
+        'DOTFILES_AI_IDLE_OBSERVATION_V1': '1',
+        'DOTFILES_AI_IDLE_HOLD_STATE': str(state),
+        'DOTFILES_AI_IDLE_HOLD_SPOOL': str(spool),
+        'DOTFILES_AI_IDLE_HOLD_REQUESTS': str(requests),
+        'DOTFILES_AI_IDLE_HOLD_REGISTRATION': str(registration),
+    }
+    slot = requests / str(os.getuid())
+    with HTTPServer(('127.0.0.1', 0), ZeroLocations) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            registration.write_text(json.dumps({
+                'pid': os.getpid(),
+                'url': f'http://127.0.0.1:{server.server_port}',
+                'password': 'fixture-zero-location-password',
+            }))
+            registration.chmod(0o600)
+            first = subprocess.run([sys.executable, '-I', str(tick_path)],
+                                   env=env, text=True, capture_output=True, check=False)
+            assert first.returncode == 0 and first.stderr == ''
+            assert re.fullmatch(r'idle-v1 [0-9a-f]{32} \d+\n', slot.read_text())
+
+            registration.unlink()
+            second = subprocess.run([sys.executable, '-I', str(tick_path)],
+                                    env=env, text=True, capture_output=True, check=False)
+            assert second.returncode == 0
+            assert slot.read_bytes() == b'0\n'
+            assert re.fullmatch(
+                r'OpenCode idle hold unavailable \(reason=registration, elapsed_ms=\d+, locations=0\)\n',
+                second.stderr,
+            )
+            third = subprocess.run([sys.executable, '-I', str(tick_path)],
+                                   env=env, text=True, capture_output=True, check=False)
+            assert third.returncode == 0 and third.stderr == ''
+
+            registration.write_text(json.dumps({
+                'pid': os.getpid(),
+                'url': f'http://127.0.0.1:{server.server_port}',
+                'password': 'fixture-zero-location-password',
+            }))
+            registration.chmod(0o600)
+            fourth = subprocess.run([sys.executable, '-I', str(tick_path)],
+                                   env=env, text=True, capture_output=True, check=False)
+            assert fourth.returncode == 0
+            assert re.fullmatch(
+                r'OpenCode idle hold restored \(elapsed_ms=\d+, locations=0\)\n',
+                fourth.stderr,
+            )
+            assert re.fullmatch(r'idle-v1 [0-9a-f]{32} \d+\n', slot.read_text())
+        finally:
+            server.shutdown()
+            worker.join()

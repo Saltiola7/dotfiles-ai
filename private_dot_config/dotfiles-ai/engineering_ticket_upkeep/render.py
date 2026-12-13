@@ -136,3 +136,19 @@ def render_description(
         f"## {section.heading}\n\n{sections[section.key]}"
         for section in template if section.key in sections
     ) + "\n"
+
+
+def render_completion(work_id: str, pin: ArtifactPin, payload: bytes) -> str:
+    """Render the pinned report separately from the mutable Story description."""
+    if len(payload) > _MAX_ARTIFACT_BYTES or sha256(payload).hexdigest() != pin.digest:
+        raise RenderError("completion_revision_mismatch")
+    sections = _parse_artifact(payload, work_id)
+    if sections.keys() != {"delivered", "deployment", "validation", "deviations_and_risks", "blockers_and_follow_up"}:
+        raise RenderError("incomplete_completion")
+    return (
+        "## Status\n\nCompleted\n\n"
+        f"## Delivered\n\n- {sections['delivered']}\n- Deployment: {sections['deployment']}\n\n"
+        f"## Validation\n\n- {sections['validation']}\n\n"
+        f"## Deviations And Risks\n\n- {sections['deviations_and_risks']}\n\n"
+        f"## Blockers And Follow-up\n\n- {sections['blockers_and_follow_up']}\n"
+    )

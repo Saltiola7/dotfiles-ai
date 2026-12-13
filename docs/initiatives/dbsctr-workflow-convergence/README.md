@@ -34,6 +34,13 @@ captured work from a Build launch.
 
 ## Operator CLI fixes and Linux rollout
 
+The [checkout observer](CHECKOUT-OBSERVER.md) addressed incomplete process
+visibility. Its inert fixture merged in PR #462. The
+[feasibility review](CHECKOUT-OBSERVER-GCP-TRIAL.md#feasibility-review-no-go-for-the-current-candidate)
+showed that the proposed reader could miss a continuously held file, so the
+RHEL trial, hook integration and activation are deferred (INT-130–135).
+[Cleanup used the existing preservation checks](CHECKOUT-OBSERVER.md#cleanup-closeout).
+
 [Lifecycle contracts](../../specs/dbsctr_v3_lifecycle/features/operator-cli-fixes.md)
 cover INT-104–109; [managed deployment](../../specs/dotfiles_ai_distribution/features/operator-cli-rollout.md)
 covers INT-110. In order: tracked-file staging, amendment reasons, early checkout

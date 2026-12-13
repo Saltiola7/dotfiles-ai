@@ -1,0 +1,16 @@
+{
+  "profile": "docs/specs/dotfiles_ai_distribution/PROFILE.md",
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {"applicability": "not_applicable", "reason": "Distribution source consumes an upstream native tool and publishes no independent package or release."},
+    "deploy": {"applicability": "not_applicable", "reason": "Source-only PR under the distribution profile; live dotfiles-ai-update rollout is executed after merge."},
+    "operate": {"applicability": "not_applicable", "reason": "Source-only delivery changes no running daemon; live host verification follows post-merge apply."},
+    "maintain_retire": {"applicability": "required"}
+  }
+}

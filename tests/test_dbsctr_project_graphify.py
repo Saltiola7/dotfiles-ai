@@ -653,3 +653,73 @@ def test_invocation_is_strict(project, tmp_path: Path) -> None:
     assert run(ADAPTER, "--output-dir", cwd=repo, env=env).returncode != 0
     assert run(ADAPTER, "--output-dir", tmp_path / "out", "extra", cwd=repo, env=env).returncode != 0
     assert run(ADAPTER, "--output-dir", tmp_path / "out", cwd=repo, env=env).returncode != 0
+
+
+def test_repository_tools_graphify_lock_resolves_offline_in_private_scratch(project, tmp_path: Path) -> None:
+    repo, env = project
+    tools = tmp_path / "tools"
+    cli_body = (tools / "graphify").read_text()
+    py_body = (tools / "python").read_text()
+    (tools / "graphify").unlink()
+    (tools / "python").unlink()
+    rt = repo / "tools/graphify"
+    rt.mkdir(parents=True)
+    (rt / "pyproject.toml").write_text('[project]\nname = "graphify-runtime"\nversion = "0.0.0"\n')
+    (rt / "uv.lock").write_text("version = 1\n")
+    git(repo, "add", "tools/graphify")
+    git(repo, "commit", "-qm", "add repo graphify lock")
+    uv_path = tools / "uv"
+    uv_text = uv_path.read_text()
+    sync_case = f"""  "sync --frozen --offline --no-python-downloads --project {rt}")
+    [ -n "${{UV_PROJECT_ENVIRONMENT:-}}" ] || exit 44
+    case "$UV_PROJECT_ENVIRONMENT" in
+      "{repo}"*) exit 45 ;;
+    esac
+    /bin/mkdir -p "$UV_PROJECT_ENVIRONMENT/bin"
+    cat > "$UV_PROJECT_ENVIRONMENT/bin/graphify" <<'GCLI'
+{cli_body}GCLI
+    cat > "$UV_PROJECT_ENVIRONMENT/bin/python" <<'GPY'
+{py_body}GPY
+    /bin/chmod 0755 "$UV_PROJECT_ENVIRONMENT/bin/graphify" "$UV_PROJECT_ENVIRONMENT/bin/python" ;;
+"""
+    uv_path.write_text(uv_text.replace("  *) exit 43 ;;", sync_case + "  *) exit 43 ;;"))
+    output = tmp_path / "output"
+    result = adapter(repo, env, output)
+    assert result.returncode == 0, result.stderr
+    assert not (rt / ".venv").exists()
+    uv_calls = (repo / ".git/uv.log").read_text().splitlines()
+    assert uv_calls[0] == f"sync --frozen --offline --no-python-downloads --project {rt}"
+
+
+@pytest.mark.parametrize("case", ["symlink", "writable"])
+def test_unsafe_tools_graphify_fails_before_sync(project, tmp_path: Path, case: str) -> None:
+    repo, env = project
+    rt = repo / "tools/graphify"
+    rt.mkdir(parents=True)
+    if case == "symlink":
+        outside = tmp_path / "outside-lock"
+        outside.write_text("version = 1\n")
+        (rt / "uv.lock").symlink_to(outside)
+    else:
+        (rt / "uv.lock").write_text("version = 1\n")
+        rt.chmod(0o777)
+    result = adapter(repo, env, tmp_path / "output")
+    assert result.returncode != 0
+    assert not (repo / ".git/uv.log").exists()
+    assert not (repo / ".git/graphify.log").exists()
+
+
+def test_runtime_without_boto3_passes_grammar_check(project, tmp_path: Path) -> None:
+    repo, env = project
+    tools = tmp_path / "tools"
+    executable(
+        tools / "python",
+        f"""#!{sys.executable}
+import sys
+code = sys.argv[-1] if sys.argv else ""
+if "boto3" in code:
+    raise SystemExit("boto3 must not be required")
+""",
+    )
+    result = adapter(repo, env, tmp_path / "output")
+    assert result.returncode == 0, result.stderr

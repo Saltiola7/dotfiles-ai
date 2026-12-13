@@ -15,18 +15,25 @@ specifications and runbooks. Tracker state confers no lifecycle gate authority.
 
 ## Coverage and ownership
 
+The [outcome reconciliation contract](ticket-reconciliation.md) defines how
+to choose work identities, account for delivery and plan the next action.
+It extends this feature prospectively. The existing description-only fixtures
+below retain their narrower approval, revision and field contracts.
+
 Search the entire approved coverage scope, including overlapping slices, before
 creating. Reuse a unique explicit link or exact work identity. Incomplete search,
 conflicting matches, multiple matches, or plausible text-only candidates hold the
-write. Only a complete search establishing a genuine gap permits creation.
+write. An exact match establishes coverage, not permission to adopt. Only a
+complete search establishing a genuine gap permits creation.
 
 For deliberately enrolled issues, DBSCTR owns the entire description. It
 regenerates the body from approved artifacts and the applicable Jira ticket
 template. Adopting an existing issue requires Discovery to grant full-description
-ownership explicitly in its issue mapping. Never rewrite unenrolled descriptions.
-Human feedback belongs in comments. Preserve comments, status, and unrelated
-fields. Guard against stale snapshots and concurrent edits. A fresh guarded
-rewrite can replace out-of-band edits to the managed description.
+ownership explicitly in its issue mapping. Never rewrite unenrolled descriptions
+or a closed ticket. Human feedback belongs in comments. Preserve comments and
+unrelated fields. Description-only operations preserve status. Managing status
+requires a separately approved mapping. A fresh guarded sync can replace
+out-of-band edits to managed fields on an open ticket.
 
 ## Recovery and planning
 
@@ -65,7 +72,7 @@ ticket/planning skills retain their independent, explicit invocation contracts.
 | Concern | Decision |
 |---|---|
 | Boundary and data/trust | Required flow diagram for the approved source, fake adapter, and journal boundaries. |
-| Interaction and state | Required transition table for offline create recovery. |
+| Interaction and state | Required transition table for offline create recovery and [literal progress round trips](#literal-story-progress). |
 | Schema | Not applicable. The journal retains a single claim keyed by destination and work identity. |
 | Dependency/deployment | Not applicable. The source slice installs no runtime. |
 | Quantitative | Not applicable. Eight points is a policy threshold with boundary tests. |
@@ -265,7 +272,120 @@ fields during guarded full-description replacement. The GitHub and Forgejo
 planning cases use synthetic capabilities. They establish no actual Project
 availability or native API behavior.
 
-The first live qualification decision is whether to authorize read-only
-verification of the exact Jira issue destination and the provider's support
-for a description-only update guarded by a current revision. Board and
-allocation qualification is a separate decision.
+Native issue reads, native guarded writes, and board or allocation authority
+are separate qualification gates. A successful read of one known issue is
+not an enrollment, a complete coverage search, or evidence of a conditional
+write. The local fixture qualifications below do not activate runtime routing.
+
+### Offline Jira Cloud description readback
+
+The proposed projection takes raw Jira Cloud v3 issue JSON and a separately
+verified response site. It verifies the expected site, project ID, issue ID and
+issue key before interpreting ADF version 1. Rendered Markdown or HTML is
+insufficient evidence. Invalid JSON, repeated keys, missing identity and unknown
+or unrepresentable ADF return a refusal. The offline subset preserves headings,
+paragraphs, bullet items and labeled HTTPS links, including their exact href.
+Object key order and adjacent text with identical marks do not change the
+canonical Markdown. The coordinator can use that string for equality and
+digest verification. Transport provenance and atomic conditional writes are
+separate qualifications. This slice installs no provider adapter.
+
+The synthetic inline-code extension preserves single-line ADF code text as a
+canonical Markdown code span. It selects a fence longer than any literal
+backtick run and pads the span only where needed to preserve its exact
+contents. Adjacent code runs can be joined without changing the description.
+Unsupported controls, multiline code, combined marks, and lossy Markdown
+round-trips hold the operation. Link labels and destinations remain separate.
+
+#### Literal Story progress
+
+Preserve the [preview](../../../initiatives/engineering-ticket-reconciliation/ENROLLMENT-AND-EVENTS.md)
+checklist in the bullet list immediately following `## Progress`. Each item is
+one paragraph of unmarked ADF text, not an interactive task. The marker, space,
+member ID, colon, space and state are literal. Use the preview's member IDs:
+1–128 ASCII letters, digits, dots, underscores or hyphens, starting with a
+letter or digit. Use `[ ]` for `awaiting evidence`, `planned`, `active`,
+`review` or `retired` and `[x]` only for `delivered`. For example:
+
+```markdown
+## Progress
+
+- [x] first_slice: delivered
+- [ ] next-slice: review
+```
+
+| Given | When | Then |
+|---|---|---|
+| An approved Initiative or standalone Story with supported body content | Encode its full preview, including unreported, partial or verified progress, and project the bound raw v3 issue | Recover the exact Markdown, including member order, case, spacing and final newline. Adjacent unmarked text runs may split anywhere. |
+| Edited, reordered, missing or repeated rows | Compare against the approved body | Preserve the difference or refuse. Never infer delivery from a checkmark, sort the response, fill gaps or discard duplicates. |
+| A malformed checklist, extra attributes, marked checklist text, task node or unsupported content | Encode or read the document | Refuse unsupported input. Keep the existing restriction on arbitrary bracketed text outside this format, and preserve existing link and code handling. |
+| A changed binding or unrepresentable native result | Reconcile a pending write | Existing identity, size, JSON and ADF checks still apply. Never verify a mismatched body or release a pending claim from it. |
+
+**Text Equivalent:** The preview owns progress. The offline codec preserves
+supported rows as text and reports differences without assigning status.
+Only saved delivery evidence can establish completion. Lifecycle owns this
+table and revises it with changes to the preview or readback contract.
+
+### Offline GitHub issue readback
+
+The proposed GitHub Cloud projection requires a successful raw issue response
+from the exact API URL and an independently verified repository ID. It binds
+the repository URL, issue number, numeric ID and node ID, and refuses pull
+requests, ambiguous JSON and rendered-only content. The Markdown body is
+returned unchanged for exact equality and digest checks. Projects identity and
+authorization are separate from issue readback. The fixture exercises the shared
+fallback check without granting GitHub a production fallback. Transport and
+conditional issue edits remain unqualified.
+
+### Offline Forgejo issue readback
+
+The synthetic contract projects a raw `200` issue JSON response only for the exact
+bound HTTPS instance, repository (including its independently verified numeric ID),
+and issue number and numeric ID. The response and payload URLs must both match,
+the nested repository coordinates must agree, and the response must explicitly
+identify a non-PR. The body is preserved as exact UTF-8 Markdown. Missing or
+invalid identity or body is not a verified read. Only a verified matching issue
+and body can retire a shared coordinator fallback fixture. This does not grant
+Forgejo production fallback, transport, update, or Projects capability. Instance
+versions and URL layouts outside this fixture require separate qualification,
+as do atomic stale-write protection and board identity and permissions.
+
+### Isolated Forgejo issue proof
+
+The default-off proof requires one trusted enrollment and one matching unexpired
+one-issue read permit. It runs outside the coordinator and has no fallback,
+board, search, or mutation port. Its sole request is a direct TLS GET of the
+bound issue and it returns only a redacted result. A redirect, unavailable
+credential, transport failure, or nonmatching raw issue holds the proof.
+The optional Linux credential reader accepts only the dedicated system unit's
+bound envelope. Source contains no installation or activation. An operator
+must independently verify provider-side least privilege and the enrolled
+numeric identities before provisioning or running a live proof.
+
+
+### Redacted read-only qualification record
+
+One authorized Jira Cloud v3 sample verified the native issue and project
+identity and ADF version 1, including headings, bullets, links and inline
+code. No employer issue content, IDs, or authentication data are retained here.
+
+One raw GitHub issue response for the synthetic smoke issue matched the native
+repository and issue binding and the exact Markdown body. The smoke issue
+was created manually, not by the upkeep coordinator.
+
+One Forgejo 15.0.10 guest proof used an independently verified repository
+and issue binding and a dedicated repository-restricted issue-read token
+on an existing synthetic issue. The operator reported vault access verified,
+independent identity verified, one guest GET, a verified result with exit
+zero, and transient unit teardown. No token, native IDs, or issue body are
+stored in this record. The guest proof used an independently exercised
+transient user service, not a production dispatcher integration or the
+optional system-service credential reader. Delivery to that user service
+does not establish isolation from other processes running as the same user.
+
+None of these samples proves native atomic stale-write rejection, general
+issue coverage or enrollment, production fallback retirement, or planning
+authority. Keep write and board routing disabled. For newly approved managed
+fields, [verified convergence](ticket-reconciliation.md#verified-convergence)
+supersedes the earlier universal atomic-precondition requirement. A competing
+edit remains a required case in a separately authorized sandbox proof.

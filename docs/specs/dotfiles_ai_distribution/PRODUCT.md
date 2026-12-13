@@ -67,8 +67,12 @@ target files.
 17. An authorized remote-workspace user receives the public foundation on
      RHEL 10 x86_64 without adopting maintainer identity, host paths,
      credentials, personal services, or another user's authentication state.
-18. A repository owner may explicitly enable guarded PR merging for exact targets;
-    default delivery remains draft review. Teammate integration can stop at a
+18. A repository owner may explicitly enable guarded PR merging for exact targets.
+    On Omarchy and RHEL an operator can choose supervised or automatic
+    continuation independently of draft or protected delivery. New managed
+    Initiative selections prefer automatic continuation and protected delivery.
+    Multiple sessions require explicit initial permission. Missing enrollment
+    blocks protected delivery. Teammate integration can stop at a
     temporary feature branch while ultimate-default promotion stays with its
     authorized owner. This grants no new Hermes/worker delivery authority.
 19. A developer chooses portable worktree/cache roots once, materializes only
@@ -131,7 +135,7 @@ boundary. The expanded peer-runtime journey below preserves that rationale.
 ```mermaid
 flowchart LR
     accTitle: dotfiles-ai product journey boundaries
-    accDescr: A developer configures portable public defaults with private local values, applies independent OpenCode and Codex CLI runtimes, keeps Codex desktop state separate, and opts into isolated automation. Draft review is default; exact local policy may enable guarded PR merging without granting workers new authority. Secrets remain local.
+    accDescr: A developer configures portable public defaults with private local values, applies independent OpenCode and Codex CLI runtimes, keeps Codex desktop state separate, and opts into isolated automation. Managed Linux Initiative preferences select continuation and delivery separately. Guarded merge needs exact target enrollment. Secrets remain local.
     P[Public repository] -->|Add private local values| C[Machine-local configuration]
     C -->|Preview and apply| W[Managed host and workspaces]
     W -->|Explicit invocation| O[OpenCode]
@@ -146,7 +150,8 @@ flowchart LR
     U -->|Explicit proceed| I
     U -->|Exact non-success closure approval| T[Administrative retirement; checkout retained]
     T -->|Separate preservation and removal approval| L[Verified local archive and native hooked removal]
-    I -->|Default draft pull request| R[PR review and merge]
+    I -->|Draft pull request| R[PR review and merge]
+    O -->|Approved Initiative and native launch permission| I
     C -->|Exact repository opt-in| G[Guarded PR merge policy]
     I -->|Qualified PR evidence only| G
     G -->|Configured target and permissions| R
@@ -162,9 +167,11 @@ Optional Cline launchers use a dedicated
 native profile and Hub with process-local Vertex ADC; default Cline state stays
 separate. Automation remains optional and isolated. Evidence-ready
 P0/P1 Discovery may proceed automatically when evidence resolves every material
-question, while uncertain work waits for the operator. Delivery defaults to a
-draft pull request for human review. Exact-repository local policy may enable
-guarded PR merging against configured targets without extending worker authority.
+question, while uncertain work waits for the operator. Managed Omarchy and RHEL
+Initiatives prefer automatic continuation and guarded merge. Operators can
+choose supervision or stop at a draft independently. Multiple sessions need
+initial native permission. Only exact-repository local policy can enable
+guarded merging against configured targets without extending worker authority.
 One personal workspace may separately host rootless services without
 mounting project files into those containers. Secrets and machine identity never
 enter the public repository.

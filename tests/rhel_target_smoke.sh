@@ -49,10 +49,18 @@ cat >/tmp/dotfiles-ai-test-bin/loginctl <<'STUB'
 if [ -n "${FIXTURE_NO_LINGER:-}" ]; then echo no; else echo yes; fi
 STUB
 chmod 0755 /tmp/dotfiles-ai-test-bin/loginctl
-if [ ! -x /usr/bin/bwrap ]; then
+if [ ! -x /usr/bin/bwrap ] || ! /usr/bin/bwrap --unshare-user --disable-userns --unshare-pid --unshare-net --unshare-ipc --die-with-parent --cap-drop ALL --ro-bind / / --proc /proc --dev /dev -- /bin/true >/dev/null 2>&1; then
   # Container-only stand-in with the required root ownership and mode; the real
   # sandbox is a host prerequisite the installer checks, not something it installs.
-  printf '#!/bin/sh\nexit 0\n' >/usr/bin/bwrap
+  cat >/usr/bin/bwrap <<'BWRAP'
+#!/bin/sh
+while [ "$#" -gt 0 ]; do
+  arg="$1"
+  shift
+  [ "$arg" = "--" ] && exec "$@"
+done
+exit 0
+BWRAP
   chmod 0755 /usr/bin/bwrap
 fi
 install -d -m 0700 "$HOME/.local/libexec/dotfiles-ai" "$HOME/.local/state/dotfiles-ai/codex-package"
@@ -132,6 +140,8 @@ done
 "$HOME/.local/bin/gh" --version
 "$HOME/.local/bin/uv" --version
 test -x "$HOME/.local/bin/codex"
+test "$("$HOME/.local/bin/graphify" --version | grep -Fx 'graphify 0.9.97')" = "graphify 0.9.97"
+test -s "$HOME/.config/opencode/skills/graphify/SKILL.md"
 test "$("$HOME/.local/bin/herdr" --version)" = "herdr $(python3 -c "import tomllib; print(tomllib.load(open('$source_root/.chezmoidata.toml','rb'))['dotfiles_ai']['herdr']['version'])")"
 test -e /tmp/dotfiles-ai-test-bin/herdr.enabled
 test -s "$HOME/.agents/skills/herdr/SKILL.md"

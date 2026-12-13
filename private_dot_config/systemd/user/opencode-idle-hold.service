@@ -1,0 +1,11 @@
+[Unit]
+Description=Sample OpenCode enrolled idle observation
+
+[Service]
+Type=oneshot
+TimeoutStartSec=25
+Environment=HOME=%h
+EnvironmentFile=-%h/.config/dotfiles-ai/opencode-shared.env
+ExecStart=/usr/bin/python3 -I %h/.local/share/dotfiles-ai/opencode-idle-hold-tick.py
+UMask=0077
+NoNewPrivileges=yes

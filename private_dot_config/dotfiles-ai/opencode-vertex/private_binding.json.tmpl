@@ -1,0 +1,2 @@
+{{- $vertex := includeTemplate "vertex-project.tmpl" . | fromJson -}}
+{{ $vertex.binding | toPrettyJson }}

@@ -96,30 +96,33 @@ def test_reuse_discovery_approval_preserves_delivery_and_activation(policy, stor
     assert previous == original
 
 
+@pytest.mark.parametrize('key', ['reuse_discovery_approval', 'yolo'])
 @pytest.mark.parametrize('value', [None, 0, 1, 'true', 'false', [], {}])
-def test_render_rejects_non_boolean_discovery_reuse(policy, storage_home, monkeypatch, value):
-    options = {'schema_version': 1, 'reuse_discovery_approval': value}
+def test_render_rejects_non_boolean_preference(policy, storage_home, monkeypatch, key, value):
+    options = {'schema_version': 1, key: value}
     with pytest.raises(ValueError):
         render_policy(policy, storage_home, monkeypatch, None, options=options)
 
 
+@pytest.mark.parametrize('key', ['reuse_discovery_approval', 'yolo'])
 @pytest.mark.parametrize('change', [
     {'schema_version': True}, {'schema_version': 2}, {'value': 1}, {'value': 'true'},
     {'value': False}, {'digest': 'a' * 64}, {'extra': True},
 ])
-def test_document_rejects_invalid_discovery_reuse_binding(policy, storage_home, monkeypatch, change):
-    options = {'schema_version': 1, 'reuse_discovery_approval': True}
+def test_document_rejects_invalid_boolean_binding(policy, storage_home, monkeypatch, key, change):
+    options = {'schema_version': 1, key: True}
     document = render_policy(policy, storage_home, monkeypatch, None, options=options)
-    document['reuse_discovery_approval'].update(change)
+    document[key].update(change)
     with pytest.raises(ValueError):
         policy.validate_document(document, storage_home)
 
 
-def test_document_rejects_discovery_reuse_binding_from_another_policy(policy, storage_home, monkeypatch):
-    options = {'schema_version': 1, 'reuse_discovery_approval': True}
+@pytest.mark.parametrize('key', ['reuse_discovery_approval', 'yolo'])
+def test_document_rejects_boolean_binding_from_another_policy(policy, storage_home, monkeypatch, key):
+    options = {'schema_version': 1, key: True}
     original = render_policy(policy, storage_home, monkeypatch, None, options=options)
     fresh = render_policy(policy, storage_home, monkeypatch, original, options=options, commit='c' * 40)
-    fresh['reuse_discovery_approval'] = original['reuse_discovery_approval']
+    fresh[key] = original[key]
     with pytest.raises(ValueError):
         policy.validate_document(fresh, storage_home)
 

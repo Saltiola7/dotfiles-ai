@@ -1,5 +1,197 @@
 # dotfiles-ai Distribution Changelog
 
+## TICKET-DISTRIBUTION-001 — Opt Linux hosts into engineering ticket upkeep
+
+Install the offline package and receipt reader together. A second opt-in
+selects a verified private ACLI generation. Disabling retains code, tools
+and pending work. See [setup](../../../README.md#offline-engineering-ticket-upkeep)
+and [rollback](../../UPDATES.md#managed-acli-for-engineering-tickets).
+
+Discovery `537becfe`, implementation `231275c6`, guidance `ed6b4712`.
+Validation covered isolated apply, imports, reapply, opt-out, integrity,
+races, interruption, upgrade and rollback, affected distribution and ticket
+tests, scoped typing, shell syntax and publication checks. Source-only draft
+PR to `main`; no deployment, tracker writes or Gate Exceptions.
+
+## WORKER-POLICY-004 — Refresh PR #470 after #474 and #472
+
+Gate Commit `8c22bcc5` reconciled `0a733b4b` with `main` at `09255100`.
+The refresh to `98e526cc` preserves both distribution updates and the CLI
+benchmark checksum. Validation covers Linux preferences, guarded ticket
+updates, offline Vertex routing, rollback and merge completion. Source-only
+update to PR #470 into `main`. No deployment or Gate Exceptions.
+
+## WORKER-POLICY-003 — Reconcile the CLI benchmark after #471
+
+Update the benchmark checksum for the CLI that combines the worker
+policy readers from `1a608061` with the ticket preview hook from `73e77baf`.
+Validation covers the benchmark smoke run, Linux preferences and rollback,
+and ticket preview isolation. Source-only update to PR #470 into `main`.
+No deployment or Gate Exceptions.
+
+## WORKER-POLICY-002 — Reject malformed Linux profile flags
+
+Validate all three profile `enabled` flags before selecting worker defaults.
+If rendering names an invalid flag, use TOML `true` or `false` and preview
+again. The renderer tests reject strings, integers and arrays, including
+when a valid workstation would otherwise hide a second invalid flag.
+Follow up `b3c429e6` on draft PR #470 into `main`. No deployment or Gate
+Exceptions.
+
+## WORKER-POLICY-001 — Set independent Linux Initiative preferences
+
+New Omarchy and RHEL policies default to exact Discovery approval reuse,
+YOLO continuation and Auto delivery. [Each setting](features/workflow-storage-policy.md#initiative-preferences)
+can be disabled separately. Legacy policies keep their previous behavior.
+Preferences cannot grant worker permission or enroll a merge target.
+
+Discovery `1cbba9d2`, contracts `900a6c3e` and `3939005b`, implementation
+`08124103`. Both example profiles passed isolated rendering, override and
+reversal checks. Tests cover stale and swapped bindings, storage activation,
+registration and delivery. Restore the matched readers and policy together
+for rollback. Draft PR to `main` with verified merge required. No Gate
+Exceptions. The paired rollout owns deployment after controller and
+permission changes land.
+
+## RHEL-OPENCODE-VERTEX-001 — Use the remote user's isolated Vertex login
+
+The [RHEL route](features/rhel-target.md#opencode-int-086-int-094-int-107)
+binds Gemini and Vertex Claude to the current isolated ADC. Machine settings
+win per field. Re-render after a machine change. Only exact legacy entries
+migrate; resolve conflicts before applying. Withdraw the registration before
+retiring the package, or restore the matched package and config preimages.
+
+Discovery import `6fe93c55`, profile checks `47591292`. Offline OpenCode
+2.5.0 used ordinary ADC with the legacy filename. With the shared adapter,
+retained and fresh sessions picked up replacements while tools, shell and
+MCP kept their ordinary environment. Checks cover Bun refusal cases, idle
+coexistence, migration and reversal. Draft PR to `main`; no deployment,
+live inference or Gate Exceptions.
+
+## OPENCODE-VERTEX-ISOLATION-002 — Clarify exact scope matching
+
+Compare each returned OAuth scope by equality. Build the escaped duplicate
+key fixture directly and verify that ordinary JSON parsing would hide it.
+The Bun cases in `c217c6c8` cover a grant with multiple scopes and a
+similar but distinct scope. Recheck the rendered route, rollback and
+retained OpenCode 2.5.0 sessions offline. Target the existing draft PR
+#468 at `f4f38677`; no deployment or Gate Exceptions.
+
+## OPENCODE-VERTEX-ISOLATION-001 — Bind workstation Vertex requests to the isolated login
+
+The [Linux workstation route](features/opencode-vertex-isolation.md) uses
+OpenCode V2's native Gemini and Vertex Claude catalog. The local plugin
+reads the isolated ADC on each request and refuses missing, changed or
+rejected credentials. The modifier migrates matching legacy settings and
+preserves independent providers and plugins. Disable the registration
+before retiring the package; restore matched preimages for rollback.
+
+Discovery `129fe7b5`, compatibility baseline `781d885e`. Offline checks cover
+chezmoi migration and reversal, Bun request handling and OpenCode 2.5.0
+retained sessions with synthetic token replies. Ordinary shell, tool and
+MCP clients keep their Google environment. Draft PR to `main`; no live
+provider requests, deployment or Gate Exceptions.
+
+## GRAPHIFY-LINUX-001 — Linux Graphify bootstrap and repository runtime adapter
+
+`run_onchange_after_install-graphify.sh.tmpl` and `.chezmoiignore` now include
+the RHEL target (`remote_user_environment.enabled`) and Linux workstation
+(`linux_workstation.enabled`) alongside macOS ARM64, isolating runtime checks
+and OpenCode skill staging under `/usr/bin/bwrap` and preferring installed
+Python 3.12–3.13 before 3.14 so prebuilt `tree-sitter` wheels resolve without a
+compiler. `dbsctr-project-graphify` resolves repository-locked
+`tools/graphify/uv.lock` offline in a private `UV_PROJECT_ENVIRONMENT` after
+path safety checks, falls back to `PATH` `graphify` otherwise, and drops
+retired `boto3` from its grammar import check.
+
+Source `9995236e` / `2f93091b`. Red tests failed on excluded Linux targets,
+missing `tools/graphify` sync and `boto3` rejection; 152 distribution, adapter,
+RHEL target and publication tests plus isolated native `0.9.97` + OpenCode
+skill discovery passed. No gate exceptions. Target: draft PR to `main`; live
+`dotfiles-ai-update` rollout follows merge.
+
+## OCIDLE-HEARTBEAT-001 — Sustain enrolled idle observation at zero loaded locations
+
+OpenCode plugins run per loaded project location and idle locations are evicted
+after about an hour, so a freshly started or evicted service published no
+`idle-v1` marker (`locations=0`) and left enrolled hosts in `agent_unverified`.
+`opencode-idle-hold.timer` and `opencode-idle-hold.service` (upheld by and bound
+to `opencode-shared.service`) now run `opencode-idle-hold-tick.py` every minute
+under `observer.lock`, logging only bounded state transitions and exiting `0` on
+`unknown`. Foundation apply enables or disables the timer without restarting a
+healthy `opencode-shared.service`, the plugin keeps process-wide coordination
+alive across location eviction, and `remote-agent-hold.py` stays byte-identical
+(`f5ac3546…`).
+
+Source `0b6af6d5` / `7df22f24`. Red tests failed on missing timer/tick units and
+plugin eviction teardown; smoke-lane suites pass without bun, bun plugin and
+shard suites pass with it, and `ty` reports zero diagnostics. Target: draft PR
+to `main`; Deploy and Operate are deferred to owner-approved apply and the
+coordinator's two-user and natural-stop proof.
+
+## COBS-FIXTURE-001 — Exercise checkout observation without host access
+
+The inert Linux fixture uses a local Unix socket, a disposable linked Git
+checkout and synthetic task/mount observations. It distinguishes busy from
+unknown and admits idle only on complete evidence bound to the same target.
+Coverage includes peer and target mismatch, checkout replacement, malformed or
+stale replies, overload and a missing reader. Source-only draft PR to `main`;
+no installed hook, host service, permission or cleanup changes. The native RHEL
+visibility and confinement trial is separate. No gate exceptions.
+
+## OCIDLE-LATENCY-002 — Run the plugin transition test where bun exists
+
+Corrective follow-up to the PR for OCIDLE-LATENCY-001. The UBI smoke lane runs
+`tests/test_remote_agent_hold.py` without bun, so the bun-based plugin
+transition test failed there: 1 failed, 97 passed. That test now has its own
+module. The full suite installs bun and still fails if it is missing; the
+smoke lane no longer selects it. Behavior is unchanged. Locally the smoke-lane
+set passes without bun, and the moved test passes with it. Target: the same
+draft PR.
+
+## OCIDLE-LATENCY-001 — Keep idle observations fast with many loaded locations
+
+The native listener accepts a connection only after the client's first bytes.
+Proving the peer before writing anything therefore cost about a second per
+request, and an enrolled host's first natural idle window failed safe. The
+presenter now writes only `GET ` before proving the peer, then sends path,
+query and credentials. Each sample reports one bounded diagnostic line, and
+the plugin logs unavailable, slow and restored transitions.
+
+Source `eec118ef` / `b48a3b72`. A deferred-accept fixture with 50 locations
+returned `unknown` before the fix and `idle` in 0.43 s after it. Tests cover
+the byte order for accepted and refused peers, every reason class and the
+plugin transitions. On the live service the same 9 requests took 0.045 s,
+down from 9.214 s. Hosted proof adds 16 native locations and another Unix
+user's listener. Target: a draft PR to `main`. Deploy applies only the
+presenter and plugin for the operator, then needs one owner-scheduled
+service restart. Operate is the coordinator's many-location and natural-stop
+proof.
+
+## OCIDLE-HEALTH-001 — Distinguish verified idle from a lost observer
+
+An enrolled RHEL presenter can publish a fresh idle observation for the
+current service generation. A failed read cannot renew it. Manual, sequence
+and active-work holds stay numeric; idle and unknown do not touch a live
+deadline. The extension is off by default.
+
+Source `5ce25643` / `fb79f965`: isolated OpenCode 2.3.2 verified a quiet
+shell, silent provider heartbeat, observation loss at injected expiry and
+recovery after the turn ended. Tests cover process reuse, stale samples,
+interrupted publication and concurrent writers. Target: draft PR to `main`.
+Deploy and Operate are deferred for source publication. The operator verifies
+the installed merged bytes, then proves renewal, expiry, reader recovery and
+writer coexistence before host exclusions; see the [enrollment and rollback order](../../RHEL_INSTALL.md#idle-stop-integration).
+
+## DEPENDENCY-LANE-AUDIT-001 — Document upgrades and report duplicate CI lanes
+
+Add the canonical dependency-upgrade skill, update runbook, and report-only
+dependency lane audit. The advisory workflow checks the declared full-suite
+matrix without replacing or changing existing required validation. Local
+qualification passed the 27 focused cases, four-event matrix audit, skill
+validator, and byte-for-byte disposable chezmoi render. No exception or live
+installation. Intended delivery is one draft PR into protected `main`.
+
 ## OCIDLE-RUNTIME-001 — Retain disconnected clients and protect active work
 
 The RHEL shared service stages a stable per-user port without restarting a

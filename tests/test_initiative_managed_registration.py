@@ -6,7 +6,7 @@ from dataclasses import replace
 import pytest
 
 from test_integration_initiative_controller import Authority, Provider, Writer, core, digest, ic
-from test_integration_initiative_opencode import APPROVAL, LAUNCH, ScriptedTransport, native
+from test_integration_initiative_opencode import APPROVAL, LAUNCH, ScriptedTransport, native, parked, released
 
 
 class HeldWriter(Writer):
@@ -187,10 +187,8 @@ def test_managed_opencode_queues_without_resume_and_refuses_delivery_before_regi
 
 
 def test_managed_writer_reconciles_native_release_and_delivery_read_only():
-    activation, path, session, _ = _native_case()
-    transport = ScriptedTransport(("GET", path, session), ("GET", path + "/inbox", native.Response(200, {"data": []})),
-                                  ("GET", path + "/message?limit=1",
-                                   native.Response(200, {"data": [{"id": activation.message_id}]})))
+    activation, *_ = _native_case()
+    transport = ScriptedTransport(*released(activation, started=True))
     writer = native.OpenCodeWriter(transport.witness, transport, managed=True)
     assert writer.observe_release(activation) == ic.NativeRelease(
         activation.session_id, activation.message_id, activation.activation_id, True)
@@ -206,9 +204,7 @@ def test_managed_writer_uses_exact_native_queue_transition_once():
         ("GET", inbox_path, native.Response(200, {"data": [prompt]})),
         ("GET", "/api/session/active", native.Response(200, {"data": {}})),
         ("PATCH", release_path, native.Response(204, None)),
-        ("GET", path, session),
-        ("GET", inbox_path, native.Response(200, {"data": []})),
-        ("GET", path + "/message?limit=1", native.Response(200, {"data": [{"id": activation.message_id}]})),
+        *released(activation, started=True),
     )
     writer = native.OpenCodeWriter(transport.witness, transport, managed=True)
     assert writer.release(activation) == ic.NativeRelease(
@@ -216,3 +212,30 @@ def test_managed_writer_uses_exact_native_queue_transition_once():
     assert [call for call in transport.calls if call[0] != "GET"] == [
         ("PATCH", release_path, {"delivery": "steer"}),
     ]
+
+
+@pytest.mark.parametrize("wrong_id", [None, "msg_replacement"])
+def test_restore_park_before_registration_without_another_post(managed, wrong_id):
+    _, _, writer, _, registration, run = managed
+    grant = digest(1)
+    run.advance(grant)
+    writer.lost_dispatch = True
+    assert run.advance(grant).state == "uncertain"
+    activation, = writer.prompted
+    from test_integration_initiative_opencode import item_for
+    wrong = item_for(activation, id=wrong_id)
+    if wrong_id is None:
+        del wrong["id"]
+    steps = parked(activation, [wrong])[:2] + parked(activation)
+    for _, path, response in steps:
+        if path.endswith(activation.session_id):
+            response.value["data"].update(agent=activation.launch.agent,
+                                          location={"directory": activation.launch.checkout})
+    transport = ScriptedTransport(*steps)
+    transport.witness = replace(transport.witness, writer_digest=activation.writer_digest)
+    real = native.OpenCodeWriter(transport.witness, transport, managed=True)
+    writer.observe_dispatch = real.observe_dispatch
+    assert run.advance(grant).state == "uncertain"
+    assert not registration.calls
+    assert run.advance(grant).state == "held"
+    assert writer.prompted == [activation]

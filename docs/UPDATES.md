@@ -17,6 +17,97 @@ dependency checks and explicit updates. It resolves this selected source even
 when invoked from another project. It reads this runbook rather than maintaining
 a second inventory. Source preparation does not install the skill automatically.
 
+## Dependency cutover and CI lane retirement
+
+Use the managed [Dependency Upgrade skill](../dot_agents/skills/dependency-upgrade/SKILL.md)
+for upgrade planning and matrix review. This runbook owns the repo-specific
+commands, required contexts, and release sequencing.
+
+For each dependency and owned deployment target, **choose one active version**.
+Qualify a candidate before changing the active pin; don't leave the previous pin
+running the full suite after cutover. Treat a different OS, architecture,
+supported language runtime or genuinely different deployed service as a
+separate compatibility contract, not as a reason to test old packages on every
+platform. Keep compatibility for retained state and data formats distinct from
+support for the executable that originally produced them.
+
+1. **Inventory.** Record the active and candidate versions, owning installer,
+   affected deployment targets, package/lock digests, and the exact workflows,
+   aggregate names, required contexts and coordinator policy affected by the
+   update. Include local tools, guests, remotes and production where applicable.
+2. **Qualify.** Run the same required suite with the proposed pin on the
+   appropriate target. Add focused tests for changed APIs/CLI behavior and
+   existing-state migration. Compare against the old pin only to isolate a
+   regression or prove a rollback path; prefer one-off/manual qualification,
+   not an evergreen PR or schedule lane.
+3. **Cut over atomically in source.** Update manifests, lockfiles, installers,
+   digests, validators, docs, and CI together. Keep one full suite for the
+   selected dependency set per target/runtime profile. Do not add a second
+   version-named required context for routine upgrades. When an existing
+   required context must change, first verify exact candidate evidence and
+   plan the native protection and coordinator migration as a separately
+   approved step. Do not bypass, fake, or temporarily drop required evidence.
+4. **Activate and retire.** Apply the separately approved target plan and
+   verify each target's installed identity, service/workspace smoke and relevant
+   acceptance checks. Remove retired installer/validator/CI entries when
+   that target cuts over, including manual/scheduled jobs, stale cache scopes
+   and obsolete check mappings. If a temporary overlap is unavoidable, record
+   a named owner, reason, UTC expiry and removal ticket; keep any old-pin
+   comparison scoped and outside normal required PR CI. Expiry triggers review
+   or removal, not silent extension.
+5. **Rollback.** Keep the exact known-good release/configuration and artifact
+   identities as rollback material; test restoration on a disposable target.
+   Rollback restores a previously qualified profile under its own authorization
+   and revalidation. It does not require perpetual old-pin PR CI or unreviewed
+   downgrade of state.
+
+### Advisory matrix check
+
+The [audit inventory](../.github/ci/dependency-lanes.toml) identifies full-suite
+jobs whose actual YAML matrices should be inspected. Explicitly classify every
+axis as a dependency pin, target/runtime profile or shard. The audit groups by
+event and profile, ignores declared shard axes, and reports multiple
+dependency pin combinations for the same profile. A new full-suite matrix
+or new dependency axis must be added to the inventory in the same PR. Run it
+locally with:
+
+```bash
+uv run --isolated --no-project --with pyyaml==6.0.3 --python 3.14 \
+  python .github/ci/audit-dependency-lanes.py
+```
+
+The [advisory workflow](../.github/workflows/dependency-lane-audit.yml) runs on
+protected main when workflow or inventory files change, or on demand from main.
+Run locally before reviewing a PR; it does not execute pull-request code. Do
+**not** make it a required check. This is not a general Actions evaluator or proof a job covers a full suite:
+it only reads declared jobs, bounded static axes, literal `include`/`exclude`
+and the supported
+event-conditioned `fromJSON` pattern. Treat `UNREVIEWED` output, shell-selected
+versions, multiple full-suite jobs with different names, and reusable workflows
+as a manual audit, not a pass. It does not change tests, pins, protections or
+the coordinator.
+
+### Worktrunk retirement gate
+
+The current ordinary full-suite workflow uses a single Worktrunk pin on Linux.
+The Python compatibility profiles on scheduled or manual runs are separate
+runtime contracts, and each profile's four partitions make up one full suite.
+The former macOS 0.80.0/0.81.0 dual full-suite matrix is historical; do not
+reintroduce it to qualify a routine tool upgrade. This describes workflow
+source, not every machine's installed binary or live protection settings.
+
+* Qualify the selected replacement, including hook behavior and old worktree
+  state, on each affected deployment target. Preserve user branches,
+  worktrees, and data. Do not synthesize receipts or reinterpret an old run.
+* Read the current native protection contexts and integration policy before
+  changing workflow jobs. Preserve the current worker coverage, aggregate,
+  strict base/status requirements and exact-attempt receipt verification
+  unless an explicitly coordinated migration changes their implementation.
+* Remove a version-specific temporary lane once the affected target cuts over.
+  Keep migration fixtures even after retiring the executable. Treat the
+  Python runtime floor and scheduled compatibility cadence as separate
+  decisions.
+
 ## Remote-user setup inputs
 
 ### Default worktree activation (RRW-007E)
@@ -305,7 +396,7 @@ Worktrunk need the reviewed pin/qualification procedure below, not a generic
 | Embeddings, reranker and models | Optional [embedding installer](../run_onchange_after_install-dbsctr-embedding.sh.tmpl) owns exact llama.cpp/model revisions, sizes and hashes. [Quality installer](../run_onchange_after_install-dbsctr-quality-services.sh.tmpl) and [space manifests](../private_dot_config/dotfiles-ai/knowledge/) own additional runtime/model identities. A new model is not just “latest”: preserve dimensions, space compatibility, artifact verification and required benchmark activation. Keep retrieval activation separate from candidate installation. No paid model requests are needed for this runbook. |
 | Auth CLIs | Guest/remote `op` and gcloud are version/checksum-pinned by the guest installer; host `op`, gcloud, `gh` and optional Tailscale retain their actual installation owner unless explicitly provisioned. Updating a binary is not credential migration or reauthentication consent. Preserve isolated ADC, Keychain and per-environment boundaries; never print tokens or copy credentials between hosts/guests. |
 | Shell tools and skills | [Atuin](../run_onchange_after_install-atuin.sh.tmpl), [Starship](../run_onchange_after_install-starship.sh.tmpl) and [bash-preexec](../run_onchange_after_install-bash-preexec.sh.tmpl) retain their selected source-owned pins where those installers still run. They no longer apply to the RHEL target, where personal dotfiles own shell, prompt and atuin and dotfiles-ai adds only `~/.bashrc.d/` drop-ins. Repository [skills](../dot_agents/skills/) update with reviewed source; [Herdr skill](../run_onchange_after_install-herdr-skill.sh.tmpl) is generated by its matching binary. Other preinstalled skills are not automatically owned here. |
-| Global Graphify | This source's [native uv bootstrap and skill hook](../run_onchange_after_install-graphify.sh.tmpl) owns the single executable version/dependency recipe on macOS ARM64. Existing healthy installations are retained, not upgraded or migrated on reapply. The [project adapter](../dot_local/bin/executable_dbsctr-project-graphify) consumes this CLI with each cycle's exact version selection. Follow [Graphify](#graphify) before an explicit update; personal dotfiles must not retain a competing package/installer declaration. |
+| Global Graphify | This source's [native uv bootstrap and skill hook](../run_onchange_after_install-graphify.sh.tmpl) owns the single executable version/dependency recipe on macOS ARM64, the RHEL target and Linux workstations. Existing healthy installations are retained, not upgraded or migrated on reapply. The [project adapter](../dot_local/bin/executable_dbsctr-project-graphify) consumes a repository's locked `tools/graphify` project when `tools/graphify/uv.lock` exists and otherwise this `PATH` CLI, verifying each cycle's exact version selection. Follow [Graphify](#graphify) before an explicit update; personal dotfiles must not retain a competing package/installer declaration. |
 | Optional DKS Graphify | The [quality installer](../run_onchange_after_install-dbsctr-quality-services.sh.tmpl) stages the separate hash-pinned SQL runtime 0.9.48 used by [dbsctr-graphify](../dot_local/bin/executable_dbsctr-graphify). Package, Python, runtime and producer identities are jointly bound. Preserve it and its disabled state; updating the global CLI neither updates nor qualifies this consumer. |
 | OpenCode plugins and SDKs | [Managed configuration](../.chezmoitemplates/opencode.json.tmpl) selects `@dietrichgebert/ponytail@4.10.3` and unversioned `@ai-sdk/openai-compatible` provider adapters. Repository [DKS tool](../private_dot_config/opencode/tools/dks.ts) and [maintenance observer](../private_dot_config/dotfiles-ai/opencode-maintenance-observer/tui.ts) consume distinct OpenCode plugin APIs. Review their native runtime compatibility and actual resolver ownership; source identifiers alone are not a transitive lock. Preserve vendor-owned caches/locks excluded by [.chezmoiignore](../.chezmoiignore). Loading/installing a plugin is not a read-only probe. |
 | MCP and Node tooling | [Managed configuration](../.chezmoitemplates/opencode.json.tmpl) declares remote Context7, macOS `1password-mcp`, and disabled browser tools `chrome-devtools-mcp@1.12.0` / `@playwright/mcp@0.0.83`. Node/npm/npx and the 1Password MCP executable retain their installed owners. `npx` may download packages; do not invoke it merely to inventory a disabled server. Authentication and enabling a server are separate actions. |
@@ -316,7 +407,37 @@ Worktrunk need the reviewed pin/qualification procedure below, not a generic
 | Optional Atuin server | [Quadlet](../private_dot_config/containers/systemd/atuin.container) pins Atuin 18.17.1 by image digest and stores SQLite state. This is distinct from the platform's Atuin client owner; changing a client does not update or qualify the server. Preserve server data and review compatibility before container replacement. |
 | Optional Omarchy security toolchain | Default-off `blackarch.enabled` gate. The [installer](../run_onchange_after_install-blackarch-toolchain.sh.tmpl) jointly owns the pinned BlackArch `strap.sh` SHA-256 and the curated pacman package list; a strap refresh reviews the new upstream script and re-pins its SHA-256 in the same change, and package-list edits re-trigger the `run_onchange` installer. pacman (official `extra` plus BlackArch repository) owns installed tools on the opting-in host; the pinned security-toolkit runtime stays the exclusive owner of Semgrep CE/Gitleaks/OSV-Scanner and is never installed through this path. AUR-only additions are host operator choices, not source-owned. The [contract](specs/dotfiles_ai_distribution/features/omarchy-security-toolchain.md) owns authorization and evidence boundaries. |
 | Reranker Python closure | [Requirements input](specs/dbsctr_knowledge_store/DKS-003.reranker-requirements.in), [macOS ARM64 hash lock](specs/dbsctr_knowledge_store/DKS-003.reranker-macos-arm64-py312.lock) and [runtime/model manifest](../private_dot_config/dotfiles-ai/knowledge/reranker-space.json.tmpl) jointly own Python 3.12.11, torch 2.9.1, transformers 5.5.0, tokenizers 0.22.2 and safetensors 0.7.0. Preserve artifact/model revisions and activation benchmark boundaries; a different global Python or package set is not equivalent. |
-| Jira and native platform utilities | Jira `acli`, Git/gh, lsof, xz, native mount tools and Apple Swift/SDK are prerequisites with their existing platform owners. [Jira adapter](../dot_local/bin/executable_pm-jira.tmpl) and [Host build hook](../run_onchange_before_build-herdr-host.sh.tmpl) define consumers. Updating the CLI/compiler does not grant authentication, publication, signing, app registration or process-control authority. |
+| Jira and native platform utilities | Jira `acli` on PATH, Git/gh, lsof, xz, native mount tools and Apple Swift/SDK are prerequisites with their existing platform owners. [Jira adapter](../dot_local/bin/executable_pm-jira.tmpl) and [Host build hook](../run_onchange_before_build-herdr-host.sh.tmpl) define consumers. Updating the CLI/compiler does not grant authentication, publication, signing, app registration or process-control authority. |
+| Engineering ticket upkeep | Distribution owns the default-off [Linux package and private setting](../README.md#offline-engineering-ticket-upkeep). The separately selected [ACLI installer](../run_after_install-tracker-acli.sh.tmpl) and [offline reader](../private_dot_config/dotfiles-ai/engineering_ticket_upkeep/host.py) share a versioned pin. Follow the procedure below. |
+
+### Managed ACLI for engineering tickets
+
+Distribution maintainers review the [Atlassian Linux guide](https://developer.atlassian.com/cloud/acli/guides/install-linux/)
+monthly and on security or deprecation notices. Reassess `1.3.42-stable`
+before June 2027 given the six-month support window and planned deprecation.
+Qualify a successor separately. No login or Jira execution is part of this check.
+
+1. Verify the stable `InRelease` signature and each architecture's `Packages.gz`
+   hash against the [reviewed key and provenance](specs/dotfiles_ai_distribution/features/tracker-distribution.md#how-does-managed-acli-arrive-and-roll-back).
+   Verify the indexed versioned `.deb` files before extracting `./usr/bin/acli`.
+   Update the version, both package and binary sizes and SHA-256 pins, and the
+   test fixtures together. Run `tests/test_tracker_distribution.py` in the
+   frozen root test environment.
+2. Preview the [two Linux choices](../README.md#offline-engineering-ticket-upkeep).
+   The installer requires both, Python 3.12+, HTTPS access to `acli.atlassian.com`
+   for a missing generation, `/proc` and a filesystem supporting `O_TMPFILE`
+   and hard links. Each apply checks the selected
+   `~/.local/share/dotfiles-ai/acli/<version>-linux-<arch>/acli` without
+   running it. Keep the previous generation. Verify with `host.py --check`.
+3. On failure, inspect the private setting, ownership, permissions and hashes.
+   Resolve conflicts individually. Reapply after fixing an outage; there is
+   no replacement of conflicting bytes or automatic fallback to another pin.
+   To roll back, disable both switches, apply on the current profile and
+   verify `enabled: false` before changing roles or restoring reviewed source.
+   Re-enable only the intended choices and check again.
+4. The host owner separately reviews any removal of retained code or binaries.
+   Preserve private receipts, journals and unresolved work. Consumer access
+   and credential revocation remain with their owners.
 
 ### Python runtime review and qualification policy
 
@@ -393,10 +514,11 @@ grant installation, restart, minor-version migration or fleet authority.
 `graphifyy` is the Python package; `graphify` is its CLI. The
 [hook](../run_onchange_after_install-graphify.sh.tmpl) is the sole executable recipe:
 review its `VERSION` and `ADDITIONS` together, rather than maintaining a second
-install command here. The new bootstrap selects an already-installed system Python
-3.12–3.14 through uv; it never downloads Python. Existing native runtimes retain
-their actual interpreter and package version. Default Linux, headless and Intel
-Mac profiles do not acquire a new installation route.
+install command here. The bootstrap selects an already-installed system Python
+3.12–3.14 through uv (preferring 3.12–3.13 where prebuilt `tree-sitter` wheels exist);
+it never downloads Python. Existing native runtimes retain their actual interpreter
+and package version. Unselected bare Linux, headless and Intel Mac profiles do not
+acquire a new installation route.
 
 ### Check without changing the environment
 
@@ -484,7 +606,10 @@ promise that an arbitrary older release can later be installed by Homebrew.
 2. Select an exact upstream release. Review hooks, templates, destination
    variables, project selectors, config precedence and foreground removal. Verify
    official archive checksums and run disposable native compatibility tests before
-   changing the live binary. Test both retained 0.80.0 and candidate 0.81.0 routes.
+   changing the live binary. Compare the current and candidate routes as a
+   bounded upgrade qualification, not a recurring old-pin CI requirement.
+   Follow the [retirement gate](#worktrunk-retirement-gate) before removing
+   existing required checks.
 3. Prepare the matching source helper, removal check, CI checksums, guidance and
    configuration. The current 0.81.0 successor preserves template creation; custom
    `switch --path` remains an explicit operator exception outside automatic agent

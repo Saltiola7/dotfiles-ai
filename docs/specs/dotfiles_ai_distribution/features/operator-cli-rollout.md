@@ -44,11 +44,31 @@ not applicable because no separate package is published. All gate results are
 pending, no exceptions. The earlier completion initiative's consumer recovery
 is not part of this rollout.
 
+## Normal-user cleanup control (INT-110)
+
+Use an otherwise eligible disposable linked checkout on the selected worktree
+filesystem. Invoke `wt remove --foreground --no-delete-branch` from its
+disposable primary with the installed `preservation` hook enabled. Use the
+same target, helper and caller for both steps:
+
+| Step | Required observation |
+|---|---|
+| Hold a tracked file open from outside the target, then request removal | The hook reports `running_processes`; membership, file and branch tip survive. |
+| Close only that file and repeat the request | The hook reports `eligible: true`; native removal succeeds and the fixture branch tip survives. |
+
+**Text Equivalent:** The held-file refusal proves detection. Only an idle pass
+under the same conditions qualifies cleanup. An idle `process_inventory_unavailable`
+is a safe refusal, not a pass. Record the hook reason separately from the
+Worktrunk exit and membership result. On refusal, check mount coverage and
+per-task visibility separately; either can stop the census. Keep these
+diagnostics private and bind the result to the calling context. A check from
+an agent service does not establish the result for an interactive login.
+
 ## Visual Evidence
 
 | Concern | Decision |
 |---|---|
-| Boundary / interaction / state | Required: stage table distinguishes authorization, source delivery, installed bytes and operation for each target. |
+| Boundary / interaction / state | Required: stage table distinguishes source and installed authority; the normal-user controls distinguish holder detection from idle clearance. |
 | Data/trust | Required: native readbacks and disposable operation establish runtime evidence; machine identities and preimages remain private. |
 | Schema | Not applicable: reuse existing managed activation evidence. |
 | Dependency/deployment | Required: source precedes both native activations and each has independent evidence. |

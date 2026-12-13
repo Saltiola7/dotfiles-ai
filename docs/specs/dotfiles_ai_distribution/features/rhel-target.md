@@ -35,7 +35,7 @@ sign-in stays interactive and user-owned.
 | Term | Meaning |
 |---|---|
 | RHEL target | dotfiles-ai rendered for one user on any RHEL 10 x86_64 machine, personal or client, selected by the existing `[data.dotfiles_ai.remote_user_environment] enabled = true` key (kept for compatibility) |
-| Core | Installed for every user: stock Herdr and its user unit, OpenCode with the shared service, DBSCTR and its skills, mise and uv, managed DVC, Worktrunk |
+| Core | Installed for every user: stock Herdr and its user unit, OpenCode with the shared service, DBSCTR and its skills, Graphify and its OpenCode skill, mise and uv, managed DVC, Worktrunk |
 | Optional feature | Chosen per user at setup and off by default (INT-097, INT-108) |
 | Host prerequisite | A root-level package or setting the user cannot provide; the machine owner supplies it (INT-093) |
 | Machine environment | Values a machine owner exports for every user, for example the company `GOOGLE_VERTEX_PROJECT` and `GOOGLE_VERTEX_LOCATION` (INT-094) |
@@ -225,18 +225,49 @@ the managed OpenCode wrapper, so resumed agents connect to the shared service.
 
 ## OpenCode (INT-086, INT-094, INT-107)
 
+The [RHEL Vertex source slice](../../../initiatives/opencode-vertex-isolation/README.md#rhel-source-handoff)
+revises only the provider binding below. Its critical-risk, source-only gates
+are separate from the historical workspace cutover. The current remote
+template writes `provider.google-vertex.options.googleAuthOptions.keyFilename`.
+OpenCode 2.5.0 does not use that option to select its native Vertex credential.
+A working login and a rendered path do not prove which identity a request
+used. A failed agent turn alone does not establish the installed version or
+cause. Reproduce the routing gap with the selected binary before changing it.
+
 - **Shared service:** unchanged ([`remote-opencode-service.md`](remote-opencode-service.md)).
   It reads the machine environment from the user manager.
-- **Provider:** `opencode.json` configures the built-in `google-vertex` provider.
-  - `project` is `{env:GOOGLE_VERTEX_PROJECT}`, and `location` is
-    `{env:GOOGLE_VERTEX_LOCATION}`.
-  - Credentials come from the isolated `vertex-reauth` credential file (INT-086).
-  - When the machine sets neither variable, the user's local `vertex_project` and
-    `vertex_location` answers are used instead. Source and defaults hold no project.
-- **Hard switch:** the `google-vertex-anthropic` provider entry is removed in this
-  slice (owner decision). Sessions that stored a model under the old ID need a
-  model chosen again on their next prompt. Managed agents already name
-  `google-vertex/...` models.
+- **Provider:** for the Linux remote-user role, select the native V2
+  `providers.google-vertex.settings` HTTP route with the inert marker and
+  exactly one registration of the shared isolated Vertex package. Honor the
+  existing [request contract](opencode-vertex-isolation.md#request-contract)
+  for every model, streaming and auxiliary call. Do not maintain a second
+  token exchange, inject a process-wide credential or change provider affinity.
+- **Inputs:** for each nonempty machine value use `{env:GOOGLE_VERTEX_PROJECT}`
+  or `{env:GOOGLE_VERTEX_LOCATION}` respectively; otherwise use that field's
+  local answer (location defaults to `global`). Machine values win even when
+  local values disagree. The private binding records the effective pair at
+  render. Native resolution and destination must agree with that pair before
+  credential use. Missing or changed referenced values, malformed settings or
+  conflicting workspace overrides fail closed. Re-render after a binding change.
+  No effective project means no managed route or plugin registration.
+- **Credential:** use the same explicit isolated file as `vertex-reauth`,
+  defaulting to the user's `.config/gcloud-vertex/application_default_credentials.json`
+  relative to home when the remote answer is empty. Apply the same file,
+  optional account, project and quota checks as on the workstation. Keep
+  file selection out of workspace configuration. Missing or rejected input
+  must never select ordinary ADC, the VM identity or another user.
+- **Migration:** accept the old singular `provider.google-vertex` only
+  when the entire entry matches the prior managed render for
+  these inputs, including environment references and the isolated filename.
+  Recognize a current generation by its complete owned settings and package
+  pair. Keep the existing retirement of the managed `google-vertex-anthropic`
+  ID; never infer ownership of custom entries from an ID alone. Reject
+  ambiguous legacy values, mixed owners, duplicate keys, conflicting plugin
+  aliases or exclusions before overwriting configuration. If an old unmarked
+  render cannot be identified, require reconciliation, not guessed deletion.
+  Preserve private plugin options, ordering, the optional idle-hold package,
+  permissions, MCP, personal-AI selection, model defaults and session history.
+  An old stored model ID may still require manual reselection.
 
 **Scenario: Company machine values reach OpenCode.**
 - Given the machine exports `GOOGLE_VERTEX_PROJECT` and `GOOGLE_VERTEX_LOCATION`
@@ -244,6 +275,26 @@ the managed OpenCode wrapper, so resumed agents connect to the shared service.
 - When the user starts an agent on a `google-vertex` model
 - Then the provider uses those values and the isolated credential, and the default
   application credential and the gcloud core project stay unchanged
+
+**Scenario: A login changes while an agent stays open.**
+- Given an existing server with retained Gemini and Vertex Claude sessions
+  and a separate usable ordinary Google login
+- When the owner replaces the isolated credential
+- Then the next request in each session and in a fresh session uses the new
+  credential without restart. A replacement during acquisition prevents stale
+  dispatch. A failed request is never replayed by the adapter. Shell, tools
+  and MCP keep their ordinary environment, including explicit overrides.
+
+**Scenario: Update and removal.**
+- Given an owned prior generation and a private configuration preimage
+- When applying twice, changing settings, disabling the route and reversing
+  the update in a disposable home
+- Then each enabled generation resolves once, disablement withdraws only the
+  owned registration, and reversal restores the paired preimages. Never
+  delete credentials. Verify package-before-config ordering for activation
+  and registration-before-package removal for retirement. A partial update
+  must not allow ambient authentication. Keep a restored legacy route out of
+  use until verified.
 
 **Scenario: A personal machine without machine values.**
 - Given neither variable is exported and the user set a local `vertex_project`
@@ -354,13 +405,16 @@ owner's approval.
 
 | Value | Source | Consumer | Never |
 |---|---|---|---|
-| `GOOGLE_VERTEX_PROJECT`, `GOOGLE_VERTEX_LOCATION` | Machine environment (profile.d and environment.d), or the user's local answers | `google-vertex` provider through `{env:...}` | Written into source or defaults |
-| Vertex credential | `vertex-reauth`, in the user's isolated gcloud directory | `google-vertex` provider `keyFilename` | Default ADC, gcloud core project, logs |
+| Vertex project and location | Machine environment (profile.d and environment.d), else local answers per field | Provider settings via environment references or local literals, checked against the private binding | Machine-specific values in public source or defaults |
+| Vertex credential | `vertex-reauth`, in the user's isolated gcloud directory | Per-request isolated server hook for `google-vertex` | Default ADC, VM identity, gcloud core project, child environment, logs |
 
-**Text Equivalent:** Project and location come from the machine or the user's
-own answers and reach OpenCode only through environment references. The
-credential comes only from the user's own `vertex-reauth` sign-in and stays
-isolated from the default credential.
+**Text Equivalent:** Machine values reach the provider through environment
+references; local answers supply missing fields. The isolated hook checks
+the effective binding and reads this user's current login on each request.
+It cannot use ordinary ADC or the VM identity, alter the ordinary project,
+export credentials to children or log them. The [request flow](opencode-vertex-isolation.md#visual-evidence)
+specifies the server boundary and ordering. Source: OpenCode section above.
+Distribution maintainers update these views when input or routing rules change.
 
 | User unit | Runs | Starts | Depends on |
 |---|---|---|---|

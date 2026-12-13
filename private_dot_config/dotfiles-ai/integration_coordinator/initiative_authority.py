@@ -184,11 +184,18 @@ def read_grant(custody: l.Custody, identity: str) -> tuple[dict, dict]:
     return proposal, snapshot
 
 
-def _mutation_stop(custody: l.Custody, identity: str, proposal: dict, binding: dict, now: str) -> str | None:
+def _grant_stop(custody: l.Custody, identity: str, proposal: dict, now: str) -> str | None:
     if custody.optional_link("initiative_revocation", identity) is not None:
         return "initiative_grant_revoked"
     if not l.initiative_time(proposal["approved_at"]) <= l.initiative_time(now) < l.initiative_time(proposal["expires_at"]):
         return "initiative_grant_inactive"
+    return None
+
+
+def _mutation_stop(custody: l.Custody, identity: str, proposal: dict, binding: dict, now: str) -> str | None:
+    stopped = _grant_stop(custody, identity, proposal, now)
+    if stopped:
+        return stopped
     if proposal["binding"] != l.initiative_binding(binding):
         return "initiative_qualification_changed"
     return None
@@ -305,8 +312,13 @@ class CustodyAuthority:
 
     def _live_stop(self, identity: str, proposal: dict) -> str | None:
         try:
+            # A stopped grant needs no live model catalog, actor or writer
+            # connection to establish that only observation is permitted.
+            stopped = _grant_stop(self.custody, identity, proposal, self.clock())
+            if stopped:
+                return stopped
             stop = _mutation_stop(self.custody, identity, proposal, self.current_binding(), self.clock())
-        except (ValueError, OSError, core.Unavailable, core.Ambiguous, core.Conflict):
+        except (ValueError, OSError, RuntimeError):
             return "initiative_authority_unavailable"
         if stop is None and "launch" not in proposal["allowed_operations"]:
             return "initiative_operation_unapproved"
