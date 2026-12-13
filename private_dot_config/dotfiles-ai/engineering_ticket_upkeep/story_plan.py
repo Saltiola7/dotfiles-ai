@@ -5,7 +5,7 @@ import subprocess
 
 from .checkpoint import _read_blob
 from .event_preview import Notice, Projection
-from .reconciliation import Decision, MANAGED_FIELDS
+from .reconciliation import Decision, MANAGED_FIELDS, outcome_status
 from .render import render_completion
 from .story_effects import (
     Changes, Grant, Intent, NativeStory, Operation, Qualification, Result, TERMINAL, digest,
@@ -33,6 +33,20 @@ def _summary(root: Path, item: Projection, grant: Grant) -> Step | None:
         return None
     proof = digest((pin.digest, sorted((m.id, sorted(m.evidence)) for m in progress.members)))
     return Step("comment", (("comment", body),), proof)
+
+
+def completion_conflict(notice: Notice, item: Projection, grant: Grant, state: State,
+                        native: NativeStory) -> Result | None:
+    """A closed flag cannot certify a changed or missing completion report."""
+    if not state.comment:
+        return None
+    intent, receipt = state.comment
+    summary = _summary(notice.worktree, item, grant)
+    if (not summary or not item.progress or outcome_status(item.work, item.progress) != "Done"
+            or intent.proof != summary.proof or intent.payload != digest(summary.changes)
+            or not matches_effect(intent, native, grant, receipt)):
+        return Result(state.key, "held", "completion_changed", "comment")
+    return None
 
 
 def _labels(value: str) -> Changes:
@@ -89,18 +103,21 @@ def steps(notice: Notice, item: Projection, decision: Decision, grant: Grant, po
     # Existing comments are never replaced. An earlier append with a changed
     # proof, missing marker or different author needs human reconciliation.
     done = desired == "Done" and "status" in item.binding.managed_fields
-    summary = _summary(notice.worktree, item, grant) if done else None
-    if done and (summary is None or "comment" not in allowed):
+    if done and "comment" not in allowed:
         return Result(key, "held", "completion_not_authorized", "comment")
+    proof = None
     if state.comment:
-        intent, receipt = state.comment
-        if (not summary or intent.proof != summary.proof or intent.payload != digest(summary.changes)
-                or not matches_effect(intent, native, grant, receipt)):
-            return Result(key, "held", "completion_changed", "comment")
+        if conflict := completion_conflict(notice, item, grant, state, native):
+            return conflict
+        proof = state.comment[0].proof
     elif native.summaries:
         return Result(key, "held", "unattributed_summary", "comment")
-    elif summary:
+    elif done:
+        summary = _summary(notice.worktree, item, grant)
+        if not summary:
+            return Result(key, "held", "completion_not_authorized", "comment")
         work.append(summary)
+        proof = summary.proof
 
     if "status" in changes:
         terminal = desired in TERMINAL
@@ -109,7 +126,6 @@ def steps(notice: Notice, item: Projection, decision: Decision, grant: Grant, po
                 or (item.progress is None and notice.kind not in {"initiative_approved", "standalone_registered"})):
             return Result(key, "held", "transition_not_authorized", "status")
         value = workflow[desired]
-        proof = summary.proof if summary else None
         if jira:
             work.append(Step("status", (("status", value),), proof))
         else:

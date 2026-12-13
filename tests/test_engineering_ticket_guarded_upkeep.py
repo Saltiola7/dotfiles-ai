@@ -429,6 +429,38 @@ def test_comment_is_durable_and_never_reposted(tmp_path, monkeypatch, problem):
         assert case.native.issue.closed == (problem == "closed")
 
 
+@pytest.mark.parametrize("provider", ["jira", "github", "forgejo"])
+@pytest.mark.parametrize("drift", ["edited_comment", "changed_proof", "correction"])
+def test_lost_close_reply_cannot_certify_changed_completion(tmp_path, monkeypatch, provider, drift):
+    case = Case(tmp_path, provider)
+    case.adopt()
+    case.done()
+    service = case.service
+    send = service.apply
+
+    def interrupt(effect):
+        service.lose_reply = effect.intent.operation in {"status", "close"}
+        send(effect)
+
+    monkeypatch.setattr(service, "apply", interrupt)
+    assert case.sync().status == "pending" and case.native.issue.closed
+    sent = service.operations
+    service.visible = True
+    if drift == "edited_comment":
+        summary, = case.native.summaries
+        service.issues[case.key] = replace(case.native, summaries=(replace(summary, body="Edited"),))
+    elif drift == "changed_proof":
+        case.done("different-merge")
+    else:
+        assert case.item.progress
+        case.save(replace(case.item, progress=replace(case.item.progress, pending_follow_up=True)),
+                  kind="verified_delivery", evidence="verified_delivery")
+    result = case.sync()
+    assert result.status == "held" and result.reason == "completion_changed"
+    assert case.sync().status == "held"
+    assert case.native.issue.closed and service.operations == sent
+
+
 @pytest.mark.parametrize("problem", [
     "missing_comment", "missing_evidence", "missing_report", "wrong_pin", "wrong_member", "correction",
     "incomplete", "unknown_acceptance", "retirement", "rejected",

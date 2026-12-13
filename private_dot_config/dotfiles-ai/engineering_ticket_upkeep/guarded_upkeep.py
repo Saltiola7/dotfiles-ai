@@ -11,7 +11,7 @@ from .story_effects import (
     Effect, Grant, Grants, Intent, NativeStory, Operation, Qualification, Result, StoryAdapter, digest, identifier,
 )
 from .story_journal import Changed, Journal, State
-from .story_plan import Step, matches_effect, steps
+from .story_plan import Step, completion_conflict, matches_effect, steps
 
 
 def _grant(item: Projection, grants: tuple[Grant, ...], port: Qualification) -> Grant | None:
@@ -98,6 +98,16 @@ class Writer:
             return None
         return observed
 
+    def closed_result(self, state: State, native: NativeStory) -> Result:
+        conflict = completion_conflict(self.admission.saved.notice, self.item, self.grant, state, native)
+        if conflict:
+            return conflict
+        if state.pending and state.pending.operation in {"close", "status"}:
+            if state.pending.proof and (not state.comment or state.comment[0].proof != state.pending.proof):
+                return Result(state.key, "held", "completion_changed", "comment")
+            return Result(state.key, "verified", "closure_verified")
+        return Result(state.key, "unchanged", "preserve_closed_story")
+
     def prepare(self, state: State) -> Prepared | Result:
         """Read the whole overlap set; only this outcome can receive an effect."""
         key = state.key
@@ -147,7 +157,7 @@ class Writer:
             if not self.current():
                 return Result(key, "held", "authority_changed")
             self.journal.remember(state, native)
-            return Result(key, "unchanged", decision.reason)
+            return self.closed_result(state, native)
         if decision.action not in {"create", "follow_up", "update", "noop"}:
             return Result(key, "held", decision.reason)
 
@@ -218,9 +228,7 @@ class Writer:
         if not matches_effect(intent, current, self.grant, observation.receipt):
             return Result(key, "held", "competing_edit", intent.operation)
         if current.issue.closed:
-            if intent.operation in {"close", "status"}:
-                return Result(key, "verified", "closure_verified")
-            return Result(key, "unchanged", "preserve_closed_story")
+            return self.closed_result(state, current)
         return None
 
     def dispatch(self, state: State, prepared: Prepared) -> Result | None:
