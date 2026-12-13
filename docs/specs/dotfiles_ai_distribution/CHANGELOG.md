@@ -1,5 +1,12 @@
 # dotfiles-ai Distribution Changelog
 
+## WORKER-POLICY-004 — Refresh PR #470 after #474
+
+Reconcile `0a733b4b` with `main` at `09255100` for fresh CI. The worker
+policy, CLI and benchmark checksum carry over unchanged. Validation covers
+Linux preferences, guarded ticket updates, rollback and merge completion.
+Source-only update to PR #470. No deployment or Gate Exceptions.
+
 ## WORKER-POLICY-003 — Reconcile the CLI benchmark after #471
 
 Update the benchmark checksum for the CLI that combines the worker

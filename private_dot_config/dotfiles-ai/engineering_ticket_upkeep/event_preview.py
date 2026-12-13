@@ -106,6 +106,22 @@ def _event_matches(notice: Notice, saved: SavedEvent, enrollment: Enrollment) ->
     return not notice.gates
 
 
+def _progress_section(work: Work, progress: Progress | None) -> str:
+    """Preview and sync must agree even when only some members have reported."""
+    if not work.members or work.kind == "outside":
+        return ""
+    members = {member.id: member for member in progress.members} if progress else {}
+    lines = ["", "## Progress", ""]
+    for name in sorted(work.members):
+        member = members.get(name)
+        if not _LOCATOR.fullmatch(name) or (member and member.phase not in {"planned", "active", "review", "retired"}):
+            raise ValueError("invalid member projection")
+        verified = member is not None and member.delivered is True
+        phase = member.phase if member else "awaiting evidence"
+        lines.append(f"- [{'x' if verified else ' '}] {name}: {'delivered' if verified else phase}")
+    return "\n".join(lines) + "\n"
+
+
 def _resolve_story(story: Story, event: SavedEvent, enrollment: Enrollment,
                    committed: tuple[str, str]) -> tuple[Work, Binding, Progress | None]:
     work, request = story.work, story.request
@@ -158,14 +174,44 @@ def _resolve_story(story: Story, event: SavedEvent, enrollment: Enrollment,
             artifact_id: _read_blob(notice.worktree, work.source_revision, path)
             for artifact_id, path in paths.items()
         }
-        fields["description"] = render_description(key.work_id, rendering, blobs)
+        fields["description"] = render_description(key.work_id, rendering, blobs) + _progress_section(work, progress)
     elif story.paths or story.rendering is not None:
         raise ValueError("unapproved artifacts")
     return replace(work, fields=frozenset(fields.items())), Binding(key, work.source_revision, request.fields), progress
 
 
-def preview(notice: Notice, facts: ReadFacts, *, enabled: bool = False) -> Preview:
-    """Recompute the approved scope without dispatching, storing or logging proposals."""
+@dataclass(frozen=True)
+class Projection:
+    story: Story
+    work: Work
+    binding: Binding
+    progress: Progress | None
+
+
+@dataclass(frozen=True)
+class Admission:
+    saved: SavedEvent
+    enrollment: Enrollment
+    projections: tuple[Projection, ...]
+    excluded: tuple[Decision, ...]
+
+    def current(self, facts: ReadFacts) -> bool:
+        notice = self.saved.notice
+        current = tuple(item for item in facts.enrollments(notice.worktree) if item.worktree == notice.worktree)
+        return (current == (self.enrollment,) and facts.saved_event(notice) == self.saved
+                and _event_matches(notice, self.saved, self.enrollment))
+
+    def decide(self, inventories: list[Inventory]) -> tuple[Decision, ...]:
+        proposals = plan(
+            (p.work for p in self.projections), (p.binding for p in self.projections), inventories,
+            (p.progress for p in self.projections if p.progress is not None),
+            (p.story.refinement for p in self.projections if p.story.refinement is not None),
+        )
+        return tuple(sorted((*self.excluded, *proposals), key=lambda item: item.key))
+
+
+def admit(notice: Notice, facts: ReadFacts, *, enabled: bool) -> Admission | Preview:
+    """Resolve immutable inputs once. Callers must check freshness around external reads."""
     if enabled is not True:
         return Preview("skip", "disabled")
     if (not _LOCATOR.fullmatch(notice.locator) or not _OID.fullmatch(notice.revision)
@@ -192,11 +238,7 @@ def preview(notice: Notice, facts: ReadFacts, *, enabled: bool = False) -> Previ
         grouped[story.work.key].add(story)
 
     decisions: list[Decision] = []
-    work: list[Work] = []
-    bindings: list[Binding] = []
-    inventories: list[Inventory] = []
-    progress: list[Progress] = []
-    refinements: list[Refinement] = []
+    projections: list[Projection] = []
     for key, entries in sorted(grouped.items()):
         if len(entries) != 1:
             decisions.append(Decision(key, "hold", "contradictory_story_authority"))
@@ -210,27 +252,22 @@ def preview(notice: Notice, facts: ReadFacts, *, enabled: bool = False) -> Previ
         except (OSError, ValueError, subprocess.SubprocessError):
             decisions.append(Decision(key, "hold", "story_binding_unverified"))
             continue
-        work.append(projected)
-        bindings.append(binding)
-        if current is not None:
-            progress.append(current)
-        if story.refinement is not None:
-            refinements.append(story.refinement)
+        projections.append(Projection(story, projected, binding, current))
+    return Admission(saved, enrollment, tuple(projections), tuple(decisions))
 
-    # Recheck before provider reads and again after them. Reads grant no write
-    # authority, and a changed snapshot must never publish stale proposals.
-    def unchanged() -> bool:
-        current = tuple(item for item in facts.enrollments(notice.worktree) if item.worktree == notice.worktree)
-        return (current == enrollments and facts.saved_event(notice) == saved
-                and _event_matches(notice, saved, enrollment))
 
+def preview(notice: Notice, facts: ReadFacts, *, enabled: bool = False) -> Preview:
+    """Recompute the approved scope without dispatching, storing or logging proposals."""
+    admission = admit(notice, facts, enabled=enabled)
+    if isinstance(admission, Preview):
+        return admission
+    inventories: list[Inventory] = []
     try:
-        if not unchanged():
+        if not admission.current(facts):
             return Preview("hold", "event_authority_changed")
-        for item in work:
-            key = item.key
-            story, = grouped[key]
-            pin = story.request.issue_key
+        for item in admission.projections:
+            key = item.work.key
+            pin = item.story.request.issue_key
             try:
                 inventory = facts.inventory(key)
             except (OSError, RuntimeError):
@@ -238,10 +275,9 @@ def preview(notice: Notice, facts: ReadFacts, *, enabled: bool = False) -> Previ
             if inventory.key != key or inventory.approved_issue not in (None, pin):
                 inventory = Inventory(key, complete=False)
             inventories.append(replace(inventory, approved_issue=pin))
-        if not unchanged():
+        if not admission.current(facts):
             return Preview("hold", "event_authority_changed")
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         return Preview("hold", "event_authority_unavailable")
 
-    decisions.extend(plan(work, bindings, inventories, progress, refinements))
-    return Preview("planned", "evaluated", tuple(sorted(decisions, key=lambda item: item.key)))
+    return Preview("planned", "evaluated", admission.decide(inventories))
