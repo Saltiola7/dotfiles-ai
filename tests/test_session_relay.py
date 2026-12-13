@@ -292,6 +292,97 @@ def test_missing_request_boundary_and_unrelated_mentions_do_not_complete_a_round
     assert row["kind"] == "result" and row["hold"] is None
 
 
+def test_another_answer_referencing_this_request_does_not_block_recovery(setup):
+    reopen, plan, service, _ = setup
+    key = reopen().start(plan)
+    reopen().step(key)
+    request = service.consume(A)["metadata"]["request"]
+    other = service.consume(B)["metadata"]["request"]
+    service.answer(A, other, evidence=request)
+    reopen().step(key)
+    service.answer(A, request, summary="Recovered")
+    row = reopen().step(key)["items"][0]
+    assert row["summary"] == "Recovered" and not row["hold"]
+    assert not reopen().step(key)["items"][0]["conflict"]
+
+
+def test_earlier_sequence_cannot_finish_a_newer_round_of_progress(setup):
+    reopen, initial, service, policy = setup
+    plan = replace(initial, recipients=initial.recipients[:1], wake_limit=2)
+    policy.allowed = plan.digest
+    key = reopen().start(plan)
+    reopen().step(key)
+    request = service.consume(A)["metadata"]["request"]
+    service.answer(A, request, 5, "progress", "Rechecking")
+    reopen().step(key)
+    service.answer(A, request, 4, "result", "Obsolete")
+    report = reopen().step(key)
+    row, = report["items"]
+    assert row["summary"] == "Rechecking" and row["conflict"]
+    assert report["return"] == "pending" and [sid for sid, _ in service.posts] == [A]
+
+
+def test_all_outstanding_decisions_remain_visible_across_status_pages(setup):
+    reopen, plan, service, _ = setup
+    key = reopen().start(plan)
+    reopen().step(key)
+    request = service.consume(A)["metadata"]["request"]
+    service.answer(A, request, 1, "progress")
+    for n in range(2, 11):
+        service.answer(A, request, n, "question", f"Question {n}?")
+    service.answer(A, request, 11, "finding", "See results")
+    service.answer(A, request, 12, "progress")
+    service.answer(B, service.consume(B)["metadata"]["request"], 1, "blocker", "Waiting")
+    report = reopen().step(key)
+    items = []
+    while True:
+        assert report["decisions"] == 10 and report["total"] == 11
+        assert 0 < len(report["items"]) <= 8 and len(l.canonical(report)) <= 4096
+        items.extend(report["items"])
+        if report["cursor"] is None:
+            break
+        report = relay.status(reopen().store, key, report["cursor"])
+    assert [row["summary"] for row in items] == [*(f"Question {n}?" for n in range(2, 11)), "See results", "Waiting"]
+    assert [row["session"] for row in items] == [A] * 10 + [B]
+    service.answer(A, request, 13, "result", "Done")
+    closed = reopen().step(key)
+    assert [row["kind"] for row in closed["items"]] == ["result", "blocker"]
+    assert closed["decisions"] == 1 and [s for s, _ in service.posts].count(ORIGIN) == 1
+
+
+def test_out_of_range_usage_cannot_strand_another_recipient(setup):
+    reopen, plan, service, _ = setup
+    key = reopen().start(plan)
+    reopen().step(key)
+    for sid, tokens in ((A, 2**63), (B, 10)):
+        response = service.answer(sid, service.consume(sid)["metadata"]["request"])
+        response["tokens"] = {"total": tokens}
+    report = reopen().step(key)
+    assert [item["kind"] for item in report["items"]] == ["result", "result"]
+    assert report["usage"]["tokens"] is None
+
+
+def test_changed_producer_during_exact_reply_read_is_not_accepted(setup, monkeypatch):
+    reopen, plan, service, _ = setup
+    key = reopen().start(plan)
+    reopen().step(key)
+    reply = service.answer(A, service.consume(A)["metadata"]["request"])
+    service.answer(B, service.consume(B)["metadata"]["request"])
+    read = service.client.message
+
+    def move(sid, mid):
+        item = read(sid, mid)
+        if mid == reply["id"]:
+            service.sessions[A]["location"] = {"directory": "/other"}
+        return item
+
+    monkeypatch.setattr(service.client, "message", move)
+    first, second = reopen().step(key)["items"]
+    assert first["hold"] and first["kind"] is None
+    assert second["kind"] == "result"
+    assert [sid for sid, _ in service.posts] == [A, B]
+
+
 def test_progress_is_silent_and_a_stopped_authority_cannot_notify(setup):
     reopen, plan, service, policy = setup
     key = reopen().start(plan)
@@ -379,6 +470,42 @@ def test_changed_role_during_final_availability_read_holds_the_claim(setup, monk
     monkeypatch.setattr(service.client, "available", change)
     row = reopen().step(key)["items"][0]
     assert not service.posts and row["state"] == "claimed" and row["hold"]
+
+
+@pytest.mark.parametrize("change", ["conflict", "producer", "revision"])
+def test_digest_rechecks_its_sources_after_claim_before_post(setup, monkeypatch, change):
+    reopen, initial, service, policy = setup
+    plan = replace(initial, recipients=initial.recipients[:1], wake_limit=2)
+    policy.allowed = plan.digest
+    key = reopen().start(plan)
+    reopen().step(key)
+    request = service.consume(A)["metadata"]["request"]
+    service.answer(A, request, summary="First")
+    available = service.client.available
+    reads = []
+
+    def interleave(route, mid):
+        assert route == plan.origin
+        ready = available(route, mid)
+        reads.append(mid)
+        if len(reads) == 2:
+            if change == "conflict":
+                service.answer(A, request, 2, summary="Contradiction")
+                assert reopen().step(key)["items"][0]["conflict"]
+            elif change == "producer":
+                service.sessions[A]["agent"] = "plan"
+            else:
+                policy.revision = "a" * 40
+        return ready
+
+    monkeypatch.setattr(service.client, "available", interleave)
+    report = reopen().step(key)
+    assert report["return"] == "claimed" and report["return_hold"]
+    assert report["items"][0]["summary"] == "First"
+    service.sessions[A]["agent"] = "build"
+    policy.revision = HEAD
+    reopen().step(key)
+    assert [sid for sid, _ in service.posts] == [A]
 
 
 def test_direct_single_turn_and_bounded_preview(setup):

@@ -16,7 +16,7 @@ def public_text(value: object, maximum: int = 256) -> str:
     """Refuse private-looking material rather than truncating or rewriting it."""
     text = l.text(value, maximum)
     if (not text.isprintable() or not text.strip()
-            or re.search(r"(?i)(?:https?://|(?:^|\s)[~/]|@|-----BEGIN|bearer\s|"
+            or re.search(r"(?i)(?:https?://|(?<![\w.-])[~/]|@|-----BEGIN|bearer\s|"
                          r"(?:secret|password|credential|api[-_ ]?key|token|authorization)\s*[:= ]|"
                          r"(?:gh[pousr]_|sk-|xox[baprs]-|AKIA)[\w-]+|[a-z0-9_+=-]{40,})", text)):
         raise core.Invalid("relay_private_text")
@@ -192,16 +192,33 @@ def _latest(db: sqlite3.Connection, request: str) -> sqlite3.Row | None:
                       (request,)).fetchone()
 
 
-def _item(db: sqlite3.Connection, row: sqlite3.Row, route: Route) -> dict:
-    answer = _latest(db, row["request"])
+def _visible(db: sqlite3.Connection, key: str, offset: int) -> list[sqlite3.Row]:
+    """One terminal, otherwise all open decisions/findings, otherwise latest progress or pending."""
+    return db.execute("""WITH ranked AS (
+        SELECT s.ordinal, a.rowid AS answer_id, a.kind, dense_rank() OVER (
+            PARTITION BY s.ordinal ORDER BY a.kind='result' DESC,
+            a.kind IN ('question','blocker','finding') DESC,
+            CASE WHEN a.kind='progress' THEN a.sequence END DESC) AS priority
+        FROM relay_send s LEFT JOIN relay_answer a ON a.request=s.request AND a.accepted=1
+        WHERE s.exchange_id=? AND s.ordinal>0
+    ), visible AS (
+        SELECT ordinal, answer_id, count(*) OVER () AS total,
+            count(CASE WHEN kind IN ('question','blocker') THEN 1 END) OVER () AS decisions
+        FROM ranked WHERE priority=1
+    )
+    SELECT v.*,a.* FROM visible v LEFT JOIN relay_answer a ON a.rowid=v.answer_id
+    ORDER BY v.ordinal,a.sequence LIMIT 8 OFFSET ?""", (key, offset)).fetchall()
+
+
+def _item(answer: sqlite3.Row, row: sqlite3.Row, route: Route) -> dict:
     value = None
-    if answer is not None:
+    if answer["answer_id"] is not None:
         value = Answer(**_fields(wire._json(answer["payload"]), Answer))
         core._require(value.request == row["request"] and value.sequence == answer["sequence"]
                       and value.kind == answer["kind"], "relay_stored_answer_changed")
     return {"request": row["request"], "session": route.session, "host": route.host,
             "state": row["state"], "hold": row["hold"], "conflict": bool(row["conflict"]),
-            "late": bool(answer and answer["late"]), "kind": value.kind if value else None,
+            "late": bool(answer["late"]), "kind": value.kind if value else None, "sequence": answer["sequence"],
             "summary": value.summary if value else None, "evidence": value.evidence if value else None}
 
 
@@ -212,27 +229,33 @@ def status(store: ic.ExecutionStore, key: str, offset: int = 0) -> dict:
         db.execute("BEGIN")
         plan = _read(db, key)
         rows = db.execute("SELECT * FROM relay_send WHERE exchange_id=? ORDER BY ordinal", (key,)).fetchall()
-        core._require(len(rows) == len(plan.recipients) + 1 and offset < len(plan.recipients), "relay_cursor")
+        page = _visible(db, key, offset)
+        core._require(len(rows) == len(plan.recipients) + 1 and bool(page), "relay_cursor")
         for index, route in enumerate((plan.origin, *plan.recipients)):
             core._require(rows[index]["ordinal"] == index and rows[index]["request"] == plan.request(route),
                           "relay_recipient_changed")
         duplicates = db.execute("SELECT duplicates FROM relay_exchange WHERE id=?", (key,)).fetchone()[0]
-        usage = db.execute("""SELECT CASE WHEN count(tokens)=count(*) THEN sum(tokens) END FROM relay_answer
-            JOIN relay_send USING(request) WHERE exchange_id=?""", (key,)).fetchone()[0]
-        items = [_item(db, row, route) for row, route in zip(rows[1:], plan.recipients, strict=True)]
+        usage = db.execute("""SELECT CASE WHEN count(*)>0 AND count(tokens)=count(*) AND total(tokens)<=?
+            THEN CAST(total(tokens) AS INTEGER) END FROM relay_answer
+            JOIN relay_send USING(request) WHERE exchange_id=?""", (core.MAX_INTEGER, key)).fetchone()[0]
         sent = [r for r in rows if r["state"] != "pending" and not (
             plan.operation == "assignment" and r["ordinal"] == 1)]
         report = {"schema_version": 1, "exchange": key, "task": plan.task, "revision": plan.revision,
-                  "total": len(items), "return": rows[0]["state"], "return_hold": rows[0]["hold"],
-                  "decisions": sum(i["kind"] in ("question", "blocker") for i in items),
+                  "total": page[0]["total"], "recipients": len(plan.recipients),
+                  "return": rows[0]["state"], "return_hold": rows[0]["hold"], "decisions": page[0]["decisions"],
                   "usage": {"wakes": len(sent), "consumed": sum(r["state"] == "consumed" for r in sent),
                             "bytes": sum(len(r["prompt"]) for r in sent), "duplicates": duplicates, "tokens": usage},
                   "items": [], "cursor": None}
-        for n, item in enumerate(items[offset:], offset):
-            if len(report["items"]) == 8 or len(l.canonical({**report, "items": [*report["items"], item]})) > 4080:
-                report["cursor"] = n
+        for answer in page:
+            ordinal = answer["ordinal"]
+            item = _item(answer, rows[ordinal], plan.recipients[ordinal - 1])
+            if len(l.canonical({**report, "items": [*report["items"], item]})) > 4080:
                 break
             report["items"].append(item)
+        core._require(bool(report["items"]), "relay_record_over_budget")
+        following = offset + len(report["items"])
+        if following < report["total"]:
+            report["cursor"] = following
         return report
 
 
@@ -267,9 +290,9 @@ class Relay:
             else:
                 route, = plan.recipients
                 self.hosts[route.host].verify(route, worker)
-            self._allow(plan, plan.origin, approved)
             with self.store._connect(write=True) as db:
                 _initialize(db)
+                self._allow(plan, plan.origin, approved)
                 if db.execute("SELECT 1 FROM relay_exchange WHERE id=?", (plan.key,)).fetchone():
                     if _read(db, plan.key) != plan:
                         raise core.Conflict("relay_turn_already_reserved")
@@ -307,7 +330,9 @@ class Relay:
             previous = db.execute("""SELECT payload FROM relay_answer
                 WHERE request=? AND sequence=? AND accepted=1""", (request, answer.sequence)).fetchone()
             duplicate = previous is not None and previous["payload"] == payload
-            conflict = (same is not None or (previous is not None and not duplicate)
+            newer = db.execute("""SELECT 1 FROM relay_answer
+                WHERE request=? AND sequence>? AND accepted=1 LIMIT 1""", (request, answer.sequence)).fetchone()
+            conflict = (same is not None or (not duplicate and (previous is not None or newer is not None))
                         or (current is not None and current["kind"] == "result" and answer.kind == "result"
                             and not duplicate))
             late = db.execute("SELECT state FROM relay_send WHERE exchange_id=? AND ordinal=0",
@@ -336,7 +361,10 @@ class Relay:
                 cursor = None
                 break
             text = final_text(item)
-            if text and len(text.encode()) <= 2048 and text.lstrip().startswith("{") and request in text:
+            # A different answer may cite this request as evidence. Only its
+            # own request field can enroll the ID in the verification queue.
+            if (text and len(text.encode()) <= 2048 and text.lstrip().startswith("{") and request in text
+                    and l.object_value(wire._json(text)).get("request") == request):
                 pending.append((request, mid))
         else:
             if cursor is None:
@@ -393,13 +421,15 @@ class Relay:
             self._collect(plan, route, row, worker)
 
     @staticmethod
-    def _summary(db: sqlite3.Connection, plan: Plan) -> str | None:
-        replies = [_latest(db, plan.request(r)) for r in plan.recipients]
-        done = sum(bool(row and row["kind"] == "result") for row in replies)
-        needs = sum(bool(row and row["kind"] in ("blocker", "question", "finding")) for row in replies)
-        if not needs and done != len(replies):
+    def _summary(db: sqlite3.Connection, plan: Plan) -> tuple[str, dict[Route, str]] | None:
+        replies = {r: row for r in plan.recipients if (row := _latest(db, plan.request(r))) is not None}
+        done = sum(row["kind"] == "result" for row in replies.values())
+        needs = sum(row["kind"] in ("blocker", "question", "finding") for row in replies.values())
+        total = len(plan.recipients)
+        if not needs and done != total:
             return None
-        return f"{done}/{len(replies)} results, {needs} need attention, {len(replies)-done-needs} outstanding."
+        text = f"{done}/{total} results, {needs} need attention, {total-done-needs} outstanding."
+        return text, {r: row["message"] for r, row in replies.items() if row["kind"] != "progress"}
 
     def _issue(self, plan: Plan, route: Route, worker: ic.Activation | None) -> None:
         request, returning = plan.request(route), route == plan.origin
@@ -426,7 +456,7 @@ class Relay:
                 if returning and (summary is None or any(r["state"] == "consumed" and
                                   (r["hold"] or r["cursor"]) for r in rows)):
                     return
-                prompt = _prompt(plan, route, summary)
+                prompt = _prompt(plan, route, summary[0] if summary else None)
                 self._allow(plan, route, approved)
                 changed = db.execute("""UPDATE relay_send SET state='claimed',prompt=?,hold=NULL
                     WHERE request=? AND message=? AND state='pending'""",
@@ -434,10 +464,25 @@ class Relay:
                 core._require(changed == 1, "relay_claim")
             if not client.available(route, prompt["id"]):
                 raise core.Unavailable("relay_claim_held")
-            if not returning:
+            if summary:
+                for producer in summary[1]:
+                    self.hosts[producer.host].verify(producer, self._worker(plan))
+                    self._allow(plan, producer, approved)
+            else:
                 self.hosts[plan.origin.host].verify(plan.origin)
             client.verify(route, worker)
-            self._allow(plan, route, approved)
+            # The claim is durable but another observer can still discover a
+            # conflict while we check the native routes. Serialize the final
+            # decision with those observations, not the network operation.
+            with self.store._connect(write=True) as db:
+                if db.execute("""SELECT 1 FROM relay_send WHERE exchange_id=? AND
+                        (conflict OR (request=? AND (state!='claimed' OR prompt!=?))
+                         OR (? AND state='consumed' AND (hold IS NOT NULL OR cursor IS NOT NULL)))""",
+                              (plan.key, request, l.canonical(prompt), returning)).fetchone():
+                    raise core.Conflict("relay_claim_changed")
+                if returning and self._summary(db, plan) != summary:
+                    raise core.Conflict("relay_summary_changed")
+                self._allow(plan, route, approved)
             client.post(route, prompt)
 
     def step(self, key: str) -> dict:

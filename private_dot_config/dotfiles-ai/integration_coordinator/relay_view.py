@@ -111,12 +111,19 @@ def task(now: int, git: Checkout, record: dict | None, *, activation: ic.Activat
         candidate = row.get("candidate")
         if candidate:
             age = row.get("last_verified_age_seconds")
-            fresh = (type(age) is int and 0 <= age <= 300 and candidate.get("head") == git.head
-                     and git.base is not None and candidate.get("base") == git.base)
+            # Age is measured from the last successful read, which may not be
+            # the observation currently reported by the Initiative owner.
+            outcome = row.get("read_outcome")
+            status = "unknown"
+            if outcome in ("verified", "stale"):
+                fresh = (outcome == "verified" and type(age) is int and 0 <= age <= 300
+                         and candidate.get("head") == git.head and git.base is not None
+                         and candidate.get("base") == git.base)
+                status = "verified" if fresh else "stale"
             url = urlsplit(row.get("pull_url") or "")
             pr = re.fullmatch(rf"/{re.escape(git.repository or '')}/pulls?/([1-9][0-9]{{0,9}})", url.path)
             number = int(pr[1]) if pr and "https://" + url.netloc == git.origin and url.scheme == "https" else None
-            report["delivery"] = group("candidate", candidate.get("head"), "verified" if fresh else "stale",
+            report["delivery"] = group("candidate", candidate.get("head"), status,
                                        base=candidate.get("base"), pr=number, required_ci=_label(row.get("required_ci")),
                                        age_seconds=age)
     return report
@@ -198,46 +205,74 @@ def _match(query: Query, row: dict, active: dict, facts: dict) -> dict | None:
             "reason": "exact_session" if query.session else "verified_task" if owner else "metadata"}
 
 
+Assignment = tuple[ic.Activation, dict]
+
+
+def _check_time(deadline: float) -> None:
+    if time.monotonic() >= deadline:
+        raise core.Unavailable("relay_deadline")
+
+
 class Reader:
     """Run locally at each service. Only sanitized matches cross the host boundary."""
-    def __init__(self, client: Native, *, tasks: Mapping[str, dict] | None = None,
+    def __init__(self, client: Native, *, tasks: Mapping[str, Assignment] | None = None,
                  permit: Callable[[str, str | None], bool] | None = None):
         self.client, self.tasks, self.permit = client, tasks or {}, permit
+
+    def _task(self, row: dict) -> dict:
+        assignment = self.tasks.get(row["id"])
+        if assignment is None:
+            return {}
+        activation, facts = assignment
+        if (not activation.managed or row.get("parent") is not None or row.get("fork") is not None
+                or facts.get("owner") != activation.session_id or facts["cycle"]["status"] != "verified"):
+            return {}
+        try:
+            wire._session(row, activation)
+        except core.Ambiguous:
+            return {}
+        return facts
 
     def _excerpts(self, sid: str, deadline: float) -> list[str]:
         if self.permit is None or self.permit(sid, None) is not True:
             raise core.Unavailable("relay_excerpt_denied")
+        _check_time(deadline)
         rows, _ = self.client.page(sid)
         selected = []
         for row in rows:
-            if len(selected) == 2 or time.monotonic() >= deadline:
+            if len(selected) == 2:
                 break
+            _check_time(deadline)
             mid = identifier(wire._MESSAGE_ID, row["id"])
             if self.permit(sid, mid) is not True:
                 continue
+            _check_time(deadline)
             item = self.client.message(sid, mid)
             text = item.get("text") if item.get("type") == "user" and not item.get("metadata") else final_text(item)
             if safe := _label(text, 512):
                 selected.append(safe)
+        _check_time(deadline)
         return selected
 
     def read(self, query: Query, host: str, page: dict, deadline: float) -> tuple[list[dict], dict | None, list[str]]:
         core._require(self.client.host == host, "relay_wrong_host")
         active = self.client.activity()
+        _check_time(deadline)
         archived = page["archived"]
         rows, following = self.client.page(cursor=page["cursor"], archived=archived)
+        _check_time(deadline)
         matches, gaps = [], []
         seen = set()
         for row in rows:
-            if time.monotonic() >= deadline:
-                raise core.Unavailable("relay_deadline")
+            _check_time(deadline)
             sid = identifier(wire._SESSION_ID, row["id"])
             core._require(sid not in seen, "relay_ambiguous_session")
             seen.add(sid)
-            if (any((query.branch, query.pr, query.owner)) and sid not in self.tasks
+            facts = self._task(row)
+            if (not facts and (sid in self.tasks or any((query.branch, query.pr, query.owner)))
                     and "task_context_unavailable" not in gaps):
                 gaps.append("task_context_unavailable")
-            value = _match(query, row, active, self.tasks.get(sid, {}))
+            value = _match(query, row, active, facts)
             if not value:
                 continue
             if query.excerpts:
@@ -283,8 +318,7 @@ def search(readers: Mapping[str, Reader], query: Query, cursor: dict | None = No
     count = 0
     for host, page in pages.items():
         try:
-            if time.monotonic() >= deadline:
-                raise core.Unavailable("relay_deadline")
+            _check_time(deadline)
             hits, following, problems = readers[host].read(query, host, page, deadline)
             matches.extend(hits)
             count += 1

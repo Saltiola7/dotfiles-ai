@@ -162,8 +162,10 @@ class Native:
         return created
 
     def answer(self, route: Route, mid: str, since: int, worker: Activation | None = None) -> tuple[dict, int | None]:
-        producer = self.verify(route, worker)
         item = self.message(route.session, mid)
+        # Collection verifies the route before scanning. Rebind after the
+        # exact GET so a concurrent move cannot validate an old answer.
+        producer = self.verify(route, worker)
         text = final_text(item)
         core._require(text is not None and len(text.encode()) <= 2048 and item["time"]["created"] >= since
                       and item["agent"] == route.agent and item["model"] == producer["model"], "relay_answer")
@@ -171,4 +173,4 @@ class Native:
         total = usage.get("total") if isinstance(usage, dict) else None
         if text is None:
             raise core.Invalid("relay_missing_text")
-        return l.object_value(wire._json(text)), total if type(total) is int and total >= 0 else None
+        return l.object_value(wire._json(text)), total if type(total) is int and 0 <= total <= core.MAX_INTEGER else None

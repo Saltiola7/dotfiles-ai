@@ -14,6 +14,7 @@ import time
 
 from . import core, draft_worker_batch, initiative_opencode as wire, initiative_service as service
 from . import lifecycle as l, relay_view as view, session_relay as relay
+from .initiative_controller import Activation
 from .relay_native import HOSTS, UNAVAILABLE, Native
 
 
@@ -33,7 +34,7 @@ def _local_reader() -> view.Reader:
 
 
 def search(args: argparse.Namespace, readers: dict[str, view.Reader] | None = None, *,
-           task: dict | None = None) -> dict:
+           assignment: view.Assignment | None = None) -> dict:
     query = view.Query(**{k: getattr(args, k) for k in ("text", "host", "session", "role", "state", "project",
                                                         "owner", "branch", "pr", "archived")})
     cursor = None
@@ -45,8 +46,8 @@ def search(args: argparse.Namespace, readers: dict[str, view.Reader] | None = No
             host = platform.freedesktop_os_release()["ID"]
             if query.host in (None, host):
                 reader = _local_reader()
-                if task and task["owner"]:
-                    reader.tasks = {task["owner"]: task}
+                if assignment is not None:
+                    reader.tasks = {assignment[0].session_id: assignment}
                 readers[host] = reader
         except (*UNAVAILABLE, subprocess.SubprocessError):
             pass  # The view reports the missing service explicitly.
@@ -63,10 +64,11 @@ def existing(args: argparse.Namespace, custody: l.Custody) -> dict:
 
 
 def project(checkout: view.Checkout, record: dict | None, custody: l.Custody, grant: str | None, clock, *,
-            draft: bool = False) -> dict:
+            draft: bool = False) -> tuple[dict, Activation | None]:
+    """Keep the private join proof separate from the only report safe to emit."""
     observed = int(time.time())
     if grant is None or not record or not record.get("initiative"):
-        return view.task(observed, checkout, record)
+        return view.task(observed, checkout, record), None
     try:
         key = record["initiative"]["slice_id"]
         grant = l.hex_value(grant)
@@ -90,18 +92,19 @@ def project(checkout: view.Checkout, record: dict | None, custody: l.Custody, gr
                     grant, activation.activation_id, session, activation.launch.launch_digest, record["cycle_id"]):
                 facts = view.task(observed, checkout, record)
                 facts["execution"].update(status="conflicting", gap="registration_changed")
-                return facts
+                return facts, None
             facts = view.task(observed, checkout, record, activation=activation, grant=report, claims=claims)
             if facts["owner"]:
                 facts["execution"]["activation_state"] = execution.state
                 if draft:
                     facts["execution"].update(source="draft-worker-batch", revision=checkout.head, status="verified")
-            return facts
+                return facts, activation
+            return facts, None
     except (*UNAVAILABLE, sqlite3.Error):
         pass
     report = view.task(observed, checkout, record)
     report["execution"]["gap"] = "grant_unavailable"
-    return report
+    return report, None
 
 
 def preview(offset: int) -> dict:

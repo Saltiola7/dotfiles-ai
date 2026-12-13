@@ -28364,10 +28364,10 @@ def command_session_relay(args):
                     if record:
                         record = {**record, "initiative": effective_initiative(record),
                                   "gates": {k: record["gates"][k] for k in GATES}}
-                    report = relay_cli.project(relay_checkout(root, record), record, custody,
-                                               args.grant or args.draft_grant, now, draft=bool(args.draft_grant))
+                    report, activation = relay_cli.project(relay_checkout(root, record), record, custody,
+                                                           args.grant or args.draft_grant, now, draft=bool(args.draft_grant))
             if args.relay_action == "search":
-                report = relay_cli.search(args, task=report)
+                report = relay_cli.search(args, assignment=(activation, report) if activation else None)
         relay_cli.emit(report)
     except (OSError, RuntimeError, ValueError, TypeError, KeyError, ImportError, sqlite3.Error, subprocess.SubprocessError):
         fail("session relay: invalid selection or unavailable evidence")

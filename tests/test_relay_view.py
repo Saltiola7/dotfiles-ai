@@ -77,6 +77,38 @@ def test_excerpts_require_narrow_permission_and_filter_tools_and_private_data():
         view.Query(excerpts=True)
 
 
+@pytest.mark.parametrize("label", ["cwd=/private/checkout", "see '/private/checkout'", "source=~/private/checkout"])
+def test_embedded_local_paths_are_not_titles_or_excerpts(label):
+    s = Service()
+    s.sessions[A]["title"] = label
+    s.messages[A, "msg_Path"] = {"id": "msg_Path", "type": "user", "text": label}
+    query = view.Query(host="omarchy", session=A, excerpts=True)
+    result = view.search({"omarchy": view.Reader(s.client, permit=lambda *_: True)}, query)
+    row, = result["items"]
+    assert row["title"] is None and row["excerpts"] == []
+
+
+@pytest.mark.parametrize("excerpts", [False, True])
+def test_empty_read_completing_after_deadline_is_a_coverage_gap(monkeypatch, excerpts):
+    service = Service()
+    service.sessions = {A: session(A)}
+    page = service.client.page
+    now = 0
+
+    def delayed(sid=None, *args, **kwargs):
+        nonlocal now
+        if (sid is not None) == excerpts:
+            now = 16
+            return [], None
+        return page(sid, *args, **kwargs)
+
+    monkeypatch.setattr(view.time, "monotonic", lambda: now)
+    monkeypatch.setattr(service.client, "page", delayed)
+    query = view.Query(host="omarchy", session=A, excerpts=excerpts)
+    report = view.search({"omarchy": view.Reader(service.client, permit=lambda *_: True)}, query)
+    assert report["coverage"] != "complete" and report["gaps"]["omarchy"]
+
+
 def test_archive_opt_in_and_native_pagination_do_not_mix_scopes(monkeypatch):
     s = Service()
     get = s.request
@@ -131,7 +163,7 @@ def test_linked_task_joins_only_verified_authorities_and_never_exports_local_joi
                              "manifest_commit": "a" * 40, "depends_on": ["plan"], "execution_owner": "build"},
               "gates": {"review_integrate": {"result": "pending"}}, "evidence": "private_body"}
     grant = {"initiative_id": "book", "slices": [{"slice_id": "index", "state": "waiting",
-             "reason": "await_ci", "next_action": "wait", "required_ci": "pending",
+             "reason": "await_ci", "next_action": "wait", "required_ci": "pending", "read_outcome": "verified",
              "candidate": {"base": "2" * 40, "head": HEAD}, "last_verified_age_seconds": 4,
              "pull_url": "https://forge.example.invalid/example/fixture/pull/12"}],
              "repair": {"remaining": 0}, "private": "private_body"}
@@ -142,10 +174,33 @@ def test_linked_task_joins_only_verified_authorities_and_never_exports_local_joi
     assert facts["discovery"]["depends_on"] == ["plan"] and facts["execution"]["remaining"] == 0
     assert facts["discovery"]["write_set"] == ["cli.py"]
     assert all(v not in str(facts) for v in ("private_body", launch.checkout, approval.grant_id, "https://"))
+    service = Service()
+    sid = activation.session_id
+    worker = session(sid, agent=launch.agent, location={"directory": launch.checkout})
+    reader = view.Reader(service.client, tasks={sid: (activation, facts)})
+    query = view.Query(host="omarchy", session=sid, archived=True)
+    for change in ({}, {"agent": "plan"}, {"parentID": A}, {"fork": A},
+                   {"location": {"directory": "/different"}}, {"time": {"created": 100, "archived": 200}}):
+        service.sessions = {sid: {**worker, **change}}
+        page = view.search({"omarchy": reader}, query)
+        match, = page["items"]
+        if change:
+            assert match["owner"] is None and match["task"] is None
+            assert "task_context_unavailable" in page["gaps"]["omarchy"]
+        else:
+            assert match["owner"] == sid and match["task"] == "index"
+        assert launch.checkout not in str(page)
     assert view.task(10, git, record)["owner"] is None
     assert view.task(10, git, None)["cycle"]["status"] == "unknown"
     moved = view.task(10, replace(git, checkout="/different"), record, activation=activation)
     assert moved["owner"] is None and moved["cycle"]["status"] == "conflicting"
+    row = grant["slices"][0]
+    for outcome, status in (("stale", "stale"), ("untrusted", "unknown"), ("unavailable", "unknown")):
+        # A successful read four seconds ago doesn't verify the latest observation.
+        row.update(read_outcome=outcome, required_ci="stale" if outcome == "stale" else "unavailable")
+        changed = view.task(10, git, record, activation=activation, grant=grant)
+        assert changed["delivery"]["status"] == status
+    row.update(read_outcome="verified", required_ci="pending")
     grant["slices"][0]["candidate"]["head"] = "0" * 40
     assert view.task(10, git, record, activation=activation, grant=grant)["delivery"]["status"] == "stale"
     grant["initiative_id"] = "other"
@@ -184,14 +239,16 @@ def test_managed_task_requires_exact_begin_proof_in_the_selected_journal(enrolle
         return relay_cli.project(checkout, selected, custody, grant, helper.now, draft=draft)
 
     history = writer.store.history(activation.activation_id)
-    result = project(approval["authorization_digest"])
+    result, binding = project(approval["authorization_digest"])
+    assert binding == activation
     assert result["owner"] == activation.session_id and result["execution"]["status"] == "verified"
     assert grant not in str(result) and str(task) not in str(result)
     if draft:
         assert result["discovery"]["write_set"] == spec["slice-a"]["write_set"]
     for field in ("session_digest", "grant_digest", "activation_digest", "launch_digest", "cycle_id"):
         changed = {**proof, field: "other" if field == "cycle_id" else "a" * 64}
-        report = project(custody.write("initiative_begin", changed))
+        report, binding = project(custody.write("initiative_begin", changed))
+        assert binding is None
         assert report["owner"] is None and report["execution"]["status"] == "conflicting", field
     assert writer.store.history(activation.activation_id) == history
 
