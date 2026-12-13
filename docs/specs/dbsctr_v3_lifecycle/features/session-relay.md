@@ -120,10 +120,15 @@ replies back into the queue.
 
 Number each read per request before contacting the service. Only the latest
 read may advance that request or set a hold. Wait for the latest scans of
-consumed requests to finish before claiming a digest. After the claim,
-recheck each contributing producer and exact reply, then the journal and
-permission. A concurrent read alone cannot cancel the return. A changed
-result, new hold or conflict stops the send.
+consumed requests to finish before claiming a digest. A hold on **any**
+recipient, even one still queued, blocks both the claim and the final send.
+Other recipients' replies and open decisions remain visible in `status`.
+
+After the claim, recheck each contributing producer and exact reply, then
+the journal and permission. A concurrent read alone cannot cancel the
+return. A changed result or conflict stops the send. If a hold clears
+before the claim, the next tick can proceed. After a claim, only inspect
+the reserved message, even if the hold clears.
 Replays cannot spend a wake twice. A return goes only to its original owner.
 
 | Concern | Decision |
