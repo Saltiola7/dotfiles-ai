@@ -41,7 +41,7 @@ def _render(path: str, **overrides: object) -> str:
                 "version": "1.18.25",
                 "vertex_project": "local-project",
                 "vertex_location": "global",
-                "vertex_credentials": "/shared/credentials.json",
+                "vertex_credentials": "/shared/application_default_credentials.json",
                 "vertex_account": "",
             },
             "herdr": {"host_enabled": False},
@@ -183,16 +183,18 @@ def test_remote_agent_wrappers_force_per_user_state_and_adc(monkeypatch) -> None
     assert 'exec-managed' not in opencode
     assert "/shared/state" not in opencode + codex
     assert 'export CODEX_HOME="$HOME/.local/state/dotfiles-ai/codex"' in codex
-    # An explicitly configured credential is honoured on remote exactly as on
-    # the Mac; the provider reads it via keyFilename instead of the default ADC.
-    assert 'ADC="/shared/credentials.json"' in vertex
+    # The private binding and login helper select the same explicit file.
+    binding = json.loads(_render("private_dot_config/dotfiles-ai/opencode-vertex/private_binding.json.tmpl"))
+    assert binding["credentials"] == "/shared/application_default_credentials.json"
+    assert f'ADC="{binding["credentials"]}"' in vertex
+    assert binding["credentials"] not in json.dumps(config)
     assert '$HOME/.config/gcloud/application_default_credentials.json' not in vertex
     assert 'refusing the default ADC' in vertex
     # RHEL target (INT-107): the built-in google-vertex provider; the old ID is gone.
-    assert "google-vertex-anthropic" not in config["provider"]
-    assert config["provider"]["google-vertex"]["options"] == {
+    assert not {"google-vertex", "google-vertex-anthropic"} & config["provider"].keys()
+    assert config["providers"]["google-vertex"]["settings"] == {
         "project": "local-project", "location": "global",
-        "googleAuthOptions": {"keyFilename": "/shared/credentials.json"},
+        "transport": "http", "accessToken": "dotfiles-ai.isolated-vertex.v1",
     }
 
 
@@ -207,8 +209,10 @@ def test_remote_vertex_credential_defaults_to_an_isolated_path(monkeypatch) -> N
     isolated = ".config/gcloud-vertex/application_default_credentials.json"
     # Both renders resolve the same isolated credential on remote.
     assert f'ADC="$HOME/{isolated}"' in vertex
-    key = config["provider"]["google-vertex"]["options"]["googleAuthOptions"]["keyFilename"]
-    assert key.endswith("/" + isolated)
+    binding = json.loads(_render("private_dot_config/dotfiles-ai/opencode-vertex/private_binding.json.tmpl",
+                                 **unconfigured))
+    assert binding["credentials"] == str(Path.home() / isolated)
+    assert isolated not in json.dumps(config)
     # Nothing in the remote render touches the default ADC: the only permitted
     # reference is vertex-reauth's own refusal of it.
     default_adc = "gcloud/application_default_credentials.json"

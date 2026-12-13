@@ -1,11 +1,12 @@
 # dotfiles-ai Distribution Changelog
 
-## WORKER-POLICY-004 — Refresh PR #470 after #474
+## WORKER-POLICY-004 — Refresh PR #470 after #474 and #472
 
-Reconcile `0a733b4b` with `main` at `09255100` for fresh CI. The worker
-policy, CLI and benchmark checksum carry over unchanged. Validation covers
-Linux preferences, guarded ticket updates, rollback and merge completion.
-Source-only update to PR #470. No deployment or Gate Exceptions.
+Gate Commit `8c22bcc5` reconciled `0a733b4b` with `main` at `09255100`.
+The refresh to `98e526cc` preserves both distribution updates and the CLI
+benchmark checksum. Validation covers Linux preferences, guarded ticket
+updates, offline Vertex routing, rollback and merge completion. Source-only
+update to PR #470 into `main`. No deployment or Gate Exceptions.
 
 ## WORKER-POLICY-003 — Reconcile the CLI benchmark after #471
 
@@ -38,6 +39,21 @@ registration and delivery. Restore the matched readers and policy together
 for rollback. Draft PR to `main` with verified merge required. No Gate
 Exceptions. The paired rollout owns deployment after controller and
 permission changes land.
+
+## RHEL-OPENCODE-VERTEX-001 — Use the remote user's isolated Vertex login
+
+The [RHEL route](features/rhel-target.md#opencode-int-086-int-094-int-107)
+binds Gemini and Vertex Claude to the current isolated ADC. Machine settings
+win per field. Re-render after a machine change. Only exact legacy entries
+migrate; resolve conflicts before applying. Withdraw the registration before
+retiring the package, or restore the matched package and config preimages.
+
+Discovery import `6fe93c55`, profile checks `47591292`. Offline OpenCode
+2.5.0 used ordinary ADC with the legacy filename. With the shared adapter,
+retained and fresh sessions picked up replacements while tools, shell and
+MCP kept their ordinary environment. Checks cover Bun refusal cases, idle
+coexistence, migration and reversal. Draft PR to `main`; no deployment,
+live inference or Gate Exceptions.
 
 ## OPENCODE-VERTEX-ISOLATION-002 — Clarify exact scope matching
 

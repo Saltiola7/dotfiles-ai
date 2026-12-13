@@ -1237,6 +1237,11 @@ feature branch with a draft pull request; the operator retains merge authority.
   consumes this same isolated credential. A retained session must pick up a
   valid replacement on its next request. Its shell, tools and MCP servers
   continue to use their ordinary Google environment.
+- For the [RHEL remote user](features/rhel-target.md#opencode-int-086-int-094-int-107),
+  apply the same request boundary to Gemini and Vertex Claude. Machine project
+  and location take precedence over local answers. Each user supplies their own
+  isolated login. The [RHEL source slice](../../initiatives/opencode-vertex-isolation/README.md#rhel-source-handoff)
+  qualifies the rendered route independently of host installation and sign-in.
 - Given an expired isolated Vertex ADC, when `vertex-reauth` starts interactive
   renewal, then gcloud uses its hosted authorization-code flow and never opens or
   binds a localhost OAuth callback.
