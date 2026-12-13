@@ -89,6 +89,19 @@ separate rollout plan before consumer use; they do not circularly block the
 source cycle's Final Push. Credentials,
 private origin/account selections and runtime evidence stay outside public Git.
 
+## Offline shared landing
+
+The [frozen batch claim](features/integration-coordinator.md#frozen-batch-claim)
+is critical-risk Python and Security work in the existing local Git owner.
+Use real disposable Git refs, isolated worktrees, injected evidence and
+process interruption tests. Preserve unclaimed batch schemas 1/2, historical
+Cycle Records and pending recovery; older readers must reject claimed state.
+The [source plan](../../initiatives/dbsctr-delivery-lifecycle/SHARED-LANDING.plan.json)
+requires the kernel, Review/Integrate and Maintain/Retire. It adds no public
+command or service. Release, Deploy and Operate are inapplicable to that
+draft. A live producer, cross-clone exclusion and native provider guards
+need their own qualification before use.
+
 ## Visual Evidence
 
 The local-only feature owns the canonical visual evidence and Text Equivalents:

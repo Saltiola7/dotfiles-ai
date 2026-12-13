@@ -1,5 +1,26 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## SHARED-LANDING-001-R1 — Recheck custody before each landing
+
+Follow-up on draft #473 after #471, #472, #474 and #470 landed; the
+reconciliation merge `fa24e637` is the first commit. Three corrections keep
+the implementation inside its approved contract, each confirmed failing before
+the change. Records of one exact source head count as one delivery only while
+they agree on what admission reads; a disagreeing pair is refused and left out
+of the next-claim view. Exclusive ownership of the worktree and every marker is
+rechecked before an effect, so a lost, corrupt or foreign marker holds the next
+member without evidence or a ref move. Base, tip, frozen heads and eligibility
+are checked again after the evidence call, so a change during that wait
+invalidates the claim before anything is authorized.
+
+Validation: batch group, publication and instruction checks, the benchmark
+fingerprint and scoped typing on the committed tree; the full helper suite
+(260 tests, 122 subtests) on a tree identical in every file but this entry.
+No gate exceptions or deployment; no installation, provider call, live landing
+or publication. No record is migrated; rollback restores the previous Gate
+Commit. Intended delivery is the same draft PR into `main`, with completion at
+verified merge.
+
 ## TICKET-GUARDED-UPKEEP-001 — Resume Story updates without duplicates
 
 Gate Commit `5c372f37` journals each approved Story change before dispatch and
@@ -9,6 +30,25 @@ and scoped typing passed with synthetic adapters, real Git and SQLite.
 No gate exceptions or deployment. The writer defaults off. On rollback, keep
 it disabled and retain unresolved claims for a compatible reader. Intended
 delivery is a draft PR into `main`, with completion at verified merge.
+
+## SHARED-LANDING-001 — Land a frozen local batch once, in order
+
+The existing local batch owner can freeze 1–32 completed sources and land one
+tested merge at a time on its own ref. An injected offline gate must echo the
+exact candidate; stale evidence waits and a confirmed failure closes the claim
+with the proven prefix retained. Recovery reconciles each sealed intent once
+from its matching authorization and never replays the writer. Ordinary
+integration, finalization and publication refuse claimed custody until the
+claim is closed. Batch schema 3 keeps schemas 1 and 2, unclaimed preview,
+recovery and composition unchanged.
+
+One Gate Commit carries the protocol, its interruption fixture and the
+repinned CLI benchmark. Validation: 260 helper tests with 122 subtests,
+102 publication and instruction checks, 62 performance regressions, and
+scoped typing with no new findings. No gate exceptions, installation,
+provider call, live landing or publication. Rollback removes the protocol;
+no record is migrated. Intended delivery is a draft PR into `main`; completion
+requires verified merge.
 
 ## TICKET-ENROLLMENT-001-R1 — Restore the CLI benchmark smoke test
 
