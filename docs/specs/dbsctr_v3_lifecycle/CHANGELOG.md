@@ -1,5 +1,13 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## TICKET-ENROLLMENT-001-R1 — Restore the CLI benchmark smoke test
+
+The event hook changed the helper digest, so the smoke test on #471 stopped
+before running its workloads. Gate Commit `d4ce9ac3` pins the reviewed helper
+while preserving the workloads and expected output. All 62 performance tests
+passed on Python 3.14. No gate exceptions or deployment. Update draft #471
+for verified merge into `main`; revert the pin with the hook on rollback.
+
 ## TICKET-ENROLLMENT-001 — Preview enrolled lifecycle events
 
 Gate Commit `d2587037` checks enrolled issue bindings and pinned source before
