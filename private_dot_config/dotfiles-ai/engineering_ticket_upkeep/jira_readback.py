@@ -9,6 +9,12 @@ from .render import _unique_object
 
 PLAIN = r"[^\[\]()*_~`<>#&!\\\n\r]+"
 LINK = r"https://[A-Za-z0-9.-]+/[A-Za-z0-9./_-]+"
+PROGRESS_HEADING = "## Progress"
+MEMBER_ID = r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}"
+PROGRESS_ROW = re.compile(
+    rf"\[ \] {MEMBER_ID}: (?:awaiting evidence|planned|active|review|retired)"
+    rf"|\[x\] {MEMBER_ID}: delivered"
+)
 
 
 def require(condition):
@@ -74,17 +80,22 @@ def inline(markdown):
 
 def encode(markdown):
     blocks = []
+    progress = False
     for segment in markdown.removesuffix("\n").split("\n\n"):
         if segment.startswith("## "):
             blocks.append(block("heading", inline(segment[3:]), level=2))
         elif segment.startswith("- "):
             lines = segment.split("\n")
             require(all(line.startswith("- ") for line in lines))
-            blocks.append(block("bulletList", [
-                block("listItem", [block("paragraph", inline(line[2:]))]) for line in lines
-            ]))
+            items = []
+            for line in lines:
+                # Keep markers literal. The readback below validates the complete row.
+                runs = [text(line[2:])] if progress else inline(line[2:])
+                items.append(block("listItem", [block("paragraph", runs)]))
+            blocks.append(block("bulletList", items))
         else:
             blocks.append(block("paragraph", inline(segment)))
+        progress = segment == PROGRESS_HEADING
     document = block("doc", blocks)
     document["version"] = 1
     require(readback(document) == markdown)
@@ -136,6 +147,19 @@ def read_inline(nodes):
     return result
 
 
+def read_progress_row(nodes: list[object]) -> str:
+    parts = []
+    for node in nodes:
+        match node:
+            case {"type": "text", "text": str(value)} if len(node) == 2 and value:
+                parts.append(value)
+            case _:
+                raise ValueError("expected unmarked progress text")
+    row = "".join(parts)
+    require(PROGRESS_ROW.fullmatch(row) is not None)
+    return row
+
+
 def readback(document):
     require(isinstance(document, dict) and set(document) == {"type", "version", "content"})
     require(type(document["version"]) is int and document["version"] == 1)
@@ -152,10 +176,11 @@ def readback(document):
             segments.append(value)
         elif kind == "bulletList":
             lines = []
+            read_row = read_progress_row if segments and segments[-1] == PROGRESS_HEADING else read_inline
             for list_item in children(item, kind):
                 paragraphs = children(list_item, "listItem")
                 require(len(paragraphs) == 1)
-                lines.append("- " + read_inline(children(paragraphs[0], "paragraph")))
+                lines.append("- " + read_row(children(paragraphs[0], "paragraph")))
             segments.append("\n".join(lines))
         else:
             raise ValueError("unsupported block")
