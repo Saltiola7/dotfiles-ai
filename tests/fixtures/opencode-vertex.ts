@@ -62,6 +62,15 @@ const ordinary = JSON.stringify({...input, refresh_token:"ordinary"})
 writeFileSync(work, ordinary, {mode:0o600})
 await refused(event(), "credential unavailable")
 replace()
+if (process.env.GOOGLE_VERTEX_PROJECT) {
+  // Even a matching request URL cannot make a stale machine binding usable.
+  delete process.env.GOOGLE_VERTEX_LOCATION
+  await refused(event(), "route refused")
+  process.env.GOOGLE_VERTEX_LOCATION = "global"
+  process.env.GOOGLE_VERTEX_PROJECT = "changed-ai"
+  await refused(event(), "route refused")
+  process.env.GOOGLE_VERTEX_PROJECT = "fixture-ai"
+}
 for (const target of [
   url.replace("https:", "http:"), url.replace(".com/", ".com:8443/"), url.replace(".com/", ".com.example/"),
   url.replace("//", "//user@"), url.replace("global", "us-central1"), url.replace("fixture-ai", "other"),

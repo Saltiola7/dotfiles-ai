@@ -16,54 +16,27 @@ qualifies the supervised procedure; it is not a throughput benchmark.
 
 ## Production readiness
 
-Use the ordinary OpenCode conversation: Discovery in Plan mode, then
-DBSCTR in Build mode. No Discover-Coordinator agent is required.
-At the end of Discovery the operator approves the complete selected plan
-once, including slices that must wait for prerequisites. Bind that decision
-to the reviewed plan; Build consumes it without asking the operator to paste
-each slice's digest. A changed scope requires a new decision. Build uses
-one named Herdr tab and Worktrunk checkout per top-level worker. The primary
-announces the tab and branch for each slice and reads its result by session
-ID. DBSCTR gate evidence and verified draft heads establish delivery.
+The [Linux worker rollout](WORKER-EXECUTION.md) defines the current delivery
+and permission decisions for ordinary `/discovery` in Plan and `/dbsctr` in
+Build. It uses top-level workers. Native child writers remain deferred.
 
-1. **Merge managed instructions.** Refresh the planning draft #359 against
-   current `main`. Preserve the newer Initiative manifest and README,
-   reconcile the lifecycle changelog, and update the handoff and its
-   instruction tests for same-repository work. Include an explicit shell
-   workdir/branch check, optional timing, and resuming the original session
-   and cycle after interruption. Verify dependencies or shared writes
-   cause serialization and that operators can find the worker tabs.
-   Run publication and instruction-contract checks and exact-candidate CI.
-   Draft #373 has separate adapter regression coverage; it is useful but
-   does not install the workflow or block the supervised instructions.
-2. **Deploy the merged workflow to all managed hosts.** The distribution
-   owner inventories the targets and previews the skills and their runtime
-   dependencies on each host,
-   preserves live sessions and local edits, applies only the approved
-   delta, and verifies the installed files against that revision. Linux CI
-   verifies source; it is not a receipt for the operator's macOS install.
-3. **Accept the installed workflow.** From a fresh Plan/Build conversation
-   on each target, plan disjoint work without a delegation reminder.
-   Observe named tabs, distinct worktrees, matching sessions and Cycle
-   Records, result collection and serial publication. Exercise interrupted
-   readback without launching a duplicate. Record installed revision,
-   outcome and rollback to the prior managed instructions. These are
-   the Deploy and Operate checks for daily use.
-
-**Batch authorization is a first-release requirement.** Before deployment,
-the release needs the existing grant owner to cover draft-only batches,
-the controller to admit disjoint same-target writers and reject conflicts,
-and restart/revocation tests that prevent duplicate effects. Qualify
-attributable gate evidence and the installed coordinator on the target.
-Worktree selection is not write confinement. Defer native child ownership
-to a later feasibility experiment; the first release uses top-level workers.
+The handoff (#359), model routes (#382), [draft batches](DRAFT-WORKER-BATCH.md)
+(#384), [draft enrollment](DRAFT-ENROLL.md) (#391) and
+[writer qualification](WRITER-QUALIFICATION.md) (#393) landed on `main`.
+[Offline overlap](WIRE-OVERLAP-QUALIFICATION.md) (#446) exercises a transport
+double. Approval reuse (#438), ordinary restart composition (#447) and
+interrupted batch recovery (#455) supply individual mechanisms. These results
+do not establish installed unattended delivery on either current host.
+Draft #373 and its separate regression remain outside this rollout.
 
 ## The operator journey
 
 Discovery shows what can run independently, what must wait, and why. The
-operator reviews the selected work, delivery choices and limits once. Build
-offers each ready slice to a top-level Build worker without another request
-to delegate. The builder follows the normal DBSCTR cycle for that slice,
+operator reviews the selected work, delivery choices and limits. Before
+starting multiple sessions, Build requests native permission and offers
+sequential execution. Under YOLO that permission covers later eligible
+workers within the grant. Supervised execution asks before additional launches.
+The builder follows the normal DBSCTR cycle for that slice,
 including its test and review gates, draft PR or other approved output, CI
 feedback and bounded repair. A fresh session can read how many slices have
 finished. A draft awaiting review is distinct from a verified merge.
@@ -95,22 +68,12 @@ form to own a cycle.
 | Approval and continuation | Existing [Initiative Auto](../dbsctr-auto-forge-parity/INITIATIVE-AUTO.md) work | Own the bounded grant, dependency eligibility, revocation, durable controller, and restart/replay. |
 | CI, merge and progress | Existing [delivery preference](../dbsctr-auto-forge-parity/DELIVERY-PREFERENCE.md) and [integration coordinator](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md) | Own draft versus Auto, trusted CI, the protected candidate, repair limits, inclusion and the tally. |
 
-Keep the existing repository default of Draft PR. A qualified Auto enrollment
-may select protected merge. Another supported local or forge delivery intent
-must be named in the plan; inability to publish is a blocker, not permission
-to silently substitute a different output.
-
-There are two explicit coordination points with the Auto owner:
-
-- Today's single-grant contract covers Auto; other modes use per-slice
-  review. The desired ability to approve multiple **draft-only** slices once
-  must be accepted by that same grant owner. It authorizes publication of
-  drafts, never their merge. Do not implement a second approval mechanism.
-- Auto initially serializes implementation per target. Discovery may show
-  parallel opportunities immediately. Writers on the same target must still
-  serialize until its controller qualifies concurrent disjoint writers;
-  the integration coordinator retains its single candidate slot. Parallel
-  research or separately authorized targets do not require that change.
+For new managed Omarchy and RHEL selections the requested defaults are
+YOLO and Auto. Each can be disabled independently. A missing enrollment
+blocks Auto; an explicit Draft PR selection uses the publication-only path.
+Existing grants retain their recorded scope. Keep the single protected
+candidate slot and serialize same-target implementation until the controller
+qualifies disjoint claims. Worktree selection alone is not write confinement.
 
 ## What the dependency graph must decide
 
@@ -154,7 +117,10 @@ Local evidence does not replace protected CI for the integration candidate.
 Return confirmed CI failures to the owning builder; use the Auto owner's
 repair and stop rules. No second CI poller or merge path belongs here.
 
-## Qualification and release boundary
+## Earlier fixture plan
+
+The following scenarios describe the original fixture scope. Current
+host acceptance uses [operator work](WORKER-EXECUTION.md#rollout-and-acceptance).
 
 See the [worked handoff](BUILDER-HANDOFF.md) for the planning slice's
 acceptance cases and its limit under current permissions.
@@ -173,9 +139,7 @@ acceptance cases and its limit under current permissions.
    A material change or revocation blocks new mutations. Distinguish draft
    delivered, waiting for CI, bounded repair, and verified inclusion using
    the existing tally. Only enable each path when its owner qualifies it.
-4. Ship through managed source. Linux CI qualifies the source. macOS is an
-   operator apply target for using DBSCTR in projects; it is not a host
-   for developing dotfiles-ai itself and has no hosted CI lane. Verify the
+4. Ship through managed source. Linux CI qualifies the source. Verify the
    installed role on direct deployment without disrupting live sessions.
 
 ## Visual Evidence
@@ -187,7 +151,8 @@ flowchart LR
     accTitle: One approved plan, distinct writer and integration owners
     accDescr: Discovery recommends work groups. The existing controller checks the grant and dependencies, then assigns a single writer per eligible slice. Test evidence returns to the cycle and the coordinator owns CI and protected integration.
     D[Discovery graph] --> O[Operator reviews selected plan]
-    O --> C[Initiative controller]
+    O --> P[Native permission for multiple sessions or sequential choice]
+    P --> C[Initiative controller]
     C -->|Exact eligible slice| W[Native writer in its checkout]
     W -->|Attested test result| R[Cycle Record]
     W -->|Authorized delivery| I[Integration coordinator]
@@ -195,8 +160,9 @@ flowchart LR
     C --> T[Operator tally]
 ```
 
-**Text Equivalent.** Discovery recommends. The controller checks the
-operator's grant and dependencies, then assigns each writable slice once.
+**Text Equivalent.** Discovery recommends. The operator reviews the plan
+and chooses whether to permit multiple sessions. The controller checks
+the grant, launch permissions and dependencies, then assigns each writable slice once.
 The writer supplies test evidence to its cycle and delivery to the existing
 coordinator. The controller derives progress from their receipts.
 

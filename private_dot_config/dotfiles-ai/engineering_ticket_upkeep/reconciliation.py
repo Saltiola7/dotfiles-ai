@@ -154,9 +154,11 @@ def _evidence(members: Iterable[Member]) -> tuple[str, ...]:
     return tuple(sorted({ref for member in members for ref in member.evidence}))
 
 
-def _status(work: Work, progress: Progress, members: dict[str, Member]) -> Status:
+def outcome_status(work: Work, progress: Progress) -> Status:
+    """Evaluate admitted member evidence independently of the native open/closed flag."""
     if progress.rejected:
         return "Won't Do"
+    members = {member.id: member for member in progress.members}
     all_delivered = bool(work.members) and all(
         member in members and members[member].delivered is True for member in work.members
     )
@@ -265,7 +267,7 @@ def _decide(work: Work, binding: Binding | None, inventory: Inventory | None,
     if issue.closed:
         return _issue_decision(key, "noop", "preserve_closed_story", issue)
 
-    status = _status(work, progress, members)
+    status = outcome_status(work, progress)
     if refinement is not None and status != "Won't Do":
         rollover = _rollover(work, issue, refinement, members, status)
         if rollover is not None:

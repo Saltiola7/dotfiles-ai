@@ -1,5 +1,15 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## TICKET-GUARDED-UPKEEP-001 — Resume Story updates without duplicates
+
+Gate Commit `5c372f37` journals each approved Story change before dispatch and
+verifies its native result before advancing. `75c208aa` rechecks the completion
+comment and delivery proof after a lost close reply. All 510 affected tests
+and scoped typing passed with synthetic adapters, real Git and SQLite.
+No gate exceptions or deployment. The writer defaults off. On rollback, keep
+it disabled and retain unresolved claims for a compatible reader. Intended
+delivery is a draft PR into `main`, with completion at verified merge.
+
 ## SHARED-LANDING-001 — Land a frozen local batch once, in order
 
 The existing local batch owner can freeze 1–32 completed sources and land one
@@ -18,6 +28,24 @@ scoped typing with no new findings. No gate exceptions, installation,
 provider call, live landing or publication. Rollback removes the protocol;
 no record is migrated. Intended delivery is a draft PR into `main`; completion
 requires verified merge.
+
+## TICKET-ENROLLMENT-001-R1 — Restore the CLI benchmark smoke test
+
+The event hook changed the helper digest, so the smoke test on #471 stopped
+before running its workloads. Gate Commit `d4ce9ac3` pins the reviewed helper
+while preserving the workloads and expected output. All 62 performance tests
+passed on Python 3.14. No gate exceptions or deployment. Update draft #471
+for verified merge into `main`; revert the pin with the hook on rollback.
+
+## TICKET-ENROLLMENT-001 — Preview enrolled lifecycle events
+
+Gate Commit `d2587037` checks enrolled issue bindings and pinned source before
+passing saved lifecycle facts to the offline planner. The source harness
+exercises the successful post-lock Gate Commit boundary without changing
+continuous validation. Validation covers 22 synthetic preview cases and scoped
+typing. No gate exceptions, live tracker access, or deployment. Removing the
+preview and its call site requires no migration. Intended delivery is a draft
+PR into `main`, with completion at verified merge.
 
 ## TICKET-RECONCILE-001 — Preview Story reconciliation offline
 

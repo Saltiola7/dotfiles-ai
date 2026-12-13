@@ -10167,12 +10167,11 @@ def inventory_policy_sources():
     if (not isinstance(policy, dict) or type(policy.get("schema_version")) is not int
             or policy["schema_version"] != 1 or set(policy) - {
                 "schema_version", "source_commit", "policy_digest", "root", "cache_root", "repositories", "naming",
-                "activation_binding", "delivery_preference", "reuse_discovery_approval"}
+                "activation_binding", *WORKFLOW_PREFERENCES}
             or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", policy.get("source_commit", ""))
             or policy.get("policy_digest") != workflow_policy_authority_digest(policy)):
         fail("inventory_policy_invalid")
-    workflow_policy_delivery_preference(policy)
-    workflow_policy_discovery_reuse(policy)
+    validate_workflow_preferences(policy)
 
     def local_path(value):
         if not isinstance(value, str) or not value or any(c in value for c in ("$", "\0", "\\")):
@@ -21802,11 +21801,14 @@ def preservation_policy_snapshot(root):
         fail("preservation_policy_unavailable")
 
 
+WORKFLOW_PREFERENCES = ("delivery_preference", "reuse_discovery_approval", "yolo")
+
+
 def workflow_policy_authority_digest(policy):
     # Keep the identity used by existing release, preservation and delivery
     # approvals stable when only the operator's launch preference changes.
     return pr_review_digest({key: value for key, value in policy.items()
-                             if key not in {"policy_digest", "delivery_preference", "reuse_discovery_approval"}})
+                             if key not in {"policy_digest", *WORKFLOW_PREFERENCES}})
 
 
 def workflow_policy_delivery_preference(policy) -> str | None:
@@ -21822,17 +21824,32 @@ def workflow_policy_delivery_preference(policy) -> str | None:
     return binding["value"]
 
 
-def workflow_policy_discovery_reuse(policy) -> bool:
-    if "reuse_discovery_approval" not in policy:
+def workflow_policy_boolean(policy, key: str) -> bool:
+    if key not in policy:
         return False
-    binding = policy["reuse_discovery_approval"]
+    binding = policy[key]
+    identity = {"preference": key} if key == "yolo" else {}
     if (not isinstance(binding, dict) or set(binding) != {"schema_version", "value", "digest"}
             or type(binding["schema_version"]) is not int or binding["schema_version"] != 1
             or type(binding["value"]) is not bool
             or binding["digest"] != pr_review_digest({
-                "schema_version": 1, "value": binding["value"], "policy_digest": policy.get("policy_digest")})):
-        fail("invalid workflow Discovery reuse preference binding")
+                **identity, "schema_version": 1, "value": binding["value"], "policy_digest": policy.get("policy_digest")})):
+        fail(f"invalid workflow {key} preference binding")
     return binding["value"]
+
+
+def workflow_policy_discovery_reuse(policy) -> bool:
+    return workflow_policy_boolean(policy, "reuse_discovery_approval")
+
+
+def workflow_policy_yolo(policy) -> bool:
+    return workflow_policy_boolean(policy, "yolo")
+
+
+def validate_workflow_preferences(policy) -> None:
+    workflow_policy_delivery_preference(policy)
+    workflow_policy_discovery_reuse(policy)
+    workflow_policy_yolo(policy)
 
 
 def initiative_delivery_preference(root: Path) -> str:
@@ -21882,8 +21899,7 @@ def activated_workflow_policy(root, validator_timeout=None):
     policy = json.loads(raw, object_pairs_hook=no_duplicate_keys)
     if not isinstance(policy, dict) or policy.get("policy_digest") != workflow_policy_authority_digest(policy):
         fail("preservation_policy_invalid")
-    workflow_policy_delivery_preference(policy)
-    workflow_policy_discovery_reuse(policy)
+    validate_workflow_preferences(policy)
     return policy
 
 
@@ -23609,13 +23625,12 @@ def pr_review_policy_snapshot(root):
         policy = json.loads(raw, object_pairs_hook=no_duplicate_keys)
         # The selected helper has validated optional activation metadata above;
         # it is not delivery authority and remains covered by the full digest.
-        if (not isinstance(policy, dict) or set(policy) - {"activation_binding", "delivery_preference", "reuse_discovery_approval"} != {"schema_version", "source_commit", "policy_digest",
-                "root", "cache_root", "repositories", "naming"}
+        if (not isinstance(policy, dict) or set(policy) - {"activation_binding", *WORKFLOW_PREFERENCES} != {
+                "schema_version", "source_commit", "policy_digest", "root", "cache_root", "repositories", "naming"}
                 or type(policy["schema_version"]) is not int or policy["schema_version"] != 1
                 or policy["policy_digest"] != workflow_policy_authority_digest(policy)):
             fail("pr_review_policy_invalid")
-        workflow_policy_delivery_preference(policy)
-        workflow_policy_discovery_reuse(policy)
+        validate_workflow_preferences(policy)
         common = common_git_dir(root).resolve()
         entries = [e for e in policy["repositories"] if (Path(e["repository"]) / ".git").resolve() == common]
         if len(entries) > 1:
@@ -32605,7 +32620,7 @@ def agent_analytics_output(action):
     print(json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True))
 
 
-def main():
+def main(*, tracker_checkpoint=None):
     capture = None
     checkpoint = None
     registration = None
@@ -32673,6 +32688,12 @@ def main():
         if registration is not None:
             optional_validation_registration(registration)
         if checkpoint is not None:
+            # Source harness only: no installed tracker consumer is selected.
+            if tracker_checkpoint is not None:
+                try:
+                    tracker_checkpoint(**{**checkpoint, "gates": tuple(checkpoint["gates"])})
+                except Exception:
+                    print("engineering_ticket_preview_unavailable", file=sys.stderr)
             optional_shadow_checkpoint(checkpoint)
     except SourceIndexUnavailable:
         if not quiet_local:

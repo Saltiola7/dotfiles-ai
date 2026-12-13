@@ -527,14 +527,19 @@ The pinned Worktrunk pre-switch hook performs the check before creation; native
 Worktrunk still owns paths, collision refusal and allocation. This cooperative
 guard does not prevent an operator from disabling native hooks.
 
-New Initiative launches can omit `--delivery-intent` to use the active
-[delivery preference](../../initiatives/dbsctr-auto-forge-parity/DELIVERY-PREFERENCE.md).
-The shared default is Draft PR. The private workspace setting
-`delivery_preference = "auto"` selects Auto and reports a qualification blocker
-until unattended continuation is available. Use `--integration-mode draft_pr`
-to select Draft PR for a specific launch. Generated preference metadata carries
-its own digest bound to the existing policy digest. Within a managed generation,
-changing the preference leaves the authority digest and activation snapshot stable.
+New managed Omarchy and RHEL generations select the
+[worker preferences](features/workflow-storage-policy.md#initiative-preferences)
+for new Initiative work. An operator can independently choose supervised
+launches (`yolo = false`), publication only (`delivery_preference = "draft_pr"`)
+or fresh registration approval (`reuse_discovery_approval = false`). Each
+setting belongs in `[data.dotfiles_ai.workspaces]` in private `chezmoi.toml`.
+
+An omitted delivery intent uses the active preference. Auto requires a
+qualified controller and protected target. Ordinary Begin reports a blocker
+when it cannot provide that route. Use `--integration-mode draft_pr` to
+select a draft explicitly. The policy reader alone cannot start a worker;
+native permission, the exact grant and delivery enrollment remain separate.
+See the [rollout gates](../../initiatives/native-slice-builders/WORKER-EXECUTION.md).
 
 macOS qualification resolves a nested root's containing mount with native POSIX
 `df -P` before asking `diskutil info -plist` for its UUID and mount point. Mounts
@@ -1232,6 +1237,11 @@ feature branch with a draft pull request; the operator retains merge authority.
   consumes this same isolated credential. A retained session must pick up a
   valid replacement on its next request. Its shell, tools and MCP servers
   continue to use their ordinary Google environment.
+- For the [RHEL remote user](features/rhel-target.md#opencode-int-086-int-094-int-107),
+  apply the same request boundary to Gemini and Vertex Claude. Machine project
+  and location take precedence over local answers. Each user supplies their own
+  isolated login. The [RHEL source slice](../../initiatives/opencode-vertex-isolation/README.md#rhel-source-handoff)
+  qualifies the rendered route independently of host installation and sign-in.
 - Given an expired isolated Vertex ADC, when `vertex-reauth` starts interactive
   renewal, then gcloud uses its hosted authorization-code flow and never opens or
   binds a localhost OAuth callback.

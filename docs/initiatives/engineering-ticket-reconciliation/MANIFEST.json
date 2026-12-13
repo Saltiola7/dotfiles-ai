@@ -137,28 +137,34 @@
   ],
   "slices": [
     {
-      "id": "offline-reconciliation", "context": "dbsctr_v3_lifecycle", "state": "ready", "execution_owner": "build",
+      "id": "offline-reconciliation", "context": "dbsctr_v3_lifecycle", "state": "delivered", "execution_owner": "build",
       "requirements": ["INT-001", "INT-002", "INT-003", "INT-004", "INT-005", "INT-006", "INT-007", "INT-008", "INT-009", "INT-010", "INT-011", "INT-014", "INT-017", "INT-025"],
       "depends_on": [],
       "artifacts": ["docs/initiatives/engineering-ticket-reconciliation/README.md", "docs/initiatives/engineering-ticket-reconciliation/RECONCILIATION.plan.json", "docs/specs/dbsctr_v3_lifecycle/PROFILE.md", "docs/specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md"],
       "release_group": "proposal"
     },
     {
-      "id": "enrollment-and-events", "context": "dbsctr_v3_lifecycle", "state": "blocked", "execution_owner": "build",
-      "requirements": ["INT-001", "INT-002", "INT-003", "INT-004", "INT-011", "INT-012", "INT-015"],
+      "id": "enrollment-and-events", "context": "dbsctr_v3_lifecycle", "state": "delivered", "execution_owner": "build",
+      "requirements": ["INT-001", "INT-002", "INT-003", "INT-004", "INT-007", "INT-011", "INT-012", "INT-015"],
       "depends_on": ["offline-reconciliation"],
-      "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md"],
+      "artifacts": ["docs/initiatives/engineering-ticket-reconciliation/ENROLLMENT-AND-EVENTS.md", "docs/initiatives/engineering-ticket-reconciliation/ENROLLMENT.plan.json", "docs/specs/dbsctr_v3_lifecycle/PROFILE.md", "docs/specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md"],
       "release_group": "enrollment"
     },
     {
-      "id": "guarded-upkeep", "context": "dbsctr_v3_lifecycle", "state": "blocked", "execution_owner": "build",
-      "requirements": ["INT-004", "INT-005", "INT-006", "INT-007", "INT-011", "INT-012", "INT-013", "INT-014"],
+      "id": "guarded-upkeep", "context": "dbsctr_v3_lifecycle", "state": "ready", "execution_owner": "build",
+      "requirements": ["INT-001", "INT-003", "INT-004", "INT-005", "INT-006", "INT-007", "INT-008", "INT-009", "INT-011", "INT-012", "INT-013", "INT-014", "INT-015", "INT-017", "INT-025"],
       "depends_on": ["enrollment-and-events"],
-      "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md"],
+      "artifacts": [
+        "docs/initiatives/engineering-ticket-reconciliation/GUARDED-UPKEEP.md",
+        "docs/initiatives/engineering-ticket-reconciliation/GUARDED-UPKEEP.plan.json",
+        "docs/initiatives/engineering-ticket-reconciliation/ENROLLMENT-AND-EVENTS.md",
+        "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
+        "docs/specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md"
+      ],
       "release_group": "managed-upkeep"
     },
     {
-      "id": "tracker-distribution", "context": "dotfiles_ai_distribution", "state": "blocked", "execution_owner": "build",
+      "id": "tracker-distribution", "context": "dotfiles_ai_distribution", "state": "captured", "execution_owner": "build",
       "requirements": ["INT-011", "INT-016", "INT-025"],
       "depends_on": ["enrollment-and-events"],
       "artifacts": ["docs/initiatives/engineering-ticket-reconciliation/README.md"],
@@ -206,9 +212,9 @@
     }
   ],
   "release_groups": [
-    {"id": "proposal", "members": ["offline-reconciliation"], "state": "ready"},
-    {"id": "enrollment", "members": ["enrollment-and-events"], "state": "blocked"},
-    {"id": "managed-upkeep", "members": ["guarded-upkeep", "tracker-distribution"], "state": "blocked"},
+    {"id": "proposal", "members": ["offline-reconciliation"], "state": "delivered"},
+    {"id": "enrollment", "members": ["enrollment-and-events"], "state": "delivered"},
+    {"id": "managed-upkeep", "members": ["guarded-upkeep", "tracker-distribution"], "state": "planning"},
     {"id": "delivery-proof", "members": ["ready-merge-delivery"], "state": "planning"},
     {"id": "jira", "members": ["jira-pilot"], "state": "blocked"},
     {"id": "github", "members": ["github-issues"], "state": "blocked"},

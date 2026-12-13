@@ -23,6 +23,11 @@ function routed({ model, request }: Dispatch) {
       typeof project !== "string" || typeof location !== "string" ||
       !/^(?:[a-z][a-z0-9-]{4,28}[a-z0-9]|[1-9]\d{5,19})$/.test(project) ||
       !/^(?:global|[a-z]+-[a-z]+[0-9]+)$/.test(location)) return false
+  // RHEL: a workspace literal can mask a missing or changed user-manager value.
+  if (("projectFromEnv" in binding &&
+       (process.env.GOOGLE_VERTEX_PROJECT || "") !== (binding.projectFromEnv ? project : "")) ||
+      ("locationFromEnv" in binding &&
+       (process.env.GOOGLE_VERTEX_LOCATION || "") !== (binding.locationFromEnv ? location : ""))) return false
   const claude = /^claude-[a-z0-9.-]+(?:@[a-z0-9-]+)?$/.test(model.id)
   if (!claude && !/^gemini-[a-z0-9.-]+$/.test(model.id)) return false
   for (const name of request.headers.keys()) {

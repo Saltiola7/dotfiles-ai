@@ -2,14 +2,15 @@
 """Preserve managed permission ordering and unrelated local configuration."""
 import json
 import sys
-{{- $workstationVertex := and (eq .chezmoi.os "linux") .dotfiles_ai.linux_workstation.enabled (not .dotfiles_ai.remote_user_environment.enabled) (not .dotfiles_ai.headless_server.enabled) }}
-{{ if $workstationVertex -}}
+{{- $vertex := includeTemplate "vertex-project.tmpl" . | fromJson }}
+{{ if $vertex.isolated -}}
 import posixpath
-from urllib.parse import unquote
+import re
+from urllib.parse import unquote, urlsplit
 {{ end -}}
 
 managed = json.loads({{ includeTemplate "opencode.json.tmpl" . | toJson }})
-{{ if $workstationVertex -}}
+{{ if $vertex.isolated -}}
 
 def unique_object(pairs):
     result = dict(pairs)
@@ -23,16 +24,31 @@ def vertex_package(entry):
     value = value.get("package") if isinstance(value, dict) else value
     if not isinstance(value, str):
         return False
-    if value.startswith("file:"):
-        value = unquote(value[5:]).split("?", 1)[0].split("#", 1)[0]
+    if value.lower().startswith("file:"):
+        url = urlsplit(value)
+        if url.netloc.lower() not in ("", "localhost"):
+            return False
+        value = unquote(url.path)
     if value.startswith("~/"):
         value = posixpath.join(home, value[2:])
+    # normpath preserves a double leading slash, which Linux treats as one.
     path = posixpath.normpath(posixpath.join(home, ".config/opencode", value))
+    path = "/" + path.lstrip("/")
     return path == package or path == package + "/index.ts"
 
 
 home = {{ .chezmoi.homeDir | toJson }}
 package = posixpath.join(home, ".config/dotfiles-ai/opencode-vertex")
+remote = {{ if .dotfiles_ai.remote_user_environment.enabled }}True{{ else }}False{{ end }}
+patterns = {{ $vertex.patterns | toJson }}
+
+
+def managed_field(key, value):
+    if not isinstance(value, str) or not value:
+        return False
+    # Older workstation renders accepted any nonempty literal. Keep them recoverable.
+    return (not remote or value == "{env:GOOGLE_VERTEX_" + key.upper() + "}"
+            or re.fullmatch(patterns[key], value) is not None)
 
 
 def migrate_vertex(local):
@@ -54,28 +70,41 @@ def migrate_vertex(local):
         if (entries != [registration] or not owned or set(route) != {"settings"}
                 or set(settings) != {"project", "location", "transport", "accessToken"}
                 or settings["transport"] != "http"
-                or not all(isinstance(settings[k], str) and settings[k] for k in ("project", "location"))):
+                or not all(managed_field(k, settings[k]) for k in ("project", "location"))):
             raise ValueError()
 
     desired = managed.get("providers", {}).get("google-vertex")
+    if desired or (remote and owned):
+        if (("google-vertex" in providers and not owned) or "google-vertex-anthropic" in providers
+                or any(p in ("-*", "-dotfiles-ai.*", "-dotfiles-ai.opencode-vertex") for p in plugins)):
+            raise ValueError()
+    previous = {"google-vertex", "google-vertex-anthropic"} & provider.keys()
+    if previous and (remote or desired):
+        # Unmarked declarations must match the entire old render, not just its ID.
+        if len(previous) != 1 or owned or not desired:
+            raise ValueError()
+        name = previous.pop()
+        expected: dict[str, object]
+        if name == "google-vertex" and remote:
+            expected = {k: desired["settings"][k] for k in ("project", "location")}
+{{- if .dotfiles_ai.opencode.vertex_project }}
+        elif name == "google-vertex-anthropic":
+            expected = {"project": {{ .dotfiles_ai.opencode.vertex_project | toJson }},
+                        "location": {{ .dotfiles_ai.opencode.vertex_location | toJson }}}
+{{- end }}
+        else:
+            raise ValueError()
+{{- with $vertex.binding.credentials }}
+        expected["googleAuthOptions"] = {"keyFilename": {{ . | toJson }}}
+{{- end }}
+        if provider[name] != {"options": expected}:
+            raise ValueError()
+        del provider[name]
     if not desired:
         if owned:
             del providers["google-vertex"]
             plugins.remove(registration)
         return
-    if (("google-vertex" in providers and not owned) or "google-vertex" in provider
-            or "google-vertex-anthropic" in providers
-            or any(p in ("-*", "-dotfiles-ai.*", "-dotfiles-ai.opencode-vertex") for p in plugins)):
-        raise ValueError()
-    if "google-vertex-anthropic" in provider:
-        # An old unmarked entry is ours only if it matches the local answers exactly.
-        expected = {k: desired["settings"][k] for k in ("project", "location")}
-{{- with .dotfiles_ai.opencode.vertex_credentials }}
-        expected["googleAuthOptions"] = {"keyFilename": {{ . | toJson }}}
-{{- end }}
-        if owned or provider["google-vertex-anthropic"] != {"options": expected}:
-            raise ValueError()
-        del provider["google-vertex-anthropic"]
     if not owned:
         local.setdefault("plugins", []).append(registration)
 
@@ -83,13 +112,13 @@ def migrate_vertex(local):
 {{ end -}}
 try:
     source = sys.stdin.read()
-    local = json.loads(source{{ if $workstationVertex }}, object_pairs_hook=unique_object{{ end }}) if source.strip() else {}
+    local = json.loads(source{{ if $vertex.isolated }}, object_pairs_hook=unique_object{{ end }}) if source.strip() else {}
     if not isinstance(local, dict):
         raise ValueError()
-{{ if $workstationVertex }}    migrate_vertex(local)
+{{ if $vertex.isolated }}    migrate_vertex(local)
 {{ end -}}
 except ValueError:
-{{ if $workstationVertex }}    sys.exit("Invalid OpenCode configuration or conflicting Vertex registration; original left unchanged")
+{{ if $vertex.isolated }}    sys.exit("Invalid OpenCode configuration or conflicting Vertex registration; original left unchanged")
 {{ else }}    sys.exit("OpenCode configuration must be a JSON object; original left unchanged")
 {{ end -}}
 
@@ -129,23 +158,25 @@ if prefect is not None and "prefect_local" in mcp["servers"]:
 local["mcp"] = mcp
 config = merge(local, managed)
 {{ if .dotfiles_ai.remote_user_environment.enabled -}}
-# RHEL target (INT-107): the built-in google-vertex provider replaces the old entry outright.
-if isinstance(config.get("provider"), dict):
-    config["provider"].pop("google-vertex-anthropic", None)
 {{- $idle := dig "idle_hold" false .dotfiles_ai.remote_user_environment }}
 {{- if not (kindIs "bool" $idle) }}{{ fail "remote_user_environment.idle_hold must be boolean" }}{{ end }}
 idle_plugin = {{ printf "%s/.config/dotfiles-ai/opencode-idle-hold" .chezmoi.homeDir | toJson }}
-if "plugins" in config or {{ if $idle }}True{{ else }}False{{ end }}:
+idle_enabled = {{ if $idle }}True{{ else }}False{{ end }}
+if "plugins" in config or idle_enabled:
     entries = config.get("plugins", [])
     if not isinstance(entries, list):
         sys.exit("OpenCode plugins must be an array; original left unchanged")
-    # Manage only this package; retain ordering, exclusions and private plugin options elsewhere.
-    config["plugins"] = [entry for entry in entries if entry != idle_plugin and not (
-        isinstance(entry, dict) and entry.get("package") == idle_plugin
-    )]
-{{ if $idle -}}
-    config["plugins"].append({"package": idle_plugin})
-{{ end -}}
+    # Keep the existing position relative to Vertex and private server plugins.
+    config["plugins"] = []
+    installed = False
+    for entry in entries:
+        if entry == idle_plugin or (isinstance(entry, dict) and entry.get("package") == idle_plugin):
+            if not idle_enabled or installed:
+                continue
+            installed = True
+        config["plugins"].append(entry)
+    if idle_enabled and not installed:
+        config["plugins"].append({"package": idle_plugin})
 {{ end -}}
 # Retire the managed prompt injector while preserving unrelated native plugins.
 plugins = config.get("plugin")
