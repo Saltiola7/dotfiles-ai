@@ -9147,10 +9147,19 @@ os.execv({real_git!r}, [{real_git!r}, *args])
         self.batch_claim_delivery(fixture, "unrecorded", record=False)
         for number in (1, 2):
             self.batch_claim_delivery(fixture, f"clash-{number}", file="clashing.txt", content=f"{number}\n")
+        # One delivery may be recorded more than once. Those records describe it only while
+        # they agree on what admission reads; otherwise the source is ambiguous and not ready.
+        self.batch_claim_delivery(fixture, "ambiguous")
+        (fixture.records / "ambiguous-again.json").write_text(json.dumps({
+            "state": "completed", "delivery_intent": "draft_pr",
+            "delivery": {"branch": "dbsctr/test/ambiguous", "published_feature_head": fixture.heads["ambiguous"]},
+            "applicability_plan": {"graphify": {"another": "selection"}},
+        }))
         for members, message in (
                 (tools.selection("a", "a"), "claim members must be 1-32 distinct"),
                 ([{"ref": "refs/heads/dbsctr/test/missing", "head": head["a"]}], "dbsctrctl: fatal"),
                 (tools.selection("unrecorded"), "not one completed DBSCTR draft-PR delivery"),
+                (tools.selection("ambiguous"), "not one completed DBSCTR draft-PR delivery"),
                 ([{"ref": b, "head": head["a"]}], "batch source drifted"),
                 (tools.selection("clash-1", "clash-2"), "batch trial merge conflict"),
         ):
@@ -9169,6 +9178,7 @@ os.execv({real_git!r}, [{real_git!r}, *args])
 
         self.assertEqual(sorted(tools.view(), key=by_ref),
                          sorted(tools.selection("a", "b", "clash-1", "clash-2"), key=by_ref))
+        self.assertNotIn("refs/heads/dbsctr/test/ambiguous", [item["ref"] for item in tools.view()])
         frozen = tools.freeze("claim", tools.selection("a", "b"))
         self.assertEqual((frozen["generation"], frozen["initial_tip"]), (1, origin_tip))
         record = tools.record("claim")
@@ -9553,7 +9563,7 @@ os.execv({real_git!r}, [{real_git!r}, *args])
         self.assertEqual(len(tools.markers()), held + 2)
 
     def test_batch_frozen_claim_refusals_retain_custody(self):
-        fixture = self.batch_claim_fixture(*(f"s{number}" for number in range(1, 14)))
+        fixture = self.batch_claim_fixture(*(f"s{number}" for number in range(1, 18)))
         tools = self.batch_claim_tools(fixture)
         echo = {"echo": True}
 
@@ -9674,14 +9684,103 @@ os.execv({real_git!r}, [{real_git!r}, *args])
         self.assertEqual(tools.status("malformed")["status"], "open")
         self.assertEqual(tools.moves("malformed"), [])
         tools.land("malformed", {"0": echo})
-        marker.write_bytes(b"[]")
-        self.assertIn("claim marker is invalid", tools.land("malformed", {"1": echo}, ok=False).stderr)
-        self.assertEqual((marker.read_bytes(), len(tools.moves("malformed"))), (b"[]", 2))
+        held = tools.custody("malformed")
+
+        def untouched():
+            """Only the tampered marker differs: no record, ref, evidence call or writer call."""
+            after = tools.custody("malformed")
+            records = lambda custody: [item for item in custody[1] if not item[0].startswith("markers/")]
+            self.assertEqual((after[0], records(after), after[2], after[3]),
+                             (held[0], records(held), held[2], held[3]))
+
+        # Exclusive ownership is rechecked before an effect. A corrupt, lost or foreign marker
+        # holds the next member without asking for evidence or moving the ref.
+        foreign = json.dumps({**json.loads(kept), "generation": 2}, sort_keys=True).encode() + b"\n"
+        for payload, message in ((b"[]", "claim marker is invalid"), (None, "claim marker is missing"),
+                                 (foreign, "claim marker is held by another owner")):
+            if payload is None:
+                marker.unlink()
+            else:
+                tools.keep(marker, payload)
+            self.assertIn(message, tools.land("malformed", {"1": echo}, ok=False).stderr)
+            self.assertEqual(marker.read_bytes() if marker.exists() else None, payload)
+            untouched()
+        self.assertEqual([item["branch"] for item in tools.record("malformed")["sources"]],
+                         ["dbsctr/test/s9"])
+        tools.keep(marker, kept)
+        landed = tools.land("malformed", {"1": echo})
+        self.assertEqual((landed["status"], landed["claim"]), ("landed", "closed"))
         self.assertEqual([item["branch"] for item in tools.record("malformed")["sources"]],
                          ["dbsctr/test/s9", "dbsctr/test/s10"])
-        tools.keep(marker, kept)
-        self.assertEqual(tools.land("malformed", None)["status"], "closed")
+        self.assertEqual(len(tools.moves("malformed")), 2)
         self.assertEqual(tools.markers(), [])
+
+        # A slow producer returns to a changed world. Nothing tested against the old surroundings
+        # is authorized: the claim closes, or holds, before any record, evidence retry or ref move.
+        release = fixture.sandbox / "gate-release"
+
+        def marker_of(batch):
+            """The first exclusive marker of one claim."""
+            return [path for path in (fixture.claims / "markers").glob("*.json")
+                    if json.loads(path.read_text())["batch_id"] == batch][0]
+
+        def advance_base(_batch):
+            (self.repo / "tracked.txt").write_text("base moved during evidence\n")
+            subprocess.run(["git", "commit", "-am", "outside base advance"], cwd=self.repo, check=True,
+                           capture_output=True)
+            subprocess.run(["git", "push", "origin", "main"], cwd=self.repo, check=True, capture_output=True)
+
+        def during_gate(batch, members, change):
+            """Start one landing, change the world while the producer waits, then let it qualify."""
+            tools.create(batch)
+            tools.freeze(batch, tools.selection(*members))
+            calls = self.batch_claim_counts(fixture)[0]
+            release.unlink(missing_ok=True)
+            process = tools.spawn(batch, {"0": echo}, gate_release=str(release))
+            deadline = time.time() + 15
+            while self.batch_claim_counts(fixture)[0] == calls and time.time() < deadline:
+                time.sleep(0.02)
+            change(batch)
+            release.touch()
+            output, error = process.communicate(timeout=15)
+            return process.returncode, json.loads(output) if output else None, error, calls
+
+        for batch, members, change, reason in (
+                ("later", ("s13", "s14"), lambda _batch: self.batch_claim_advance(fixture, "s14"),
+                 "member_changed"),
+                ("current", ("s15", "s16"), lambda _batch: self.batch_claim_advance(fixture, "s15"),
+                 "member_changed"),
+                ("ineligible", ("s17",), lambda _batch: (fixture.records / "s17.json").unlink(),
+                 "member_ineligible"),
+                ("tip", ("s13",), lambda name: tools.git(
+                    name, "commit", "--allow-empty", "-m", "outside writer"), "tip_advanced"),
+                ("base", ("s13",), advance_base, "base_drift"),
+        ):
+            code, result, _error, calls = during_gate(batch, members, change)
+            self.assertEqual((code, result["status"], result["outcome"], result["reason"]),
+                             (0, "closed", "invalidated", reason))
+            self.assertEqual((tools.moves(batch), tools.records(batch, "qualifications"),
+                              tools.records(batch, "authorizations"), tools.record(batch)["sources"],
+                              self.batch_claim_counts(fixture)[0]), ([], [], [], [], calls + 1))
+            self.assertEqual([item["outcome"] for item in tools.records(batch, "resolutions")],
+                             ["invalidated"])
+        self.assertEqual(tools.git("tip", "show", "-s", "--format=%s", "HEAD"), "outside writer")
+
+        # Lost ownership during the same wait holds instead: nothing closes, lands or is asked again.
+        saved = {}
+
+        def lose(batch):
+            saved["path"], saved["bytes"] = marker_of(batch), marker_of(batch).read_bytes()
+            saved["path"].unlink()
+
+        code, result, error, calls = during_gate("marker", ("s13",), lose)
+        self.assertEqual((code, result), (1, None))
+        self.assertIn("claim marker is missing", error)
+        self.assertEqual((tools.status("marker")["status"], tools.moves("marker"),
+                          tools.records("marker", "qualifications"), self.batch_claim_counts(fixture)[0]),
+                         ("open", [], [], calls + 1))
+        tools.keep(saved["path"], saved["bytes"])
+        self.assertEqual(tools.land("marker", {"0": echo})["status"], "landed")
 
         # An absent or unreadable gate is unavailable or waits before any admission or provider access.
         tools.create("absent")

@@ -25249,12 +25249,26 @@ def batch_claim_integrated(root):
     return integrated
 
 
-def batch_claim_eligible(root, name, head):
-    """One completed draft delivery. A repeated record of the same ref/head pair counts once."""
-    matches = completed_deliveries(root, name, head)
-    if not matches:
+def claim_graphify(record):
+    """The Graphify selection one delivery carries; a malformed plan is never one delivery."""
+    plan = record.get("applicability_plan", {})
+    if not isinstance(plan, dict):
         fail("batch source is not one completed DBSCTR draft-PR delivery")
-    return matches[0]
+    return plan.get("graphify")
+
+
+def claim_delivery(records):
+    """One delivery from repeated records of the same exact ref/head pair, or None when they disagree."""
+    graphs = [claim_graphify(record) for record in records]
+    return records[0] if records and all(graph == graphs[0] for graph in graphs) else None
+
+
+def batch_claim_eligible(root, name, head):
+    """One completed draft delivery; a repeated record of the same ref/head pair counts once."""
+    delivery = claim_delivery(completed_deliveries(root, name, head))
+    if delivery is None:
+        fail("batch source is not one completed DBSCTR draft-PR delivery")
+    return delivery
 
 
 def batch_claim_source(root, member):
@@ -25279,17 +25293,18 @@ def batch_claim_view(root):
                 and isinstance(delivery, dict) and isinstance(delivery.get("branch"), str)
                 and isinstance(delivery.get("published_feature_head"), str)):
             # Exact ref/head pairs deduplicate; an older head never inherits the match.
-            deliveries.setdefault(delivery["branch"], set()).add(delivery["published_feature_head"])
+            key = (delivery["branch"], delivery["published_feature_head"])
+            deliveries.setdefault(key, []).append(record)
     frozen = {marker["ref"] for marker in batch_claim_markers(root)}
     integrated = batch_claim_integrated(root)
     ready = []
-    for name, heads in sorted(deliveries.items()):
+    for name in sorted({branch for branch, _head in deliveries}):
         ref = f"refs/heads/{name}"
         if (not claim_source(ref) or ref in frozen or name in integrated
                 or git(root, "fetch", "origin", name, check=False).returncode):
             continue
         head = git(root, "rev-parse", f"refs/remotes/origin/{name}").stdout.strip()
-        if head in heads:
+        if claim_delivery(deliveries.get((name, head), [])) is not None:
             ready.append({"ref": ref, "head": head})
     return {"schema_version": 1, "kind": "dbsctr-batch-claim-view", "ready": ready}
 
@@ -25509,6 +25524,40 @@ def batch_claim_decision(request, plan, reply):
     return "waiting", None
 
 
+def batch_claim_guard(root, worktree, value, checkpoint):
+    """Hold unless the claim still exclusively owns its worktree and every frozen source."""
+    if not worktree.is_dir() or branch(worktree) != value["branch"] or status_paths(worktree):
+        fail("batch worktree is missing, dirty, or not on its owned branch")
+    for member in checkpoint["members"]:
+        path = batch_claim_marker_path(root, checkpoint["repository"], member["ref"])
+        if not os.path.lexists(path):
+            fail("claim marker is missing")
+        if batch_claim_load(root, path, CLAIM_MARKER, "marker") != batch_claim_marker(checkpoint, member):
+            fail("claim marker is held by another owner")
+
+
+def batch_claim_drift(root, worktree, value, checkpoint, position):
+    """The first reason the frozen world changed, and the next member's one completed delivery."""
+    git(root, "fetch", "origin", "main")
+    if git(root, "rev-parse", "refs/remotes/origin/main").stdout.strip() != value["base"]:
+        return "base_drift", None
+    if git(worktree, "rev-parse", "HEAD").stdout.strip() != batch_source_tip(value):
+        return "tip_advanced", None
+    member, record = checkpoint["members"][position], None
+    for item in checkpoint["members"]:
+        name = item["ref"].removeprefix("refs/heads/")
+        git(root, "fetch", "origin", name)
+        if git(root, "rev-parse", f"refs/remotes/origin/{name}").stdout.strip() != item["head"]:
+            return "member_changed", None
+        try:
+            eligible = batch_claim_eligible(root, name, item["head"])
+        except RuntimeError:
+            return "member_ineligible", None
+        if item["ref"] == member["ref"]:
+            record = eligible
+    return None, record
+
+
 def batch_claim_land(root, identifier, policy, plan, gate):
     """Settle any outstanding member, then land at most one exact tested merge."""
     plan_digest, policy_digest = batch_claim_plan(plan, policy)
@@ -25539,27 +25588,9 @@ def batch_claim_land(root, identifier, policy, plan, gate):
             return {"batch_id": identifier, "status": "unavailable"}
         if (checkpoint["policy_digest"] != policy_digest or checkpoint["plan_digest"] != plan_digest):
             fail("claim policy or check plan changed")
-        git(root, "fetch", "origin", "main")
         member = checkpoint["members"][position]
-        reason, record = None, None
-        if git(root, "rev-parse", "refs/remotes/origin/main").stdout.strip() != value["base"]:
-            reason = "base_drift"
-        elif git(worktree, "rev-parse", "HEAD").stdout.strip() != batch_source_tip(value):
-            reason = "tip_advanced"
-        for item in checkpoint["members"] if reason is None else []:
-            name = item["ref"].removeprefix("refs/heads/")
-            git(root, "fetch", "origin", name)
-            if git(root, "rev-parse", f"refs/remotes/origin/{name}").stdout.strip() != item["head"]:
-                reason = "member_changed"
-            else:
-                try:
-                    eligible = batch_claim_eligible(root, name, item["head"])
-                except RuntimeError:
-                    reason = "member_ineligible"
-            if reason is not None:
-                break
-            if item["ref"] == member["ref"]:
-                record = eligible
+        batch_claim_guard(root, worktree, value, checkpoint)
+        reason, record = batch_claim_drift(root, worktree, value, checkpoint, position)
         tip = batch_source_tip(value)
         if reason is not None:
             # Reconcile first, then close: an outside advance is never an owned result.
@@ -25587,6 +25618,11 @@ def batch_claim_land(root, identifier, policy, plan, gate):
         if decision != "qualified":
             # Stale, pending or missing evidence waits without spending a repair.
             return {"batch_id": identifier, "status": decision, "position": position}
+        # A slow producer returns to a changed world: authorize only what was just rechecked.
+        batch_claim_guard(root, worktree, value, checkpoint)
+        reason, _record = batch_claim_drift(root, worktree, value, checkpoint, position)
+        if reason is not None:
+            return batch_claim_close(root, checkpoint, position, "invalidated", reason, tip)
         batch_claim_store(root, claims / "qualifications" / f"{continuation_digest(qualification)}.json",
                           qualification)
         proposed = {**value, "sources": [*value["sources"], *entries], "graphify": incoming,

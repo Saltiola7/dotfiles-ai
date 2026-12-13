@@ -1,5 +1,26 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## SHARED-LANDING-001-R1 — Recheck custody before each landing
+
+Follow-up on draft #473 after #471, #472, #474 and #470 landed; the
+reconciliation merge `fa24e637` is the first commit. Three corrections keep
+the implementation inside its approved contract, each confirmed failing before
+the change. Records of one exact source head count as one delivery only while
+they agree on what admission reads; a disagreeing pair is refused and left out
+of the next-claim view. Exclusive ownership of the worktree and every marker is
+rechecked before an effect, so a lost, corrupt or foreign marker holds the next
+member without evidence or a ref move. Base, tip, frozen heads and eligibility
+are checked again after the evidence call, so a change during that wait
+invalidates the claim before anything is authorized.
+
+Validation: batch group, publication and instruction checks, the benchmark
+fingerprint and scoped typing on the committed tree; the full helper suite
+(260 tests, 122 subtests) on a tree identical in every file but this entry.
+No gate exceptions or deployment; no installation, provider call, live landing
+or publication. No record is migrated; rollback restores the previous Gate
+Commit. Intended delivery is the same draft PR into `main`, with completion at
+verified merge.
+
 ## TICKET-GUARDED-UPKEEP-001 — Resume Story updates without duplicates
 
 Gate Commit `5c372f37` journals each approved Story change before dispatch and
