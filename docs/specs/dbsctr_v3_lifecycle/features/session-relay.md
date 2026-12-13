@@ -55,9 +55,17 @@ For `task` or `search`, select either `--grant` (Initiative Auto) or
 `--draft-grant` (draft batch) with the known grant digest. Match the private
 Begin receipt's grant, activation, session, launch and cycle to the retained
 assignment and the registered checkout before naming a worker. A mismatch
-leaves the owner unknown. For a draft exchange, `status EXCHANGE --draft
-GRANT SLICE` selects that worker's existing journal. Read the next status or
-preview page with `--offset` and the returned cursor.
+leaves the owner unknown. Search also checks the native session's role,
+checkout and top-level identity. The age of a previous successful CI read
+cannot verify a newer stale, unavailable or untrusted observation.
+
+For a draft exchange, `status EXCHANGE --draft GRANT SLICE` selects that
+worker's existing journal. Read the next status or preview page with
+`--offset` and the returned cursor. Status counts visible records (`total`)
+separately from `recipients`. Until a result closes the request, each
+question, blocker and finding remains visible in sequence order. Only
+questions and blockers count toward `decisions`. When none of these records
+exist, show the latest progress or the pending request.
 
 `session-relay preview` describes an exchange without reserving it. The
 native owner supplies the verified turn, service, role, provider, workspace,
@@ -83,12 +91,14 @@ table with the native and private journal contracts.
 | Exchange → at most one digest | Summarize results and omissions privately, reserve and verify the origin delivery like a request. Reconnect reads current facts. Never answer an acknowledgement. |
 
 **Text Equivalent.** A private reservation precedes every send. Read
-native pages newest first, keeping only candidate message IDs until the
-request or last verified answer is reached. Verify the exact replies
+native pages newest first, keeping candidate message IDs by the explicit
+`request` field until the request or last verified answer is reached.
+An evidence reference to another request cannot answer it. Verify replies
 oldest first, resuming from the journal after interruption. A missing
-boundary holds the return. The first terminal result survives a later
-conflict. Replays cannot spend a wake twice. A return goes only to its
-original owner.
+boundary or regressing sequence holds the return. The first terminal result
+survives a later conflict. Recheck the contributing producers and journal
+after claiming the digest. A changed result or conflict stops the send.
+Replays cannot spend a wake twice. A return goes only to its original owner.
 
 | Concern | Decision |
 | --- | --- |

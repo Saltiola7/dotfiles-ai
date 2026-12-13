@@ -8,9 +8,11 @@ journal and read-only `session-relay` commands. `6c1e4a63` reconciles
 #445. `65b9d92c` checks the Begin receipt, keeps search gaps across pages
 and verifies replies oldest first so a later result cannot replace the first.
 
-`467c495e` records recovery checks. The integrated contract covers lost
-replies, competing resumes, changed roles, unavailable workers and
-disconnected callers. A return grants no authority.
+`467c495e` records recovery checks and `f14af697` clarifies the integrated
+contract. After independent review, `b32db977` keeps open questions visible,
+rejects older results and rechecks the journal before sending a summary.
+Controlled tests covered lost replies, competing resumes, changed roles,
+unavailable workers and disconnected callers. A return grants no authority.
 On rollback, stop sends and retain claims and evidence for readback. Native
 permission and live two-host qualification belong to the later slices.
 
