@@ -16,12 +16,15 @@ MARKER = "dotfiles-ai.isolated-vertex.v1"
 
 
 def chezmoi(home, *args, project="fixture-ai", location="global", platform="linux",
-            workstation=True, remote=False, credentials=None, check=True):
+            workstation=True, remote=False, credentials=None, check=True, machine=None,
+            idle=False, personal=False, headless=False):
     data = {
-        "chezmoi": {"os": platform, "arch": "arm64"},
+        "chezmoi": {"os": platform, "arch": "amd64" if remote else "arm64"},
         "dotfiles_ai": {
             "linux_workstation": {"enabled": workstation},
-            "remote_user_environment": {"enabled": remote},
+            "headless_server": {"enabled": headless},
+            "remote_user_environment": {"enabled": remote, "idle_hold": idle},
+            "personal_ai": {"enabled": personal},
             "opencode": {
                 "vertex_project": project, "vertex_location": location,
                 "vertex_account": "fixture@example.com",
@@ -33,7 +36,7 @@ def chezmoi(home, *args, project="fixture-ai", location="global", platform="linu
         "chezmoi", "-S", str(ROOT), "-D", str(home), "--config", "/dev/null",
         "--config-format", "toml", "--override-data", json.dumps(data),
         "--cache", str(home / "cache"), "--persistent-state", str(home / "state"), *args,
-    ], env={"HOME": str(home), "TMPDIR": str(home), "PATH": os.environ["PATH"]}, cwd=home,
+    ], env={"HOME": str(home), "TMPDIR": str(home), "PATH": os.environ["PATH"], **(machine or {})}, cwd=home,
         capture_output=True, text=True, timeout=25)
     if check:
         assert result.returncode == 0, result.stderr
@@ -65,16 +68,24 @@ def test_other_targets_keep_their_legacy_vertex_registration(tmp_path, platform,
     assert str(PACKAGE) not in chezmoi(tmp_path, "managed", **options).stdout
 
 
-def test_no_project_preserves_independent_configuration(tmp_path):
+@pytest.mark.parametrize("remote", [False, True])
+def test_no_project_preserves_independent_configuration(tmp_path, remote):
+    options = dict(project="", remote=remote, workstation=not remote, machine={"GOOGLE_VERTEX_LOCATION": "us-central1"})
     path = tmp_path / CONFIG
     path.parent.mkdir(parents=True)
     independent = {"google-vertex": {"settings": {"project": "personal-project"}}}
     plugins = ["*", "-example.*", {"package": "./other", "options": {"local": True}}]
     path.write_text(json.dumps({"providers": independent, "plugins": plugins}))
-    config = configure(tmp_path, project="")
+    config = configure(tmp_path, **options)
     assert config["providers"] == independent
     assert config["plugins"] == plugins
-    assert str(PACKAGE) not in chezmoi(tmp_path, "managed", project="").stdout
+    assert str(PACKAGE) not in chezmoi(tmp_path, "managed", **options).stdout
+
+
+def test_headless_server_does_not_adopt_machine_vertex(tmp_path):
+    targets = chezmoi(tmp_path, "managed", headless=True, workstation=False,
+                      machine={"GOOGLE_VERTEX_PROJECT": "another-ai"}).stdout
+    assert str(PACKAGE) not in targets and str(CONFIG) not in targets
 
 
 def test_workstation_migration_replacement_and_rollback(tmp_path):
