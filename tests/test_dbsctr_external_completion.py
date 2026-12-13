@@ -1519,14 +1519,55 @@ def test_rebased_retention_changed_during_final_source_check_blocks_completion(r
     assert rebased.path.read_bytes() == before_record
     assert pointer.read_bytes() == before_pointer
 
-@pytest.mark.parametrize("cycle", ["initiative"], indirect=True, ids=["native-initiative"])
+
+@pytest.mark.parametrize("cycle", ["merge"], indirect=True)
+def test_verified_merge_offline_reader_requires_one_completion_route(cycle, capsys):
+    # Retained direct-completion bytes predate the stricter publication reader.
+    record = json.loads(cycle.path.read_bytes())
+    receipt = {
+        "schema_version": 1, "status": "delivered_external", "proof": "exact_tree",
+        "cycle_id": "cycle-1", "repository": record["delivery"]["github"],
+        "pull_request": {"number": NUMBER, "url": f"https://github.com/{REPOSITORY}/pull/{NUMBER}"},
+        "head": "a" * 40, "tree": "b" * 40, "merge": "c" * 40, "merge_parent": cycle.base,
+        "target_branch": "main", "target_head": "c" * 40, "merged_at": MERGED_AT,
+        "verified_at": MERGED_AT, "recorded_commits": ["a" * 40],
+    }
+    record.update(state="completed", completed_at=MERGED_AT, commits=[{"id": receipt["head"], "gates": []}])
+    record["delivery"]["pull_request"] = {**receipt["pull_request"], "state": "MERGED",
+                                          "draft": False, "verified_at": MERGED_AT}
+    status = ("status", "--cycle-id", "cycle-1", "--json")
+    for invalid in ({}, {"external_completion": {}}, {"external_completion": receipt, "publication": {}},
+                    {"external_completion": receipt, "merge_completion": {}}):
+        cycle.path.write_text(json.dumps({**record, **invalid}))
+        assert cycle.invoke(*status) == 1
+        assert "dbsctrctl:" in capsys.readouterr().err
+    cycle.path.write_text(json.dumps({**record, "external_completion": receipt}))
+    before = cycle.path.read_bytes()
+    assert cycle.invoke(*status) == 0
+    stored = json.loads(capsys.readouterr().out)
+    assert stored["state"] == "completed" and stored["publication"] is None and stored["merge_completion"] is None
+    assert cycle.path.read_bytes() == before
+
+
+@pytest.mark.parametrize("cycle,initial", [
+    pytest.param("initiative", "active", id="native-initiative"),
+    pytest.param("merge", "active", id="verified-merge-active"),
+    pytest.param("merge", "finalizing", id="verified-merge-finalizing"),
+], indirect=["cycle"])
 @pytest.mark.parametrize("preview", [False, True], ids=["retry", "preview"])
-def test_native_initiative_external_completion_and_completed_retry(ready, capsys, preview):
+def test_native_initiative_external_completion_and_completed_retry(ready, capsys, preview, initial):
+    if initial == "finalizing":
+        record = json.loads(ready.path.read_text())
+        record["state"] = initial
+        ready.path.write_text(json.dumps(record))
     assert ready.invoke(*arguments(ready)) == 0
     receipt = json.loads(capsys.readouterr().out)
     pointer = ready.core.resolved_active_path(ready.root, bindings=False)
     assert not pointer.exists()
     before = snapshot(ready)
+    completed = json.loads(before["record"])
+    assert completed["external_completion"] == receipt
+    assert "publication" not in completed and "merge_completion" not in completed
     native_reads = len(ready.native.calls)
     extra = ["--cycle-id", "cycle-1", *(["--preview"] if preview else [])]
     assert ready.invoke(*arguments(ready, *extra)) == 0
@@ -1536,7 +1577,7 @@ def test_native_initiative_external_completion_and_completed_retry(ready, capsys
     assert len(ready.native.calls) > native_reads
 
 
-@pytest.mark.parametrize("cycle", ["initiative"], indirect=True, ids=["native-initiative"])
+@pytest.mark.parametrize("cycle", ["initiative", "merge"], indirect=True, ids=["native-initiative", "verified-merge"])
 def test_native_initiative_recovers_interrupted_pointer_cleanup(ready, monkeypatch, capsys):
     pointer = ready.core.resolved_active_path(ready.root, bindings=False)
     original = Path.unlink

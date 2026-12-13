@@ -351,6 +351,12 @@ def test_interrupted_completion_is_finished_only_by_the_identical_retry(waiting,
     awaiting = ws.path.read_bytes()
     receipt = append(ws, other, report["receipt_digest"])
     completed = ws.path.read_bytes()
+    for missing in ("publication", "merge_completion"):
+        partial = json.loads(completed)
+        del partial[missing]
+        ws.path.write_text(json.dumps(partial))
+        assert ws.invoke("status", "--cycle-id", "cycle-1", "--json") == 1, missing
+        assert "dbsctrctl:" in ws.capsys.readouterr().err
     ws.path.write_bytes(awaiting)  # the receipt was durable; the state save was interrupted
     again = append(ws, other, report["receipt_digest"])
     assert again["mode"] == "already_recorded" and again["cycle_state"] == "completed"

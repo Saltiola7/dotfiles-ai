@@ -3303,14 +3303,18 @@ def read_cycle_record(root, path, label="Cycle Record", *, historical=False, max
                 validate_lineage_recovery(root, record)
             except (RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
                 fail("invalid lineage recovery custody")
-    if "external_completion" in record:
-        validate_external_completion(record)
     if "completion_contract" in record and not merge_completion(record):
         fail("invalid completion contract binding")
-    if "publication" in record or (merge_completion(record) and record.get("state") in ("awaiting_merge", "completed")):
+    published = "publication" in record or "merge_completion" in record
+    if "external_completion" in record:
+        # Direct completion from active or finalizing precedes any frozen publication.
+        if published:
+            fail("external completion conflicts with a frozen publication")
+        validate_external_completion(record)
+    elif published or (merge_completion(record) and record.get("state") in ("awaiting_merge", "completed")):
         validate_publication(record)
-    if "merge_completion" in record:
-        validate_merge_completion(record)
+        if record["state"] == "completed":
+            validate_merge_completion(record)
     if "completion_reconciliation" in record:
         with local_completion_git_context():
             validate_completion_reconciliation(root, record)

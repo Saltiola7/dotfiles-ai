@@ -25,6 +25,7 @@ of success nor permission to repeat the effect.
 | One worker remains outstanding | Another grant requests a disjoint worker, even on another target branch | Hold the second before refreshing its checkout or reserving a session. Separate grants cannot supply permission for parallel execution. |
 | A completed draft's checkout was retired | An unrelated assignment needs the slot | Recheck the retained registration and exact native PR from common custody. Release the slot only on a match, without recreating the checkout. |
 | A publication is waiting for merge | Another PR points at the same head | Refuse a substituted PR in the Cycle Record, outbox or verified outcome. Leave the original publication pending. |
+| A merge was verified directly before Final Push froze a publication | The operator retries `complete-external --cycle-id` | Reverify the existing external receipt without creating a snapshot or changing the original result. |
 
 ## Interfaces and custody
 
@@ -71,6 +72,7 @@ transition table with the controller, writer and Final Push contracts.
 | `finalizing` | Feature ref and open PR | Separate immutable push and create claims; exact owned head, repository, branch, base, PR identity and reviewed draft state |
 | Completed launch-only draft | Common Cycle Record, retained launch, publication and native PR | Match the registered checkout identity, repository, branches, head and PR even after promotion, merge or checkout retirement. Check the immutable PR claim for generations that issued it. This proves neither protected delivery nor follow-up authority. |
 | `awaiting_merge` under Auto | Frozen publication and coordinator outbox | Match the recorded PR number, URL and draft state to the snapshot. Bind one ticket to its digest and repository/PR pair. Verify that same pair, delivered ticket, obligation and native inclusion, then complete the Cycle Record before reporting delivery. |
+| Direct completion from `active` or `finalizing` | [External receipt](draft-merge-completion.md#operator-and-coordinator-interfaces) | Validate `external_completion` on read. It is separate from a frozen publication and its `merge_completion`; neither route can substitute for missing evidence on the other. |
 | `dispatched` / `admitted` | Protected ledger and provider | Exact admission and verified delivery. Reconcile an issued repair from its bound result. |
 
 **Text Equivalent.** The service reserves each effect once and records its
