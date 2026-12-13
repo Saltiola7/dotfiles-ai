@@ -36,6 +36,8 @@ an interruption. Restart a paged assignment search if its writer changes.
 `ce1aa211` prevents an older read from clearing or restoring a newer hold.
 `3d0c60fc` reconciles #479. `5735b5c5` checks every recipient for a hold
 before reserving or sending the return, including peers still in the queue.
+`8ebd61b4` keeps a late busy check from blocking a newer send and requires
+proof that each request reached its queue or session before the return.
 
 Controlled tests covered lost replies, competing resumes, changed roles,
 unavailable workers and disconnected callers. A return grants no authority.

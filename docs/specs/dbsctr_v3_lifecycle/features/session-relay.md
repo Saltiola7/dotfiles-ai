@@ -119,10 +119,16 @@ for newer messages before sending. An unchanged page cannot put verified
 replies back into the queue.
 
 Number each read per request before contacting the service. Only the latest
-read may advance that request or set a hold. Wait for the latest scans of
-consumed requests to finish before claiming a digest. A hold on **any**
-recipient, even one still queued, blocks both the claim and the final send.
-Other recipients' replies and open decisions remain visible in `status`.
+read may advance that request or set a readback hold. A sender can record
+a delivery failure only in the state it reached. A delayed busy check
+cannot put a hold on another sender's claim.
+
+Before claiming the digest, verify each request as queued or consumed.
+If a question arrives while another request is being sent, check that
+message by ID. A reservation or successful POST alone is insufficient.
+Wait for the latest scans of consumed requests to finish. A hold on **any**
+recipient blocks both the claim and the final send. Other recipients'
+replies and open decisions remain visible in `status`.
 
 After the claim, recheck each contributing producer and exact reply, then
 the journal and permission. A concurrent read alone cannot cancel the
