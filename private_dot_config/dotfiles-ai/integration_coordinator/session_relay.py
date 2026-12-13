@@ -205,12 +205,16 @@ def _boundary(db: sqlite3.Connection, row: sqlite3.Row) -> str:
     return last["message"] if last else row["message"]
 
 
-def _finish_scan(db: sqlite3.Connection, request: str) -> bool:
+def _finish_scan(db: sqlite3.Connection, request: str, boundary: str | None) -> bool:
     """Advance past unrelated traffic only after proving the entire intervening range."""
+    # Only a tick that read this entire range in one fresh page can clear
+    # the hold. Resumed, superseded and pre-checkpoint scans need confirmation.
     updated = db.execute("""UPDATE relay_send SET cursor=NULL,
-        hold=(SELECT CASE WHEN multipage THEN 'confirming' END FROM relay_scan WHERE request=?)
+        hold=CASE WHEN hold='scanning' AND EXISTS (
+            SELECT 1 FROM relay_scan WHERE request=? AND boundary=? AND multipage=0)
+            THEN NULL ELSE 'confirming' END
         WHERE request=? AND cursor=':verify'
-        AND NOT EXISTS (SELECT 1 FROM relay_pending WHERE request=?)""", (request, request, request))
+        AND NOT EXISTS (SELECT 1 FROM relay_pending WHERE request=?)""", (request, boundary, request, request))
     if not updated.rowcount:
         return False
     db.execute("UPDATE relay_scan SET boundary=newest WHERE request=?", (request,))
@@ -364,10 +368,11 @@ class Relay:
         with self.store._connect(write=True) as db:
             if self.authority.current(plan, route) is not True:
                 raise core.Conflict("relay_stale_subject")
-            db.execute("DELETE FROM relay_pending WHERE request=? AND message=?", (request, mid))
+            removed = db.execute("""DELETE FROM relay_pending WHERE request=? AND message=?
+                AND EXISTS (SELECT 1 FROM relay_send WHERE request=? AND cursor=':verify')""", (request, mid, request))
             same = db.execute("""SELECT payload FROM relay_answer WHERE request=? AND message=?""",
                               (request, mid)).fetchone()
-            if same and same["payload"] == payload:
+            if (not removed.rowcount and not same) or (same and same["payload"] == payload):
                 return
             current = _latest(db, request)
             previous = db.execute("""SELECT payload FROM relay_answer
@@ -389,8 +394,8 @@ class Relay:
                            (request, mid, answer.sequence, answer.kind, payload, not (duplicate or conflict),
                             late or bool(current and current["kind"] == "result"), tokens))
 
-    def _scan(self, client: Native, route: Route, row: sqlite3.Row) -> bool:
-        """Native pages are newest first. Keep only IDs until the prior boundary is proved."""
+    def _scan(self, client: Native, route: Route, row: sqlite3.Row) -> str | None:
+        """Stage newest-first IDs. Return the proved boundary when ready to verify."""
         request = row["request"]
         with self.store._connect() as db:
             boundary = _boundary(db, row)
@@ -402,7 +407,10 @@ class Relay:
             if mid == boundary:
                 cursor = None
                 break
-            # A still-streaming response cannot be the next stopping point.
+            # A later user turn can already be visible above an unfinished
+            # reply. Retry this page in place before accepting anything newer.
+            if item.get("type") == "assistant" and not item.get("finish"):
+                raise core.Unavailable("relay_unfinished_reply")
             if newest is None and (item.get("type") == "user" or item.get("finish") is not None):
                 newest = mid
             text = candidate_text(item)
@@ -427,19 +435,19 @@ class Relay:
             if _boundary(db, row) != boundary:
                 # A competing scan can drain and reset the cursor while the
                 # native page is in flight. Do not stage those IDs again.
-                return False
+                return None
             if not db.execute("UPDATE relay_send SET cursor=?,hold='scanning' WHERE request=? AND cursor IS ?",
                               (cursor or ":verify", request, row["cursor"])).rowcount:
-                return False
+                return None
             if row["cursor"] is None:
                 # Remember the leading ID, not the unrelated messages. After
                 # multiple pages check the head once more before a digest.
                 db.execute("INSERT OR REPLACE INTO relay_scan VALUES(?,?,?,?)",
                            (request, boundary, newest or boundary, cursor is not None))
             db.executemany("INSERT OR IGNORE INTO relay_pending(request,message) VALUES(?,?)", pending)
-            if cursor is None and _finish_scan(db, request):
-                return False
-        return cursor is None
+            if cursor is not None or _finish_scan(db, request, boundary):
+                return None
+        return boundary
 
     def _collect(self, plan: Plan, route: Route, row: sqlite3.Row, worker: ic.Activation | None) -> None:
         client = self.hosts[route.host]
@@ -447,17 +455,22 @@ class Relay:
         if self.authority.current(plan, route) is not True:
             raise core.Conflict("relay_stale_revision")
         client.verify(route, worker)
-        if row["cursor"] != ":verify" and not self._scan(client, route, row):
-            return
+        boundary = None
+        if row["cursor"] != ":verify":
+            boundary = self._scan(client, route, row)
+            if boundary is None:
+                return
         with self.store._connect() as db:
-            pending = db.execute("""SELECT message FROM relay_pending WHERE request=?
-                ORDER BY position DESC LIMIT 16""", (request,)).fetchall()
+            # A competing tick may already be collecting the next range.
+            # Its newest page is not ready for oldest-first verification.
+            pending = db.execute("""SELECT p.message FROM relay_pending p JOIN relay_send s USING(request)
+                WHERE request=? AND s.cursor=':verify' ORDER BY p.position DESC LIMIT 16""", (request,)).fetchall()
         for entry in pending:
             mid = entry["message"]
             data, tokens = client.answer(route, mid, row["since"], worker)
             self._record(plan, route, mid, Answer(**data), tokens)
         with self.store._connect(write=True) as db:
-            _finish_scan(db, request)
+            _finish_scan(db, request, boundary)
 
     def _observe(self, plan: Plan, route: Route, worker: ic.Activation | None) -> None:
         request = plan.request(route)

@@ -331,7 +331,8 @@ def test_long_history_rescan_during_claim_does_not_reopen_a_proved_page(setup, m
     assert [sid for sid, _ in service.posts] == [A, B, ORIGIN]
 
 
-def test_recheck_newer_messages_before_sending_after_a_multipage_scan(setup, monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_recheck_newer_messages_before_sending_after_a_multipage_scan(setup, monkeypatch, legacy):
     reopen, plan, service, _ = setup
     paginate(service, monkeypatch)
     key = reopen().start(plan)
@@ -339,10 +340,39 @@ def test_recheck_newer_messages_before_sending_after_a_multipage_scan(setup, mon
     request = long_history(service, A)
     service.answer(B, service.consume(B)["metadata"]["request"])
     assert reopen().step(key)["items"][0]["kind"] is None
+    if legacy:
+        # The previous journal had cursors and staged IDs, but no checkpoint table.
+        with reopen().store._connect(write=True) as db:
+            db.execute("DROP TABLE relay_scan")
     service.answer(A, request, 2, summary="Replacement")
     assert reopen().step(key)["return"] == "pending"
-    item = reopen().step(key)["items"][0]
+    for _ in range(3):
+        item = reopen().step(key)["items"][0]
     assert item["conflict"] and item["summary"] == "Ready"
+    assert [sid for sid, _ in service.posts] == [A, B]
+
+
+@pytest.mark.parametrize("newer_turns", [1, 16])
+def test_user_turn_cannot_checkpoint_past_a_reply_still_being_written(setup, monkeypatch, newer_turns):
+    reopen, plan, service, _ = setup
+    paginate(service, monkeypatch)
+    key = reopen().start(plan)
+    reopen().step(key)
+    request = service.consume(A)["metadata"]["request"]
+    first = service.answer(A, request, summary="First")
+    del first["finish"]
+    for n in range(newer_turns):
+        mid = f"msg_Other{n}"
+        service.messages[A, mid] = {"id": mid, "type": "user", "text": "other work"}
+    service.answer(B, service.consume(B)["metadata"]["request"])
+    for _ in range(3):
+        pending, sibling = reopen().step(key)["items"]
+    assert pending["kind"] is None and sibling["kind"] == "result"
+    first["finish"] = "stop"
+    service.answer(A, request, 2, summary="Replacement")
+    for _ in range(5):
+        item = reopen().step(key)["items"][0]
+    assert item["summary"] == "First" and item["conflict"]
     assert [sid for sid, _ in service.posts] == [A, B]
 
 
@@ -360,6 +390,92 @@ def test_malformed_first_terminal_stays_at_verification_boundary_until_repaired(
     first["time"]["completed"] = 2001
     recovered = reopen().step(key)["items"][0]
     assert recovered["summary"] == "First" and recovered["conflict"]
+    assert [sid for sid, _ in service.posts] == [A, B]
+
+
+@pytest.mark.parametrize("contradiction", [True, False])
+@pytest.mark.parametrize("interrupted", [True, False])
+def test_resumed_verification_rechecks_the_head(setup, monkeypatch, contradiction, interrupted):
+    reopen, plan, service, _ = setup
+    key = reopen().start(plan)
+    reopen().step(key)
+    request = service.consume(A)["metadata"]["request"]
+    first = service.answer(A, request, summary="First")
+    service.answer(B, service.consume(B)["metadata"]["request"])
+    if interrupted:
+        with monkeypatch.context() as patch:
+            def stop(*args):
+                raise SystemExit
+            patch.setattr(service.client, "answer", stop)
+            with pytest.raises(SystemExit):
+                reopen().step(key)
+    else:
+        first["time"]["completed"] = 100
+        assert reopen().step(key)["items"][0]["hold"]
+    if contradiction:
+        service.answer(A, request, 2, summary="Replacement")
+    first["time"]["completed"] = 2001
+    for _ in range(3):
+        report = reopen().step(key)
+    assert report["items"][0]["summary"] == "First"
+    assert report["items"][0]["conflict"] is contradiction
+    assert [sid for sid, _ in service.posts] == ([A, B] if contradiction else [A, B, ORIGIN])
+
+
+@pytest.mark.parametrize("resuming", [True, False])
+@pytest.mark.parametrize("new_range", ["scanning", "interrupted"])
+def test_stale_verifier_cannot_certify_a_new_range(setup, monkeypatch, resuming, new_range):
+    reopen, plan, service, _ = setup
+    paginate(service, monkeypatch)
+    key = reopen().start(plan)
+    reopen().step(key)
+    request = service.consume(A)["metadata"]["request"]
+    progress = service.answer(A, request, kind="progress")
+    service.answer(B, service.consume(B)["metadata"]["request"])
+
+    def advance():
+        assert reopen().step(key)["items"][0]["kind"] == "progress"
+        first = service.answer(A, request, 2, summary="First")
+        if new_range == "scanning":
+            for n in range(16):
+                mid = f"msg_Other{n}"
+                service.messages[A, mid] = {"id": mid, "type": "user", "text": "other work"}
+            service.answer(A, request, 3, summary="Replacement")
+            assert reopen().step(key)["items"][0]["kind"] == "progress"
+        else:
+            first["time"]["completed"] = 100
+            assert reopen().step(key)["items"][0]["hold"]
+            service.answer(A, request, 3, summary="Replacement")
+            first["time"]["completed"] = 2002
+
+    paused = reopen()
+    if resuming:
+        progress["time"]["completed"] = 100
+        assert reopen().step(key)["items"][0]["hold"]
+        progress["time"]["completed"] = 2001
+        verify = service.client.verify
+
+        def interleave(route, worker):
+            assert route.session == A
+            monkeypatch.setattr(service.client, "verify", verify)
+            advance()
+            return verify(route, worker)
+
+        monkeypatch.setattr(service.client, "verify", interleave)
+    else:
+        scan = paused._scan
+
+        def interleave_scan(client, route, row):
+            ready = scan(client, route, row)
+            if ready and route.session == A:
+                advance()
+            return ready
+
+        monkeypatch.setattr(paused, "_scan", interleave_scan)
+    paused.step(key)
+    for _ in range(3):
+        report = reopen().step(key)
+    assert report["items"][0]["summary"] == "First" and report["items"][0]["conflict"]
     assert [sid for sid, _ in service.posts] == [A, B]
 
 

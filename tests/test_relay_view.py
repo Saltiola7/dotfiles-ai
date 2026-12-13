@@ -265,6 +265,13 @@ def test_inventory_checks_assignment_presence_across_native_pages(monkeypatch, p
     else:
         assert last["coverage"] == "complete" and not last["gaps"]
         assert [row["owner"] for row in first["items"] + last["items"]] == [sid]
+    if present_on == 0:
+        # A new writer or a different worker recipe invalidates earlier ownership.
+        service.witness = replace(service.witness, writer_digest="c" * 64)
+        readers["omarchy"].client = type(service.client)("omarchy", service.witness, service)
+        with pytest.raises(core.Invalid, match="relay_search_changed"):
+            view.search(readers, query, first["cursor"])
+        assert "task_context_unavailable" in view.search(readers, query)["gaps"]["omarchy"]
 
 
 @pytest.mark.parametrize("draft", [True, False])

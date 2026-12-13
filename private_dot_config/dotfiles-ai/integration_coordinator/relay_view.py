@@ -303,7 +303,9 @@ def search(readers: Mapping[str, Reader], query: Query, cursor: dict | None = No
            selection: str | None = None) -> dict:
     """One finite native page per service. Resuming a split page verifies its membership."""
     hosts = (query.host,) if query.host else HOSTS
-    bindings = {host: sorted(a.activation_id for a, _ in readers[host].tasks.values())
+    # Earlier presence bits belong to this service and its qualified writer,
+    # including the worker recipe. A new reader must start a fresh inventory.
+    bindings = {host: (readers[host].client.service, sorted(a.activation_id for a, _ in readers[host].tasks.values()))
                 for host in hosts if host in readers and readers[host].tasks}
     scope = l.digest([asdict(query), selection, bindings])
     pages = {host: {"archived": False, "cursor": None, "found": "0"} for host in hosts}
