@@ -31853,7 +31853,7 @@ def agent_analytics_output(action):
     print(json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True))
 
 
-def main():
+def main(*, tracker_checkpoint=None):
     capture = None
     checkpoint = None
     registration = None
@@ -31921,6 +31921,12 @@ def main():
         if registration is not None:
             optional_validation_registration(registration)
         if checkpoint is not None:
+            # Source harness only: no installed tracker consumer is selected.
+            if tracker_checkpoint is not None:
+                try:
+                    tracker_checkpoint(**{**checkpoint, "gates": tuple(checkpoint["gates"])})
+                except Exception:
+                    print("engineering_ticket_preview_unavailable", file=sys.stderr)
             optional_shadow_checkpoint(checkpoint)
     except SourceIndexUnavailable:
         if not quiet_local:
