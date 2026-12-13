@@ -4,6 +4,7 @@ import os
 import importlib.machinery
 import importlib.util
 import hashlib
+from itertools import product
 import json
 from pathlib import Path
 import re
@@ -14,6 +15,7 @@ import sys
 import tomllib
 
 import pytest
+from test_native_workspace_records import core
 from test_worktrunk_registration import fixture, git
 
 
@@ -61,8 +63,8 @@ def generation_source(tmp_path, monkeypatch):
     return source
 
 
-def render_generation(source, home, template, options=None):
-    data = {"chezmoi": {"homeDir": str(home)}, "dotfiles_ai": {}}
+def render_generation(source, home, template, options=None, *, profile=None):
+    data = {"chezmoi": {"homeDir": str(home)}, "dotfiles_ai": dict(profile or {})}
     if options is not None:
         data["dotfiles_ai"]["workspaces"] = options
     result = subprocess.run(["chezmoi", "-S", str(source), "--config", "/dev/null", "--config-format", "toml", "--override-data",
@@ -70,6 +72,71 @@ def render_generation(source, home, template, options=None):
                           capture_output=True, timeout=20)
     assert result.returncode == 0, result.stderr
     return result.stdout
+
+
+@pytest.mark.parametrize("role", ["linux_workstation", "remote_user_environment", "headless_server"])
+@pytest.mark.parametrize("literal", ['"false"', '""', "1", "0", "[]"])
+def test_invalid_linux_profile_flag_refuses_policy_render(generation_source, storage_home, role, literal):
+    # A valid workstation must not short-circuit validation of the other flags.
+    config = storage_home / "chezmoi.toml"
+    workstation = "linux_workstation.enabled = true\n" if role != "linux_workstation" else ""
+    config.write_text(f"[data.dotfiles_ai]\n{workstation}{role}.enabled = {literal}\n")
+    result = subprocess.run(
+        ["chezmoi", "-S", str(generation_source), "--config", str(config), "--override-data",
+         json.dumps({"chezmoi": {"homeDir": str(storage_home)}}), "execute-template"],
+        input='{{ includeTemplate "workflow-policy.tmpl" . }}', text=True, capture_output=True, timeout=20,
+    )
+    assert result.returncode != 0
+    assert f"{role}.enabled must be boolean" in result.stderr
+    assert not result.stdout
+
+
+@pytest.mark.parametrize("role", ["linux_workstation", "remote_user_environment"])
+def test_managed_worker_preferences_are_independent_of_storage(generation_source, storage_home, role):
+    template = '{{ includeTemplate "workflow-policy.tmpl" . }}'
+    profile = {role: {"enabled": True}}
+    legacy = json.loads(render_generation(generation_source, storage_home, template))
+    disabled = {role: {"enabled": False}}
+    assert json.loads(render_generation(generation_source, storage_home, template, profile=disabled)) == legacy
+    headless = {**profile, "headless_server": {"enabled": True}}
+    assert json.loads(render_generation(generation_source, storage_home, template, profile=headless)) == legacy
+    defaults = {"reuse_discovery_approval": True, "yolo": True, "delivery_preference": "auto"}
+    for overrides in (None, {}, {"yolo": False}, {"delivery_preference": "draft_pr"},
+                      {"reuse_discovery_approval": False}, {"yolo": False, "delivery_preference": "draft_pr"}):
+        options = None if overrides is None else {"schema_version": 1, **overrides}
+        rendered = json.loads(render_generation(generation_source, storage_home, template, options, profile=profile))
+        for name, expected in (defaults | (overrides or {})).items():
+            assert rendered["policy"].pop(name)["value"] == expected
+        assert rendered == legacy
+    for bad in ({}, {"schema_version": 1, "yolo": "false"}, {"schema_version": 1, "yolo": 0},
+                {"schema_version": 1, "yolo": []}, {"schema_version": 1, "delivery_preference": ""}):
+        with pytest.raises(AssertionError, match="invalid_or_unavailable"):
+            render_generation(generation_source, storage_home, template, bad, profile=profile)
+
+
+def test_worker_preference_bindings_round_trip_without_granting_authority(policy, core):
+    # Exercise the wire contract independently of host storage qualification.
+    base = {"schema_version": 1, "source_commit": "a" * 40, "repositories": []}
+    digest = policy.digest(base)
+    for reuse, yolo, delivery in product((None, False, True), (None, False, True), (None, "auto", "draft_pr")):
+        values = {"reuse_discovery_approval": reuse, "yolo": yolo, "delivery_preference": delivery}
+        document = {**base, "policy_digest": digest}
+        for key, value in values.items():
+            if value is not None:
+                document[key] = policy.preference_binding(key, value, digest)
+        core.validate_workflow_preferences(document)
+        assert core.workflow_policy_discovery_reuse(document) is (reuse is True)
+        assert core.workflow_policy_yolo(document) is (yolo is True)
+        assert core.workflow_policy_delivery_preference(document) == delivery
+        assert core.workflow_policy_authority_digest(document) == policy.digest(document) == digest
+        assert policy.semantic(document) == policy.semantic(base)
+        if reuse is not None and yolo is not None:
+            for key, other in (("yolo", "reuse_discovery_approval"), ("reuse_discovery_approval", "yolo")):
+                with pytest.raises(RuntimeError, match="preference binding"):
+                    core.validate_workflow_preferences({**document, key: document[other]})
+        if any(value is not None for value in values.values()):
+            with pytest.raises(RuntimeError, match="preference binding"):
+                core.validate_workflow_preferences({**document, "policy_digest": "b" * 64})
 
 
 def test_policy_defaults_are_not_legacy_state_roots(policy, storage_home):
@@ -82,7 +149,7 @@ def test_policy_defaults_are_not_legacy_state_roots(policy, storage_home):
 
 @pytest.mark.skipif(not shutil.which("wt"), reason="native policy qualification tool unavailable")
 def test_pr_review_uses_actual_disposable_validator_without_requiring_activation_for_birth(
-        fixture, policy, storage_home, generation_source, monkeypatch):
+        fixture, policy, core, storage_home, generation_source, monkeypatch):
     home = storage_home
     helper = home / ".local/bin/workflow-policy"
     helper.parent.mkdir(parents=True)
@@ -98,11 +165,6 @@ def test_pr_review_uses_actual_disposable_validator_without_requiring_activation
     path.write_text(render_generation(generation_source, home,
         (ROOT / "private_dot_config/dotfiles-ai/private_workflow-policy.json.tmpl").read_text(), options))
     path.chmod(0o600)
-    loader = importlib.machinery.SourceFileLoader("pr_review_native", str(ROOT / "dot_local/bin/executable_dbsctrctl"))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    assert spec is not None
-    core = importlib.util.module_from_spec(spec)
-    loader.exec_module(core)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "DVC_", "DBSCTR_", "WORKTRUNK_"))}
     env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
                WORKTRUNK_CONFIG_PATH=str(config), WORKTRUNK_SYSTEM_CONFIG_PATH=str(home / "no-system-config"))
@@ -128,15 +190,27 @@ def test_pr_review_uses_actual_disposable_validator_without_requiring_activation
     assert core.pr_review_policy_snapshot(linked) == selected
     original = path.read_bytes()
     assert core.initiative_delivery_preference(linked) == "draft_pr"
+    assert core.workflow_policy_yolo(core.activated_workflow_policy(linked)) is False
     existing_authority = core._preservation_policy_snapshot(linked, section=None)
     path.write_text(render_generation(generation_source, home,
         (ROOT / "private_dot_config/dotfiles-ai/private_workflow-policy.json.tmpl").read_text(),
-        {**options, "delivery_preference": "auto"}))
+        {**options, "delivery_preference": "auto", "yolo": True, "reuse_discovery_approval": False}))
     assert core.initiative_delivery_preference(linked) == "auto"
+    active = core.activated_workflow_policy(linked)
+    assert core.workflow_policy_yolo(active) is True
+    assert core.workflow_policy_discovery_reuse(active) is False
     assert core._preservation_policy_snapshot(linked, section=None) == existing_authority
     assert core.pr_review_policy_snapshot(linked) == selected
     assert core.inventory_policy_sources()[:2] == (repositories, roots)
-    invalid = json.loads(path.read_text())
+    invalid = {**active, "yolo": active["reuse_discovery_approval"]}
+    path.write_text(json.dumps(invalid))
+    with pytest.raises(RuntimeError):
+        core.inventory_policy_sources()
+    with pytest.raises(RuntimeError):
+        core.activated_workflow_policy(linked)
+    with pytest.raises(RuntimeError):
+        core.pr_review_policy_snapshot(linked)
+    invalid = active
     invalid["delivery_preference"]["value"] = "draft_pr"
     path.write_text(json.dumps(invalid))
     with pytest.raises(RuntimeError, match="delivery preference unavailable"):

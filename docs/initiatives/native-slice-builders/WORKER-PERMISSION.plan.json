@@ -1,0 +1,17 @@
+{
+  "profile": "docs/specs/opencode_control_plane/PROFILE.md",
+  "completion": {"schema_version": 1, "contract": "verified_merge"},
+  "gates": {
+    "domain": {"applicability":"required"},
+    "behavior": {"applicability":"required"},
+    "spec": {"applicability":"required"},
+    "contract": {"applicability":"required"},
+    "test_driven_implementation": {"applicability":"required"},
+    "refactor": {"applicability":"required"},
+    "review_integrate": {"applicability":"required"},
+    "release": {"applicability":"not_applicable","reason":"Agent instructions and rendered native permissions ship with managed source."},
+    "deploy": {"applicability":"not_applicable","reason":"Native configuration tests use isolated roots. The paired Linux rollout owns production installation."},
+    "operate": {"applicability":"not_applicable","reason":"Live prompt and worker readback belong to the rollout on the two running services."},
+    "maintain_retire": {"applicability":"required"}
+  }
+}

@@ -40,7 +40,8 @@ Render the resolved table as one private mode-0600 user-owned regular file at
 `~/.config`). Its JSON schema is version 1 and uses the same selected field names
 and types as the TOML tables, plus generated `source_commit` (full Git OID of the
 clean managed source generation) and `policy_digest` (canonical JSON SHA-256,
-excluding its own field). These two fields are not user-supplied TOML settings.
+excluding its own field and the separately bound Initiative preferences).
+These two fields are not user-supplied TOML settings.
 RRW-007H adds optional generated `activation_binding` metadata for semantic
 activation identity and one proven legacy preimage; its complete field contract
 is in [profile follow-ups](remote-profile-followups.md). It is not a TOML setting
@@ -103,6 +104,41 @@ grant administrator privilege or supply user consent. Runtime arguments and
 environment cannot silently bypass policy. Existing delivery configuration retains
 its authority; any later shared policy adapter must version and reconcile it,
 not create a second administrator or consent switch here.
+
+### Initiative preferences
+
+The managed Linux workstation and RHEL remote-user profiles supply defaults
+at render time. Headless servers are excluded. Preserve the storage defaults
+when the workspace table is absent. An explicit table still needs integer
+`schema_version = 1`. Explicit keys override only their own defaults.
+
+| Private workspace key | Type and managed default | Effect on a new selection |
+| --- | --- | --- |
+| `reuse_discovery_approval` | boolean, `true` | Permit lookup of an exact retained approval for eligible registration. False requires fresh approval. |
+| `yolo` | boolean, `true` | Prefer automatic continuation within the approved scope after native launch permission. False selects supervision. |
+| `delivery_preference` | `"auto"` (default) or `"draft_pr"` | Request qualified protected delivery or stop at draft publication. Explicit task selection takes precedence. |
+
+| Given | When | Then |
+| --- | --- | --- |
+| A new managed generation | Only `yolo = false` is set | Require supervision; still select Auto and permit exact approval lookup. |
+| A new managed generation | Only `delivery_preference = "draft_pr"` is set | Prefer automatic continuation with no merge authority. |
+| A legacy policy without these fields | A reader loads it before re-rendering | Keep draft selection, no reuse and no automatic launch preference. |
+| Wrong types, unknown delivery, bad binding or mismatched generation | Render or read policy | Refuse the selection before effects. Never treat an integer as a boolean. |
+| Existing activation and repository enrollment | Only preferences change in the same source generation | Retain storage identity and enrollment. Re-evaluate new selections without rewriting prior grants. |
+
+Each generated field is a version 1 object with `value` and `digest`.
+Keep the existing canonical SHA-256 over `schema_version`, `value` and
+`policy_digest` for the two historical fields. Include `preference: "yolo"`
+in the new digest input to distinguish the two boolean decisions. Exclude
+preferences from storage activation identity. The validator, inventory,
+activated policy and PR review readers must agree. Digests detect mismatched
+inputs; private custody and explicit approval govern authority.
+
+Install readers and generated documents together. To roll back, restore
+the previous coherent reader, policy and matching activation from retained
+preimages. An older reader cannot consume a new key. Validate with the
+remote workflow and native Worktrunk policy tests, including rendered
+target profiles, independent opt-outs, binding rejection and prior activation.
 
 ## Identity, native rendering and root availability
 
@@ -270,6 +306,10 @@ No exception, receipt, preflight or registration is established here.
 
 The managed-runtime qualification below extends the existing boundary and
 interaction evidence. It does not change root selection or preservation policy.
+For launch preferences, the [decision and transition tables](#initiative-preferences)
+are the text equivalent: the distribution owner resolves user settings during
+render, the readers check their bindings, and the lifecycle owner separately
+checks authorization. Update these tables when defaults or binding rules change.
 
 | Concern | Decision / review question |
 |---|---|

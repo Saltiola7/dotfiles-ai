@@ -1,0 +1,17 @@
+{
+  "profile": "docs/specs/dotfiles_ai_distribution/PROFILE.md",
+  "completion": {"schema_version": 1, "contract": "verified_merge"},
+  "gates": {
+    "domain": {"applicability":"required"},
+    "behavior": {"applicability":"required"},
+    "spec": {"applicability":"required"},
+    "contract": {"applicability":"required"},
+    "test_driven_implementation": {"applicability":"required"},
+    "refactor": {"applicability":"required"},
+    "review_integrate": {"applicability":"required"},
+    "release": {"applicability":"not_applicable","reason":"The distribution ships the policy and readers as managed source without a separate release artifact."},
+    "deploy": {"applicability":"not_applicable","reason":"Rendering uses isolated homes. The paired Linux rollout owns installation after controller and permission delivery."},
+    "operate": {"applicability":"not_applicable","reason":"Policy validation has no live worker or grant. The rollout verifies effective settings in production."},
+    "maintain_retire": {"applicability":"required"}
+  }
+}
