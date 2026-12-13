@@ -1,5 +1,14 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## TICKET-RECONCILE-001 — Preview Story reconciliation offline
+
+Plan deterministic Story proposals from projected lifecycle, issue coverage,
+and sprint facts. Preserve closed Stories and hold ambiguous coverage or an
+uncertain prior effect. Gate Commit `4e021d72` adds the planner and 25 synthetic
+cases; 357 affected tests and scoped typing passed. No gate exceptions or
+deployment. Rollback removes unused source without migrating any records.
+Intended delivery is a draft PR into `main`; completion requires verified merge.
+
 ## GitHub Discovery link/read — Verify exact public issue identity
 
 Add a separate typed Discovery receipt and an offline-qualified, default-off
