@@ -61,10 +61,18 @@ class Native:
         self.host, self.witness, self.transport = host, witness, transport
         self.service = l.digest([host, asdict(witness)])
 
-    def _get(self, path: str) -> dict:
+    def _read(self, path: str) -> wire.Response:
+        # The service at the same endpoint can change between /api/info
+        # and a GET, including a session lookup or a message-not-found.
         if self.transport.qualification() != self.witness:
             raise core.Unavailable("relay_service_changed")
         response = self.transport.request("GET", path)
+        if self.transport.qualification() != self.witness:
+            raise core.Unavailable("relay_service_changed")
+        return response
+
+    def _get(self, path: str) -> dict:
+        response = self._read(path)
         if response.status != 200 or not isinstance(response.value, dict):
             raise core.Unavailable("relay_native_read")
         return response.value
@@ -131,7 +139,7 @@ class Native:
             return False
         # A lost or replaced journal must not turn a retained item into a fresh wake.
         path = f"/api/session/{route.session}/message/" + identifier(wire._MESSAGE_ID, message)
-        response = self.transport.request("GET", path)
+        response = self._read(path)
         return (response.status == 404 and isinstance(response.value, dict)
                 and response.value.get("_tag") == "MessageNotFoundError")
 
@@ -161,6 +169,8 @@ class Native:
         core._require(row.get("type") == "user" and payload.get("text") == prompt["text"]
                       and l.canonical(payload.get("metadata")) == l.canonical(prompt["metadata"])
                       and all(payload.get(k) in (None, []) for k in ("files", "agents", "skills")), "relay_payload")
+        # The same service may have moved the session during either GET.
+        self.verify(route, worker)
         if rows:
             return None
         created = l.object_value(row["time"])["created"]

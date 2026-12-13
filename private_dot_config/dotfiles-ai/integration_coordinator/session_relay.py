@@ -426,6 +426,8 @@ class Relay:
                 return None
             boundary = _boundary(db, row)
         messages, cursor = client.page(route.session, row["cursor"])
+        # Even an empty range can advance the checkpoint and release a return.
+        client.verify(route)
         pending = []
         newest = None
         for item in messages:

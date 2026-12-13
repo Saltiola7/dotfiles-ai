@@ -215,6 +215,72 @@ def test_exact_consumed_readback_is_required_even_after_expiry(setup, wrong):
     assert len(service.posts) == 1
 
 
+@pytest.mark.parametrize("sid", [B, ORIGIN])
+@pytest.mark.parametrize("consumed", [False, True])
+@pytest.mark.parametrize("change", ["service", "checkout"])
+def test_delivery_readback_binds_both_sides_of_the_get(setup, monkeypatch, sid, consumed, change):
+    reopen, initial, local, policy = setup
+    remote = Service("rhel")
+    plan = replace(initial, recipients=(local.client.route(A), remote.client.route(B)))
+    policy.allowed = plan.digest
+    runtime = reopen()
+    runtime.hosts = {"omarchy": local.client, "rhel": remote.client}
+    key = runtime.start(plan)
+    if sid == B and not consumed:
+        remote.busy[B] = {"type": "running"}
+    runtime.step(key)
+    remote.busy.clear()
+    local.answer(A, local.consume(A)["metadata"]["request"], kind="question")
+    service = remote if sid == B else local
+    if sid == ORIGIN:
+        runtime.step(key)
+    if consumed:
+        service.consume(sid)
+    get = service.request
+    location = service.sessions[sid]["location"]
+
+    def switch(method, path, payload=None):
+        evidence = f"/api/session/{sid}/" + ("message/" if consumed else "inbox")
+        if method == "GET" and path.startswith(evidence) and any(s == sid for s, _ in service.posts):
+            if change == "service":
+                service.witness = replace(service.witness, pid=service.witness.pid + 1)
+            else:
+                service.sessions[sid]["location"] = {"directory": "/other"}
+        return get(method, path, payload)
+
+    monkeypatch.setattr(service, "request", switch)
+    held = runtime.step(key)
+    if sid == B:
+        assert held["items"][1]["state"] == "claimed" and held["items"][1]["hold"]
+        assert held["return"] == "pending" and [s for s, _ in local.posts] == [A]
+    else:
+        assert held["return"] == "claimed" and held["return_hold"]
+    monkeypatch.setattr(service, "request", get)
+    service.sessions[sid]["location"] = location
+    service.witness = service.client.witness
+    resumed = reopen()
+    resumed.hosts = runtime.hosts
+    resumed.step(key)
+    report = resumed.step(key)
+    assert report["return"] == ("consumed" if sid == ORIGIN and consumed else "queued")
+    assert report["items"][1]["state"] == ("consumed" if sid == B and consumed else "queued")
+    assert [s for s, _ in local.posts + remote.posts] == [A, ORIGIN, B]
+
+
+def test_replacement_service_cannot_supply_the_session_binding(setup, monkeypatch):
+    _, plan, service, _ = setup
+    get = service.request
+
+    def replace_on_read(method, path, payload=None):
+        assert path == f"/api/session/{A}"
+        service.witness = replace(service.witness, pid=service.witness.pid + 1)
+        return get(method, path, payload)
+
+    monkeypatch.setattr(service, "request", replace_on_read)
+    with pytest.raises(core.Unavailable):
+        service.client.verify(plan.recipients[0])
+
+
 @pytest.mark.parametrize("change", [
     {"parentID": ORIGIN}, {"time": {"created": 100, "archived": 300}},
     {"agent": "review"}, {"id": ORIGIN}, {"location": {"directory": "/moved"}},
@@ -760,6 +826,25 @@ def test_changed_producer_during_exact_reply_read_is_not_accepted(setup, monkeyp
     first, second = reopen().step(key)["items"]
     assert first["hold"] and first["kind"] is None
     assert second["kind"] == "result"
+    assert [sid for sid, _ in service.posts] == [A, B]
+
+
+def test_moved_session_cannot_confirm_an_empty_answer_page(setup, monkeypatch):
+    reopen, plan, service, _ = setup
+    key = reopen().start(plan)
+    reopen().step(key)
+    service.answer(A, service.consume(A)["metadata"]["request"], kind="question")
+    service.consume(B)
+    page = service.client.page
+
+    def move(sid, cursor):
+        if sid == B:
+            service.sessions[B]["location"] = {"directory": "/other"}
+        return page(sid, cursor)
+
+    monkeypatch.setattr(service.client, "page", move)
+    waiting = reopen().step(key)
+    assert waiting["items"][1]["hold"] and waiting["return"] == "pending"
     assert [sid for sid, _ in service.posts] == [A, B]
 
 
