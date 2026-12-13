@@ -14,6 +14,8 @@ rejects older results and rechecks the journal before sending a summary.
 `d33c2494` reconciles #478. `faab4432` prevents a competing scan from
 stranding the summary. Status now rejects a cursor if the answers change.
 Restart without `--offset` to see the current decisions.
+`5cbcfd7e` checkpoints long histories, holds malformed replies for recheck
+and uses the launcher's writer identity to find assigned sessions.
 
 Controlled tests covered lost replies, competing resumes, changed roles,
 unavailable workers and disconnected callers. A return grants no authority.

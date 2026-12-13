@@ -56,9 +56,12 @@ For `task` or `search`, select either `--grant` (Initiative Auto) or
 `--draft-grant` (draft batch) with the known grant digest. Match the private
 Begin receipt's grant, activation, session, launch and cycle to the retained
 assignment and the registered checkout before naming a worker. A mismatch
-leaves the owner unknown. Search checks the writer digest and the native
-session's role, checkout and top-level identity. An unavailable assignment
-is a coverage gap. The age of a previous successful CI read
+leaves the owner unknown. Search uses the launcher's writer fingerprint,
+including its credential reader and, for a worker recipe, the recipe digest.
+It checks the native session's role, checkout and top-level identity. Track
+selected assignments across inventory pages before applying display filters.
+If a selected worker is missing at the end, report a coverage gap.
+The age of a previous successful CI read
 cannot verify a newer stale, unavailable or untrusted observation.
 
 For a draft exchange, `status EXCHANGE --draft GRANT SLICE` selects that
@@ -95,15 +98,19 @@ table with the native and private journal contracts.
 | Consumed → zero or more updates → one terminal | Require a completed, explicitly correlated producer response from its exact session at the right revision. Store evidence by reference. Coalesce progress, retain questions and blockers, and fence conflicting sequences or terminal outcomes transactionally. |
 | Exchange → at most one digest | Summarize results and omissions privately, reserve and verify the origin delivery like a request. Reconnect reads current facts. Never answer an acknowledgement. |
 
-**Text Equivalent.** A private reservation precedes every send. Read
-native pages newest first, keeping candidate message IDs by the decoded JSON
-`request` field until the request or last verified answer is reached.
-An evidence reference to another request cannot answer it. Verify replies
-oldest first, resuming from the journal after interruption. A redundant
-scan cannot put verified replies back into the queue. A missing boundary
-or regressing sequence holds the return. An invalid timestamp holds that
-worker's evidence without interrupting sibling readback. The first terminal
-result survives a later conflict. After claiming the digest, recheck each
+**Text Equivalent.** A private reservation precedes every send. Read native
+pages newest first until the request or the previous scan boundary. Keep
+candidate message IDs by the decoded JSON `request` field. An evidence
+reference to another request cannot answer it. Verify exact replies oldest
+first. An invalid timestamp holds that worker at the affected message.
+Other workers can continue. A missing boundary or regressing sequence holds
+the return. The first terminal result survives a later conflict.
+
+Advance the boundary to the leading completed message only after verifying
+the entire range. Remember its ID, not unrelated text. After a multi-page
+scan, `confirming` means the next tick must check for newer messages. A
+restart resumes the same scan. An unchanged page cannot put verified replies
+back into the queue. After claiming the digest, recheck each
 contributing producer and exact reply, then the journal and permission.
 A changed result or conflict stops the send.
 Replays cannot spend a wake twice. A return goes only to its original owner.
