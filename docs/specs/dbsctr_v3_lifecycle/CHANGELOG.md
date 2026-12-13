@@ -2,6 +2,8 @@
 
 ## SHARED-LANDING-002 — Guard recovery, failed-gate drift and schema-3 metadata
 
+Reconciled cleanly with `#476` on `main` (`e87b4564`) in `SHARED-LANDING-002-R2`.
+
 Follow-up after independent review of the merged offline frozen-batch-claim
 implementation on `main` (`53be5bba`). Fixes four contract violations and two
 hardening gaps, each covered by red-first regression tests:
