@@ -37,8 +37,9 @@ include archives only on request. A service-local reader filters metadata
 before export. Use a continuation cursor for more. A missing host, timeout,
 malformed page or incomplete scan is a gap, never proof of no matches.
 Carry gaps through the last page. Keep the same query, grant selector and
-assignment across pages. If membership changes while reading a split page,
-restart the search. The standalone CLI binds the local reader and
+assignment across pages. Restart if the assigned service, writer or worker
+recipe changes, or if membership changes while reading a split page.
+The standalone CLI binds the local reader and
 reports the other host as unavailable. The paired rollout supplies the
 second authorized reader through the same read-only interface.
 Only a separately permitted, narrowed query can request excerpts from user
@@ -106,11 +107,16 @@ first. An invalid timestamp holds that worker at the affected message.
 Other workers can continue. A missing boundary or regressing sequence holds
 the return. The first terminal result survives a later conflict.
 
-Advance the boundary to the leading completed message only after verifying
-the entire range. Remember its ID, not unrelated text. After a multi-page
-scan, `confirming` means the next tick must check for newer messages. A
-restart resumes the same scan. An unchanged page cannot put verified replies
-back into the queue. After claiming the digest, recheck each
+An unfinished reply holds its page even when a newer user turn is visible.
+Only verify staged IDs once the scan reaches its boundary. A paused reader
+cannot verify the first page of a newer, incomplete scan. Advance the
+boundary to the leading completed message only after verifying the entire
+range. Remember its ID, not unrelated text.
+
+After a multi-page scan, interrupted verification or recovery of an older
+journal without a checkpoint, `confirming` means the next tick must check
+for newer messages before sending. An unchanged page cannot put verified
+replies back into the queue. After claiming the digest, recheck each
 contributing producer and exact reply, then the journal and permission.
 A changed result or conflict stops the send.
 Replays cannot spend a wake twice. A return goes only to its original owner.
