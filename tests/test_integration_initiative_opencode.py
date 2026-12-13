@@ -92,29 +92,31 @@ def parked(activation, waiting=None):
 
 
 def released(activation, started):
-    """A later turn can be newest. Only the exact user message proves consumption."""
-    item = item_for(activation)
-    item.update(item.pop("payload"))
-    item.pop("delivery")
+    """Session.Message.User is scoped by its GET path, not an inbox sessionID."""
+    item = {"id": activation.message_id, "type": "user", "time": {"created": 1000},
+            **item_for(activation)["payload"]}
     return [("GET", f"/api/session/{activation.session_id}", session_for(activation)),
             ("GET", f"/api/session/{activation.session_id}/inbox", native.Response(200, {"data": []})),
             ("GET", f"/api/session/{activation.session_id}/message/{activation.message_id}",
              native.Response(200, {"data": item}) if started else native.Response(404, {}))]
 
 
-@pytest.mark.parametrize("wrong", [None, "msg_unrelated"])
-def test_park_needs_reserved_id_even_with_exact_payload(wrong):
+@pytest.mark.parametrize("field,wrong", [
+    ("id", None), ("id", "msg_unrelated"), ("sessionID", None),
+])
+def test_park_needs_reserved_id_even_with_exact_payload(field, wrong):
     item = item_for(MANAGED)
     if wrong is None:
-        del item["id"]
+        del item[field]
     else:
-        item["id"] = wrong
+        item[field] = wrong
     with pytest.raises(core.Ambiguous):
         managed(ScriptedTransport(*parked(MANAGED, [item]))).observe_dispatch(MANAGED)
 
 
 @pytest.mark.parametrize("change", [
-    {"id": "msg_other"}, {"sessionID": "ses_other"}, {"type": "assistant"},
+    {"id": "msg_other"}, {"sessionID": "ses_other"}, {"sessionID": None}, {"type": "assistant"},
+    {"delivery": "steer"},
     {"metadata": None}, {"text": "unrelated"}, {"files": ["unexpected"]},
     [], [{}], {"id": MANAGED.message_id, "type": "user", "payload": item_for(MANAGED)["payload"]},
 ])

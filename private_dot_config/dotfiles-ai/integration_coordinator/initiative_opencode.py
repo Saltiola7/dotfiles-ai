@@ -178,12 +178,19 @@ def _prompt(activation: Activation) -> tuple[str, dict[str, str]]:
 
 
 def _matches_prompt(item: object, activation: Activation, delivery: tuple[str, ...] | None = ("queue",)) -> bool:
-    if (not isinstance(item, dict) or item.get("type") != "user"
-            or item.get("sessionID") != activation.session_id or item.get("id") != activation.message_id
-            or delivery is not None and item.get("delivery") not in delivery):
+    if not isinstance(item, dict) or item.get("type") != "user" or item.get("id") != activation.message_id:
         return False
-    # Inbox and consumed user messages have different native representations.
-    payload = item if delivery is None else item.get("payload")
+    if delivery is None:
+        # Session.Message.User is scoped by the verified session's exact GET
+        # path. It omits sessionID; never accept a contradictory echo.
+        if ("delivery" in item or "payload" in item
+                or item.get("sessionID", activation.session_id) != activation.session_id):
+            return False
+        payload = item
+    else:
+        if item.get("sessionID") != activation.session_id or item.get("delivery") not in delivery:
+            return False
+        payload = item.get("payload")
     text, metadata = _prompt(activation)
     return (isinstance(payload, dict) and payload.get("text") == text and payload.get("metadata") == metadata
             and all(payload.get(key) in (None, []) for key in ("files", "agents", "skills")))

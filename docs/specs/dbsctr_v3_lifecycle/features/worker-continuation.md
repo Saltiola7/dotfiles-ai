@@ -52,7 +52,7 @@ transition table with the controller, writer and Final Push contracts.
 | `session_claimed` | Native session | Exact top-level identity, agent, directory and reviewed model route |
 | `dispatch_claimed` | Session inbox and activity | One inactive queued item; exact session, message ID, user type, `payload.text` and metadata |
 | `registration_claimed` | Private Cycle Record | Same activation, session, cycle and launch; assignment still parked |
-| `release_claimed` / `release_accepted` | Inbox and `GET /api/session/{sessionID}/message/{messageID}` | Steering is in flight. Consumption needs the exact user message with matching top-level text and metadata after it leaves the inbox. |
+| `release_claimed` / `release_accepted` | Inbox and `GET /api/session/{sessionID}/message/{messageID}` | After the item leaves the inbox, the exact GET binds the verified session. The consumed user message must match the reserved ID, top-level text and metadata. It need not repeat the session ID; a conflicting ID fails. |
 | `finalizing` | Feature ref and open PR | Separate immutable push and create claims; exact owned head, repository, branch, base, PR identity and reviewed draft state |
 | `dispatched` / `admitted` | Protected ledger and provider | Exact admission and verified delivery. Reconcile an issued repair from its bound result. |
 

@@ -27,7 +27,7 @@ def wire_consumed_messages(request):
         if method == "PATCH" and response.status == 204:
             key = tuple(path.split("/inbox/"))
             item = parked.pop(key)
-            consumed[key] = {field: item[field] for field in ("id", "sessionID", "type")} | item["payload"]
+            consumed[key] = {"id": item["id"], "type": item["type"], "time": {"created": 1000}, **item["payload"]}
         return response
 
     request.getfixturevalue("monkeypatch").setattr(native.LoopbackTransport, "request", exchange)
