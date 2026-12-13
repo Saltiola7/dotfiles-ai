@@ -107,6 +107,7 @@ def parse_plan(value: object) -> Plan:
 
 
 Check = Callable[[], str | None]
+Summary = tuple[str, dict[Route, tuple[str, int, bytes]]]
 
 
 class Authority(Protocol):
@@ -520,10 +521,25 @@ class Relay:
         if row["state"] == "consumed" and route != plan.origin:
             self._collect(plan, route, row, worker)
 
+    def _readback(self, plan: Plan, route: Route, *, claimed_only: bool = False) -> None:
+        request = plan.request(route)
+        with self.store._connect(write=True) as db:
+            if claimed_only and not db.execute(
+                "SELECT 1 FROM relay_send WHERE request=? AND state='claimed'", (request,)
+            ).fetchone():
+                return
+            row = _begin_read(db, request)
+        if row is None:
+            return
+        try:
+            self._observe(plan, route, row, self._worker(plan) if route != plan.origin else None)
+        except UNAVAILABLE:
+            with self.store._connect(write=True) as db:
+                if _current_read(db, row):
+                    db.execute("UPDATE relay_send SET hold='readback_unavailable' WHERE request=?", (request,))
+
     @staticmethod
-    def _summary(
-        db: sqlite3.Connection, plan: Plan, *, claimed: bool = False,
-    ) -> tuple[str, dict[Route, tuple[str, int, bytes]]] | None:
+    def _summary(db: sqlite3.Connection, plan: Plan, *, claimed: bool = False) -> Summary | None:
         # An interrupted observer cannot release a new digest on old facts.
         # After claim, a concurrent read alone is not a changed observation;
         # actual holds, conflicts and changed replies still stop delivery.
@@ -542,58 +558,85 @@ class Relay:
         return text, {r: (row["message"], row["since"], row["payload"])
                       for r, row in replies.items() if row["kind"] != "progress"}
 
-    def _issue(self, plan: Plan, route: Route, worker: ic.Activation | None) -> None:
+    def _claim(self, plan: Plan, route: Route, approved: Check) -> tuple[dict, Summary | None] | None:
         request, returning = plan.request(route), route == plan.origin
-        client = self.hosts[route.host]
-        if returning:
-            with self.store._connect() as db:
+        with self.store._connect(write=True) as db:
+            rows = db.execute("SELECT * FROM relay_send WHERE exchange_id=? ORDER BY ordinal",
+                              (plan.key,)).fetchall()
+            sent = sum(r["state"] != "pending" for r in rows) - int(plan.operation == "assignment")
+            if (sent >= plan.wake_limit or any(r["conflict"] for r in rows)
+                    or any(r["request"] == request and r["state"] != "pending" for r in rows)):
+                return None
+            if returning and any(r["ordinal"] and r["state"] not in ("queued", "consumed") for r in rows):
+                return None
+            summary = self._summary(db, plan) if returning else None
+            if returning and summary is None:
+                return None
+            prompt = _prompt(plan, route, summary[0] if summary else None)
+            self._allow(plan, route, approved)
+            changed = db.execute("""UPDATE relay_send SET state='claimed',prompt=?,hold=NULL
+                WHERE request=? AND message=? AND state='pending'""",
+                                 (l.canonical(prompt), request, prompt["id"])).rowcount
+            core._require(changed == 1, "relay_claim")
+        return prompt, summary
+
+    def _issue(self, plan: Plan, route: Route) -> None:
+        request, returning = plan.request(route), route == plan.origin
+        with self.store._connect() as db:
+            if not db.execute("SELECT 1 FROM relay_send WHERE request=? AND state='pending'", (request,)).fetchone():
+                return
+            unconfirmed = []
+            if returning:
                 if self._summary(db, plan) is None:
                     return
-        with self.authority.guard(plan, "digest" if returning else "request") as approved:
-            self._allow(plan, route, approved)
-            if not returning:
-                self.hosts[plan.origin.host].verify(plan.origin)
+                unconfirmed = db.execute("""SELECT ordinal FROM relay_send
+                    WHERE exchange_id=? AND ordinal>0 AND state='claimed'""", (plan.key,)).fetchall()
+        # A request issued this tick may still have a pre-POST read in flight.
+        # Prove queuing or consumption before spending the one return.
+        for item in unconfirmed:
+            self._readback(plan, plan.recipients[item["ordinal"] - 1], claimed_only=True)
+        phase = "pending"
+        try:
+            worker = None if returning else self._worker(plan)
+            client = self.hosts[route.host]
+            with self.authority.guard(plan, "digest" if returning else "request") as approved:
+                self._allow(plan, route, approved)
+                if not returning:
+                    self.hosts[plan.origin.host].verify(plan.origin)
+                    client.verify(route, worker)
+                if not client.available(route, ic._native_id("msg_", request)):
+                    raise core.Unavailable("relay_busy")
+                claim = self._claim(plan, route, approved)
+                if claim is None:
+                    return
+                phase = "claimed"
+                prompt, summary = claim
+                if not client.available(route, prompt["id"]):
+                    raise core.Unavailable("relay_claim_held")
+                if summary:
+                    for producer, (mid, since, payload) in summary[1].items():
+                        data, _ = self.hosts[producer.host].answer(producer, mid, since, self._worker(plan))
+                        core._require(l.canonical(data) == payload, "relay_answer_changed")
+                        self._allow(plan, producer, approved)
+                else:
+                    self.hosts[plan.origin.host].verify(plan.origin)
                 client.verify(route, worker)
-            if not client.available(route, ic._native_id("msg_", request)):
-                raise core.Unavailable("relay_busy")
+                # Serialize the final decision with observations, not the POST.
+                with self.store._connect(write=True) as db:
+                    if db.execute("""SELECT 1 FROM relay_send WHERE exchange_id=? AND
+                            (conflict OR (request=? AND (state!='claimed' OR prompt!=?)))""",
+                                  (plan.key, request, l.canonical(prompt))).fetchone():
+                        raise core.Conflict("relay_claim_changed")
+                    if returning and self._summary(db, plan, claimed=True) != summary:
+                        raise core.Conflict("relay_summary_changed")
+                    self._allow(plan, route, approved)
+                client.post(route, prompt)
+        except UNAVAILABLE:
+            # Claims never revert. Only the sender that won this claim can
+            # hold it; a delayed failure before reservation still owns pending.
             with self.store._connect(write=True) as db:
-                rows = db.execute("SELECT * FROM relay_send WHERE exchange_id=? ORDER BY ordinal",
-                                  (plan.key,)).fetchall()
-                sent = sum(r["state"] != "pending" for r in rows) - int(plan.operation == "assignment")
-                if (sent >= plan.wake_limit or any(r["conflict"] for r in rows)
-                        or any(r["request"] == request and r["state"] != "pending" for r in rows)):
-                    return
-                summary = self._summary(db, plan) if returning else None
-                if returning and summary is None:
-                    return
-                prompt = _prompt(plan, route, summary[0] if summary else None)
-                self._allow(plan, route, approved)
-                changed = db.execute("""UPDATE relay_send SET state='claimed',prompt=?,hold=NULL
-                    WHERE request=? AND message=? AND state='pending'""",
-                                     (l.canonical(prompt), request, prompt["id"])).rowcount
-                core._require(changed == 1, "relay_claim")
-            if not client.available(route, prompt["id"]):
-                raise core.Unavailable("relay_claim_held")
-            if summary:
-                for producer, (mid, since, payload) in summary[1].items():
-                    data, _ = self.hosts[producer.host].answer(producer, mid, since, self._worker(plan))
-                    core._require(l.canonical(data) == payload, "relay_answer_changed")
-                    self._allow(plan, producer, approved)
-            else:
-                self.hosts[plan.origin.host].verify(plan.origin)
-            client.verify(route, worker)
-            # The claim is durable but another observer can still discover a
-            # conflict while we check the native routes. Serialize the final
-            # decision with those observations, not the network operation.
-            with self.store._connect(write=True) as db:
-                if db.execute("""SELECT 1 FROM relay_send WHERE exchange_id=? AND
-                        (conflict OR (request=? AND (state!='claimed' OR prompt!=?)))""",
-                              (plan.key, request, l.canonical(prompt))).fetchone():
-                    raise core.Conflict("relay_claim_changed")
-                if returning and self._summary(db, plan, claimed=True) != summary:
-                    raise core.Conflict("relay_summary_changed")
-                self._allow(plan, route, approved)
-            client.post(route, prompt)
+                db.execute("UPDATE relay_send SET hold='delivery_held' WHERE request=? AND state=?",
+                           (request, phase))
 
     def step(self, key: str) -> dict:
         """One bounded controller tick, not a poll loop. A claimed send is read-only forever."""
@@ -606,28 +649,9 @@ class Relay:
                 _initialize(db)
         routes = (*plan.recipients, plan.origin)
         for route in routes:
-            request = plan.request(route)
-            with self.store._connect(write=True) as db:
-                row = _begin_read(db, request)
-            if row is None:
-                continue
-            try:
-                self._observe(plan, route, row, self._worker(plan) if route != plan.origin else None)
-            except UNAVAILABLE:
-                with self.store._connect(write=True) as db:
-                    if _current_read(db, row):
-                        db.execute("UPDATE relay_send SET hold='readback_unavailable' WHERE request=?", (request,))
+            self._readback(plan, route)
         for route in routes:
-            request = plan.request(route)
-            with self.store._connect() as db:
-                if not db.execute("SELECT 1 FROM relay_send WHERE request=? AND state='pending'", (request,)).fetchone():
-                    continue
-            try:
-                self._issue(plan, route, self._worker(plan) if route != plan.origin else None)
-            except UNAVAILABLE:
-                with self.store._connect(write=True) as db:
-                    db.execute("""UPDATE relay_send SET hold='delivery_held' WHERE request=?
-                        AND state IN ('pending','claimed')""", (request,))
+            self._issue(plan, route)
         return status(self.store, key)
 
 

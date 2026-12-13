@@ -959,6 +959,116 @@ def test_return_rechecks_an_outstanding_recipient_after_claim(setup, monkeypatch
     assert [sid for sid, _ in remote.posts] == [B]
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("early_question", [False, True])
+def test_stale_busy_check_cannot_hold_another_senders_claim(setup, monkeypatch, reverse, early_question):
+    reopen, plan, service, policy = setup
+    if reverse:
+        plan = replace(plan, recipients=plan.recipients[::-1])
+        policy.allowed = plan.digest
+    key = reopen().start(plan)
+    service.busy[B] = {"type": "running"}
+    reopen().step(key)
+    request = service.consume(A)["metadata"]["request"]
+    if early_question:
+        service.answer(A, request, kind="question")
+    busy, release = Event(), Event()
+    guard, available = policy.guard, service.client.available
+
+    @contextmanager
+    def pause_failure(plan, operation):
+        try:
+            with guard(plan, operation) as approved:
+                yield approved
+        except core.Unavailable:
+            # Authority has been released, but the failed sender has not
+            # yet recorded its pending delivery hold.
+            if operation == "request":
+                busy.set()
+                assert release.wait(10)
+            raise
+
+    def after_claim(route, mid):
+        ready = available(route, mid)
+        if route == plan.origin and relay.status(reopen().store, key)["return"] == "claimed":
+            release.set()
+            delayed.result(timeout=10)
+        return ready
+
+    monkeypatch.setattr(policy, "guard", pause_failure)
+    monkeypatch.setattr(service.client, "available", after_claim)
+    with ThreadPoolExecutor(1) as pool:
+        delayed = pool.submit(reopen().step, key)
+        try:
+            assert busy.wait(10)
+            service.busy.clear()
+            reopen().step(key)
+            assert release.is_set() is early_question
+        finally:
+            release.set()
+        snapshot = delayed.result(timeout=10)
+    if not early_question:
+        sibling = next(item for item in snapshot["items"] if item["session"] == B)
+        assert sibling["state"] == "claimed" and not sibling["hold"]
+        service.answer(A, request, kind="question")
+    service.consume(B)
+    reopen().step(key)
+    recovered = reopen().step(key)
+    assert recovered["decisions"] == 1 and recovered["return"] == "queued"
+    assert [sid for sid, _ in service.posts] == [A, B, ORIGIN]
+
+
+def test_missing_message_read_before_post_cannot_strand_a_later_return(setup, monkeypatch):
+    reopen, plan, service, _ = setup
+    key = reopen().start(plan)
+    service.busy[B] = {"type": "running"}
+    reopen().step(key)
+    service.answer(A, service.consume(A)["metadata"]["request"], kind="question")
+    service.busy.clear()
+    competing = reopen()
+    reader = native.Native("omarchy", service.witness, service)
+    competing.hosts = {"omarchy": reader}
+    missing, release = Event(), Event()
+    observe, post, available = reader.observe, service.client.post, service.client.available
+    reads = []
+
+    def pause_missing(route, prompt, worker):
+        try:
+            return observe(route, prompt, worker)
+        except core.Unavailable:
+            if route.session == B:
+                missing.set()
+                assert release.wait(10)
+            raise
+
+    def before_post(route, prompt):
+        if route.session == B:
+            reads.append(pool.submit(competing.step, key))
+            assert missing.wait(10)
+        post(route, prompt)
+
+    def after_claim(route, mid):
+        ready = available(route, mid)
+        if route == plan.origin and relay.status(reopen().store, key)["return"] == "claimed":
+            release.set()
+            reads[0].result(timeout=10)
+        return ready
+
+    monkeypatch.setattr(reader, "observe", pause_missing)
+    monkeypatch.setattr(service.client, "post", before_post)
+    monkeypatch.setattr(service.client, "available", after_claim)
+    with ThreadPoolExecutor(1) as pool:
+        try:
+            reopen().step(key)
+        finally:
+            release.set()
+        reads[0].result(timeout=10)
+    service.consume(B)
+    reopen().step(key)
+    assert reopen().step(key)["return"] == "queued"
+    assert [sid for sid, _ in service.posts] == [A, B, ORIGIN]
+
+
 @pytest.mark.parametrize("stale_page", [False, True])
 def test_concurrent_unchanged_rescan_cannot_consume_the_return_budget(setup, monkeypatch, stale_page):
     reopen, plan, service, _ = setup
