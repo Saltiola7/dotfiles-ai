@@ -136,11 +136,17 @@ Wait for the latest scans of consumed requests to finish. A hold on **any**
 recipient blocks both the claim and the final send. Other recipients'
 replies and open decisions remain visible in `status`.
 
-After the claim, recheck each contributing producer and exact reply, then
-the journal and permission. A concurrent read alone cannot cancel the
-return. A changed result or conflict stops the send. If a hold clears
-before the claim, the next tick can proceed. After a claim, only inspect
-the reserved message, even if the hold clears.
+Check both ends after the availability lookup, before spending a wake.
+Repeat those checks after the claim. For a digest, verify each contributing
+producer and exact reply, and check the identities of outstanding peers.
+Compare the verified summary with the journal and recheck permission at
+each decision. The journal serializes these decisions; no transaction
+spans a native call.
+
+A concurrent read alone cannot cancel the return. A changed result or
+conflict stops the send. If a hold clears before the claim, the next tick
+can proceed. After a claim, recovery only inspects the reserved message,
+even if the hold clears.
 Replays cannot spend a wake twice. A return goes only to its original owner.
 
 | Concern | Decision |

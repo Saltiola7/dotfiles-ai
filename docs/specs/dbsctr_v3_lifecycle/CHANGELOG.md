@@ -40,6 +40,8 @@ before reserving or sending the return, including peers still in the queue.
 proof that each request reached its queue or session before the return.
 `693cc471` rechecks the service and session after reading delivery evidence
 so a restart or checkout move cannot confirm the wrong handoff.
+`8eca75ed` verifies both ends after checking availability. A change
+detected before reservation leaves the wake available for recovery.
 
 Controlled tests covered lost replies, competing resumes, changed roles,
 unavailable workers and disconnected callers. A return grants no authority.
