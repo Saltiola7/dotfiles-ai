@@ -1,5 +1,20 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## Service qualification after restart
+
+A completed Deploy or Operate record identifies one service activation.
+After a restart, keep that record and use the
+[consumer plan](../../initiatives/lifecycle-tooling-reconciliation/CONSUMER-OPERATE.plan.json)
+in a new approved online cycle. Record both gates against the new activation.
+Completion must recheck it within five minutes; if a binding expires, capture
+fresh evidence before completing. Keep the host observations private.
+
+On RHEL, the installed controller matched the reviewed checksum and mode
+(`0755`) after scoped managed rollout, and the sandboxed validator received
+`EPERM` on Unix socket creation. Both completion observations matched the same
+live service activation (superseding `#443` after host restart and controller
+update).
+
 ## Recover runtime gates after an interrupted feature publication
 
 `final-push --recover-published-runtime HEAD` can close an already-published
