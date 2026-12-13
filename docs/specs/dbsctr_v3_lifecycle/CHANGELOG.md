@@ -81,6 +81,18 @@ or publication. No record is migrated; rollback restores the previous Gate
 Commit. Intended delivery is the same draft PR into `main`, with completion at
 verified merge.
 
+## TICKET-JIRA-CONTENT-001 — Preserve Story progress in Jira
+
+`ba84f1f6` imports the approved contract. `4f069967` preserves literal checklist
+rows under Progress through offline Jira encoding and readback. Edited or
+missing rows cannot confirm a pending write. Verified delivery still comes
+from saved evidence.
+
+All 548 affected tests passed, including generated round trips and lost-reply
+recovery. Compilation and scoped typing passed. No exceptions or deployment.
+Rollback restores the earlier refusal and retains pending work. Intended
+delivery: draft PR into `main`, completed at verified merge.
+
 ## TICKET-GUARDED-UPKEEP-001 — Resume Story updates without duplicates
 
 Gate Commit `5c372f37` journals each approved Story change before dispatch and

@@ -72,7 +72,7 @@ ticket/planning skills retain their independent, explicit invocation contracts.
 | Concern | Decision |
 |---|---|
 | Boundary and data/trust | Required flow diagram for the approved source, fake adapter, and journal boundaries. |
-| Interaction and state | Required transition table for offline create recovery. |
+| Interaction and state | Required transition table for offline create recovery and [literal progress round trips](#literal-story-progress). |
 | Schema | Not applicable. The journal retains a single claim keyed by destination and work identity. |
 | Dependency/deployment | Not applicable. The source slice installs no runtime. |
 | Quantitative | Not applicable. Eight points is a policy threshold with boundary tests. |
@@ -296,6 +296,35 @@ backtick run and pads the span only where needed to preserve its exact
 contents. Adjacent code runs can be joined without changing the description.
 Unsupported controls, multiline code, combined marks, and lossy Markdown
 round-trips hold the operation. Link labels and destinations remain separate.
+
+#### Literal Story progress
+
+Preserve the [preview](../../../initiatives/engineering-ticket-reconciliation/ENROLLMENT-AND-EVENTS.md)
+checklist in the bullet list immediately following `## Progress`. Each item is
+one paragraph of unmarked ADF text, not an interactive task. The marker, space,
+member ID, colon, space and state are literal. Use the preview's member IDs:
+1–128 ASCII letters, digits, dots, underscores or hyphens, starting with a
+letter or digit. Use `[ ]` for `awaiting evidence`, `planned`, `active`,
+`review` or `retired` and `[x]` only for `delivered`. For example:
+
+```markdown
+## Progress
+
+- [x] first_slice: delivered
+- [ ] next-slice: review
+```
+
+| Given | When | Then |
+|---|---|---|
+| An approved Initiative or standalone Story with supported body content | Encode its full preview, including unreported, partial or verified progress, and project the bound raw v3 issue | Recover the exact Markdown, including member order, case, spacing and final newline. Adjacent unmarked text runs may split anywhere. |
+| Edited, reordered, missing or repeated rows | Compare against the approved body | Preserve the difference or refuse. Never infer delivery from a checkmark, sort the response, fill gaps or discard duplicates. |
+| A malformed checklist, extra attributes, marked checklist text, task node or unsupported content | Encode or read the document | Refuse unsupported input. Keep the existing restriction on arbitrary bracketed text outside this format, and preserve existing link and code handling. |
+| A changed binding or unrepresentable native result | Reconcile a pending write | Existing identity, size, JSON and ADF checks still apply. Never verify a mismatched body or release a pending claim from it. |
+
+**Text Equivalent:** The preview owns progress. The offline codec preserves
+supported rows as text and reports differences without assigning status.
+Only saved delivery evidence can establish completion. Lifecycle owns this
+table and revises it with changes to the preview or readback contract.
 
 ### Offline GitHub issue readback
 
