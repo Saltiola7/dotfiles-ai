@@ -1,0 +1,104 @@
+"""Read-only session-relay CLI. Native effect permissions are not shell arguments."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+from pathlib import Path
+import platform
+import runpy
+import sqlite3
+import stat
+import subprocess
+import sys
+import time
+
+from . import core, draft_worker_batch, initiative_opencode as wire, initiative_service as service
+from . import lifecycle as l, relay_view as view, session_relay as relay
+from .relay_native import HOSTS, UNAVAILABLE, Native
+
+
+def _local_reader() -> view.Reader:
+    """Use the existing service-local credential owner, never an endpoint from the request."""
+    host = platform.freedesktop_os_release()["ID"]
+    core._require(host in HOSTS, "relay_host_unavailable")
+    package = Path(__file__).absolute().parent
+    source = package.parent / "continuous_validation" / "feedback.py"
+    if source.resolve(strict=True) != source or not stat.S_ISREG(source.lstat().st_mode):
+        raise core.Unavailable("relay_reader_unavailable")
+    connection = runpy.run_path(str(source))["_opencode_service"](Path.home())
+    writer = hashlib.sha256((package / "initiative_opencode.py").read_bytes()).hexdigest()
+    approved = wire.Qualification(connection["endpoint"], connection["pid"], connection["version"], writer)
+    transport = wire.LoopbackTransport(approved, connection["environment"]["OPENCODE_PASSWORD"])
+    return view.Reader(Native(host, approved, transport))
+
+
+def search(args: argparse.Namespace, readers: dict[str, view.Reader] | None = None, *,
+           task: dict | None = None) -> dict:
+    query = view.Query(**{k: getattr(args, k) for k in ("text", "host", "session", "role", "state", "project",
+                                                        "owner", "branch", "pr", "archived")})
+    cursor = None
+    if args.cursor is not None:
+        cursor = l.object_value(wire._json(l.text(args.cursor, 2048)))
+    if readers is None:
+        readers = {}
+        try:
+            host = platform.freedesktop_os_release()["ID"]
+            if query.host in (None, host):
+                reader = _local_reader()
+                if task and task["owner"]:
+                    reader.tasks = {task["owner"]: task}
+                readers[host] = reader
+        except (*UNAVAILABLE, subprocess.SubprocessError):
+            pass  # The view reports the missing service explicitly.
+    return view.search(readers, query, cursor)
+
+
+def existing(args: argparse.Namespace, custody: l.Custody) -> dict:
+    if args.draft:
+        grant, key = args.draft
+        store = draft_worker_batch.journal(custody, l.hex_value(grant), l.initiative_slice_id(key))
+    else:
+        store = service.open_execution(custody)
+    return relay.status(store, l.hex_value(args.exchange), args.offset)
+
+
+def project(checkout: view.Checkout, record: dict | None, custody: l.Custody, grant: str | None, clock, *,
+            draft: bool = False) -> dict:
+    observed = int(time.time())
+    if grant is None or not record or not record.get("initiative"):
+        return view.task(observed, checkout, record)
+    try:
+        key = record["initiative"]["slice_id"]
+        grant = l.hex_value(grant)
+        if draft:
+            graph = draft_worker_batch.read_retained_graph(custody, grant)
+            claims, report = graph["workers"][key], None
+            store = draft_worker_batch.journal(custody, grant, key)
+        else:
+            claims, report = None, service.read_status(custody, grant, clock=clock)
+            store = service.open_execution(custody)
+        execution = store.execution(grant, key)
+        if execution is not None and execution.state in ("dispatched", "admitted", "delivered"):
+            facts = view.task(observed, checkout, record, activation=execution.activation, grant=report, claims=claims)
+            if facts["owner"]:
+                facts["execution"]["activation_state"] = execution.state
+                if draft:
+                    facts["execution"].update(source="draft-worker-batch", revision=checkout.head, status="verified")
+            return facts
+    except (*UNAVAILABLE, sqlite3.Error):
+        pass
+    report = view.task(observed, checkout, record)
+    report["execution"]["gap"] = "grant_unavailable"
+    return report
+
+
+def preview(offset: int) -> dict:
+    raw = sys.stdin.buffer.read(core.RECORD_LIMIT + 1)
+    core._require(len(raw) <= core.RECORD_LIMIT, "relay_input_size")
+    return relay.parse_plan(wire._json(raw)).preview(offset)
+
+
+def emit(report: dict) -> None:
+    raw = view.encode(report)
+    core._require(len(raw) <= 4096, "relay_output_size")
+    sys.stdout.buffer.write(raw)

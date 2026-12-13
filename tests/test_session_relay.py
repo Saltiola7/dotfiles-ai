@@ -1,0 +1,473 @@
+"""OpenCode service doubles and the real, restartable Initiative journal."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from dataclasses import asdict, replace
+import json
+from pathlib import Path
+import sys
+from threading import Barrier
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "private_dot_config/dotfiles-ai"))
+from integration_coordinator import core, initiative_controller as ic, initiative_opencode as wire, lifecycle as l
+from integration_coordinator import relay_native as native, session_relay as relay
+from test_initiative_managed_registration import HeldWriter, Registration, managed
+from test_initiative_service import managed as enrolled, preview
+from test_draft_worker_batch import APPROVED_AT, EXPIRES, NOW, Fixture, batch, selection
+
+
+MODEL = {"providerID": "fixture", "id": "test", "variant": "medium"}
+HEAD = "f" * 40
+ORIGIN, A, B = "ses_Origin", "ses_First", "ses_Second"
+
+
+def session(sid, **extra):
+    return {"id": sid, "agent": "build", "location": {"directory": "/private/checkout"},
+            "model": MODEL, "projectID": "fixture", "time": {"created": 100, "updated": 200},
+            "title": "Index documents", **extra}
+
+
+class Service:
+    def __init__(self, host="omarchy"):
+        self.witness = wire.Qualification("http://127.0.0.1:4019", 172, "2.5.0", "a" * 64)
+        self.client = native.Native(host, self.witness, self)
+        self.sessions = {sid: session(sid) for sid in (ORIGIN, A, B)}
+        self.busy = {}
+        self.inbox = {}
+        self.messages = {}
+        self.posts = []
+        self.reads = []
+        self.lose_ack = False
+        self.disconnected = set()
+        self.next_page = None
+
+    def qualification(self):
+        return self.witness
+
+    def request(self, method, path, payload=None):
+        parts = path.split("?")[0].split("/")
+        assert parts[:3] == ["", "api", "session"]
+        if method == "GET":
+            self.reads.append(path)
+        if path == "/api/session/active":
+            return wire.Response(200, {"data": self.busy})
+        if len(parts) == 3:
+            return wire.Response(200, {"data": list(self.sessions.values()), "cursor": {"next": self.next_page}})
+        sid = parts[3]
+        if sid in self.disconnected:
+            raise OSError("unavailable")
+        if method == "POST":
+            assert payload is not None
+            assert parts[4:] == ["prompt"] and payload["delivery"] == "queue" and payload["resume"] is True
+            self.posts.append((sid, payload))
+            self.inbox.setdefault(sid, []).append({
+                "id": payload["id"], "type": "user", "sessionID": sid, "delivery": "queue",
+                "payload": {"text": payload["text"], "metadata": payload["metadata"]},
+            })
+            if self.lose_ack:
+                raise TimeoutError
+            return wire.Response(200, {"data": self.inbox[sid][-1]})
+        assert method == "GET"
+        if len(parts) == 4:
+            return wire.Response(200, {"data": self.sessions[sid]})
+        if parts[4] == "inbox":
+            return wire.Response(200, {"data": self.inbox.get(sid, [])})
+        assert parts[4] == "message"
+        if len(parts) == 5:
+            rows = [v for (key, _), v in self.messages.items() if key == sid]
+            return wire.Response(200, {"data": rows[::-1], "cursor": {"next": None}})
+        if (sid, parts[5]) not in self.messages:
+            return wire.Response(404, {"_tag": "MessageNotFoundError"})
+        return wire.Response(200, {"data": self.messages[sid, parts[5]]})
+
+    def consume(self, sid):
+        item = self.inbox[sid].pop(0)
+        result = {"type": "user", "id": item["id"], **item["payload"], "time": {"created": 1000}}
+        self.messages[sid, item["id"]] = result
+        return result
+
+    def answer(self, sid, req, sequence=1, kind="result", summary="Ready", **changes):
+        mid = "msg_Reply" + str(len(self.messages))
+        body = dict(schema_version=1, request=req, revision=HEAD, sequence=sequence, kind=kind,
+                    summary=summary, evidence="9" * 64)
+        body.update(changes)
+        result = {"id": mid, "type": "assistant", "agent": "build", "model": MODEL,
+                  "time": {"created": 1000 + sequence, "completed": 2000 + sequence},
+                  "finish": "stop", "content": [{"type": "reasoning", "text": "hidden"},
+                                                  {"type": "text", "text": json.dumps(body)}]}
+        self.messages[sid, mid] = result
+        return result
+
+
+class Policy:
+    """Native permissions and current task evidence live outside the journal."""
+    allowed = None
+    revision = HEAD
+    stopped = False
+    now = 10
+
+    @contextmanager
+    def guard(self, plan, operation):
+        yield lambda: self.allowed if not self.stopped else None
+
+    def current(self, plan, route):
+        return self.revision == plan.revision
+
+
+@pytest.fixture
+def setup(tmp_path):
+    service, policy = Service(), Policy()
+    client = service.client
+    plan = relay.Plan(1, client.route(ORIGIN), "msg_Turn", "index", HEAD, "ask",
+                      (client.route(A), client.route(B)), "Check readiness", "Send status",
+                      "public facts", "e" * 64, 3, 100)
+    store = ic.ExecutionStore(tmp_path / "journal.sqlite")
+    policy.allowed = plan.digest
+
+    def reopen():
+        return relay.Relay(ic.ExecutionStore(store.path, initialize=False),
+                           {"omarchy": client}, policy, clock=lambda: policy.now)
+
+    return reopen, plan, service, policy
+
+
+def test_lost_ack_racing_recovery_and_one_consolidated_return(setup):
+    reopen, plan, service, policy = setup
+    service.lose_ack = True
+    barrier = Barrier(2)
+
+    def tick(_):
+        runtime = reopen()
+        barrier.wait()
+        runtime.step(runtime.start(plan))
+
+    with ThreadPoolExecutor(2) as workers:
+        list(workers.map(tick, range(2)))
+    assert sorted(sid for sid, _ in service.posts) == [A, B]
+    runtime = reopen()
+    key = runtime.start(plan)
+    assert {r["state"] for r in runtime.step(key)["items"]} == {"queued"}
+    req = {s: service.consume(s)["metadata"]["request"] for s in (A, B)}
+    service.answer(A, req[B], summary="Unrelated")
+    service.answer(A, req[A], kind="progress")
+    service.answer(A, req[A], 2, "result", "Ready")
+    service.answer(B, req[B], kind="question", summary="Approve deployment?")
+    service.disconnected.add(ORIGIN)
+    report = reopen().step(key)
+    assert [i["kind"] for i in report["items"]] == ["result", "question"]
+    assert len(service.posts) == 2 and report["decisions"] == 1
+    service.disconnected.clear()
+    reopen().step(key)
+    assert [sid for sid, _ in service.posts].count(ORIGIN) == 1
+    assert "Approve deployment" not in service.posts[-1][1]["text"]
+    service.consume(ORIGIN)
+    service.answer(B, req[B], 2)
+    report = reopen().step(key)
+    assert report["return"] == "consumed" and report["decisions"] == 0
+    assert report["usage"]["wakes"] == 3 and report["usage"]["tokens"] is None
+    assert report["items"][1]["late"] is True
+    assert len(service.posts) == 3
+    assert all(len(payload["text"].encode()) <= 1024 for _, payload in service.posts)
+    assert "hidden" not in json.dumps(report)
+
+
+@pytest.mark.parametrize("mutation", [
+    {"purpose": "Different"}, {"wake_limit": 1}, {"revision": "4" * 40},
+    {"data_scope": "different"}, {"response": "Other"},
+])
+def test_preview_denial_and_drift_have_no_effect(setup, mutation):
+    reopen, plan, service, policy = setup
+    assert plan.preview()["digest"] == plan.digest
+    assert relay.parse_plan(json.loads(json.dumps(asdict(plan)))) == plan
+    with pytest.raises(core.Conflict):
+        reopen().start(replace(plan, **mutation))
+    with pytest.raises(core.Conflict):
+        reopen().start(replace(plan, recipients=plan.recipients[::-1]))
+    policy.allowed = None
+    with pytest.raises(core.Conflict):
+        reopen().start(plan)
+    assert not service.posts
+
+
+@pytest.mark.parametrize("wrong", [
+    {"sessionID": B}, {"id": "msg_Other"}, {"type": "assistant"}, {"metadata": {}},
+    {"payload": {}}, {"text": "approved"}, {"files": [{}]},
+])
+def test_exact_consumed_readback_is_required_even_after_expiry(setup, wrong):
+    reopen, plan, service, policy = setup
+    key = reopen().start(plan)
+    service.busy[B] = {"type": "running"}
+    reopen().step(key)
+    service.inbox[A][0].pop("sessionID")
+    assert reopen().step(key)["items"][0]["state"] != "queued"
+    actual = service.consume(A)
+    original = actual.copy()
+    actual.update(wrong)
+    policy.now = plan.expires_at
+    service.busy.clear()
+    assert reopen().step(key)["items"][0]["state"] != "consumed"
+    actual.clear()
+    actual.update(original)
+    service.disconnected.add(B)
+    assert reopen().step(key)["items"][0]["state"] == "consumed"
+    assert len(service.posts) == 1
+
+
+@pytest.mark.parametrize("change", [
+    {"parentID": ORIGIN}, {"time": {"created": 100, "archived": 300}},
+    {"agent": "review"}, {"id": ORIGIN}, {"location": {"directory": "/moved"}},
+    {"model": {**MODEL, "providerID": "other"}}, {"projectID": "other"},
+])
+def test_changed_destination_never_redirects_or_wakes(setup, change):
+    reopen, plan, service, _ = setup
+    key = reopen().start(plan)
+    service.sessions[A].update(change)
+    service.busy[B] = {"type": "waiting"}
+    report = reopen().step(key)
+    assert not service.posts and all(row["state"] == "pending" for row in report["items"])
+
+
+def test_conflicting_terminal_is_retained_and_not_forwarded(setup):
+    reopen, plan, service, _ = setup
+    key = reopen().start(plan)
+    reopen().step(key)
+    req = service.consume(A)["metadata"]["request"]
+    service.answer(A, req, summary="First")
+    service.answer(A, req, summary="First")
+    row = reopen().step(key)["items"][0]
+    assert row["summary"] == "First" and not row["conflict"]
+    service.answer(A, req, 2, summary="Replacement")
+    service.answer(B, service.consume(B)["metadata"]["request"])
+    report = reopen().step(key)
+    assert report["items"][0]["summary"] == "First"
+    assert report["items"][0]["conflict"] and len(service.posts) == 2
+    assert report["usage"]["duplicates"] > 0
+
+
+def test_progress_is_silent_and_a_stopped_authority_cannot_notify(setup):
+    reopen, plan, service, policy = setup
+    key = reopen().start(plan)
+    reopen().step(key)
+    req = service.consume(A)["metadata"]["request"]
+    for i in range(1, 5):
+        service.answer(A, req, i, "progress", f"Update {i}")
+    assert reopen().step(key)["items"][0]["summary"] == "Update 4"
+    assert len(service.posts) == 2
+    policy.stopped = True
+    service.answer(A, req, 5, "blocker", "Waiting on CI")
+    service.answer(A, req, 6, "progress", "New base")
+    assert reopen().step(key)["decisions"] == 1
+    assert len(service.posts) == 2
+
+
+@pytest.mark.parametrize("problem", ["producer", "role", "revision", "subject", "version", "sequence",
+                                      "schema", "earlier", "tool", "finish", "approval"])
+def test_stale_or_unbound_review_cannot_become_a_result(setup, problem):
+    reopen, initial, service, policy = setup
+    plan = replace(initial, recipients=initial.recipients[:1], operation="review", wake_limit=2)
+    policy.allowed = plan.digest
+    key = reopen().start(plan)
+    reopen().step(key)
+    req = service.consume(A)["metadata"]["request"]
+    bad = {"subject": {"revision": "3" * 40}, "version": {"schema_version": 2},
+           "schema": {"extra": True}, "approval": {"kind": "approved"}}
+    answer = service.answer(A, req, **bad.get(problem, {}))
+    if problem == "producer":
+        answer["sessionID"] = B
+    if problem == "role":
+        answer["agent"] = "other"
+    if problem == "revision":
+        policy.revision = "4" * 40
+    if problem == "sequence":
+        answer["content"][1]["text"] = answer["content"][1]["text"].replace('"sequence": 1', '"sequence": true')
+    if problem == "earlier":
+        answer["time"]["created"] = 999
+    if problem == "tool":
+        answer["content"][1]["type"] = "tool"
+    if problem == "finish":
+        answer["finish"] = "tool-calls"
+    assert reopen().step(key)["items"][0]["kind"] is None
+    assert len(service.posts) == 1
+
+
+def test_revocation_during_final_read_and_lower_wake_limit(setup, monkeypatch):
+    reopen, plan, service, policy = setup
+    plan = replace(plan, wake_limit=1)
+    policy.allowed = plan.digest
+    key = reopen().start(plan)
+    check = service.client.available
+    calls = []
+
+    def revoke(route, message):
+        calls.append(route)
+        if len(calls) == 2:
+            policy.stopped = True
+        return check(route, message)
+
+    monkeypatch.setattr(service.client, "available", revoke)
+    report = reopen().step(key)
+    assert not service.posts and report["items"][0]["state"] == "claimed"
+    policy.stopped = False
+    assert reopen().step(key)["usage"]["wakes"] == 1
+    assert not service.posts
+
+
+def test_direct_single_turn_and_bounded_preview(setup):
+    reopen, initial, service, policy = setup
+    plan = replace(initial, recipients=initial.recipients[:1], wake_limit=2)
+    policy.allowed = plan.digest
+    runtime = reopen()
+    key = runtime.start(plan)
+    runtime.step(key)
+    answer = service.answer(A, service.consume(A)["metadata"]["request"], summary="Ready")
+    answer["tokens"] = {"total": 23}
+    runtime.step(key)
+    assert [s for s, _ in service.posts] == [A, ORIGIN]
+    assert relay.status(runtime.store, key)["usage"]["tokens"] == 23
+    before = len(service.reads)
+    assert relay.status(runtime.store, key)["items"][0]["summary"] == "Ready"
+    assert len(service.reads) == before
+    other = replace(plan, purpose="Another request")
+    policy.allowed = other.digest
+    with pytest.raises(core.Conflict):
+        runtime.start(other)
+    with pytest.raises(ValueError):
+        relay.parse_plan({**asdict(plan), "approval": True})
+    with pytest.raises(ValueError):
+        replace(plan, recipients=(plan.origin,))
+
+
+def test_managed_existing_activation_collects_without_reissuing_and_never_releases_dependency(managed):
+    _, authority, writer, provider, registration, controller = managed
+    grant = "a" * 64
+    for expected in ("session_ready", "held", "registered", "release_accepted"):
+        assert controller.advance(grant).state == expected
+    activation, = writer.created
+    writer.release_receipt = ic.NativeRelease(activation.session_id, activation.message_id,
+                                               activation.activation_id, True)
+    assert controller.advance(grant).state == "dispatched"
+    original = controller.store.history(activation.activation_id)
+    policy, service = Policy(), Service()
+    service.witness = replace(service.witness, writer_digest=activation.writer_digest)
+    client = native.Native("omarchy", service.witness, service)
+    sid = activation.session_id
+    service.sessions[sid] = session(sid, agent=activation.launch.agent,
+                                    location={"directory": activation.launch.checkout})
+    plan = relay.Plan(1, client.route(ORIGIN), "msg_Launch", activation.slice_id, HEAD, "assignment",
+                      (client.route(sid),), "Summarize work", "Report outcome", "public facts",
+                      "e" * 64, 1, 100, activation.activation_id)
+    policy.allowed = plan.digest
+    text, metadata = wire._prompt(activation)
+    service.messages[sid, activation.message_id] = {"type": "user", "id": activation.message_id, "text": text,
+                                                   "metadata": metadata, "time": {"created": 1000}}
+    service.answer(sid, activation.activation_id)["agent"] = activation.launch.agent
+    service.disconnected.add(ORIGIN)
+    relay_tick = relay.WorkerHandoffs({"omarchy": client}, policy, lambda a: plan, clock=lambda: policy.now)
+    relay_tick(controller.store, activation)
+    assert not service.posts
+    assert relay.status(controller.store, plan.key)["items"][0]["kind"] == "result"
+    service.disconnected.clear()
+    relay_tick(controller.store, activation)
+    relay_tick(controller.store, activation)
+    assert [s for s, _ in service.posts] == [ORIGIN]
+    assert controller.store.history(activation.activation_id) == original
+    assert len(writer.prompted) == len(registration.calls) == 1
+
+
+def test_draft_controller_collects_once_per_dispatch_per_tick_and_never_creates_a_route(tmp_path):
+    runtime = Fixture(tmp_path)
+    spec = selection()
+    review = batch.prepare(runtime, spec, APPROVED_AT, EXPIRES)
+    grant = runtime.grant = batch.accept(runtime, spec, APPROVED_AT, EXPIRES, review["approval_digest"], lambda: NOW)
+    seen = []
+
+    def collect(store, activation):
+        assert store.activation(activation.activation_id).state == "dispatched"
+        assert store.path == batch.journal(runtime.custody, grant, activation.slice_id).path
+        seen.append(activation.session_id)
+
+    batch.build(runtime, grant, lambda: NOW, handoffs=collect)
+    assert not seen
+    for writer in runtime.workers.values():
+        writer.release_receipt = replace(writer.release_receipt, delivered=True)
+    reports = batch.build(runtime, grant, lambda: NOW, handoffs=collect)
+    assert sorted(seen) == sorted(row["session_id"] for row in reports.values())
+    batch.build(runtime, grant, lambda: NOW)
+    assert len(seen) == len(reports)
+    assert all(len(writer.prompted) == 1 for writer in runtime.workers.values())
+
+
+def test_auto_resumes_on_the_retained_activation_only_after_proved_release(enrolled):
+    *_, build = enrolled
+    writer = HeldWriter(None)
+    registrar = Registration(writer)
+    collected = []
+
+    def connect(store):
+        writer.store = store
+        return writer
+
+    def reopen():
+        manager = build(connect, registration=registrar)
+        manager.handoffs = lambda store, a: collected.append(store.activation(a.activation_id).activation)
+        return manager
+
+    manager = reopen()
+    proposal = preview(manager)
+    grant = manager.confirm(proposal, proposal.confirmation)
+    for _ in range(4):
+        reopen().resume(grant)
+    assert not collected
+    activation, = writer.created
+    writer.release_receipt = ic.NativeRelease(activation.session_id, activation.message_id,
+                                             activation.activation_id, True)
+    reopen().resume(grant)
+    assert collected == [activation]
+    reopen().resume(grant)
+    assert collected == [activation, activation]
+    assert registrar.calls == writer.release_calls == [activation]
+
+
+def test_cross_host_caller_budget_is_durable_and_read_only_role_cannot_send(setup):
+    reopen, initial, local, policy = setup
+    remote = Service("rhel")
+    plan = replace(initial, recipients=(local.client.route(A), remote.client.route(B)), wake_limit=2)
+    policy.allowed = plan.digest
+    runtime = relay.Relay(reopen().store, {"omarchy": local.client, "rhel": remote.client},
+                          policy, clock=lambda: policy.now)
+    key = runtime.start(plan)
+    runtime.step(key)
+    for service, sid in ((local, A), (remote, B)):
+        service.answer(sid, service.consume(sid)["metadata"]["request"])
+    assert runtime.step(key)["usage"]["wakes"] == 2
+    assert runtime.step(key)["return"] == "pending"
+    assert [s for s, _ in local.posts + remote.posts] == [A, B]
+    local.sessions[ORIGIN]["agent"] = "plan"
+    denied = replace(plan, origin=local.client.route(ORIGIN), turn="msg_Readonly")
+    policy.allowed = denied.digest
+    with pytest.raises(core.Conflict):
+        runtime.start(denied)
+
+
+def test_exact_inbox_recovery_without_ack_or_duplicate_wakes(setup):
+    reopen, plan, service, policy = setup
+    key = reopen().start(plan)
+    service.lose_ack = True
+    reopen().step(key)
+    parked = service.inbox.pop(B)
+    assert reopen().step(key)["items"][1]["state"] == "claimed"
+    service.inbox[B] = parked
+    assert reopen().step(key)["items"][1]["state"] == "queued"
+    assert len(service.posts) == 2
+
+
+def test_native_inventory_route_stays_bounded_and_read_only():
+    witness = wire.Qualification("http://127.0.0.1:4019", 172, "2.5.0", "a" * 64)
+    transport = wire.LoopbackTransport(witness, "fixture")
+    for suffix in ("?limit=100", "?limit=16&cursor=..", "?limit=16&origin=other", "/message?limit=16"):
+        with pytest.raises(core.Invalid):
+            transport.request("GET", "/api/session" + suffix)
+    with pytest.raises(core.Invalid):
+        transport.request("POST", "/api/session?limit=16", {})

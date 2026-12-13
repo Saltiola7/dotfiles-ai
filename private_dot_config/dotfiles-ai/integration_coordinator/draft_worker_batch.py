@@ -8,7 +8,7 @@ from pathlib import PurePosixPath
 import re
 
 from . import core, initiative_authority as authority, initiative_controller as controller, lifecycle as l
-from .initiative_service import open_execution
+from .initiative_service import collect_handoffs, open_execution
 
 
 class RoutedTransport:
@@ -221,17 +221,22 @@ def accept(runtime, selection, approved_at, expires_at, expected, now, *, approv
         return authority.store_grant(custody, review["scope"], review["proposal"], expected_approval_digest=expected)
 
 
-def retained_graph(runtime, grant):
+def read_retained_graph(custody, grant):
     """Authenticate the immutable graph independently of today's launch capability."""
-    proposal, scope = authority.read_grant(runtime.custody, grant)
-    directory = _directory(runtime.custody, grant)
-    graph = json.loads(runtime.custody._read(directory / "graph.json"), object_pairs_hook=l.no_duplicates)
-    native = l.hex_value(json.loads(runtime.custody._read(directory / "native.json")))
+    proposal, scope = authority.read_grant(custody, grant)
+    directory = _directory(custody, grant)
+    graph = json.loads(custody._read(directory / "graph.json"), object_pairs_hook=l.no_duplicates)
+    native = l.hex_value(json.loads(custody._read(directory / "native.json")))
     draft_only = graph.get("enrollment") == "draft_only"
     if (graph["schema_version"] != (3 if draft_only else 2) or proposal["allowed_operations"] != ["launch"]
             or proposal["binding"]["qualification_digest"] != l.digest({"draft_worker_batch": graph, "native": native})
             or graph["intent"] != "draft_pr" or set(scope["selected"]) != set(graph["workers"])):
         raise ValueError("draft batch binding changed")
+    return graph
+
+
+def retained_graph(runtime, grant):
+    graph = read_retained_graph(runtime.custody, grant)
     runtime.adopt(graph)
     return graph
 
@@ -319,7 +324,7 @@ def _step(runtime, grant, graph, key, now, store, execution):
     return row
 
 
-def build(runtime, grant, now):
+def build(runtime, grant, now, *, handoffs=None):
     """Round-robin dispatch. Native workers run concurrently after release.
 
     Begin owns process-wide cwd; never register checkouts on Python threads.
@@ -329,6 +334,9 @@ def build(runtime, grant, now):
     workers = graph["workers"]
     reports = {}
     stores = {key: journal(runtime.custody, grant, key) for key in workers}
+    visited = set()
+    for key, store in stores.items():
+        collect_handoffs(handoffs, store, grant, (key,), visited)
     if all(store.execution(grant, key) is None for key, store in stores.items()):
         read_graph(runtime, grant)
     settled = set()
@@ -359,4 +367,6 @@ def build(runtime, grant, now):
                 changed = True
         if not changed:
             break
+    for key, store in stores.items():
+        collect_handoffs(handoffs, store, grant, (key,), visited)
     return reports

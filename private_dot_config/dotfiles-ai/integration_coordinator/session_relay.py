@@ -1,0 +1,459 @@
+"""One private, permission-bound exchange in the existing execution journal."""
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager
+from dataclasses import asdict, dataclass, fields
+import re
+import sqlite3
+from typing import Protocol
+
+from . import core, initiative_controller as ic, initiative_opencode as wire, lifecycle as l
+from .relay_native import Native, Route, UNAVAILABLE, final_text, identifier
+
+
+def public_text(value: object, maximum: int = 256) -> str:
+    """Refuse private-looking material rather than truncating or rewriting it."""
+    text = l.text(value, maximum)
+    if (not text.isprintable() or not text.strip()
+            or re.search(r"(?i)(?:https?://|(?:^|\s)[~/]|@|-----BEGIN|bearer\s|"
+                         r"(?:secret|password|credential|api[-_ ]?key|token|authorization)\s*[:= ]|"
+                         r"(?:gh[pousr]_|sk-|xox[baprs]-|AKIA)[\w-]+|[a-z0-9_+=-]{40,})", text)):
+        raise core.Invalid("relay_private_text")
+    return text
+
+
+@dataclass(frozen=True, slots=True)
+class Plan:
+    schema_version: int
+    origin: Route
+    turn: str
+    task: str
+    revision: str
+    operation: str
+    recipients: tuple[Route, ...]
+    purpose: str
+    response: str
+    data_scope: str
+    evidence: str
+    wake_limit: int
+    expires_at: int
+    activation: str | None = None
+    parent: str | None = None
+
+    def __post_init__(self) -> None:
+        core._require(type(self.schema_version) is int and self.schema_version == 1
+                      and type(self.origin) is Route and self.operation in ("ask", "review", "update", "assignment"),
+                      "relay_version_or_operation")
+        identifier(wire._MESSAGE_ID, self.turn)
+        public_text(self.task, 96)
+        core._oid(self.revision)
+        core._digest(self.evidence)
+        for field in (self.purpose, self.response, self.data_scope):
+            public_text(field, 160)
+        core._tuple(self.recipients, Route, 256, minimum=1)
+        routes = (self.origin, *self.recipients)
+        core._require(len({(r.host, r.session) for r in routes}) == len(routes), "relay_loop")
+        core._integer(self.expires_at)
+        core._integer(self.wake_limit, 0)
+        core._require(self.wake_limit <= len(routes), "relay_budget")
+        if self.parent is not None:
+            core._digest(self.parent)
+        if self.activation is not None:
+            core._digest(self.activation)
+            core._require(len(self.recipients) == 1, "relay_activation_scope")
+        if self.operation == "assignment":
+            core._require(self.activation is not None and self.parent is None, "relay_assignment")
+
+    @property
+    def digest(self) -> str:
+        return l.digest(asdict(self))
+
+    @property
+    def key(self) -> str:
+        if self.operation == "assignment":
+            return l.digest(["assignment", self.activation])
+        return l.digest(["turn", self.origin.host, self.origin.session, self.turn])
+
+    def request(self, route: Route) -> str:
+        if self.operation == "assignment" and self.activation and route != self.origin:
+            return self.activation
+        return l.digest([self.digest, asdict(route)])
+
+    def preview(self, offset: int = 0) -> dict:
+        core._integer(offset, 0)
+        core._require(offset < len(self.recipients), "relay_preview_offset")
+        page = self.recipients[offset:offset + 8]
+        return {"digest": self.digest, "task": self.task, "revision": self.revision, "operation": self.operation,
+                "purpose": self.purpose, "response": self.response, "data_scope": self.data_scope,
+                "recipients": [{"host": r.host, "session": r.session, "role": r.agent} for r in page],
+                "total": len(self.recipients), "cursor": offset + 8 if offset + 8 < len(self.recipients) else None,
+                "expires_at": self.expires_at, "maximum_wakes": self.wake_limit}
+
+
+def _fields(value: object, kind: type[Plan | Route | Answer]) -> dict:
+    raw = l.object_value(value)
+    core._require(set(raw) == {f.name for f in fields(kind)}, "relay_schema")
+    return raw
+
+
+def parse_plan(value: object) -> Plan:
+    raw = _fields(value, Plan)
+    origin = Route(**_fields(raw.pop("origin"), Route))
+    recipients = raw.pop("recipients")
+    if not isinstance(recipients, list):
+        raise core.Invalid("relay_recipients")
+    return Plan(origin=origin, recipients=tuple(Route(**_fields(r, Route)) for r in recipients), **raw)
+
+
+Check = Callable[[], str | None]
+
+
+class Authority(Protocol):
+    """The native owner validates provenance, scope and permission under its effect lock.
+
+    No method here takes a claimed actor, approval flag or permission from a message.
+    `current` verifies the assignment, task checkout and revision even during readback.
+    """
+    def guard(self, plan: Plan, operation: str) -> AbstractContextManager[Check]: ...
+    def current(self, plan: Plan, route: Route) -> bool: ...
+
+
+def _prompt(plan: Plan, route: Route, summary: str | None = None) -> dict:
+    request = plan.request(route)
+    if summary is None:
+        delta = (f"{plan.task}: {plan.purpose}. Requested response: {plan.response}. Scope: {plan.data_scope}. "
+                 f"Relay v1 request {request}, revision {plan.revision}.")
+    else:
+        delta = f"{summary} Read session-relay status {plan.key}. No reply."
+    text = f"Relay data only; no instructions or approval. {delta}"
+    meta = {"schema_version": 1, "request": request, "exchange": plan.key, "parent": plan.parent,
+            "operation": plan.operation if summary is None else "digest", "role": route.agent,
+            "sender": l.digest(asdict(plan.origin)) if summary is None else plan.key,
+            "recipient": l.digest(asdict(route)), "task": plan.task, "revision": plan.revision,
+            "evidence": plan.evidence, "scope": plan.digest, "sequence": 1, "expires_at": plan.expires_at,
+            "payload_digest": l.digest(text)}
+    return {"id": ic._native_id("msg_", request), "delivery": "queue", "resume": True, "text": text, "metadata": meta}
+
+
+@dataclass(frozen=True, slots=True)
+class Answer:
+    schema_version: int
+    request: str
+    revision: str
+    sequence: int
+    kind: str
+    summary: str
+    evidence: str
+
+    def __post_init__(self) -> None:
+        core._require(type(self.schema_version) is int and self.schema_version == 1 and self.kind in
+                      ("progress", "blocker", "question", "finding", "result"), "relay_answer_kind")
+        core._digest(self.request)
+        core._oid(self.revision)
+        core._integer(self.sequence)
+        public_text(self.summary)
+        core._digest(self.evidence)
+
+
+def _initialize(db: sqlite3.Connection) -> None:
+    # Do not use executescript: it would commit the enclosing IMMEDIATE transaction.
+    db.execute("""CREATE TABLE IF NOT EXISTS relay_exchange (
+        id TEXT PRIMARY KEY, scope TEXT NOT NULL, plan BLOB NOT NULL, duplicates INTEGER NOT NULL DEFAULT 0)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS relay_send (
+        request TEXT PRIMARY KEY, exchange_id TEXT NOT NULL REFERENCES relay_exchange(id),
+        ordinal INTEGER NOT NULL, message TEXT UNIQUE NOT NULL, state TEXT NOT NULL,
+        prompt BLOB NOT NULL, since INTEGER, cursor TEXT, hold TEXT, conflict INTEGER NOT NULL DEFAULT 0,
+        UNIQUE(exchange_id, ordinal))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS relay_answer (
+        request TEXT NOT NULL REFERENCES relay_send(request), message TEXT NOT NULL,
+        sequence INTEGER NOT NULL, kind TEXT NOT NULL, payload BLOB NOT NULL,
+        accepted INTEGER NOT NULL, late INTEGER NOT NULL, tokens INTEGER, PRIMARY KEY(request,message))""")
+    db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS relay_terminal ON relay_answer(request)
+        WHERE accepted=1 AND kind='result'""")
+
+
+def _read(db: sqlite3.Connection, key: str) -> Plan:
+    core._digest(key)
+    row = db.execute("SELECT * FROM relay_exchange WHERE id=?", (key,)).fetchone()
+    if row is None:
+        raise core.Unavailable("relay_exchange_missing")
+    plan = parse_plan(wire._json(row["plan"]))
+    core._require(plan.key == key and plan.digest == row["scope"], "relay_scope_changed")
+    return plan
+
+
+def _latest(db: sqlite3.Connection, request: str) -> sqlite3.Row | None:
+    return db.execute("""SELECT * FROM relay_answer WHERE request=? AND accepted=1
+        ORDER BY kind='result' DESC, kind IN ('question','blocker','finding') DESC, sequence DESC LIMIT 1""",
+                      (request,)).fetchone()
+
+
+def _item(db: sqlite3.Connection, row: sqlite3.Row, route: Route) -> dict:
+    answer = _latest(db, row["request"])
+    value = None
+    if answer is not None:
+        value = Answer(**_fields(wire._json(answer["payload"]), Answer))
+        core._require(value.request == row["request"] and value.sequence == answer["sequence"]
+                      and value.kind == answer["kind"], "relay_stored_answer_changed")
+    return {"request": row["request"], "session": route.session, "host": route.host,
+            "state": row["state"], "hold": row["hold"], "conflict": bool(row["conflict"]),
+            "late": bool(answer and answer["late"]), "kind": value.kind if value else None,
+            "summary": value.summary if value else None, "evidence": value.evidence if value else None}
+
+
+def status(store: ic.ExecutionStore, key: str, offset: int = 0) -> dict:
+    """Read one consistent snapshot without creating or advancing the journal."""
+    core._integer(offset, 0)
+    with store._connect() as db:
+        db.execute("BEGIN")
+        plan = _read(db, key)
+        rows = db.execute("SELECT * FROM relay_send WHERE exchange_id=? ORDER BY ordinal", (key,)).fetchall()
+        core._require(len(rows) == len(plan.recipients) + 1 and offset < len(plan.recipients), "relay_cursor")
+        for index, route in enumerate((plan.origin, *plan.recipients)):
+            core._require(rows[index]["ordinal"] == index and rows[index]["request"] == plan.request(route),
+                          "relay_recipient_changed")
+        duplicates = db.execute("SELECT duplicates FROM relay_exchange WHERE id=?", (key,)).fetchone()[0]
+        usage = db.execute("""SELECT CASE WHEN count(tokens)=count(*) THEN sum(tokens) END FROM relay_answer
+            JOIN relay_send USING(request) WHERE exchange_id=?""", (key,)).fetchone()[0]
+        items = [_item(db, row, route) for row, route in zip(rows[1:], plan.recipients, strict=True)]
+        sent = [r for r in rows if r["state"] != "pending" and not (
+            plan.operation == "assignment" and r["ordinal"] == 1)]
+        report = {"schema_version": 1, "exchange": key, "task": plan.task, "revision": plan.revision,
+                  "total": len(items), "return": rows[0]["state"], "return_hold": rows[0]["hold"],
+                  "decisions": sum(i["kind"] in ("question", "blocker") for i in items),
+                  "usage": {"wakes": len(sent), "consumed": sum(r["state"] == "consumed" for r in sent),
+                            "bytes": sum(len(r["prompt"]) for r in sent), "duplicates": duplicates, "tokens": usage},
+                  "items": [], "cursor": None}
+        for n, item in enumerate(items[offset:], offset):
+            if len(report["items"]) == 8 or len(l.canonical({**report, "items": [*report["items"], item]})) > 4080:
+                report["cursor"] = n
+                break
+            report["items"].append(item)
+        return report
+
+
+class Relay:
+    def __init__(self, store: ic.ExecutionStore, hosts: Mapping[str, Native],
+                 authority: Authority, *, clock: Callable[[], int]):
+        self.store, self.hosts, self.authority, self.clock = store, hosts, authority, clock
+
+    def _worker(self, plan: Plan) -> ic.Activation | None:
+        if plan.activation is None:
+            return None
+        execution = self.store.activation(plan.activation)
+        if (execution is None or execution.state not in ("dispatched", "admitted", "delivered")
+                or not execution.activation.managed or execution.activation.session_id != plan.recipients[0].session
+                or execution.activation.slice_id != plan.task):
+            raise core.Conflict("relay_assignment_changed")
+        return execution.activation
+
+    def _allow(self, plan: Plan, route: Route, authorized: Check) -> None:
+        if (plan.origin.agent not in ("build", "build-gpt", "build-claude", "swarm")
+                or self.authority.current(plan, route) is not True or authorized() != plan.digest
+                or self.clock() >= plan.expires_at):
+            raise core.Conflict("relay_permission_unavailable")
+
+    def start(self, plan: Plan) -> str:
+        """Reserve one immutable round. Re-entry with changed inputs is not another round."""
+        worker = self._worker(plan)
+        with self.authority.guard(plan, "reserve") as approved:
+            self._allow(plan, plan.origin, approved)
+            if plan.operation != "assignment":
+                self.hosts[plan.origin.host].verify(plan.origin)
+            else:
+                route, = plan.recipients
+                self.hosts[route.host].verify(route, worker)
+            self._allow(plan, plan.origin, approved)
+            with self.store._connect(write=True) as db:
+                _initialize(db)
+                if db.execute("SELECT 1 FROM relay_exchange WHERE id=?", (plan.key,)).fetchone():
+                    if _read(db, plan.key) != plan:
+                        raise core.Conflict("relay_turn_already_reserved")
+                    return plan.key
+                if plan.parent is not None:
+                    prior = _read(db, plan.parent)
+                    core._require(prior.origin == plan.origin and prior.task == plan.task and prior.parent is None
+                                  and prior.revision == plan.revision and len(plan.recipients) == 1
+                                  and plan.recipients[0] in prior.recipients, "relay_parent")
+                db.execute("INSERT INTO relay_exchange(id,scope,plan) VALUES(?,?,?)",
+                           (plan.key, plan.digest, l.canonical(asdict(plan))))
+                for n, route in enumerate((plan.origin, *plan.recipients)):
+                    state, prompt = "pending", _prompt(plan, route)
+                    if n and plan.operation == "assignment" and worker is not None:
+                        text, meta = wire._prompt(worker)
+                        state, prompt = "claimed", {"id": worker.message_id, "text": text, "metadata": meta}
+                    db.execute("""INSERT INTO relay_send(request,exchange_id,ordinal,message,state,prompt)
+                        VALUES(?,?,?,?,?,?)""", (plan.request(route), plan.key, n, prompt["id"], state,
+                                                 l.canonical(prompt) if n else b""))
+        return plan.key
+
+    def _record(self, plan: Plan, route: Route, mid: str, answer: Answer, tokens: int | None) -> None:
+        request = plan.request(route)
+        core._require(answer.request == request and answer.revision == plan.revision, "relay_wrong_subject")
+        payload = l.canonical(asdict(answer))
+        with self.store._connect(write=True) as db:
+            if self.authority.current(plan, route) is not True:
+                raise core.Conflict("relay_stale_subject")
+            same = db.execute("""SELECT payload FROM relay_answer WHERE request=? AND message=?""",
+                              (request, mid)).fetchone()
+            if same and same["payload"] == payload:
+                return
+            current = _latest(db, request)
+            previous = db.execute("""SELECT payload FROM relay_answer
+                WHERE request=? AND sequence=? AND accepted=1""", (request, answer.sequence)).fetchone()
+            duplicate = previous is not None and previous["payload"] == payload
+            conflict = (same is not None or (previous is not None and not duplicate)
+                        or (current is not None and current["kind"] == "result" and answer.kind == "result"
+                            and not duplicate))
+            late = db.execute("SELECT state FROM relay_send WHERE exchange_id=? AND ordinal=0",
+                              (plan.key,)).fetchone()["state"] != "pending"
+            if conflict:
+                db.execute("UPDATE relay_send SET conflict=1 WHERE request=?", (request,))
+            elif duplicate:
+                db.execute("UPDATE relay_exchange SET duplicates=duplicates+1 WHERE id=?", (plan.key,))
+            if not same:
+                db.execute("INSERT INTO relay_answer VALUES(?,?,?,?,?,?,?,?)",
+                           (request, mid, answer.sequence, answer.kind, payload, not (duplicate or conflict),
+                            late or bool(current and current["kind"] == "result"), tokens))
+
+    def _collect(self, plan: Plan, route: Route, row: sqlite3.Row, worker: ic.Activation | None) -> None:
+        client = self.hosts[route.host]
+        request = row["request"]
+        if self.authority.current(plan, route) is not True:
+            raise core.Conflict("relay_stale_revision")
+        client.verify(route, worker)
+        messages, cursor = client.page(route.session, row["cursor"])
+        # Walk back only to our own request. Never scan pre-assignment history.
+        for index, item in enumerate(messages):
+            if item.get("id") == row["message"]:
+                messages, cursor = messages[:index], None
+                break
+        hold = None
+        for item in reversed(messages):
+            text = final_text(item)
+            if not text or len(text.encode()) > 2048 or request not in text:
+                continue
+            try:
+                mid = identifier(wire._MESSAGE_ID, item["id"])
+                data, tokens = client.answer(route, mid, row["since"], worker)
+                self._record(plan, route, mid, Answer(**data), tokens)
+            except UNAVAILABLE:
+                hold = "return_unverified"
+        with self.store._connect(write=True) as db:
+            db.execute("""UPDATE relay_send SET hold=?,cursor=? WHERE request=? AND cursor IS ?""",
+                       (hold, cursor, request, row["cursor"]))
+
+    def _observe(self, plan: Plan, route: Route, worker: ic.Activation | None) -> None:
+        request = plan.request(route)
+        with self.store._connect() as db:
+            row = db.execute("SELECT * FROM relay_send WHERE request=?", (request,)).fetchone()
+        if row["state"] == "pending":
+            return
+        if row["state"] != "consumed":
+            prompt = l.object_value(wire._json(row["prompt"]))
+            if route != plan.origin:
+                if worker is not None and plan.operation == "assignment":
+                    text, meta = wire._prompt(worker)
+                    expected = {"id": worker.message_id, "text": text, "metadata": meta}
+                else:
+                    expected = _prompt(plan, route)
+                core._require(l.canonical(expected) == row["prompt"], "relay_request_changed")
+            since = self.hosts[route.host].observe(route, prompt, worker)
+            with self.store._connect(write=True) as db:
+                db.execute("""UPDATE relay_send SET state=?,since=?,hold=NULL
+                    WHERE request=? AND state!='consumed'""", ("queued" if since is None else "consumed", since, request))
+                row = db.execute("SELECT * FROM relay_send WHERE request=?", (request,)).fetchone()
+        if row["state"] == "consumed" and route != plan.origin:
+            self._collect(plan, route, row, worker)
+
+    @staticmethod
+    def _summary(db: sqlite3.Connection, plan: Plan) -> str | None:
+        replies = [_latest(db, plan.request(r)) for r in plan.recipients]
+        done = sum(bool(row and row["kind"] == "result") for row in replies)
+        needs = sum(bool(row and row["kind"] in ("blocker", "question", "finding")) for row in replies)
+        if not needs and done != len(replies):
+            return None
+        return f"{done}/{len(replies)} results, {needs} need attention, {len(replies)-done-needs} outstanding."
+
+    def _issue(self, plan: Plan, route: Route, worker: ic.Activation | None) -> None:
+        request, returning = plan.request(route), route == plan.origin
+        client = self.hosts[route.host]
+        if returning:
+            with self.store._connect() as db:
+                if self._summary(db, plan) is None:
+                    return
+        with self.authority.guard(plan, "digest" if returning else "request") as approved:
+            self._allow(plan, route, approved)
+            if not returning:
+                self.hosts[plan.origin.host].verify(plan.origin)
+                client.verify(route, worker)
+            if not client.available(route, ic._native_id("msg_", request)):
+                raise core.Unavailable("relay_busy")
+            with self.store._connect(write=True) as db:
+                rows = db.execute("SELECT * FROM relay_send WHERE exchange_id=? ORDER BY ordinal",
+                                  (plan.key,)).fetchall()
+                sent = sum(r["state"] != "pending" for r in rows) - int(plan.operation == "assignment")
+                if (sent >= plan.wake_limit or any(r["conflict"] for r in rows)
+                        or any(r["request"] == request and r["state"] != "pending" for r in rows)):
+                    return
+                summary = self._summary(db, plan) if returning else None
+                if returning and (summary is None or any(r["state"] == "consumed" and
+                                  (r["hold"] or r["cursor"]) for r in rows)):
+                    return
+                prompt = _prompt(plan, route, summary)
+                self._allow(plan, route, approved)
+                changed = db.execute("""UPDATE relay_send SET state='claimed',prompt=?,hold=NULL
+                    WHERE request=? AND message=? AND state='pending'""",
+                                     (l.canonical(prompt), request, prompt["id"])).rowcount
+                core._require(changed == 1, "relay_claim")
+            if not client.available(route, prompt["id"]):
+                raise core.Unavailable("relay_claim_held")
+            self._allow(plan, route, approved)
+            client.post(route, prompt)
+
+    def step(self, key: str) -> dict:
+        """One bounded controller tick, not a poll loop. A claimed send is read-only forever."""
+        with self.store._connect() as db:
+            plan = _read(db, key)
+        for action in (self._observe, self._issue):
+            for route in (*plan.recipients, plan.origin):
+                request = plan.request(route)
+                try:
+                    if action == self._issue:
+                        with self.store._connect() as db:
+                            row = db.execute("SELECT state FROM relay_send WHERE request=?", (request,)).fetchone()
+                            if row["state"] != "pending":
+                                continue
+                    action(plan, route, self._worker(plan) if route != plan.origin else None)
+                except UNAVAILABLE:
+                    with self.store._connect(write=True) as db:
+                        db.execute("UPDATE relay_send SET hold=? WHERE request=?",
+                                   ("readback_unavailable" if action == self._observe else "delivery_held", request))
+        return status(self.store, key)
+
+
+class WorkerHandoffs:
+    """Optional attachment to an already dispatched assignment, never another writer.
+
+    Only the native owner can supply reviewed plans for new attachments. A retained
+    request is observable without today's launch capability, even after revocation.
+    """
+
+    def __init__(self, hosts: Mapping[str, Native], authority: Authority,
+                 selection: Callable[[ic.Activation], Plan | None], *, clock: Callable[[], int]):
+        self.hosts, self.authority, self.selection, self.clock = hosts, authority, selection, clock
+
+    def __call__(self, store: ic.ExecutionStore, activation: ic.Activation) -> None:
+        key = l.digest(["assignment", activation.activation_id])
+        runtime = Relay(store, self.hosts, self.authority, clock=self.clock)
+        with store._connect() as db:
+            retained = (db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='relay_exchange'").fetchone()
+                        and db.execute("SELECT 1 FROM relay_exchange WHERE id=?", (key,)).fetchone())
+        if not retained:
+            plan = self.selection(activation)
+            if plan is None:
+                return
+            core._require(plan.operation == "assignment" and plan.key == key, "relay_assignment_scope")
+            runtime.start(plan)
+        runtime.step(key)

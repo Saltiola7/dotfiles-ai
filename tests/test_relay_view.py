@@ -1,0 +1,153 @@
+"""Projection boundaries: service-local filtering and independently sourced task facts."""
+from dataclasses import replace
+import json
+import subprocess
+import sys
+
+import pytest
+
+from test_session_relay import A, B, HEAD, ORIGIN, ROOT, Service, core, ic, session
+from integration_coordinator import relay_view as view
+
+
+def test_two_service_search_ranks_exact_matches_without_prompting_or_assuming_ownership():
+    local, peer = Service(), Service("rhel")
+    local.sessions[A].update(title="Release CI", parentID=ORIGIN)
+    local.sessions[B].update(title="Other project", projectID="other")
+    local.busy[A] = {"type": "waiting"}
+    peer.sessions = {B: session(B, title="Release CI", agent="review")}
+    peer.busy[B] = {"type": "running"}
+    readers = {s.client.host: view.Reader(s.client) for s in (local, peer)}
+    report = view.search(readers, view.Query(text="release"))
+    assert report["coverage"] == "complete" and len(report["items"]) == 2
+    assert {(r["host"], r["state"]) for r in report["items"]} == {("omarchy", "waiting"), ("rhel", "running")}
+    assert all(row["owner"] is None for row in report["items"])
+    assert next(r for r in report["items"] if r["session"] == A)["parent"] == ORIGIN
+    assert view.search(readers, view.Query(session=B, role="review"))["items"][0]["host"] == "rhel"
+    assert not local.posts and not peer.posts
+    assert not any("/message" in path for path in local.reads + peer.reads)
+    del readers["rhel"]
+    report = view.search(readers, view.Query(text="no matches"))
+    assert not report["items"] and report["coverage"] == "partial" and "rhel" in report["gaps"]
+    assert view.search({}, view.Query())["coverage"] == "unavailable"
+
+
+def test_search_is_bounded_utf8_cursor_resumes_at_record_boundaries_and_reports_gaps():
+    s = Service()
+    s.sessions = {f"ses_Row{i}": session(f"ses_Row{i}", title=f"資料 {i} " + "é" * 60) for i in range(16)}
+    readers = {"omarchy": view.Reader(s.client)}
+    query = view.Query(text="資料", host="omarchy")
+    report = view.search(readers, query)
+    assert report["cursor"]
+    with pytest.raises(core.Invalid):
+        view.search(readers, replace(query, text="changed"), report["cursor"])
+    seen = []
+    for _ in range(16):
+        assert 0 < len(report["items"]) <= 8 and len(view.encode(report)) <= 4096
+        seen.extend(row["session"] for row in report["items"])
+        if not report["cursor"]:
+            break
+        report = view.search(readers, query, report["cursor"])
+    assert len(seen) == len(set(seen)) == 16
+    s.next_page = "not/a/cursor"
+    assert view.search(readers, query)["coverage"] == "unavailable"
+
+
+def test_excerpts_require_narrow_permission_and_filter_tools_and_private_data():
+    s = Service()
+    s.sessions[A]["title"] = "password: not_for_export"
+    for i, text in enumerate(("fact one", "fact two", "fact three", "secret: not_for_export", "fact" * 129)):
+        mid = f"msg_Example{i}"
+        s.messages[A, mid] = {"id": mid, "type": "user", "text": text}
+    answer = s.answer(A, "x")
+    answer["content"][1]["text"] = "fact from final"
+    tool = s.answer(A, "x")
+    tool.update(finish="tool-calls")
+    tool["content"][1]["text"] = "do not export"
+    query = view.Query(host="omarchy", session=A, excerpts=True)
+    report = view.search({"omarchy": view.Reader(s.client)}, query)
+    assert "excerpt" in str(report["gaps"]) and not any("/message" in path for path in s.reads)
+    report = view.search({"omarchy": view.Reader(s.client, permit=lambda sid, mid: sid == A)}, query)
+    snippets = report["items"][0]["excerpts"]
+    assert len(snippets) == 2 and "fact from final" in snippets
+    assert all(len(s.encode()) <= 512 for s in snippets)
+    assert not any(secret in str(report) for secret in ("not_for_export", "do not export", "hidden", "/private/"))
+    with pytest.raises(ValueError):
+        view.Query(excerpts=True)
+
+
+def test_archive_opt_in_and_native_pagination_do_not_mix_scopes(monkeypatch):
+    s = Service()
+    get = s.request
+
+    def pages(method, path, payload=None):
+        if "limit=" in path:
+            s.sessions = {A: session(A, title="Meet")}
+            s.next_page = "next" if "cursor=" not in path else None
+            if "cursor=" in path:
+                s.sessions = {B: session(B, title="Meet")}
+            if "archived=true" in path:
+                s.next_page = None
+                s.sessions = {ORIGIN: session(ORIGIN, title="Meet", time={"created": 100, "archived": 200})}
+        return get(method, path, payload)
+
+    monkeypatch.setattr(s, "request", pages)
+    readers = {"omarchy": view.Reader(s.client)}
+    query = view.Query(text="Meet", host="omarchy", archived=True)
+    page = view.search(readers, query)
+    seen = []
+    for _ in range(4):
+        seen.extend(r["session"] for r in page["items"])
+        if page["cursor"] is None:
+            break
+        assert page["coverage"] == "partial"
+        page = view.search(readers, query, page["cursor"])
+    assert seen == [A, B, ORIGIN]
+    assert page["items"][0]["state"] == "archived"
+
+
+def test_linked_task_joins_only_verified_authorities_and_never_exports_local_join_keys():
+    target = ic.Target("https://forge.example.invalid", "example/fixture", "refs/heads/main")
+    approval = ic.Approval("1" * 64, target, "b" * 64, "c" * 64, (ic.Slice("index"),))
+    launch = ic.Launch("d" * 64, "2" * 40, "/private/linked", "cycle", "build")
+    activation = ic.Activation.from_launch(approval, "index", launch, managed=True)
+    git = view.Checkout("/private/linked", target.repository, "main", "task", HEAD, "origin/main", "2" * 40, None,
+                        target.origin)
+    record = {"cycle_id": "cycle", "context": "docs", "state": "active", "risk": "critical",
+              "delivery_intent": "draft_pr", "worktree": {"branch": "task", "base_commit": launch.base_head},
+              "initiative_approval": {"launch_digest": launch.launch_digest},
+              "initiative": {"initiative_id": "book", "slice_id": "index", "repository": target.repository,
+                             "manifest_commit": "a" * 40, "depends_on": ["plan"], "execution_owner": "build"},
+              "gates": {"review_integrate": {"result": "pending"}}, "evidence": "private_body"}
+    grant = {"initiative_id": "book", "slices": [{"slice_id": "index", "state": "waiting",
+             "reason": "await_ci", "next_action": "wait", "required_ci": "pending",
+             "candidate": {"base": "2" * 40, "head": HEAD}, "last_verified_age_seconds": 4,
+             "pull_url": "https://forge.example.invalid/example/fixture/pull/12"}],
+             "repair": {"remaining": 0}, "private": "private_body"}
+    facts = view.task(10, git, record, activation=activation, grant=grant,
+                      claims={"write_set": ["cli.py"], "shared_resources": ["cli"]})
+    assert facts["owner"] == activation.session_id and facts["cycle"]["pending"] == "review_integrate"
+    assert facts["delivery"]["status"] == "verified" and facts["delivery"]["pr"] == 12
+    assert facts["discovery"]["depends_on"] == ["plan"] and facts["execution"]["remaining"] == 0
+    assert facts["discovery"]["write_set"] == ["cli.py"]
+    assert all(v not in str(facts) for v in ("private_body", launch.checkout, approval.grant_id, "https://"))
+    assert view.task(10, git, record)["owner"] is None
+    assert view.task(10, git, None)["cycle"]["status"] == "unknown"
+    moved = view.task(10, replace(git, checkout="/different"), record, activation=activation)
+    assert moved["owner"] is None and moved["cycle"]["status"] == "conflicting"
+    grant["slices"][0]["candidate"]["head"] = "0" * 40
+    assert view.task(10, git, record, activation=activation, grant=grant)["delivery"]["status"] == "stale"
+
+
+def test_cli_read_only_task_outside_of_a_cycle_and_missing_status(tmp_path):
+    subprocess.run(["git", "init", "-q", "-b", "main", str(tmp_path)], check=True)
+    subprocess.run(["git", "-c", "user.email=test@example.invalid", "-c", "user.name=test", "commit",
+                    "--quiet", "--allow-empty", "-m", "fixture"], cwd=tmp_path, check=True)
+    cli = [sys.executable, "-IB", str(ROOT / "dot_local/bin/executable_dbsctrctl"), "session-relay"]
+    result = subprocess.run([*cli, "task"], cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["git"]["branch"] == "main" and report["cycle"]["status"] == "unknown"
+    assert str(tmp_path) not in result.stdout
+    assert subprocess.run([*cli, "status", "e" * 64], cwd=tmp_path, capture_output=True).returncode != 0
+    assert not (tmp_path / ".git/dbsctr").exists()
