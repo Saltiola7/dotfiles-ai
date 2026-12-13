@@ -6,7 +6,11 @@ uv.lock
 .config/dotfiles-ai/runtime/dvc/requirements.in
 {{ $linux := eq .chezmoi.os "linux" }}
 {{ $workstation := and $linux .dotfiles_ai.linux_workstation.enabled }}
-{{ $vertex := and $workstation (not .dotfiles_ai.remote_user_environment.enabled) (not .dotfiles_ai.headless_server.enabled) .dotfiles_ai.opencode.vertex_project }}
+{{ $vertex := false }}
+{{ if and $linux (or $workstation .dotfiles_ai.remote_user_environment.enabled) }}
+{{ $selection := includeTemplate "vertex-project.tmpl" . | fromJson }}
+{{ $vertex = and $selection.isolated $selection.binding.project }}
+{{ end }}
 {{ if not $vertex }}
 .config/dotfiles-ai/opencode-vertex
 .config/dotfiles-ai/opencode-vertex/**

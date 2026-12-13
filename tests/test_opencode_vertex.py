@@ -58,12 +58,13 @@ def install(home, **options):
     return configure(home, **options)
 
 
-@pytest.mark.parametrize("platform,remote", [("darwin", False), ("linux", True), ("linux", False)])
-def test_other_targets_keep_their_legacy_vertex_registration(tmp_path, platform, remote):
-    options = dict(platform=platform, remote=remote, workstation=False)
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_other_targets_keep_their_legacy_vertex_registration(tmp_path, platform):
+    options = dict(platform=platform, workstation=False, machine={"GOOGLE_VERTEX_PROJECT": "machine-ai"})
     config = configure(tmp_path, **options)
-    name = "google-vertex" if remote else "google-vertex-anthropic"
-    assert config["provider"][name]["options"]["googleAuthOptions"] == {"keyFilename": str(tmp_path / ADC)}
+    assert config["provider"]["google-vertex-anthropic"]["options"] == {
+        "project": "fixture-ai", "location": "global", "googleAuthOptions": {"keyFilename": str(tmp_path / ADC)},
+    }
     assert "google-vertex" not in config.get("providers", {})
     assert str(PACKAGE) not in chezmoi(tmp_path, "managed", **options).stdout
 
@@ -88,7 +89,69 @@ def test_headless_server_does_not_adopt_machine_vertex(tmp_path):
     assert str(PACKAGE) not in targets and str(CONFIG) not in targets
 
 
-def test_workstation_migration_replacement_and_rollback(tmp_path):
+@pytest.mark.parametrize("machine", [
+    {"GOOGLE_VERTEX_PROJECT": "machine-ai", "GOOGLE_VERTEX_LOCATION": "europe-west4"},
+    {"GOOGLE_VERTEX_PROJECT": "machine-ai", "GOOGLE_VERTEX_LOCATION": ""},
+    {"GOOGLE_VERTEX_LOCATION": "europe-west4"},
+])
+def test_remote_machine_fields_migrate_and_bind_independently(tmp_path, machine):
+    path = tmp_path / CONFIG
+    path.parent.mkdir(parents=True)
+    route = {"project": "{env:GOOGLE_VERTEX_PROJECT}" if machine.get("GOOGLE_VERTEX_PROJECT") else "fixture-ai",
+             "location": "{env:GOOGLE_VERTEX_LOCATION}" if machine.get("GOOGLE_VERTEX_LOCATION") else "global"}
+    old = {**route, "googleAuthOptions": {"keyFilename": str(tmp_path / ADC)}}
+    idle = {"package": str(tmp_path / PACKAGE.with_name("opencode-idle-hold"))}
+    plugins = ["*", idle, {"package": "./other", "options": {"keep": True}}]
+    path.write_text(json.dumps({"provider": {"google-vertex": {"options": old}}, "plugins": [*plugins, idle]}))
+    options = dict(remote=True, workstation=False, machine=machine, credentials="", personal=True)
+    config = install(tmp_path, idle=True, **options)
+    assert config["providers"]["google-vertex"]["settings"] == {**route, "transport": "http", "accessToken": MARKER}
+    assert "google-vertex" not in config["provider"] and str(tmp_path / ADC) not in path.read_text()
+    assert config["model"].startswith("openai/")
+    assert config["plugins"] == [*plugins, {"package": str(tmp_path / PACKAGE)}]
+    assert install(tmp_path, idle=True, **options) == config
+    binding = json.loads((tmp_path / PACKAGE / "binding.json").read_text())
+    assert binding["project"] == (machine.get("GOOGLE_VERTEX_PROJECT") or "fixture-ai")
+    assert binding["location"] == (machine.get("GOOGLE_VERTEX_LOCATION") or "global")
+    assert binding["credentials"] == str(tmp_path / ADC)
+    assert binding["projectFromEnv"] is bool(machine.get("GOOGLE_VERTEX_PROJECT"))
+    assert binding["locationFromEnv"] is bool(machine.get("GOOGLE_VERTEX_LOCATION"))
+    assert configure(tmp_path, **options)["plugins"] == [p for p in config["plugins"] if p != idle]
+    assert configure(tmp_path, remote=True, workstation=False, project="", idle=True)["plugins"] == [
+        plugins[0], plugins[2], idle,
+    ]
+
+
+@pytest.mark.parametrize("answers", [
+    {"project": "bad/project"}, {"location": "bad/location"},
+    {"project": False}, {"project": 0},
+    {"machine": {"GOOGLE_VERTEX_PROJECT": "bad/project"}},
+    {"machine": {"GOOGLE_VERTEX_LOCATION": "bad/location"}},
+])
+def test_remote_malformed_route_preserves_last_generation(tmp_path, answers):
+    role = dict(remote=True, workstation=False)
+    install(tmp_path, **role)
+    for target in (tmp_path / PACKAGE / "binding.json", tmp_path / CONFIG):
+        before = target.read_bytes()
+        result = chezmoi(tmp_path, "apply", str(target), **role, **answers, check=False)
+        assert result.returncode and "Invalid remote Vertex" in result.stderr and "bad/" not in result.stderr
+        assert target.read_bytes() == before
+
+
+@pytest.mark.parametrize("project", ["fixture-ai", ""])
+def test_workstation_can_correct_or_retire_an_invalid_location(tmp_path, project):
+    install(tmp_path, location="us-central")
+    config = configure(tmp_path, project=project, location="us-central1")
+    if project:
+        assert config["providers"]["google-vertex"]["settings"]["location"] == "us-central1"
+    else:
+        assert "google-vertex" not in config["providers"]
+        assert config["plugins"] == []
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_vertex_migration_replacement_and_rollback(tmp_path, remote):
+    role = dict(remote=remote, workstation=not remote)
     path = tmp_path / CONFIG
     package = tmp_path / PACKAGE
     path.parent.mkdir(parents=True)
@@ -100,13 +163,14 @@ def test_workstation_migration_replacement_and_rollback(tmp_path):
     legacy = {"options": {"project": "fixture-ai", "location": "global",
                           "googleAuthOptions": {"keyFilename": str(adc)}}}
     plugins = ["*", "-example.*", {"package": "./other", "options": {"keep": True}}]
-    local = {"provider": {"google-vertex-anthropic": legacy, "custom": {"name": "Local"}},
+    name = "google-vertex" if remote else "google-vertex-anthropic"
+    local = {"provider": {name: legacy, "custom": {"name": "Local"}},
              "providers": {"other": {"settings": {"keep": 1}}}, "plugins": plugins,
              "permission": {"local-rule": "ask"}, "local": [1]}
     path.write_text(json.dumps(local))
     path.chmod(0o600)
     preimage = path.read_bytes()
-    config = install(tmp_path)
+    config = install(tmp_path, **role)
     settings = {"project": "fixture-ai", "location": "global", "transport": "http", "accessToken": MARKER}
     assert config["providers"]["google-vertex"] == {"settings": settings}
     assert not {"google-vertex", "google-vertex-anthropic"} & config["provider"].keys()
@@ -114,36 +178,38 @@ def test_workstation_migration_replacement_and_rollback(tmp_path):
     assert config["plugins"] == [*plugins, {"package": str(package)}]
     assert str(adc) not in path.read_text() and "fixture@example.com" not in path.read_text()
     assert (package / "binding.json").stat().st_mode & 0o777 == 0o600
-    assert json.loads((package / "binding.json").read_text()) == {
-        "project": "fixture-ai", "location": "global", "credentials": str(adc), "account": "fixture@example.com",
-    }
+    binding = json.loads((package / "binding.json").read_text())
+    expected = {"project": "fixture-ai", "location": "global", "credentials": str(adc), "account": "fixture@example.com"}
+    if remote:
+        expected.update(projectFromEnv=False, locationFromEnv=False)
+    assert binding == expected
     assert {item.name for item in package.iterdir()} == {"package.json", "index.ts", "vertex.ts", "binding.json"}
     generation = path.read_bytes()
-    assert install(tmp_path) == config
+    assert install(tmp_path, **role) == config
     assert path.read_bytes() == generation
     config["plugins"].append("./last")
     path.write_text(json.dumps(config))
     old_config = path.read_bytes()
     old_package = {p.name: (p.read_bytes(), p.stat().st_mode) for p in package.iterdir()}
     other = {"project": "another-ai", "location": "us-central1"}
-    updated = install(tmp_path, **other)
+    updated = install(tmp_path, **role, **other)
     assert updated["plugins"] == config["plugins"]
     assert updated["providers"]["google-vertex"]["settings"] == {**settings, **other}
     assert json.loads((package / "binding.json").read_text())["project"] == "another-ai"
-    retired = configure(tmp_path, project="")
+    retired = configure(tmp_path, **role, project="")
     assert retired["providers"] == local["providers"]
     assert retired["plugins"] == [*plugins, "./last"]
     assert retired["local"] == [1] and retired["permission"]["local-rule"] == "ask"
-    assert configure(tmp_path, project="") == retired
-    assert str(PACKAGE) not in chezmoi(tmp_path, "managed", project="").stdout
+    assert configure(tmp_path, **role, project="") == retired
+    assert str(PACKAGE) not in chezmoi(tmp_path, "managed", **role, project="").stdout
     # Recover the matched package before putting its caller back.
     for name, (data, mode) in old_package.items():
         (package / name).write_bytes(data)
         (package / name).chmod(mode)
     path.write_bytes(old_config)
-    assert install(tmp_path) == config
+    assert install(tmp_path, **role) == config
     assert old_package == {p.name: (p.read_bytes(), p.stat().st_mode) for p in package.iterdir()}
-    assert configure(tmp_path, project="") == retired
+    assert configure(tmp_path, **role, project="") == retired
     # Retire the fixture-owned package only after withdrawing its registration.
     shutil.rmtree(package)
     path.write_bytes(preimage)
@@ -151,6 +217,7 @@ def test_workstation_migration_replacement_and_rollback(tmp_path):
     assert history.read_text() == "existing session" and adc.read_text() == "untouched"
 
 
+@pytest.mark.parametrize("remote", [False, True])
 @pytest.mark.parametrize("conflict", [
     {"provider": {"google-vertex": {"options": {}}}},
     {"provider": {"google-vertex-anthropic": {"options": {"project": "private-project"}}}},
@@ -159,27 +226,35 @@ def test_workstation_migration_replacement_and_rollback(tmp_path):
     {"providers": []}, {"plugins": {}}, {"plugins": ["-dotfiles-ai.opencode-vertex"]},
     {"plugins": [{"package": "../dotfiles-ai/./opencode-vertex/"}]},
     {"plugin": ["../dotfiles-ai/opencode-vertex"]},
+    {"plugins": ["-dotfiles-ai.*"]},
     '{"providers":{"google-vertex":{}},"providers":{}}',
 ])
-def test_conflicting_configuration_is_preserved(tmp_path, conflict):
+def test_conflicting_configuration_is_preserved(tmp_path, conflict, remote):
     target = tmp_path / CONFIG
     target.parent.mkdir(parents=True)
     before = conflict if isinstance(conflict, str) else json.dumps(conflict)
     target.write_text(before)
-    result = chezmoi(tmp_path, "apply", str(target), check=False)
+    result = chezmoi(tmp_path, "apply", str(target), remote=remote, workstation=not remote, check=False)
     assert result.returncode and "original left unchanged" in result.stderr
     assert target.read_text() == before and "private-project" not in result.stderr
 
 
-def test_conflicting_managed_route_cannot_be_overwritten_or_retired(tmp_path):
+@pytest.mark.parametrize("remote", [False, True])
+def test_conflicting_managed_route_cannot_be_overwritten_or_retired(tmp_path, remote):
+    role = dict(remote=remote, workstation=not remote, credentials="")
     target = tmp_path / CONFIG
     target.parent.mkdir(parents=True)
-    legacy = {"options": {"project": "fixture-ai", "location": "global"}}
+    legacy: dict[str, dict[str, object]] = {"options": {"project": "fixture-ai", "location": "global"}}
+    if remote:
+        legacy["options"]["googleAuthOptions"] = {"keyFilename": str(tmp_path / ADC)}
     target.write_text(json.dumps({"provider": {"google-vertex-anthropic": legacy}}))
-    config = install(tmp_path, credentials="")
+    config = install(tmp_path, **role)
     assert "google-vertex-anthropic" not in config["provider"]
     assert config["providers"]["google-vertex"]["settings"]["accessToken"] == MARKER
-    for mutation in ("options", "duplicate", "endpoint", "orphan"):
+    mutations = ["options", "duplicate", "endpoint", "orphan"]
+    if remote:
+        mutations.extend(["mixed", "excluded", "project", "location", "unclean-path", "file-url"])
+    for mutation in mutations:
         edited = json.loads(json.dumps(config))
         if mutation == "options":
             edited["plugins"][0]["options"] = {"other": 1}
@@ -187,22 +262,53 @@ def test_conflicting_managed_route_cannot_be_overwritten_or_retired(tmp_path):
             edited["plugins"].append(str(tmp_path / PACKAGE))
         elif mutation == "endpoint":
             edited["providers"]["google-vertex"]["settings"]["baseURL"] = "https://example.invalid/"
+        elif mutation == "mixed":
+            edited["provider"]["google-vertex-anthropic"] = legacy
+        elif mutation == "excluded":
+            edited["plugins"].append("-dotfiles-ai.opencode-vertex")
+        elif mutation in ("project", "location"):
+            edited["providers"]["google-vertex"]["settings"][mutation] = "{env:PRIVATE_PROJECT}"
+        elif mutation == "unclean-path":
+            edited["plugins"].append("/" + str(tmp_path / PACKAGE))
+        elif mutation == "file-url":
+            edited["plugins"].append({"package": "file://localhost" + str(tmp_path / PACKAGE / "index.ts")})
         else:
             edited.pop("plugins")
         before = json.dumps(edited)
         target.write_text(before)
         for project in ("fixture-ai", ""):
-            result = chezmoi(tmp_path, "apply", str(target), project=project, check=False)
+            result = chezmoi(tmp_path, "apply", str(target), **role, project=project, check=False)
             assert result.returncode and "original left unchanged" in result.stderr
             assert target.read_text() == before
 
 
-def test_isolated_vertex_requests(tmp_path):
-    install(tmp_path)
+@pytest.mark.parametrize("change,answers", [
+    ({"project": "different"}, {}),
+    ({"location": "us-central1"}, {}),
+    ({"googleAuthOptions": {"keyFilename": "/different"}}, {}),
+    ({"custom": True}, {}),
+    ({}, {"project": ""}),
+    ({}, {"machine": {"GOOGLE_VERTEX_PROJECT": "fixture-ai"}}),
+])
+def test_remote_legacy_conflict_requires_reconciliation(tmp_path, change, answers):
+    target = tmp_path / CONFIG
+    target.parent.mkdir(parents=True)
+    old = {"project": "fixture-ai", "location": "global", "googleAuthOptions": {"keyFilename": str(tmp_path / ADC)}}
+    before = json.dumps({"provider": {"google-vertex": {"options": {**old, **change}}}})
+    target.write_text(before)
+    result = chezmoi(tmp_path, "apply", str(target), workstation=False, remote=True, check=False, **answers)
+    assert result.returncode and "original left unchanged" in result.stderr
+    assert target.read_text() == before
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_isolated_vertex_requests(tmp_path, remote):
+    machine = {"GOOGLE_VERTEX_PROJECT": "fixture-ai", "GOOGLE_VERTEX_LOCATION": "global"} if remote else {}
+    install(tmp_path, remote=remote, workstation=not remote, machine=machine, project="" if remote else "fixture-ai")
     result = subprocess.run(
-        ["bun", str(ROOT / "tests/fixtures/opencode-vertex.ts")], cwd=tmp_path,
+        ["bun", "--no-install", str(ROOT / "tests/fixtures/opencode-vertex.ts")], cwd=tmp_path,
         env={"HOME": str(tmp_path), "TMPDIR": str(tmp_path), "PATH": os.environ["PATH"],
-             "GOOGLE_CLOUD_PROJECT": "fixture-work", "BUN_INSTALL_AUTO": "disable"},
+             "GOOGLE_CLOUD_PROJECT": "fixture-work", **machine},
         text=True, capture_output=True, timeout=30,
     )
     assert result.returncode == 0, result.stderr
