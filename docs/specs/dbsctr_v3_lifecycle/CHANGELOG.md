@@ -1,5 +1,24 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## SHARED-LANDING-001 — Land a frozen local batch once, in order
+
+The existing local batch owner can freeze 1–32 completed sources and land one
+tested merge at a time on its own ref. An injected offline gate must echo the
+exact candidate; stale evidence waits and a confirmed failure closes the claim
+with the proven prefix retained. Recovery reconciles each sealed intent once
+from its matching authorization and never replays the writer. Ordinary
+integration, finalization and publication refuse claimed custody until the
+claim is closed. Batch schema 3 keeps schemas 1 and 2, unclaimed preview,
+recovery and composition unchanged.
+
+One Gate Commit carries the protocol, its interruption fixture and the
+repinned CLI benchmark. Validation: 260 helper tests with 122 subtests,
+102 publication and instruction checks, 62 performance regressions, and
+scoped typing with no new findings. No gate exceptions, installation,
+provider call, live landing or publication. Rollback removes the protocol;
+no record is migrated. Intended delivery is a draft PR into `main`; completion
+requires verified merge.
+
 ## TICKET-RECONCILE-001 — Preview Story reconciliation offline
 
 Plan deterministic Story proposals from projected lifecycle, issue coverage,
