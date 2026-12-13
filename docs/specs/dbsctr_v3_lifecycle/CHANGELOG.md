@@ -1,5 +1,15 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## TICKET-GUARDED-UPKEEP-001 — Resume Story updates without duplicates
+
+Gate Commit `5c372f37` journals each approved Story change before dispatch and
+verifies its native result before advancing. `75c208aa` rechecks the completion
+comment and delivery proof after a lost close reply. All 510 affected tests
+and scoped typing passed with synthetic adapters, real Git and SQLite.
+No gate exceptions or deployment. The writer defaults off. On rollback, keep
+it disabled and retain unresolved claims for a compatible reader. Intended
+delivery is a draft PR into `main`, with completion at verified merge.
+
 ## TICKET-ENROLLMENT-001-R1 — Restore the CLI benchmark smoke test
 
 The event hook changed the helper digest, so the smoke test on #471 stopped
