@@ -893,6 +893,72 @@ def test_digest_rechecks_its_sources_after_claim_before_post(setup, monkeypatch,
     assert [sid for sid, _ in service.posts] == [A]
 
 
+@pytest.mark.parametrize("state", ["pending", "claimed", "queued", "consumed"])
+def test_recipient_hold_keeps_decision_visible_without_spending_return(setup, state):
+    reopen, plan, service, _ = setup
+    key = reopen().start(plan)
+    if state == "pending":
+        service.busy[B] = {"type": "running"}
+    reopen().step(key)
+    if state in ("queued", "consumed"):
+        if state == "consumed":
+            service.consume(B)
+        reopen().step(key)
+    service.answer(A, service.consume(A)["metadata"]["request"], kind="question")
+    service.disconnected.add(B)
+    report = reopen().step(key)
+    assert report["items"][1]["state"] == state and report["items"][1]["hold"]
+    assert report["decisions"] == 1 and report["return"] == "pending"
+    service.disconnected.clear()
+    service.busy.clear()
+    reopen().step(key)
+    assert reopen().step(key)["return"] == "queued"
+    assert [sid for sid, _ in service.posts] == [A, B, ORIGIN]
+
+
+@pytest.mark.parametrize("consumed", [False, True])
+@pytest.mark.parametrize("drift", [False, True])
+def test_return_rechecks_an_outstanding_recipient_after_claim(setup, monkeypatch, consumed, drift):
+    reopen, initial, local, policy = setup
+    remote = Service("rhel")
+    plan = replace(initial, recipients=(local.client.route(A), remote.client.route(B)))
+    policy.allowed = plan.digest
+
+    def runtime():
+        observer = reopen()
+        observer.hosts = {"omarchy": local.client, "rhel": remote.client}
+        return observer
+
+    key = runtime().start(plan)
+    runtime().step(key)
+    local.answer(A, local.consume(A)["metadata"]["request"], kind="question")
+    if consumed:
+        remote.consume(B)
+    available, calls = local.client.available, []
+
+    def interleave(route, mid):
+        ready = available(route, mid)
+        calls.append(mid)
+        if len(calls) == 2:
+            if drift:
+                remote.witness = replace(remote.witness, writer_digest="b" * 64)
+            competing = runtime().step(key)
+            assert competing["return"] == "claimed"
+            sibling = competing["items"][1]
+            assert sibling["state"] == ("consumed" if consumed else "queued")
+            assert sibling["hold"] == ("readback_unavailable" if drift else None)
+        return ready
+
+    monkeypatch.setattr(local.client, "available", interleave)
+    report = runtime().step(key)
+    assert len(calls) == 2 and report["decisions"] == 1
+    remote.witness = remote.client.witness
+    recovered = runtime().step(key)
+    assert recovered["return"] == ("claimed" if drift else "queued")
+    assert [sid for sid, _ in local.posts] == ([A] if drift else [A, ORIGIN])
+    assert [sid for sid, _ in remote.posts] == [B]
+
+
 @pytest.mark.parametrize("stale_page", [False, True])
 def test_concurrent_unchanged_rescan_cannot_consume_the_return_budget(setup, monkeypatch, stale_page):
     reopen, plan, service, _ = setup

@@ -528,8 +528,8 @@ class Relay:
         # After claim, a concurrent read alone is not a changed observation;
         # actual holds, conflicts and changed replies still stop delivery.
         if db.execute("""SELECT 1 FROM relay_send LEFT JOIN relay_observation USING(request)
-                WHERE exchange_id=? AND ordinal>0 AND (conflict OR (state='consumed' AND
-                (hold IS NOT NULL OR cursor IS NOT NULL OR (? AND scanned IS NOT 1)))) LIMIT 1""",
+                WHERE exchange_id=? AND ordinal>0 AND (conflict OR hold IS NOT NULL OR cursor IS NOT NULL
+                OR (? AND state='consumed' AND scanned IS NOT 1)) LIMIT 1""",
                       (plan.key, not claimed)).fetchone():
             return None
         replies = {r: row for r in plan.recipients if (row := _latest(db, plan.request(r))) is not None}
