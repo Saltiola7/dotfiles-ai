@@ -1,0 +1,26 @@
+{
+  "profile": "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
+  "completion": {"schema_version": 1, "contract": "verified_merge"},
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {
+      "applicability": "not_applicable",
+      "reason": "The lifecycle writer ships as source with no independent package or release."
+    },
+    "deploy": {
+      "applicability": "not_applicable",
+      "reason": "Only injected fixture adapters exercise the writer. Installation and consumer activation are separate."
+    },
+    "operate": {
+      "applicability": "not_applicable",
+      "reason": "Disposable journals and synthetic effects run in tests; this slice operates no service, worker or live tracker."
+    },
+    "maintain_retire": {"applicability": "required"}
+  }
+}

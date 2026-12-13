@@ -1,8 +1,9 @@
 # Engineering ticket reconciliation
 
-`offline-reconciliation` landed in #469; DBSCTR verified delivery.
-`enrollment-and-events` is the next specification-ready slice.
-[Manifest and dependencies](MANIFEST.json) · [Outcome contract](../../specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md) · [Enrollment plan](ENROLLMENT.plan.json)
+DBSCTR verified delivery of `offline-reconciliation` in #469 and
+`enrollment-and-events` in #471 (`73e77baf`), including the benchmark repair.
+[Guarded upkeep](GUARDED-UPKEEP.md) is ready for Build preflight.
+[Manifest and dependencies](MANIFEST.json) · [Outcome contract](../../specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md) · [Guarded upkeep plan](GUARDED-UPKEEP.plan.json)
 
 The operator currently reconstructs sprint outcomes from Git history and
 manually aligns the backlog. Instead, propose Stories during planning, keep
@@ -103,15 +104,14 @@ approval.
 
 ## Subsequent work and open proofs
 
-* **[Enrollment and events](ENROLLMENT-AND-EVENTS.md).** After the planner lands, resolve pinned artifact
-  projections and trusted enrollment. Preview mappings and drift read-only
-  before wiring approval, standalone launch, successful post-lock checkpoints,
-  review, verified delivery and refinement. Recheck freshness before effects.
-  Tracker failures leave the original lifecycle result intact.
-* **Guarded upkeep and distribution.** Once that interface is stable,
-  independent writers can qualify journal/adapter behavior and managed
-  installation in separate checkouts. One owns the shared lifecycle writer;
-  the other owns distribution templates and installer tests. Qualify ACLI
+* **[Enrollment and events](ENROLLMENT-AND-EVENTS.md).** The source harness
+  previews approved work from pinned artifacts and saved lifecycle events.
+  It exercises the post-lock Gate Commit handoff with injected readers.
+  Other event sources and live consumers still require qualification.
+* **[Guarded upkeep](GUARDED-UPKEEP.md) and distribution.** The shared
+  prerequisite is delivered. Lifecycle can build the guarded writer while
+  Distribution prepares a separate installation and opt-in handoff. Keep
+  distribution templates and installer tests in that checkout. Qualify ACLI
   availability, version support, structured output, lossless Jira readback and
   operation coverage before selecting the live path. MCP reference access
   does not establish unattended capability. Verify disabled, opt-in, rollback
