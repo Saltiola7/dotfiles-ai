@@ -1,0 +1,110 @@
+# Session relay
+
+## Domain
+
+An **exchange** belongs to one originating turn and task. A **request**
+addresses one existing top-level session. A **return** is an explicit
+response to that request, tied to the producer and current task revision.
+The **digest** is the exchange's single consolidated notice to the origin.
+All four are data. Even a quoted approval is neither permission nor a gate,
+assignment, dependency release, review clearance or delivery receipt.
+
+Lifecycle owns correlation and the private execution journal. OpenCode
+owns session identity, permissions, the queue and message evidence. The
+[worker controller](worker-continuation.md) owns assignment and initial
+release; the [coordinator](integration-coordinator.md) owns target order.
+The relay never creates sessions, registers work, updates a ref or asks
+another relay to forward a prompt. The [routing contract](../../../initiatives/native-slice-builders/HANDOFF-RELAY.md)
+defines the ordinary conversation and attention boundaries.
+
+## Behavior
+
+| Given | When | Then |
+| --- | --- | --- |
+| Two hosts, similar titles, a child and an unavailable service | The operator asks who is working | Rank exact matches, return coverage and gaps, and make no deliveries. A match alone proves no ownership. |
+| A session working outside its opening directory | A verified assignment names a linked checkout | Join the registered checkout, committed intent, cycle and observed delivery separately. A stale or missing link cannot authorize a send. |
+| One direct inquiry or a reviewed group | A recipient, purpose, scope, revision or budget changes | Require fresh authority. Plan, children, archived destinations and unverified senders cannot initiate effects. |
+| A busy recipient, lost acknowledgement or two simultaneous resumes | The primary disconnects | Keep the pending request. Claim once, then inspect the exact native item. Never infer delivery from activity or resend on silence. |
+| Two workers, a reviewer and a dependent | Progress, a question, unrelated turns and a stale review interleave | Keep each correlation separate. Surface outstanding decisions at the owner. Only independent delivery evidence can release the dependent. |
+| A duplicate, conflicting or late result | The primary returns | Recover the first terminal result and identify disagreement or missing evidence. No second digest, approval or reply loop. |
+| Expiry, revocation, changed service or missing permission | A tick finds prior effects | Reconcile observable facts independently. Hold new sends, including the return. Preserve private evidence. |
+
+## Interfaces and trust
+
+`dbsctrctl session-relay search` defaults to the authorized Omarchy and
+RHEL readers. Narrow by topic or exact session, role, project or state;
+include archives only on request. A service-local reader filters metadata
+before export. Use a continuation cursor for more. A missing host, timeout,
+malformed page or incomplete scan is a gap, never proof of no matches.
+Only a separately permitted, narrowed query can request excerpts from user
+text or completed answers. Never return reasoning, tool bodies or histories.
+
+`session-relay task` reads the selected checkout; `status` reads an existing
+exchange. Neither enrolls a project, opens a cycle or searches for grants.
+The versioned task projection includes a source, revision, observation time
+and freshness per group. Missing, stale and conflicting facts stay distinct.
+Unbound checkout facts are leads, not session assignments. Inspect a known
+grant only through its read-only status owner. Keep join keys, local paths,
+raw Cycle Records, receipts and unfiltered provider data private.
+
+`session-relay preview` describes an exchange without reserving it. The
+native owner supplies the verified turn, service, role, provider, workspace,
+subject and effect permission independently of text, CLI options and session
+environment. One direct operator request covers one recipient. Broader
+outreach needs one exact review of recipients, purpose, requested response,
+data scope and maximum wakeups. Managed routes additionally require the
+retained activation and its named scope. A legacy grant gains no route.
+Use the same service step for authorized delivery and reconnect; never
+translate a preview, digest, model response or command line into consent.
+
+## Visual Evidence
+
+**What survives a disconnected conversation?** Lifecycle maintains this
+table with the native and private journal contracts.
+
+| Record or transition | Owner and required proof |
+| --- | --- |
+| Exchange → one request per destination | Bind version, originating turn, task, revision, scope digest, operation, origin and recipient roles and identities, parent correlation, evidence reference, sequence, expiry and payload digest. Reject unknown fields and versions. |
+| Pending → claimed | Recheck the exact route, current subject, authority and availability. Persist the immutable native message ID before one queued prompt. A managed initial assignment uses its existing ID and writer. |
+| Claimed → queued → consumed | Check explicit session and message IDs, user type, delivery, `payload.text` and metadata in the inbox. After departure require the exact session-scoped message GET, matching ID, top-level text and metadata. A conflicting session fails. A POST alone proves neither step. |
+| Consumed → zero or more updates → one terminal | Require a completed, explicitly correlated producer response from its exact session at the right revision. Store evidence by reference. Coalesce progress, retain questions and blockers, and fence conflicting sequences or terminal outcomes transactionally. |
+| Exchange → at most one digest | Summarize results and omissions privately, reserve and verify the origin delivery like a request. Reconnect reads current facts. Never answer an acknowledgement. |
+
+**Text Equivalent.** A private reservation precedes every send. Exact
+native readback and a correlated answer are separate facts. Replays can
+recover those facts but cannot spend a wake twice. Missing proof holds
+the claim. A return goes only to its original owner.
+
+| Concern | Decision |
+| --- | --- |
+| Boundary | required: Domain ownership and interfaces |
+| Interaction | required: transition table |
+| State | required: transition table and recovery cases |
+| Data/trust | required: source-local filtering and independent authority |
+| Schema | required: exchange, request, return and digest cardinalities above |
+| Dependency/deployment | required: [delivery order and Linux qualification](../../../initiatives/native-slice-builders/WORKER-EXECUTION.md#delivery-ownership-and-validation) |
+| Quantitative | required: attention limits below |
+
+## Limits and maintenance
+
+| Surface | Maximum |
+| --- | --- |
+| One answer page, including omissions and cursor | Eight summaries, 4 KiB UTF-8, split at complete records |
+| Permitted excerpts within that page | Two of 512 bytes each |
+| One coordination round | One wake per approved recipient and one return, subject to the smaller reviewed budget |
+| Search, routine progress, duplicate or acknowledgement | Zero unsolicited turns |
+
+Report attempted wakes, observed consumption, suppressed repeats, bytes
+and known usage separately. Unknown tokens are not zero. Keep finite scan
+and time budgets local. Use existing controller boundaries, never model
+polling. Check focused relay, Initiative, writer, registration, publication,
+CLI and lifecycle tests plus Python compilation before publication.
+
+This is additive private state in existing custody, not a Cycle Record
+migration. On disable or rollback stop new effects, preserve unsettled
+claims, decisions and evidence, and keep compatible observation available.
+Retire a route only after its claims settle. Requalify after code, protocol
+or service changes. The OpenCode slice owns native permission and command
+activation. The paired Linux rollout owns deployed host bindings, live
+cross-host evidence and recovery. Controlled transports prove source
+behavior only.
