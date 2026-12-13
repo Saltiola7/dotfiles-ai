@@ -1,0 +1,111 @@
+#!/bin/bash
+set -euo pipefail
+{{ $tracker := includeTemplate "engineering-ticket-upkeep.tmpl" . | fromJson -}}
+{{ if not $tracker.settings.install_acli -}}
+exit 0
+{{ else -}}
+umask 077
+exec python3 -IB - {{ .chezmoi.arch | quote }} <<'PY'
+{{ include "private_dot_config/dotfiles-ai/engineering_ticket_upkeep/host.py" }}
+from contextlib import closing
+import http.client
+import io
+import signal
+import tarfile
+
+
+# Atlassian stable InRelease, 2026-12-02. See docs/UPDATES.md for requalification.
+PACKAGES = {
+    "amd64": (6592722, "2cfde821918cf2648abfc1ad086f57662091f5a73958398d3030b792dd49543b"),
+    "arm64": (5972466, "68013fedc5c5954f29b0bc2dae8d7ab1fcadef39a2901e59e37a9d5ac9a8819c"),
+}
+
+
+def download(arch: str) -> bytes:
+    size, digest = PACKAGES[arch]
+    path = f"/linux/deb/pool/stable/a/ac/acli_{_VERSION}_linux_{arch}.deb"
+    # Bound the whole request as well as individual reads. No redirect handler.
+    signal.alarm(90)
+    with closing(http.client.HTTPSConnection("acli.atlassian.com", timeout=20)) as conn:
+        conn.request("GET", path)
+        with conn.getresponse() as response:
+            if response.status != 200:
+                raise ValueError("package unavailable")
+            package = response.read(size + 1)
+    signal.alarm(0)
+    if len(package) != size or sha256(package).hexdigest() != digest:
+        raise ValueError("unverified package")
+    return package
+
+
+def payload(package: bytes) -> bytes:
+    # Read only this pinned .deb's ar member. No binutils, package scripts
+    # or archive-selected filesystem destinations.
+    stream = io.BytesIO(package)
+    if stream.read(8) != b"!<arch>\n":
+        raise ValueError("invalid package")
+    while header := stream.read(60):
+        if len(header) != 60 or header[58:] != b"`\n" or not header[48:58].strip().isdigit():
+            raise ValueError("invalid member")
+        size = int(header[48:58])
+        if size > len(package) - stream.tell():
+            raise ValueError("short member")
+        if header[:16].rstrip(b" /") == b"data.tar.gz":
+            return stream.read(size)
+        stream.seek(size + size % 2, io.SEEK_CUR)
+    raise ValueError("missing payload")
+
+
+def executable(arch: str) -> bytes:
+    size, digest = _BINARIES[arch]
+    data = payload(download(arch))
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+        member, = (m for m in archive if m.name == "./usr/bin/acli")
+        if not member.isfile() or member.size != size:
+            raise ValueError("invalid executable")
+        stream = archive.extractfile(member)
+        if stream is None:
+            raise ValueError("missing executable")
+        with stream:
+            binary = stream.read(size + 1)
+    if len(binary) != size or sha256(binary).hexdigest() != digest:
+        raise ValueError("unverified executable")
+    return binary
+
+
+def publish(home: Path, directory: int, arch: str) -> None:
+    # An unnamed inode disappears even on interruption. linkat publishes it
+    # once, without replacing a concurrent install or an unexpected target.
+    fd = os.open(".", os.O_TMPFILE | os.O_RDWR, 0o600, dir_fd=directory)
+    with os.fdopen(fd, "w+b") as stage:
+        stage.write(executable(arch))
+        stage.flush()
+        os.fsync(fd)
+        if _settings(home) != (True, True):
+            raise ValueError("selection changed")
+        os.fchmod(fd, 0o700)
+        try:
+            os.link(f"/proc/self/fd/{fd}", "acli", dst_dir_fd=directory, follow_symlinks=True)
+        except FileExistsError:
+            pass  # Verify the winner below.
+
+
+def install() -> None:
+    home = Path.home()
+    arch = _architecture()
+    if sys.version_info < (3, 12) or arch != sys.argv[1] or _settings(home) != (True, True):
+        raise ValueError("unsupported or disabled")
+    with _directory(home, _generation(arch), create=True) as directory:
+        try:
+            os.stat("acli", dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            publish(home, directory, arch)
+        _verify(directory, arch)
+
+
+try:
+    install()
+except (OSError, RuntimeError, ValueError, http.client.HTTPException, tarfile.TarError):
+    sys.exit("tracker-acli: installation unavailable; review host settings, package and target integrity")
+PY
+{{ end -}}

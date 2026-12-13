@@ -328,6 +328,33 @@ is normative. No step uses `sudo` or asks for a credential.
   `dotfiles-ai-herdr-cutover` (`--rollback` to undo, `--retire` after a verified
   restart). `remote-user-bootstrap` and `remote-user-foundation` are retired.
 
+## Offline engineering ticket upkeep
+
+On a Linux workstation (amd64 or arm64) or RHEL remote-user host (amd64),
+set these switches in your private chezmoi TOML. Both default to `false`.
+
+```toml
+[data.dotfiles_ai.engineering_ticket_upkeep]
+enabled = true
+install_acli = false
+```
+
+`enabled` installs the Python package and its GitHub receipt reader. Set
+`install_acli = true` as well to install a pinned, user-local Atlassian CLI
+for Jira. It stays off `PATH`. Preview the changes with your usual chezmoi
+configuration and `apply --dry-run --verbose`. After applying, check offline:
+
+```sh
+python3 -IB ~/.config/dotfiles-ai/engineering_ticket_upkeep/host.py --check
+```
+
+`acli` reports `not_selected`, `verified` or `unavailable`. A failed check
+exits nonzero. Missing ACLI leaves the other providers available. Installation
+does not enroll a repository, sign in or grant writes (`writes_enabled: false`).
+To disable, set both switches to `false` and reapply **before changing roles**.
+This refreshes the private setting and retains code, binaries and pending work.
+See [updates and rollback](docs/UPDATES.md#managed-acli-for-engineering-tickets).
+
 ## JFrog guidance and optional CLI
 
 All seven official JFrog workflows are supplied as portable shared skills: base

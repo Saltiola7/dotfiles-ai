@@ -1,0 +1,2 @@
+{{- $tracker := includeTemplate "engineering-ticket-upkeep.tmpl" . | fromJson -}}
+{{ $tracker.settings | toPrettyJson }}

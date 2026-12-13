@@ -173,7 +173,9 @@ On the owning checkout, `final-push --recover-published-runtime HEAD` verifies
 the exact recorded tip against both Git and the open PR. It may close an
 ordinary follow-up on a ready or draft PR. If the default advanced, the
 recorded reconciliation must identify the tested base and the current default
-must descend from it. Closure credits the published source only.
+must descend from it. Closure credits the published source only. Recovery reads
+that default first, even when the publication predates custody claims and is
+otherwise observation-only.
 
 The controller reruns the approved systemd Deploy/Operate validators in the
 usual socket-isolated checkout. Each gate must already have a passing execution

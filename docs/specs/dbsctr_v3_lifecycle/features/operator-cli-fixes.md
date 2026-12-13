@@ -87,6 +87,37 @@ material scope or evidence-format change returns to Discovery.
   existing unavailable result. No read, reconfiguration or unmount of unrelated
   filesystems, new privileges, process signalling or hook bypass.
 
+### Mount-stat warning compatibility (INT-109)
+
+`lsof` spells its mount warning both `can't stat` and `can't stat()`. With
+valid process output, either spelling in the existing `FSTYPE file system MOUNT`
+diagnostic must lead to the same decision:
+
+| Observation | Process decision |
+|---|---|
+| A checkout holder is visible, even with a warning | Retain: `running_processes`. |
+| No holder is visible; only recognized diagnostics, ending in `Output information may be incomplete.` | Run the independent Linux census. Clear the process check only if it completes with no holders. |
+| No holder is visible; an unknown diagnostic, missing footer, or unavailable census | Retain: `process_inventory_unavailable`. |
+
+**Text Equivalent:** A warning can select another check; it cannot establish
+that the checkout is idle. One writer owns the helper and the regression cases
+in `tests/test_workspace_remove_check.py`. Exercise both spellings, a near miss
+such as `can't stat(path)`, and the three census outcomes: clear, busy, unavailable.
+
+**When can an ordinary user prove absence?** Knowing that a mount such as
+`binfmt_misc` is outside the checkout does not tell us what a process holds.
+Linux checks access to [descriptor links](https://man7.org/linux/man-pages/man5/proc_pid_fd.5.html)
+and [memory mappings](https://man7.org/linux/man-pages/man5/proc_pid_maps.5.html)
+even for same-user processes. If a live, in-scope task's cwd, descriptors or
+mappings cannot be inspected, an empty `lsfd` result for that task is not
+independent evidence. A Worktrunk reservation covers cooperating launches
+only; it cannot account for an arbitrary reader with an inherited open file.
+
+Retain the checkout unless a fresh independent source can account for those
+references, including deleted files and mappings. Changing just the warning
+parser or the mount rule does not resolve a task visibility gap. Qualify any
+candidate using the [normal-user hook controls](../../dotfiles_ai_distribution/features/operator-cli-rollout.md#normal-user-cleanup-control-int-110).
+
 ## Gates and validation
 
 Use the existing [CORE-SOURCE plan](../../../initiatives/dbsctr-workflow-convergence/CORE-SOURCE.plan.json)

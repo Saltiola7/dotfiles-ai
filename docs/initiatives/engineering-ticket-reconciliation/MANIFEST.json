@@ -1,0 +1,235 @@
+{
+  "schema_version": 1,
+  "id": "engineering-ticket-reconciliation",
+  "title": "Keep engineering Stories current from DBSCTR outcomes and verified delivery",
+  "state": "discovering",
+  "coordinator_repository": "Saltiola7/dotfiles-ai",
+  "statements": [
+    {
+      "id": "INT-001", "kind": "decision", "disposition": "ready",
+      "text": "Use committed specifications and Initiative artifacts for scope and lifecycle evidence for progress. Native records have no gate authority. No PM Kernel dependency or parallel backlog.",
+      "artifacts": ["docs/specs/dbsctr_v3_lifecycle/README.md", "docs/specs/dbsctr_v3_lifecycle/features/engineering-ticket-upkeep.md"]
+    },
+    {
+      "id": "INT-002", "kind": "requirement", "disposition": "ready",
+      "text": "Propose grouping and estimates during Discovery. Default to one Story per Initiative with its slice backlog, partitioning extensive scope by independently reportable outcomes. Never double count a rollup.",
+      "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md"]
+    },
+    {
+      "id": "INT-003", "kind": "requirement", "disposition": "ready",
+      "text": "After complete coverage, create automatically for approved groups at Initiative approval and for standalone cycles at launch in enrolled repositories unless opted out.",
+      "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md"]
+    },
+    {
+      "id": "INT-004", "kind": "constraint", "disposition": "ready",
+      "text": "Apply one all-state coverage rule on first enrollment and subsequent runs. Hold partial, ambiguous, stale or conflicting results. Propose existing matches for explicit adoption unless already approved.",
+      "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/engineering-ticket-upkeep.md"]
+    },
+    {
+      "id": "INT-005", "kind": "decision", "disposition": "ready",
+      "text": "Reuse an open outcome across cycles. An explicitly separate outcome or new work after closure gets a new linked identity. Never reopen or rewrite history on replay.",
+      "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md"]
+    },
+    {
+      "id": "INT-006", "kind": "requirement", "disposition": "ready",
+      "text": "Project To Do, In Progress, In Review, Done or Won't Do for the whole outcome. Only explicit outcome rejection cancels it. Retirement and failed gates do not imply cancellation or Blocked.",
+      "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md"]
+    },
+    {
+      "id": "INT-007", "kind": "constraint", "disposition": "ready",
+      "text": "Require verified delivery of every required merge, complete acceptance evidence and no pending same-ticket follow-up before Done. A merge observation can be an intermediate checkpoint.",
+      "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/draft-merge-completion.md", "docs/specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md"]
+    },
+    {
+      "id": "INT-008", "kind": "requirement", "disposition": "ready",
+      "text": "Refine from period-attributed Git evidence and all relevant tickets. Propose missing work outside DBSCTR for review, without automatic retrospective creation, backdating or duplicate credit.",
+      "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md"]
+    },
+    {
+      "id": "INT-009", "kind": "decision", "disposition": "ready",
+      "text": "At rollover propose a linked split for independently accepted partial scope, carry the same Story when nothing was delivered, and hold uncertain acceptance.",
+      "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md"]
+    },
+    {
+      "id": "INT-010", "kind": "requirement", "disposition": "ready",
+      "text": "First deliver a deterministic provider-neutral planner over synthetic projected inputs. Emit reasoned proposals only; no I/O, credentials, journal writes, live hooks or tracker effects.",
+      "artifacts": ["docs/initiatives/engineering-ticket-reconciliation/README.md", "docs/initiatives/engineering-ticket-reconciliation/RECONCILIATION.plan.json"]
+    },
+    {
+      "id": "INT-011", "kind": "constraint", "disposition": "ready",
+      "text": "Require a default-off machine opt-in, committed consumer declaration and root reference, trusted approval, verified origin and exact capability-specific destination. Keep private identities and planning data in their consumer.",
+      "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/engineering-ticket-upkeep.md"]
+    },
+    {
+      "id": "INT-012", "kind": "decision", "disposition": "ready",
+      "text": "Use the jira-ticket Story and completion standards across providers. Project native Jira Story or kind/story plus one managed lifecycle label and open/closed state on GitHub and Forgejo. Append one verified completion summary.",
+      "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md"]
+    },
+    {
+      "id": "INT-013", "kind": "decision", "disposition": "ready",
+      "text": "Recheck, narrowly update and verify approved open-ticket fields. DBSCTR wins managed drift on the next guarded sync. Prove preservation under competing edits without assuming atomic writes.",
+      "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md"]
+    },
+    {
+      "id": "INT-014", "kind": "constraint", "disposition": "ready",
+      "text": "Journal before dispatch, serialize overlap, retain outages and ambiguous results pending, and reconcile before retry. Tracker failures cannot reverse a gate.",
+      "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/engineering-ticket-upkeep.md", "docs/specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md"]
+    },
+    {
+      "id": "INT-015", "kind": "requirement", "disposition": "ready",
+      "text": "Resolve trusted projections and preview drift before connecting lifecycle and refinement events. Keep tracker activation independent of continuous validation.",
+      "artifacts": ["docs/initiatives/engineering-ticket-reconciliation/README.md"]
+    },
+    {
+      "id": "INT-016", "kind": "requirement", "disposition": "ready",
+      "text": "Distribution owns the opt-in tracker package and declared ACLI configuration, availability checks, upgrade and rollback. Installation cannot enable writes.",
+      "artifacts": ["docs/specs/dotfiles_ai_distribution/PROFILE.md", "docs/specs/dotfiles_ai_distribution/PRODUCT.md"]
+    },
+    {
+      "id": "INT-017", "kind": "decision", "disposition": "ready",
+      "text": "Prefer ready PRs, drafts only by explicit request. Reconcile exact-candidate CI within existing repair limits and require verified merge for completion. Preserve independent work while a merge waits.",
+      "artifacts": ["docs/initiatives/engineering-ticket-reconciliation/README.md", "docs/specs/dbsctr_v3_lifecycle/features/draft-merge-completion.md"]
+    },
+    {
+      "id": "INT-018", "kind": "constraint", "disposition": "ready",
+      "text": "Ordinary merge for both dotfiles consumers. Restrict any admin exception to the exact privately enrolled Jira consumer repository and the enrolled operator's own verified PRs, subject to the existing coordinator guards.",
+      "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/integration-coordinator.md", "docs/initiatives/engineering-ticket-reconciliation/README.md"]
+    },
+    {
+      "id": "INT-019", "kind": "risk", "disposition": "open",
+      "text": "Effective ready publication and verified provider delivery require existing coordinator qualification. No draft fallback, unattended activation or admin grant is established by a preview.",
+      "artifacts": ["docs/initiatives/dbsctr-auto-forge-parity/DELIVERY-PREFERENCE.md", "docs/initiatives/dbsctr-forgejo-consumer-auto/README.md"]
+    },
+    {
+      "id": "INT-020", "kind": "risk", "disposition": "open",
+      "text": "Verify Jira workflow, transitions, CLI support, lossless content and native read and write proofs in the pilot consumer. No live review or permission is inferred.",
+      "artifacts": ["docs/initiatives/engineering-ticket-reconciliation/README.md"]
+    },
+    {
+      "id": "INT-021", "kind": "risk", "disposition": "blocked",
+      "text": "Qualify GitHub Issues for dotfiles-ai after the pilot, including PR exclusion, identity, complete pagination and independent operation proofs.",
+      "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/engineering-ticket-upkeep.md"]
+    },
+    {
+      "id": "INT-022", "kind": "risk", "disposition": "blocked",
+      "text": "Qualify the private Forgejo Issues consumer after GitHub. Verify instance-specific identity, labels, lineage, recovery and preservation in its own boundary.",
+      "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/engineering-ticket-upkeep.md"]
+    },
+    {
+      "id": "INT-023", "kind": "requirement", "disposition": "deferred",
+      "text": "Sprint, point and assignment mutations require separate board approval. Respect the pilot's 0.5-point minimum and eight-point resulting limit per contributor per sprint, independently of backlog size.",
+      "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md"]
+    },
+    {
+      "id": "INT-024", "kind": "requirement", "disposition": "deferred",
+      "text": "Production Jira fallback commits and removal require explicit consumer authority and verified recovery. Keep the existing fixture contract.",
+      "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/engineering-ticket-upkeep.md"]
+    },
+    {
+      "id": "INT-025", "kind": "non-goal", "disposition": "ready",
+      "text": "No PM Kernel changes, skill invocation side effects, tracker migration pass, CI runner installation or worktree scheduler redesign.",
+      "artifacts": ["docs/initiatives/engineering-ticket-reconciliation/README.md"]
+    },
+    {
+      "id": "INT-026", "kind": "decision", "disposition": "ready",
+      "text": "Distribute the tracker on Linux workstations and RHEL remote users only. Manage pinned user-local ACLI under a second opt-in. On disable refresh the host setting and retain optional files and private state.",
+      "artifacts": ["docs/specs/dotfiles_ai_distribution/features/tracker-distribution.md"]
+    }
+  ],
+  "contexts": [
+    {"id": "dbsctr_v3_lifecycle", "repository": "Saltiola7/dotfiles-ai", "status": "building", "depends_on": []},
+    {"id": "dotfiles_ai_distribution", "repository": "Saltiola7/dotfiles-ai", "status": "ready", "depends_on": ["dbsctr_v3_lifecycle"]}
+  ],
+  "slices": [
+    {
+      "id": "offline-reconciliation", "context": "dbsctr_v3_lifecycle", "state": "delivered", "execution_owner": "build",
+      "requirements": ["INT-001", "INT-002", "INT-003", "INT-004", "INT-005", "INT-006", "INT-007", "INT-008", "INT-009", "INT-010", "INT-011", "INT-014", "INT-017", "INT-025"],
+      "depends_on": [],
+      "artifacts": ["docs/initiatives/engineering-ticket-reconciliation/README.md", "docs/initiatives/engineering-ticket-reconciliation/RECONCILIATION.plan.json", "docs/specs/dbsctr_v3_lifecycle/PROFILE.md", "docs/specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md"],
+      "release_group": "proposal"
+    },
+    {
+      "id": "enrollment-and-events", "context": "dbsctr_v3_lifecycle", "state": "delivered", "execution_owner": "build",
+      "requirements": ["INT-001", "INT-002", "INT-003", "INT-004", "INT-007", "INT-011", "INT-012", "INT-015"],
+      "depends_on": ["offline-reconciliation"],
+      "artifacts": ["docs/initiatives/engineering-ticket-reconciliation/ENROLLMENT-AND-EVENTS.md", "docs/initiatives/engineering-ticket-reconciliation/ENROLLMENT.plan.json", "docs/specs/dbsctr_v3_lifecycle/PROFILE.md", "docs/specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md"],
+      "release_group": "enrollment"
+    },
+    {
+      "id": "guarded-upkeep", "context": "dbsctr_v3_lifecycle", "state": "delivered", "execution_owner": "build",
+      "requirements": ["INT-001", "INT-003", "INT-004", "INT-005", "INT-006", "INT-007", "INT-008", "INT-009", "INT-011", "INT-012", "INT-013", "INT-014", "INT-015", "INT-017", "INT-025"],
+      "depends_on": ["enrollment-and-events"],
+      "artifacts": [
+        "docs/initiatives/engineering-ticket-reconciliation/GUARDED-UPKEEP.md",
+        "docs/initiatives/engineering-ticket-reconciliation/GUARDED-UPKEEP.plan.json",
+        "docs/initiatives/engineering-ticket-reconciliation/ENROLLMENT-AND-EVENTS.md",
+        "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
+        "docs/specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md"
+      ],
+      "release_group": "managed-upkeep"
+    },
+    {
+      "id": "tracker-distribution", "context": "dotfiles_ai_distribution", "state": "ready", "execution_owner": "build",
+      "requirements": ["INT-011", "INT-016", "INT-017", "INT-025", "INT-026"],
+      "depends_on": ["enrollment-and-events"],
+      "artifacts": [
+        "docs/initiatives/engineering-ticket-reconciliation/README.md",
+        "docs/initiatives/engineering-ticket-reconciliation/TRACKER-DISTRIBUTION.plan.json",
+        "docs/specs/dotfiles_ai_distribution/README.md",
+        "docs/specs/dotfiles_ai_distribution/features/tracker-distribution.md"
+      ],
+      "release_group": "managed-upkeep"
+    },
+    {
+      "id": "ready-merge-delivery", "context": "dbsctr_v3_lifecycle", "state": "discovering", "execution_owner": "discovery",
+      "requirements": ["INT-007", "INT-017", "INT-018", "INT-019"],
+      "depends_on": [],
+      "artifacts": ["docs/initiatives/engineering-ticket-reconciliation/README.md", "docs/specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md"],
+      "release_group": "delivery-proof"
+    },
+    {
+      "id": "jira-pilot", "context": "dbsctr_v3_lifecycle", "state": "blocked", "execution_owner": "build",
+      "requirements": ["INT-011", "INT-012", "INT-013", "INT-014", "INT-016", "INT-020"],
+      "depends_on": ["guarded-upkeep", "tracker-distribution", "ready-merge-delivery"],
+      "artifacts": ["docs/initiatives/engineering-ticket-reconciliation/README.md"],
+      "release_group": "jira"
+    },
+    {
+      "id": "github-issues", "context": "dbsctr_v3_lifecycle", "state": "blocked", "execution_owner": "build",
+      "requirements": ["INT-011", "INT-012", "INT-013", "INT-014", "INT-021"],
+      "depends_on": ["jira-pilot"],
+      "artifacts": ["docs/initiatives/engineering-ticket-reconciliation/README.md"],
+      "release_group": "github"
+    },
+    {
+      "id": "forgejo-issues", "context": "dbsctr_v3_lifecycle", "state": "blocked", "execution_owner": "build",
+      "requirements": ["INT-011", "INT-012", "INT-013", "INT-014", "INT-022"],
+      "depends_on": ["github-issues"],
+      "artifacts": ["docs/initiatives/engineering-ticket-reconciliation/README.md"],
+      "release_group": "forgejo"
+    },
+    {
+      "id": "sprint-allocation", "context": "dbsctr_v3_lifecycle", "state": "deferred", "execution_owner": "discovery",
+      "requirements": ["INT-009", "INT-023"], "depends_on": ["jira-pilot"],
+      "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md"],
+      "release_group": "future-planning"
+    },
+    {
+      "id": "jira-fallback", "context": "dbsctr_v3_lifecycle", "state": "deferred", "execution_owner": "discovery",
+      "requirements": ["INT-014", "INT-024"], "depends_on": ["jira-pilot"],
+      "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/engineering-ticket-upkeep.md"],
+      "release_group": "future-recovery"
+    }
+  ],
+  "release_groups": [
+    {"id": "proposal", "members": ["offline-reconciliation"], "state": "delivered"},
+    {"id": "enrollment", "members": ["enrollment-and-events"], "state": "delivered"},
+    {"id": "managed-upkeep", "members": ["guarded-upkeep", "tracker-distribution"], "state": "planning"},
+    {"id": "delivery-proof", "members": ["ready-merge-delivery"], "state": "planning"},
+    {"id": "jira", "members": ["jira-pilot"], "state": "blocked"},
+    {"id": "github", "members": ["github-issues"], "state": "blocked"},
+    {"id": "forgejo", "members": ["forgejo-issues"], "state": "blocked"},
+    {"id": "future-planning", "members": ["sprint-allocation"], "state": "deferred"},
+    {"id": "future-recovery", "members": ["jira-fallback"], "state": "deferred"}
+  ]
+}

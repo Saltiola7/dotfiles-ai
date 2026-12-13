@@ -1,6 +1,8 @@
 #!/bin/bash
 # unit: {{ include "private_dot_config/systemd/user/opencode-shared.service" | sha256sum }}
 # observer: {{ include "private_dot_config/systemd/user/opencode-client-watchdog.service" | sha256sum }}
+# heartbeat_timer: {{ include "private_dot_config/systemd/user/opencode-idle-hold.timer" | sha256sum }}
+# heartbeat_service: {{ include "private_dot_config/systemd/user/opencode-idle-hold.service" | sha256sum }}
 set -euo pipefail
 {{ if not .dotfiles_ai.remote_user_environment.enabled -}}
 exit 0
@@ -11,6 +13,14 @@ export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
 systemctl --user daemon-reload
 systemctl --user enable opencode-shared.service
 systemctl --user enable --now opencode-client-watchdog.service
+{{ if .dotfiles_ai.remote_user_environment.idle_hold -}}
+systemctl --user enable opencode-idle-hold.timer
+if systemctl --user is-active --quiet opencode-shared.service; then
+    systemctl --user start opencode-idle-hold.timer
+fi
+{{ else -}}
+systemctl --user disable --now opencode-idle-hold.timer
+{{ end -}}
 service_ready() {
     python3 - "$HOME/.local/bin/opencode" <<'PY'
 import json, os, pathlib, stat, subprocess, sys

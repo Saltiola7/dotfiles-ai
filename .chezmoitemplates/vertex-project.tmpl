@@ -1,6 +1,36 @@
-{{- /* Effective Vertex project: the local answer, or on the RHEL target the machine's GOOGLE_VERTEX_PROJECT (INT-094, INT-107). */ -}}
-{{- if .dotfiles_ai.opencode.vertex_project -}}
-{{- .dotfiles_ai.opencode.vertex_project -}}
-{{- else if .dotfiles_ai.remote_user_environment.enabled -}}
-{{- env "GOOGLE_VERTEX_PROJECT" -}}
+{{- /* The provider references machine values; the private binding pins the resolved pair. */ -}}
+{{- $ai := .dotfiles_ai -}}
+{{- $remote := $ai.remote_user_environment.enabled -}}
+{{- $isolated := and (eq .chezmoi.os "linux") (not $ai.headless_server.enabled) (or $remote $ai.linux_workstation.enabled) -}}
+{{- $binding := dict "project" $ai.opencode.vertex_project "location" $ai.opencode.vertex_location
+                    "credentials" $ai.opencode.vertex_credentials "account" $ai.opencode.vertex_account -}}
+{{- $route := dict "project" $binding.project "location" $binding.location -}}
+{{- $patterns := dict "project" "^([a-z][a-z0-9-]{4,28}[a-z0-9]|[1-9][0-9]{5,19})$"
+                      "location" "^(global|[a-z]+-[a-z]+[0-9]+)$" -}}
+{{- if $remote -}}
+  {{- $project := env "GOOGLE_VERTEX_PROJECT" -}}
+  {{- $location := env "GOOGLE_VERTEX_LOCATION" -}}
+  {{- $_ := set $binding "projectFromEnv" (ne $project "") -}}
+  {{- $_ := set $binding "locationFromEnv" (ne $location "") -}}
+  {{- with $project -}}
+    {{- $_ := set $binding "project" . -}}
+    {{- $_ := set $route "project" "{env:GOOGLE_VERTEX_PROJECT}" -}}
+  {{- end -}}
+  {{- with $location -}}
+    {{- $_ := set $binding "location" . -}}
+    {{- $_ := set $route "location" "{env:GOOGLE_VERTEX_LOCATION}" -}}
+  {{- end -}}
+  {{- /* Refuse a malformed generation before replacing either half of the route. */ -}}
+  {{- if $isolated -}}
+    {{- if or (not (kindIs "string" $binding.project))
+              (and $binding.project (or (not (regexMatch $patterns.project $binding.project))
+                                        (not (kindIs "string" $binding.location))
+                                        (not (regexMatch $patterns.location $binding.location)))) -}}
+      {{- fail "Invalid remote Vertex project or location" -}}
+    {{- end -}}
+  {{- end -}}
+  {{- if eq $binding.credentials "" -}}
+    {{- $_ := set $binding "credentials" (joinPath .chezmoi.homeDir ".config/gcloud-vertex/application_default_credentials.json") -}}
+  {{- end -}}
 {{- end -}}
+{{- dict "isolated" $isolated "binding" $binding "route" $route "patterns" $patterns | toJson -}}

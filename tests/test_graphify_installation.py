@@ -14,14 +14,36 @@ from test_portable_distribution import ROOT, data
 SOURCE = ROOT / "run_onchange_after_install-graphify.sh.tmpl"
 
 
-def render(path=SOURCE, system="darwin", arch="arm64"):
-    configured = data()
+def render(path=SOURCE, system="darwin", arch="arm64", *, remote=False, workstation=False, headless=False):
+    configured = data(remote_user_environment=remote, state_root="" if headless else "/Volumes/ext/state")
     configured["chezmoi"] = {"os": system, "arch": arch}
+    configured["dotfiles_ai"]["linux_workstation"] = {"enabled": workstation}
+    configured["dotfiles_ai"]["headless_server"] = {"enabled": headless}
     return subprocess.run(
         ["chezmoi", "-S", str(ROOT), "--config", "/dev/null", "--config-format", "toml",
          "--override-data", json.dumps(configured), "execute-template"],
         input=path.read_text(), text=True, capture_output=True, check=True,
     ).stdout
+
+
+def _has_sandbox():
+    if sys.platform == "darwin":
+        return os.access("/usr/bin/sandbox-exec", os.X_OK)
+    if sys.platform.startswith("linux"):
+        bwrap = Path("/usr/bin/bwrap")
+        try:
+            st = bwrap.stat()
+        except OSError:
+            return False
+        if not os.access(bwrap, os.X_OK) or st.st_uid != 0 or st.st_mode & 0o6022:
+            return False
+        return subprocess.run(
+            [str(bwrap), "--unshare-user", "--disable-userns", "--unshare-pid",
+             "--unshare-net", "--unshare-ipc", "--die-with-parent", "--cap-drop", "ALL",
+             "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev", "--", "/bin/true"],
+            capture_output=True, check=False,
+        ).returncode == 0
+    return False
 
 
 def executable(path, body):
@@ -107,7 +129,9 @@ else:
 
 def install(fixture):
     home, tools, caller, runtime, seed, env = fixture
-    return subprocess.run(["/bin/bash"], input=render(), cwd=caller, env=env,
+    rendered = (render(system="linux", arch="amd64", remote=True)
+                if sys.platform.startswith("linux") else render())
+    return subprocess.run(["/bin/bash"], input=rendered, cwd=caller, env=env,
                           text=True, capture_output=True, timeout=20)
 
 
@@ -123,7 +147,7 @@ def bundle(path):
             for file in path.rglob("*") if file.is_file()}
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="Graphify installer requires the native macOS sandbox")
+@pytest.mark.skipif(not _has_sandbox(), reason="native platform sandbox required")
 def test_missing_bootstrap_preserves_recipe_and_reapplies(installation):
     home, tools, caller, runtime, seed, env = installation
     result = install(installation)
@@ -145,7 +169,7 @@ def test_missing_bootstrap_preserves_recipe_and_reapplies(installation):
 
 
 @pytest.mark.parametrize("version", ["0.9.50", "0.10.0"])
-@pytest.mark.skipif(sys.platform != "darwin", reason="Graphify installer requires the native macOS sandbox")
+@pytest.mark.skipif(not _has_sandbox(), reason="native platform sandbox required")
 def test_healthy_existing_runtime_and_dependencies_are_not_replaced(installation, version):
     home, tools, caller, runtime, seed, env = installation
     retain(installation, version)
@@ -178,7 +202,7 @@ def test_failed_admission_keeps_existing_skill_and_does_not_install(installation
     assert not (caller / ".opencode").exists()
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="Graphify installer requires the native macOS sandbox")
+@pytest.mark.skipif(not _has_sandbox(), reason="native platform sandbox required")
 def test_refresh_preserves_complete_prior_skill_outside_discovery(installation):
     home, tools, caller, runtime, seed, env = installation
     retain(installation)
@@ -229,7 +253,7 @@ def test_native_skill_installer_cannot_write_outside_private_scratch(installatio
     assert not (home / ".config/opencode/skills/graphify").exists()
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="Graphify installer requires the native macOS sandbox")
+@pytest.mark.skipif(not _has_sandbox(), reason="native platform sandbox required")
 def test_installer_driver_does_not_import_caller_modules(installation):
     home, tools, caller, runtime, seed, env = installation
     retain(installation)
@@ -293,12 +317,20 @@ def test_native_runtime_refreshes_only_isolated_skill(installation):
         import time
         from urllib.parse import urlsplit
 
+        def sandbox_prefix():
+            if sys.platform == "darwin":
+                return ["/usr/bin/sandbox-exec", "-p", profile]
+            return ["/usr/bin/bwrap", "--unshare-user", "--disable-userns",
+                    "--unshare-ipc", "--die-with-parent", "--cap-drop", "ALL",
+                    "--ro-bind", "/", "/", "--dev", "/dev",
+                    "--bind", str(home), str(home), "--"]
+
         # One-shot standalone API exits before asynchronous skill plugins activate.
         # Keep one fixture-only, in-memory server until readiness; never use a live service.
         native_env.update(OPENCODE_PASSWORD=secrets.token_urlsafe(32), OPENCODE_DB=":memory:",
                           OPENCODE_DISABLE_MODELS_FETCH="1")
         child = subprocess.Popen(
-            ["/usr/bin/sandbox-exec", "-p", profile, binary, "serve", "--stdio",
+            [*sandbox_prefix(), binary, "serve", "--stdio",
              "--hostname", "127.0.0.1", "--port", "0"], cwd=caller, env=native_env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
         )
@@ -312,14 +344,18 @@ def test_native_runtime_refreshes_only_isolated_skill(installation):
 
             def api(*arguments):
                 result = subprocess.run(
-                    ["/usr/bin/sandbox-exec", "-p", profile, binary, "api", "--server", url, *arguments],
+                    [*sandbox_prefix(), binary, "api", "--server", url, *arguments],
                     cwd=caller, env=native_env, capture_output=True, text=True, timeout=10,
                 )
                 assert result.returncode == 0, "private native API request failed"
                 return json.loads(result.stdout)
 
             info = api("get", "/api/info")
-            assert info["pid"] == child.pid, "response was not from the owned fixture child"
+            owned = info["pid"] == child.pid
+            if not owned and sys.platform.startswith("linux"):
+                stat_fields = Path(f"/proc/{info['pid']}/stat").read_text().rsplit(")", 1)[1].split()
+                owned = int(stat_fields[1]) == child.pid
+            assert owned, "response was not from the owned fixture child"
             deadline = time.monotonic() + 30
             while True:
                 plugins = api("plugin.list", "--param", f"location[directory]={caller}")["data"]
@@ -348,3 +384,22 @@ def test_excluded_platform_does_not_probe_or_install(system, arch):
                             env={"PATH": "/unavailable"}, text=True, capture_output=True)
     assert result.returncode == 0, result.stderr
     assert "install-graphify.sh" in render(ROOT / ".chezmoiignore", system, arch).splitlines()
+
+
+@pytest.mark.parametrize("arch,remote,workstation,headless,included", [
+    ("amd64", True, False, False, True),
+    ("arm64", False, True, False, True),
+    ("arm64", False, False, True, False),
+])
+def test_linux_supported_targets_and_headless_exclusion(arch, remote, workstation, headless, included):
+    ignored = render(ROOT / ".chezmoiignore", "linux", arch,
+                     remote=remote, workstation=workstation, headless=headless).splitlines()
+    script = render(SOURCE, "linux", arch,
+                    remote=remote, workstation=workstation, headless=headless)
+    subprocess.run(["/bin/bash", "-n"], input=script, text=True, check=True)
+    if included:
+        assert "install-graphify.sh" not in ignored
+        assert "VERSION = \"0.9.97\"" in script
+    else:
+        assert "install-graphify.sh" in ignored
+        assert "VERSION = \"0.9.97\"" not in script

@@ -324,6 +324,12 @@ def test_changed_frozen_sections_are_refused_by_every_reader(published):
                          ("commits", lambda record: record["commits"].pop()),
                          ("evidence", lambda record: record["evidence"]["items"].clear()),
                          ("delivery", lambda record: record["delivery"].update(base_branch="release")),
+                         ("same-head PR", lambda record: record["delivery"]["pull_request"].update(
+                             number=NUMBER + 1, url=URL.rsplit("/", 1)[0] + "/" + str(NUMBER + 1))),
+                         ("PR URL", lambda record: record["delivery"]["pull_request"].update(url=URL + "1")),
+                         ("draft", lambda record: record["delivery"]["pull_request"].update(draft=False)),
+                         ("missing PR", lambda record: record["delivery"].pop("pull_request")),
+                         ("missing snapshot", lambda record: record.pop("publication")),
                          ("initiative_amendments", lambda record: record["initiative_amendments"].clear()),
                          ("artifact_reviews", lambda record: record["artifact_reviews"]["README"].update(result="changed"))):
         tampered = json.loads(frozen)
@@ -345,6 +351,12 @@ def test_interrupted_completion_is_finished_only_by_the_identical_retry(waiting,
     awaiting = ws.path.read_bytes()
     receipt = append(ws, other, report["receipt_digest"])
     completed = ws.path.read_bytes()
+    for missing in ("publication", "merge_completion"):
+        partial = json.loads(completed)
+        del partial[missing]
+        ws.path.write_text(json.dumps(partial))
+        assert ws.invoke("status", "--cycle-id", "cycle-1", "--json") == 1, missing
+        assert "dbsctrctl:" in ws.capsys.readouterr().err
     ws.path.write_bytes(awaiting)  # the receipt was durable; the state save was interrupted
     again = append(ws, other, report["receipt_digest"])
     assert again["mode"] == "already_recorded" and again["cycle_state"] == "completed"
@@ -400,6 +412,25 @@ def test_plan_completion_is_refused_outside_github_draft_pr():
         fixture.tearDown()
 
 
+def verified_delivery(root, ticket, obligation):
+    """Controlled native readback for an unchanged, locally provable source series."""
+    base, head = ticket.source.base, ticket.source.head
+    projection = ProofPort(lambda _ids: GitObjects(root)).prove_refresh(ticket.source, head, base)
+    candidate = runtime.Candidate(1, coordinator.identity(ticket.source), coordinator.identity(projection),
+        head, base, head, (base, head), GitObjects(root).tree(head), "b" * 64, "f" * 64)
+    qualification = coordinator.Qualification(coordinator.identity(candidate), "b" * 64, "f" * 64, "a" * 64,
+        (coordinator.Evidence("check", 1, 1, 1, head, "a" * 64),))
+    delivery = runtime.Delivery("9" * 32, runtime.Invocation(1, 1, "8" * 32, "a" * 64), coordinator.identity(candidate),
+        coordinator.identity(projection), ticket.source.pr_number, head,
+        tuple(coordinator.CommitPair(pair.landed, pair.landed) for pair in projection.mapping), "d" * 64)
+    delivered = dataclasses.replace(ticket, state=runtime.State.DELIVERED, sequence=1, generation=1,
+        base=base, plan_digest="b" * 64, projection=projection, admission_digest="e" * 64,
+        candidate=candidate, qualification=qualification, delivery=delivery, failure_digest=None)
+    assert isinstance(delivered, runtime.Ticket)
+    return VerifiedOutcome(base, delivered, obligation, runtime.original_to_landed(delivered), head,
+                           base, head, "2026-11-13T00:00:00Z", "b" * 64)
+
+
 @bound
 @pytest.mark.usefixtures("cycle")
 def test_coordinator_binds_the_frozen_publication_and_completes_once_on_its_verified_outcome(
@@ -418,7 +449,7 @@ def test_coordinator_binds_the_frozen_publication_and_completes_once_on_its_veri
         "coordinator": {"remote_repository": external.REPOSITORY, "target_ref": "refs/heads/main",
                         "control_ref": "refs/heads/control", "guarded_refresh": False, "policy_digest": "f" * 64}})
     monkeypatch.setattr(core, "push_github_branch", lambda *_args: None)
-    monkeypatch.setattr(core, "github_remote_head", lambda *_args: (ready.head, "unused"))
+    monkeypatch.setattr(core, "github_remote_head", lambda root, url, ref, env: (ready.head, ref))
     monkeypatch.setattr(core, "deliver_draft_pr", lambda *_args, **_kwargs: {
         "number": NUMBER, "url": URL, "draft": True, "state": "OPEN", "verified_at": core.now()})
     core.git(root, "update-ref", "refs/remotes/origin/main", ready.base)  # the default has not advanced
@@ -444,26 +475,12 @@ def test_coordinator_binds_the_frozen_publication_and_completes_once_on_its_veri
 
     # A ticket alone proves nothing; only the coordinator's verified native outcome completes.
     assert json.loads(ready.path.read_text())["state"] == "awaiting_merge"
-    projection = ProofPort(lambda _ids: GitObjects(root)).prove_refresh(ticket.source, ready.head, ready.base)
-    candidate = runtime.Candidate(1, coordinator.identity(ticket.source), coordinator.identity(projection),
-        ready.head, ready.base, ready.head, (ready.base, ready.head), GitObjects(root).tree(ready.head),
-        "b" * 64, "f" * 64)
-    qualification = coordinator.Qualification(coordinator.identity(candidate), "b" * 64, "f" * 64, "a" * 64,
-        (coordinator.Evidence("check", 1, 1, 1, ready.head, "a" * 64),))
-    delivery = runtime.Delivery("9" * 32, runtime.Invocation(1, 1, "8" * 32, "a" * 64), coordinator.identity(candidate),
-        coordinator.identity(projection), NUMBER, ready.head,
-        tuple(coordinator.CommitPair(pair.landed, pair.landed) for pair in projection.mapping), "d" * 64)
-    delivered = dataclasses.replace(ticket, state=runtime.State.DELIVERED, sequence=1, generation=1,
-        base=ready.base, plan_digest="b" * 64, projection=projection, admission_digest="e" * 64,
-        candidate=candidate, qualification=qualification, delivery=delivery, failure_digest=None)
-    assert isinstance(delivered, runtime.Ticket)
-    verified = VerifiedOutcome(ready.base, delivered, obligation, runtime.original_to_landed(delivered), ready.head,
-                               ready.base, ready.head, "2026-11-13T00:00:00Z", "b" * 64)
+    verified = verified_delivery(root, ticket, obligation)
 
     class Delivered:
         def status(self, ticket_handle, obligation_handle):
             assert (ticket_handle, obligation_handle) == (produced["ticket_handle"], produced["obligation_handle"])
-            return Status(ready.base, delivered, obligation)
+            return Status(ready.base, verified.ticket, obligation)
 
         def verify_delivered(self, ticket_handle, obligation_handle):
             return verified
@@ -663,8 +680,8 @@ def test_enrolled_evidence_policy_freezes_its_applicability_with_the_publication
         review = ["review-artifact", name, "--result", "changed" if name == "CHANGELOG" else "unchanged",
                   "--reason", "Fixture review."]
         helper.command_review(helper.parser().parse_args([*review, *(["--path", changelog] if name == "CHANGELOG" else [])]))
-    monkeypatch.setattr(helper, "github_remote_head", lambda *_args: (
-        helper.git(root, "rev-parse", "HEAD").stdout.strip(), "refs/heads/fixture"))
+    monkeypatch.setattr(helper, "github_remote_head", lambda root, url, ref, env: (
+        helper.git(root, "rev-parse", "HEAD").stdout.strip(), ref))
     monkeypatch.setattr(helper, "deliver_draft_pr", lambda *_args, **_kwargs: {
         "number": 1, "url": "https://github.com/example/test/pull/1", "draft": True, "state": "OPEN",
         "verified_at": helper.now()})

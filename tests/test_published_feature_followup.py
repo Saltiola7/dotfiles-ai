@@ -5,6 +5,7 @@ Fixture consent and GitHub observations do not authenticate a production actor.
 import copy
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
 from datetime import timedelta
@@ -49,10 +50,11 @@ def followup(launch, monkeypatch):
             return {"ref": "refs/heads/main", "object": {"type": "commit", "sha": sha}}
         raise AssertionError("Unexpected native read: " + endpoint)
 
-    def push(_root, url, selected, _env):
+    def push(_root, url, selected, _env, head, before_issue):
+        assert before_issue is None
         assert selected == branch
-        core.git(root, "push", url, f"HEAD:{selected}")
-        published_head["sha"] = core.git(root, "rev-parse", "HEAD").stdout.strip()
+        core.git(root, "push", url, f"{head}:refs/heads/{selected}")
+        published_head["sha"] = head
 
     monkeypatch.setattr(core, "github_remote_head", remote_head)
     monkeypatch.setattr(core, "external_github", native)
@@ -596,6 +598,44 @@ def test_recover_published_runtime_refuses_drift_without_closure(published_runti
     with pytest.raises(RuntimeError, match="cycle changed during published runtime recovery"):
         args.func(args)
     assert case.path.read_bytes() == external_bytes and core.load(case.root)[1]["state"] == "finalizing"
+
+
+@pytest.mark.parametrize("published_runtime", [False, True], indirect=True, ids=["ready", "draft"])
+def test_recover_published_runtime_reads_current_default_without_publication_claims(published_runtime, monkeypatch):
+    """A publication that predates custody claims is observation-only; explicit recovery still
+    has to read the current default to prove it descends from the tested base."""
+    case = published_runtime
+    core = case.core
+    draft = case.pull["draft"]
+    claims = core.publication_custody(case.root).directory / core.integration_lifecycle_owner().digest(
+        case.before["cycle_id"])
+    assert (claims / "prepared").is_file()
+    shutil.rmtree(claims)
+    current = advance_default(case, "Next default.\n")
+    tracking = "refs/remotes/origin/main"
+    # The owning checkout has not yet read the newer default.
+    core.git(case.root, "update-ref", tracking, case.base)
+    fetched = []
+    fetch = core.fetch_github_branch
+
+    def observing_fetch(root, remote, url, branch, env):
+        fetched.append(branch)
+        return fetch(root, remote, url, branch, env)
+
+    monkeypatch.setattr(core, "fetch_github_branch", observing_fetch)
+    # Observation alone keeps the accepted rule for an unclaimed publication: no fetch, no effect.
+    with pytest.raises(RuntimeError, match="completion evidence revalidation required"):
+        core.command_final_push(core.parser().parse_args(["final-push"]))
+    assert fetched == [] and case.path.read_bytes() == case.original_bytes
+    args = core.parser().parse_args(["final-push", "--recover-published-runtime", case.head])
+    args.func(args)
+    assert fetched == ["main"]
+    closed = core.read_cycle_record(case.root, case.path, historical=True)
+    assert closed["state"] == "completed" and closed["delivery"]["pull_request"]["draft"] is draft
+    receipt = core.amendment_json(case.root, core.reconciliation_location(
+        case.root, closed["cycle_id"], closed["completion_reconciliation"]["digest"], "plan.json"))
+    assert len({p["reference"]["sha256"] for p in receipt["runtime_observations"]}) == 2
+    assert core.git(case.root, "rev-parse", tracking).stdout.strip() == current
 
 
 @pytest.mark.parametrize("remote_state", ["published", "stale_pr", "ready_pr", "unpublished"])

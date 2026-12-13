@@ -83,6 +83,8 @@ case ${1:-} in
         [[ $linger == yes ]] || fail 'linger-not-enabled'
         check_no_login
         as_user timeout 240 python3 /opt/f01/verify-user.py verify
+        # Root forks a second Unix user's listener on the endpoint the fixture sample names.
+        timeout 90 python3 /opt/f01/verify-foreign.py
         ;;
     *) echo 'usage: boot-smoke.sh prepare|verify' >&2; exit 64 ;;
 esac

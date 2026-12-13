@@ -1,7 +1,9 @@
 # Remote OpenCode: stable attachment and bounded activity
 
-**Status: numeric holds and the report-only watchdog shipped; the idle-observation
-extension below is proposed and default-off.** The distribution owns the user service, managed launcher,
+**Status: numeric holds, the report-only watchdog and the default-off enrolled idle
+observation shipped. [Observation latency, peer verification and diagnostics](#observation-latency-peer-verification-and-diagnostics)
+shipped in PR #461. [Location-independent heartbeat and eviction continuity](#location-independent-heartbeat-and-eviction-continuity)
+is specified; its Build awaits registration approval.** The distribution owns the user service, managed launcher,
 user-level orphan watchdog and OpenCode activity plugin on the generic RHEL target. The host
 owner decides whether to consume a hold or stop the guest. The [Engineering Profile](../PROFILE.md),
 [Product Intent](../PRODUCT.md) and [boot service contract](remote-opencode-service.md) apply.
@@ -100,13 +102,16 @@ environment supplies `DOTFILES_AI_IDLE_HOLD_ENABLED=1` with absolute
 `DOTFILES_AI_IDLE_HOLD_REQUESTS` and `DOTFILES_AI_IDLE_HOLD_REGISTRATION` paths.
 Use boot-scoped state and an authenticated local shared service. Without the complete
 opt-in, no polling or renewal is started. On enrollment a single in-process sampler
-reconciles activity on runtime transitions and at most one in-flight sample, with a
-minute heartbeat for missed events. Loaded locations are enumerated before checking
+reconciles activity on runtime transitions and at most one in-flight sample. OpenCode
+plugins are location-scoped, so the 60-second heartbeat is sustained across
+zero-location startup and location eviction by a user timer, per
+[Location-independent heartbeat and eviction continuity](#location-independent-heartbeat-and-eviction-continuity),
+while the plugin provides immediate event-driven sampling on loaded locations. Loaded locations are enumerated before checking
 their shell registries; empty global active-session and job lists alone are not enough.
 
-## Proposed follow-up: distinguish verified idle from loss of observation
+## Enrolled idle observation: distinguish verified idle from loss of observation
 
-**Proposed for separate Build approval; off by default.** The numeric-only release
+**Shipped in OCIDLE-HEALTH-001; off by default.** The numeric-only release
 leaves the last expiry untouched on both `idle` and `unknown`. In a disposable
 2.3.2 session the presenter returned `unknown` while a local provider was still
 waiting and `idle` after it finished. The file contents, inode and timestamps
@@ -158,6 +163,179 @@ marker is limited to its own UID, current enrolled service generation and a
 single fresh observation. It does not establish process role, draft safety or
 host-wide inactivity and cannot override any independent host signal.
 
+## Observation latency, peer verification and diagnostics
+
+**Shipped in OCIDLE-LATENCY-001 / OCIDLE-LATENCY-002 (PR #461). Elevated risk, draft PR.** It changes the order of bytes at a
+security boundary and the reliability of the enrolled idle observation. The hold
+protocol, marker format, opt-ins and host interface are unchanged.
+
+**Field finding (OpenCode 2.3.2, managed RHEL host).** The first natural idle window
+on an enrolled host did not stop. It failed safe: the observer returned `unknown`,
+no marker was published and the host kept ordinary accounting. The shared
+service's listener completes `accept()` only when the client's first bytes arrive,
+or after the kernel's first SYN-ACK retransmission. Until then, the server half of
+the connection stays in `SYN_RECV`. The presenter verified the connected peer
+before writing anything, so each request waited about one second (1.015–1.035 s
+measured). After a 4-byte prefix, verification took 0.003–0.004 s. One idle
+observation makes seven requests plus one per loaded location, within a 15-second
+deadline. At roughly eight loaded locations it timed out, so it depended on how
+many projects the user had recently opened.
+
+| Step of each activity request | Rule |
+|---|---|
+| Connect | IPv4 loopback endpoint from the private registration only (unchanged). |
+| Before verifying the connected peer | Write exactly four ASCII bytes, `GET ` (method token and one space). No path, query, header, credential, location or host-specific byte. |
+| Verify | Unchanged and equally strict: the server end of **this** established connection is a socket held by the registered PID, owned by the invoking UID. Retry only within the request deadline. |
+| After verification | Write the rest of the same HTTP/1.1 request: path and query, version, `Host`, `Authorization`, `Accept` and `Connection: close`. No proxy, redirect or keep-alive. |
+| Verification fails | Close without writing more. The sample is `unknown`. A foreign listener can have received only the four-byte token. |
+| Response | Unchanged: `/api/info` identity first, status 200, at most 1 MiB, JSON, route allowlist. |
+
+Keep the per-request timeout of at most 3 seconds, the 15-second observation
+deadline, the 90-second maximum marker age and serial requests. Pooling, parallel
+reads and a longer deadline are out of scope. Each would leave a per-observation
+cost tied to the listener's accept behavior or to the number of loaded locations.
+
+**Multiple users.** A presenter speaks only for its own UID, registration, private
+state and slot; samplers of different users share nothing. If another user's
+process holds the registered endpoint, for example after a service replacement,
+the sample is `unknown`. That process has received at most `GET `. After the
+legitimate service recovers, the next sample is valid again.
+
+**Diagnostics.** Presenter stdout and exit status are unchanged: `idle` or `busy`
+exit 0 and `unknown` exits 75. Manual and sequence modes are unchanged. A
+registration sample writes at most one stderr line:
+
+```text
+observation=OUTCOME reason=REASON elapsed_ms=N locations=N
+```
+
+`REASON` is one of `none`, `registration`, `peer`, `identity`, `deadline`, `response`,
+`location_changed`, `generation_changed` or `publication`. `elapsed_ms` is measured
+on the monotonic clock from the start of the sample. `locations` is the number of
+loaded locations read, or 0 if the sample didn't get that far. The line never
+contains paths, directory names, ports, URLs, session or process IDs, credentials
+or exception text.
+
+The plugin accepts only a line matching that exact grammar; anything else becomes
+`reason=unreported`. It never logs presenter output verbatim. It logs once per
+transition between three states:
+- **Unavailable:** `OpenCode idle hold unavailable (reason=R, elapsed_ms=N, locations=N)`.
+- **Slow:** a successful sample above 7,500 ms, half the deadline. It logs
+  `OpenCode idle observation slow (elapsed_ms=N of 15000, locations=N)`.
+- **Restored:** returning to normal logs `OpenCode idle hold restored (elapsed_ms=N, locations=N)`.
+
+The process timeout stays above the presenter deadline. Either component can be
+upgraded first: an old plugin ignores the line, and an old presenter yields
+`reason=unreported`. A plugin change loads only when that user's shared service
+restarts, which the owner schedules. The presenter takes effect on its next sample.
+
+**Acceptance.**
+- **Deferred-accept fixture:** a deterministic local listener defers accept until
+  data arrives (Linux `TCP_DEFER_ACCEPT`), with at least 50 loaded locations and
+  empty shell registries. The predecessor's order of bytes must return `unknown`
+  (failing first). The fix returns `idle` within the production deadline. Record
+  the request count and elapsed time.
+- **Byte-order contract:** for a refused peer, exactly `GET ` reaches the socket
+  before close. For an accepted peer, no credential or path byte is written before
+  verification succeeds.
+- **Native service:** in the disposable service fixture, load at least 16 locations
+  through supported session creation and require an `idle` sample, recording count
+  and time.
+- **Two users:** use two Unix users with distinct ports. A listener owned by the
+  other user on the registered endpoint yields `unknown`. Its received bytes are at
+  most `GET `, and the owner's later sample recovers.
+- **Diagnostics:** cover every reason class, the slow and restored transitions and
+  malformed lines. Use synthetic inputs only: no real prompts, sessions or
+  credentials.
+
+**Delivery and recovery.** No versioned release. Deploy: the owner applies the
+merged presenter and plugin for each enrolled user, then schedules the service
+restart. Operate: site evidence with many loaded locations and a natural idle
+window belongs to the host owner. Rolling back to the predecessor restores the
+location-count limit and fails safe; the host keeps the VM up. Enrollment and host
+accounting don't change.
+
+## Location-independent heartbeat and eviction continuity
+
+**Specified (INT-029); Build awaits registration approval. Elevated risk, draft PR.**
+
+**Field finding (2026-12-09, OpenCode 2.3.2 and 2.4.6, managed RHEL 10 host).**
+OpenCode plugins (`Plugin.define`) run per loaded project location, not once per
+`opencode serve --service` process.
+- At service startup or reboot, before any project location is opened, `setup()`
+  never runs.
+- After about 3,600 s (`http.span=3600167` ms) without client activity in a
+  location, OpenCode evicts idle location services (`location services evicted`).
+  It does so even when managed clients stay attached (`healthy=78` on 2.3.2) and
+  even when `GET /api/shell?location[directory]=...` was polled every minute on 2.4.6.
+- Evicting the last location invoked `setup()`'s cleanup callback (`clearInterval`),
+  which halted `idle-v1` marker publication. `agent_unverified` followed, and
+  ten minutes later `idle_blocked cause=agent_unverified`.
+
+An enrolled user whose lingering service boots with zero opened locations, or any
+legitimate hold longer than 60 minutes (a `2h` manual keep-awake, a CI or job run
+over an hour, or shell work while OpenCode sits untouched), therefore left
+`locations=0` and blocked the host's idle stop indefinitely.
+
+**Contract.**
+1. **Presenter unchanged.** Keep `dot_local/share/dotfiles-ai/remote-agent-hold.py`
+   byte-identical (SHA-256
+   `f5ac3546171aade258f7a499359b57a8fc535fe0ee783a72f407376486550e08`). That
+   preserves compatibility with the host's `QUALIFIED_PRESENTERS` without a host
+   update. With zero loaded locations (`/api/debug/location` returning `[]`), an
+   authenticated idle service already yields `observation=idle reason=none ...
+   locations=0` and a valid `idle-v1` marker.
+2. **User systemd heartbeat.** On the remote profile
+   (`remote_user_environment.enabled`), `opencode-idle-hold.timer` binds to
+   `opencode-shared.service` (`BindsTo=opencode-shared.service`,
+   `After=opencode-shared.service`, `OnActiveSec=10s`, `OnUnitActiveSec=60s`,
+   `AccuracySec=5s`). It starts with the shared service, restarts across service
+   restarts so the new generation publishes promptly, and stops cleanly when the
+   owner stops `opencode-shared.service`. The oneshot `opencode-idle-hold.service`
+   loads `EnvironmentFile=-%h/.config/dotfiles-ai/opencode-shared.env`
+   (`UMask=0077`, `NoNewPrivileges=yes`) and runs
+   `dot_local/share/dotfiles-ai/opencode-idle-hold-tick.py`.
+3. **Tick wrapper.** `opencode-idle-hold-tick.py` exits `0` silently unless
+   `DOTFILES_AI_IDLE_HOLD_ENABLED=1` and `HOME`, `DOTFILES_AI_IDLE_HOLD_STATE`,
+   `DOTFILES_AI_IDLE_HOLD_SPOOL`, `DOTFILES_AI_IDLE_HOLD_REQUESTS` and
+   `DOTFILES_AI_IDLE_HOLD_REGISTRATION` are absolute paths. Otherwise it invokes
+   `/usr/bin/python3 -I ~/.local/share/dotfiles-ai/remote-agent-hold.py --state ...
+   --spool ... --requests ... --registration ...`, serialized with the plugin via
+   `observer.lock`, with an 18 s process timeout. It persists the prior observer
+   state (`ok`, `slow` or `unavailable`) in the private `$STATE` directory and emits
+   the same bounded state-transition warnings as the plugin
+   (`OpenCode idle hold unavailable ...`, `OpenCode idle observation slow ...`,
+   `OpenCode idle hold restored ...`) to stderr and the journal, without raw
+   presenter output. It exits `0`, so a transient `unknown` sample does not mark
+   the user unit failed.
+4. **Apply and enablement** (`run_after_install-04-remote-opencode-service.sh.tmpl`).
+   When `remote_user_environment.idle_hold = true`, reload user units, enable
+   `opencode-idle-hold.timer`, and start it whenever `opencode-shared.service` is
+   active, **without restarting a healthy `opencode-shared.service`**. When
+   `idle_hold = false`, disable and stop the timer without interrupting active
+   sessions or erasing live holds.
+5. **In-process plugin** (`private_dot_config/dotfiles-ai/opencode-idle-hold/index.ts`).
+   It keeps immediate event-driven sampling on `setup()` and `eventTypes`, so busy
+   turns, shells and jobs acquire holds without waiting for the next 60 s tick.
+   When a location is evicted, teardown aborts only that location's event
+   subscription (`events.abort()`). It does not tear down process-wide coordination;
+   `observer.lock` serializes concurrent timer and plugin samples.
+
+**Acceptance.**
+- **Render and apply:** unit tests verify `opencode-idle-hold.timer`,
+  `opencode-idle-hold.service` and the `run_after_install-04` enablement and
+  disablement, without restarting a healthy `opencode-shared.service`.
+- **Tick wrapper:** tests verify the non-opted-in no-op (`exit 0`), `idle-v1`
+  publication with zero locations against a synthetic listener, exit `0` on
+  `unknown` (presenter `exit 75`), and the exact `unavailable`, `slow` and
+  `restored` messages persisted across invocations in `$STATE`, with raw paths and
+  tracebacks withheld.
+- **Plugin:** tests verify that evicting all locations (`release()` down to zero
+  active locations) aborts that location's event stream without aborting an
+  in-flight sample or breaking later location re-instantiation.
+- **Byte identity:** a check pins `dot_local/share/dotfiles-ai/remote-agent-hold.py`
+  to SHA-256 `f5ac3546171aade258f7a499359b57a8fc535fe0ee783a72f407376486550e08`.
+
 ## Qualification and recovery
 
 - Test with a fake clock and synthetic same-user clients: reconnect on the same port; two users with
@@ -187,10 +365,13 @@ host-wide inactivity and cannot override any independent host signal.
 | State and interaction | Required: the state/action table above distinguishes a parked client from a quiet, active turn. |
 | Boundary and data/trust | Required: user service → user plugin/presenter → bounded host request. Only the user-level watchdog addresses an owned client; power belongs to the host. |
 | Dependency/deployment | Required: prove the user signal before the host discounts UI CPU; reverse that order on rollback. |
-| Schema | Required: the observation/writer table distinguishes the existing numeric deadline from the proposed, enrolled-only idle record. |
+| Schema | Required: the observation/writer table distinguishes the existing numeric deadline from the enrolled-only idle record. The diagnostic grammar above is the only new payload. |
+| Interaction (request byte order) | Required: the request-step table above. A sequence diagram would repeat its single ordering rule. |
+| Interaction and lifecycle (heartbeat) | Required: the contract list in the heartbeat section covers the timer and plugin → `observer.lock` → presenter boundary and the zero-location and eviction lifecycle. A sequence diagram would repeat its single rule: the timer never depends on a loaded location. |
 | Quantitative | Not applicable: age and duration limits are acceptance boundaries, not measured trends. |
 
 **Text equivalent:** A managed client can reconnect to its user's service. A confirmed orphan
 is reported and retained for its owner. Live work renews a bounded hold. Only a successful idle
-observation may publish the proposed idle record. Owner: distribution maintainer;
+observation may publish the proposed idle record. A user timer, not a loaded
+location, sustains that observation every minute. Owner: distribution maintainer;
 source: this contract and the remote boot service. Revisit on runtime, launcher or hold-protocol changes.

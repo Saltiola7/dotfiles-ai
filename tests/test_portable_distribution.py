@@ -751,13 +751,18 @@ def test_local_data_renders_complete_configs(tmp_path: Path) -> None:
         chezmoi("-D", str(home), "cat", str(home / ".config/opencode/opencode.json")).stdout
     )
     assert config["localOption"] == {"kept": True}
-    assert config["provider"]["google-vertex-anthropic"]["options"] == {
-        "project": "example-project",
-        "location": "global",
-        "googleAuthOptions": {
-            "keyFilename": "/tmp/application_default_credentials.json"
-        },
-    }
+    if sys.platform == "linux":
+        assert config["providers"]["google-vertex"]["settings"] == {
+            "project": "example-project", "location": "global", "transport": "http",
+            "accessToken": "dotfiles-ai.isolated-vertex.v1",
+        }
+        assert "google-vertex-anthropic" not in config["provider"]
+        assert config["plugins"][0]["package"].endswith("/dotfiles-ai/opencode-vertex")
+    else:
+        assert config["provider"]["google-vertex-anthropic"]["options"] == {
+            "project": "example-project", "location": "global",
+            "googleAuthOptions": {"keyFilename": "/tmp/application_default_credentials.json"},
+        }
 
     assert config["provider"]["lmstudio"]["options"]["baseURL"] == "http://localhost:1234/v1"
     assert "theme" not in config

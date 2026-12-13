@@ -1,4 +1,5 @@
 {{- $references := dict -}}
+{{- $vertex := includeTemplate "vertex-project.tmpl" . | fromJson -}}
 {{- $prefectMCP := index .dotfiles_ai "prefect_mcp" | default dict -}}
 {{- $worktrees := printf "%s/.local/state/dbsctr/worktrees" .chezmoi.homeDir -}}
 {{- if .dotfiles_ai.state.root }}{{ $worktrees = printf "%s/dbsctr/worktrees" .dotfiles_ai.state.root }}{{ end -}}
@@ -17,6 +18,18 @@
   "compaction": {
     "preserve_recent_tokens": 65536
   },
+{{ if and $vertex.isolated $vertex.binding.project -}}
+  "providers": {
+    "google-vertex": {
+      "settings": {
+        "project": {{ $vertex.route.project | toJson }},
+        "location": {{ $vertex.route.location | toJson }},
+        "transport": "http",
+        "accessToken": "dotfiles-ai.isolated-vertex.v1"
+      }
+    }
+  },
+{{ end -}}
   "provider": {
     "openai": {
       "options": {
@@ -45,7 +58,7 @@
       }
     },
 {{- /* RHEL target without personal AI (INT-097): OpenAI defaults become Vertex Claude when Vertex is configured. */ -}}
-{{- $vertexOnly := and .dotfiles_ai.remote_user_environment.enabled (not .dotfiles_ai.personal_ai.enabled) (ne (includeTemplate "vertex-project.tmpl" . | trim) "") }}
+{{- $vertexOnly := and .dotfiles_ai.remote_user_environment.enabled (not .dotfiles_ai.personal_ai.enabled) $vertex.binding.project }}
 {{- $buildModel := "openai/gpt-6.2-sol" }}{{ $rndModel := "openai/gpt-6.2-astra" }}
 {{- $defaultModel := .dotfiles_ai.opencode.default_model }}{{ $smallModel := .dotfiles_ai.opencode.small_model }}
 {{- if $vertexOnly }}
@@ -53,30 +66,13 @@
 {{- if hasPrefix "openai/" $defaultModel }}{{ $defaultModel = "google-vertex/claude-opus-5-5@default" }}{{ end }}
 {{- if hasPrefix "openai/" $smallModel }}{{ $smallModel = "google-vertex/claude-sonnet-5-5@default" }}{{ end }}
 {{- end }}
-{{- $vertex_adc := .dotfiles_ai.opencode.vertex_credentials }}
-{{- if and .dotfiles_ai.remote_user_environment.enabled (eq $vertex_adc "") }}{{ $vertex_adc = printf "%s/.config/gcloud-vertex/application_default_credentials.json" .chezmoi.homeDir }}{{ end }}
-{{ if .dotfiles_ai.remote_user_environment.enabled -}}
-{{- /* RHEL target (INT-107): the built-in google-vertex provider follows the machine environment, else the local answers. */ -}}
-{{- $machineProject := env "GOOGLE_VERTEX_PROJECT" }}
-{{- $machineLocation := env "GOOGLE_VERTEX_LOCATION" }}
-{{- if or $machineProject .dotfiles_ai.opencode.vertex_project }}
-    "google-vertex": {
+{{ if and (not $vertex.isolated) $vertex.binding.project -}}
+    {{ if .dotfiles_ai.remote_user_environment.enabled }}"google-vertex"{{ else }}"google-vertex-anthropic"{{ end }}: {
       "options": {
-        "project": {{ if $machineProject }}"{env:GOOGLE_VERTEX_PROJECT}"{{ else }}{{ .dotfiles_ai.opencode.vertex_project | toJson }}{{ end }},
-        "location": {{ if $machineLocation }}"{env:GOOGLE_VERTEX_LOCATION}"{{ else }}{{ .dotfiles_ai.opencode.vertex_location | toJson }}{{ end }}{{ if $vertex_adc }},
+        "project": {{ $vertex.route.project | toJson }},
+        "location": {{ $vertex.route.location | toJson }}{{ with $vertex.binding.credentials }},
         "googleAuthOptions": {
-          "keyFilename": {{ $vertex_adc | toJson }}
-        }{{ end }}
-      }
-    },
-{{- end }}
-{{ else if .dotfiles_ai.opencode.vertex_project -}}
-    "google-vertex-anthropic": {
-      "options": {
-        "project": {{ .dotfiles_ai.opencode.vertex_project | toJson }},
-        "location": {{ .dotfiles_ai.opencode.vertex_location | toJson }}{{ if $vertex_adc }},
-        "googleAuthOptions": {
-          "keyFilename": {{ $vertex_adc | toJson }}
+          "keyFilename": {{ . | toJson }}
         }{{ end }}
       }
     },

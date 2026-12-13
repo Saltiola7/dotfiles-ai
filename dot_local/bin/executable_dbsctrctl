@@ -3303,14 +3303,18 @@ def read_cycle_record(root, path, label="Cycle Record", *, historical=False, max
                 validate_lineage_recovery(root, record)
             except (RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
                 fail("invalid lineage recovery custody")
-    if "external_completion" in record:
-        validate_external_completion(record)
     if "completion_contract" in record and not merge_completion(record):
         fail("invalid completion contract binding")
-    if "publication" in record:
+    published = "publication" in record or "merge_completion" in record
+    if "external_completion" in record:
+        # Direct completion from active or finalizing precedes any frozen publication.
+        if published:
+            fail("external completion conflicts with a frozen publication")
+        validate_external_completion(record)
+    elif published or (merge_completion(record) and record.get("state") in ("awaiting_merge", "completed")):
         validate_publication(record)
-    if "merge_completion" in record:
-        validate_merge_completion(record)
+        if record["state"] == "completed":
+            validate_merge_completion(record)
     if "completion_reconciliation" in record:
         with local_completion_git_context():
             validate_completion_reconciliation(root, record)
@@ -5295,9 +5299,11 @@ def github_remote_head(root, url, remote_ref, env):
     return git(root, "ls-remote", "--heads", url, remote_ref, env=env).stdout.split()
 
 
-def push_github_branch(root, url, remote_branch, env):
+def push_github_branch(root, url, remote_branch, env, head, before_issue):
     require_canonical_github_url(root, url, env)
-    git(root, "push", url, f"HEAD:{remote_branch}", env=env)
+    if before_issue is not None:
+        before_issue()
+    git(root, "push", url, f"{head}:refs/heads/{remote_branch}", env=env)
 
 
 def normalize_begin_delivery(root, args, delivery_branch):
@@ -5321,13 +5327,15 @@ def normalize_begin_delivery(root, args, delivery_branch):
     args.github_repository = repository
 
 
-def observe_follow_up(root, env, account, repository, number, feature, target, expected_head):
-    """Read one existing same-repository PR and its independently observed target."""
+def observe_follow_up(root, env, account, repository, number, feature, target, expected_head, *, historical=False):
+    """Require an open PR except when rechecking a completed draft's historical identity."""
     actor = external_github(root, env, "user")
     pull = external_github(root, env, f"repos/{repository}/pulls/{number}")
     if (not isinstance(actor, dict) or str(actor.get("login", "")).casefold() != account.casefold()
             or not isinstance(pull, dict) or type(pull.get("number")) is not int
-            or pull["number"] != number or pull.get("state") != "open"
+            or pull["number"] != number
+            or not (pull.get("state") == "open"
+                    or historical and pull.get("state") == "closed" and pull.get("merged") is True)
             or type(pull.get("draft")) is not bool
             or str(pull.get("html_url", "")).casefold() != f"https://github.com/{repository}/pull/{number}".casefold()):
         fail("follow-up native PR or account identity mismatch")
@@ -8837,7 +8845,7 @@ class ManagedInitiativeLaunch:
 
         checkout = common_git_dir(source).resolve()
         binding = self.binding()
-        if initiative_delivery_preference(source) != "auto" or binding["target_ref"] != "refs/heads/" + base_branch:
+        if binding["target_ref"] != "refs/heads/" + base_branch:
             fail("Initiative Auto enrollment is unavailable or changed")
         if self.fixture is None:
             policy = integration_policy_snapshot(source)
@@ -10167,12 +10175,11 @@ def inventory_policy_sources():
     if (not isinstance(policy, dict) or type(policy.get("schema_version")) is not int
             or policy["schema_version"] != 1 or set(policy) - {
                 "schema_version", "source_commit", "policy_digest", "root", "cache_root", "repositories", "naming",
-                "activation_binding", "delivery_preference", "reuse_discovery_approval"}
+                "activation_binding", *WORKFLOW_PREFERENCES}
             or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", policy.get("source_commit", ""))
             or policy.get("policy_digest") != workflow_policy_authority_digest(policy)):
         fail("inventory_policy_invalid")
-    workflow_policy_delivery_preference(policy)
-    workflow_policy_discovery_reuse(policy)
+    validate_workflow_preferences(policy)
 
     def local_path(value):
         if not isinstance(value, str) or not value or any(c in value for c in ("$", "\0", "\\")):
@@ -21819,11 +21826,14 @@ def preservation_policy_snapshot(root):
         fail("preservation_policy_unavailable")
 
 
+WORKFLOW_PREFERENCES = ("delivery_preference", "reuse_discovery_approval", "yolo")
+
+
 def workflow_policy_authority_digest(policy):
     # Keep the identity used by existing release, preservation and delivery
     # approvals stable when only the operator's launch preference changes.
     return pr_review_digest({key: value for key, value in policy.items()
-                             if key not in {"policy_digest", "delivery_preference", "reuse_discovery_approval"}})
+                             if key not in {"policy_digest", *WORKFLOW_PREFERENCES}})
 
 
 def workflow_policy_delivery_preference(policy) -> str | None:
@@ -21839,17 +21849,32 @@ def workflow_policy_delivery_preference(policy) -> str | None:
     return binding["value"]
 
 
-def workflow_policy_discovery_reuse(policy) -> bool:
-    if "reuse_discovery_approval" not in policy:
+def workflow_policy_boolean(policy, key: str) -> bool:
+    if key not in policy:
         return False
-    binding = policy["reuse_discovery_approval"]
+    binding = policy[key]
+    identity = {"preference": key} if key == "yolo" else {}
     if (not isinstance(binding, dict) or set(binding) != {"schema_version", "value", "digest"}
             or type(binding["schema_version"]) is not int or binding["schema_version"] != 1
             or type(binding["value"]) is not bool
             or binding["digest"] != pr_review_digest({
-                "schema_version": 1, "value": binding["value"], "policy_digest": policy.get("policy_digest")})):
-        fail("invalid workflow Discovery reuse preference binding")
+                **identity, "schema_version": 1, "value": binding["value"], "policy_digest": policy.get("policy_digest")})):
+        fail(f"invalid workflow {key} preference binding")
     return binding["value"]
+
+
+def workflow_policy_discovery_reuse(policy) -> bool:
+    return workflow_policy_boolean(policy, "reuse_discovery_approval")
+
+
+def workflow_policy_yolo(policy) -> bool:
+    return workflow_policy_boolean(policy, "yolo")
+
+
+def validate_workflow_preferences(policy) -> None:
+    workflow_policy_delivery_preference(policy)
+    workflow_policy_discovery_reuse(policy)
+    workflow_policy_yolo(policy)
 
 
 def initiative_delivery_preference(root: Path) -> str:
@@ -21899,8 +21924,7 @@ def activated_workflow_policy(root, validator_timeout=None):
     policy = json.loads(raw, object_pairs_hook=no_duplicate_keys)
     if not isinstance(policy, dict) or policy.get("policy_digest") != workflow_policy_authority_digest(policy):
         fail("preservation_policy_invalid")
-    workflow_policy_delivery_preference(policy)
-    workflow_policy_discovery_reuse(policy)
+    validate_workflow_preferences(policy)
     return policy
 
 
@@ -23626,13 +23650,12 @@ def pr_review_policy_snapshot(root):
         policy = json.loads(raw, object_pairs_hook=no_duplicate_keys)
         # The selected helper has validated optional activation metadata above;
         # it is not delivery authority and remains covered by the full digest.
-        if (not isinstance(policy, dict) or set(policy) - {"activation_binding", "delivery_preference", "reuse_discovery_approval"} != {"schema_version", "source_commit", "policy_digest",
-                "root", "cache_root", "repositories", "naming"}
+        if (not isinstance(policy, dict) or set(policy) - {"activation_binding", *WORKFLOW_PREFERENCES} != {
+                "schema_version", "source_commit", "policy_digest", "root", "cache_root", "repositories", "naming"}
                 or type(policy["schema_version"]) is not int or policy["schema_version"] != 1
                 or policy["policy_digest"] != workflow_policy_authority_digest(policy)):
             fail("pr_review_policy_invalid")
-        workflow_policy_delivery_preference(policy)
-        workflow_policy_discovery_reuse(policy)
+        validate_workflow_preferences(policy)
         common = common_git_dir(root).resolve()
         entries = [e for e in policy["repositories"] if (Path(e["repository"]) / ".git").resolve() == common]
         if len(entries) > 1:
@@ -24174,30 +24197,102 @@ def github_json(root, env, *args):
         fail("GitHub CLI returned invalid JSON")
 
 
-def deliver_draft_pr(root, record, env=None):
+def publication_custody(root):
+    """Use the private object writer without implying coordinator enrollment."""
+    owner = integration_lifecycle_owner()
+    store = owner.Custody(common_git_dir(root).resolve())
+    # The presence of dbsctr/integration selects protected retirement checks.
+    store.directory = store.common / "dbsctr/publication"
+    return store
+
+
+class FeaturePublication:
+    """Private immutable effect claims. The caller holds both publication locks."""
+
+    def __init__(self, root, record, mode, *, observe_only=False):
+        self.root, self.record, self.mode = root, record, mode
+        self.owner = integration_lifecycle_owner()
+        self.custody = publication_custody(root)
+        self.directory = self.custody.directory / self.owner.digest(record["cycle_id"])
+        self.head = record["commits"][-1]["id"]
+        self.identity = self.owner.digest({"schema_version": 1, "cycle": record["cycle_id"], "mode": mode,
+                                          "head": self.head, "frozen": publication_identity(record)})
+        self.observe_only = observe_only
+        self.managed = record.get("initiative_approval", {}).get("method") == "initiative_auto"
+        if record["state"] == "finalizing" and not self.retained("prepared"):
+            # Pre-claim generations may already have sent either request.
+            self.observe_only = True
+
+    def retained(self, operation):
+        try:
+            raw = self.custody._read(self.directory / operation)
+        except FileNotFoundError:
+            return False
+        if raw != self.owner.canonical({"publication": self.identity, "operation": operation}):
+            fail("publication claim does not match this cycle and head")
+        return True
+
+    def record_step(self, operation):
+        self.custody._write(self.directory / operation,
+                            self.owner.canonical({"publication": self.identity, "operation": operation}))
+
+    def _pull_claim(self, url):
+        repository = self.record["delivery"]["github"]["repository"]
+        if not isinstance(url, str) or not re.fullmatch(
+                r"https://github\.com/" + re.escape(repository) + r"/pull/[1-9][0-9]{0,15}", url):
+            fail("publication pull request identity is invalid")
+        return self.owner.canonical({"publication": self.identity, "url": url})
+
+    def bind_pull(self, url):
+        self.custody._write(self.directory / "pull", self._pull_claim(url))
+
+    def verify_pull(self, url):
+        # Older completed drafts predate the claim directory. Never create evidence on readback.
+        if os.path.lexists(self.directory) and self.custody._read(self.directory / "pull") != self._pull_claim(url):
+            fail("historical pull request differs from the retained publication")
+
+    @contextlib.contextmanager
+    def claim(self, operation):
+        if self.observe_only or self.retained(operation):
+            fail(f"publication {operation} unresolved; inspect the retained claim")
+        with initiative_publication_fence(self.root, self.record, self.mode) as before_issue:
+            if (git(self.root, "rev-parse", "HEAD").stdout.strip() != self.head
+                    or branch(self.root) != self.record["delivery"]["branch"]
+                    or not self.retained("prepared") or self.retained(operation)):
+                fail("publication source or claim changed before issue")
+            self.record_step(operation)
+            # The effect owner checks after its last Git or provider read, still under this lock.
+            yield before_issue
+
+
+def deliver_draft_pr(root, record, env=None, publication=None):
     delivery = record["delivery"]
     github = delivery["github"]
     env = env or github_environment(github["account"])
     follow_up = validate_follow_up(root, record)
-    mode = integration_publication_mode(root, record)
+    mode = publication.mode if publication else integration_publication_mode(root, record)
     ready = mode in {"pr", "ordinary", "admin"}
     if follow_up is not None:
         expected_head = git(root, "rev-parse", "HEAD").stdout.strip()
         _, pull = observe_follow_up(
             root, env, github["account"], github["repository"], follow_up["number"],
             delivery["branch"], delivery["base_branch"], expected_head)
-        if mode == "pr":
-            pull = integration_ready_pull(root, record, env, follow_up["number"], expected_head)
+        if mode == "pr" and pull["draft"]:
+            with publication.claim("ready") if publication else contextlib.nullcontext() as before_issue:
+                pull = integration_ready_pull(root, record, env, follow_up["number"], expected_head,
+                                              before_issue=before_issue)
         return {"number": pull["number"], "url": pull["html_url"], "draft": pull["draft"],
                 "state": "OPEN", "verified_at": now()}
-    fields = "number,url,isDraft,state,baseRefName,headRefName,headRepositoryOwner"
+    fields = "number,url,isDraft,state,baseRefName,headRefName,headRepositoryOwner,headRepository,headRefOid"
     owner = github["repository"].partition("/")[0]
     head = f"{owner}:{delivery['branch']}"
     existing = github_json(
         root, env, "pr", "list", "--repo", github["repository"], "--head", delivery["branch"],
         "--state", "open", "--limit", "100", "--json", fields,
     )
-    if not isinstance(existing, list):
+    if (not isinstance(existing, list) or len(existing) >= 100 or any(
+            not isinstance(row, dict) or not isinstance(row.get("headRepositoryOwner"), dict)
+            or not isinstance(row["headRepositoryOwner"].get("login"), str) for row in existing)):
         fail("GitHub returned invalid pull requests for the feature branch")
     existing = [pull_request for pull_request in existing
                 if pull_request.get("headRepositoryOwner", {}).get("login") == owner
@@ -24205,6 +24300,8 @@ def deliver_draft_pr(root, record, env=None):
     if len(existing) > 1:
         fail("GitHub returned ambiguous pull requests for the feature branch")
     if existing:
+        if publication and publication.managed and not publication.retained("create"):
+            fail("managed publication has no claim for this existing pull request")
         pull_request = existing[0]
     else:
         title = f"{record['cycle_id']}: {record['context']} improvement"
@@ -24213,27 +24310,42 @@ def deliver_draft_pr(root, record, env=None):
             "--base", delivery["base_branch"], "--head", head, "--title", title, "--body", body]
         if not ready:
             command.append("--draft")
-        result = subprocess.run(command, cwd=root, env=env, text=True, capture_output=True,
-                                timeout=initiative_publication_timeout(30))
+        with publication.claim("create") if publication else contextlib.nullcontext() as before_issue:
+            if before_issue is not None:
+                before_issue()
+            result = subprocess.run(command, cwd=root, env=env, text=True, capture_output=True,
+                                    timeout=initiative_publication_timeout(30))
         if result.returncode or not result.stdout.strip():
             fail(result.stderr.strip() or "GitHub draft pull request creation failed")
+        if publication:
+            publication.bind_pull(result.stdout.strip())
         pull_request = github_json(
             root, env, "pr", "view", result.stdout.strip(), "--repo", github["repository"],
             "--json", fields,
         )
-    if (ready and isinstance(pull_request, dict) and pull_request.get("isDraft") is True
-            and type(pull_request.get("number")) is int):
-        final = integration_ready_pull(root, record, env, pull_request["number"],
-                                       git(root, "rev-parse", "HEAD").stdout.strip())
-        pull_request = {**pull_request, "isDraft": final["draft"]}
-    if (not isinstance(pull_request, dict) or pull_request.get("isDraft") is not (not ready)
-            or pull_request.get("state") != "OPEN"
+    if publication:
+        if (not isinstance(pull_request, dict) or pull_request.get("headRefOid") != publication.head
+                or not isinstance(pull_request.get("headRepository"), dict)
+                or pull_request["headRepository"].get("name") != github["repository"].partition("/")[2]
+                or pull_request.get("url") != f"https://github.com/{github['repository']}/pull/{pull_request.get('number')}"):
+            fail("publication pull request has a different repository, identity or head")
+    if (not isinstance(pull_request, dict) or pull_request.get("state") != "OPEN"
             or pull_request.get("baseRefName") != delivery["base_branch"]
             or pull_request.get("headRefName") != delivery["branch"]
-            or pull_request.get("headRepositoryOwner", {}).get("login") != owner
+            or not isinstance(pull_request.get("headRepositoryOwner"), dict)
+            or pull_request["headRepositoryOwner"].get("login") != owner
             or type(pull_request.get("number")) is not int or pull_request["number"] < 1
             or not isinstance(pull_request.get("url"), str)
             or not pull_request["url"].startswith("https://github.com/")):
+        fail("GitHub pull request is not the expected open draft")
+    if publication:
+        publication.bind_pull(pull_request["url"])
+    if ready and pull_request.get("isDraft") is True and not (publication and publication.managed):
+        with publication.claim("ready") if publication else contextlib.nullcontext() as before_issue:
+            final = integration_ready_pull(root, record, env, pull_request["number"],
+                                           git(root, "rev-parse", "HEAD").stdout.strip(), before_issue=before_issue)
+        pull_request = {**pull_request, "isDraft": final["draft"]}
+    if pull_request.get("isDraft") is not (not ready):
         fail("GitHub pull request is not the expected open draft")
     return {
         "number": pull_request["number"], "url": pull_request["url"], "draft": not ready,
@@ -24258,7 +24370,7 @@ def batch_lock(root, identifier):
             fail("batch lock is unsafe")
         os.fchmod(descriptor, 0o600)
         fcntl.flock(descriptor, fcntl.LOCK_EX)
-        yield
+        yield descriptor
     finally:
         os.close(descriptor)
 
@@ -24266,7 +24378,13 @@ def batch_lock(root, identifier):
 def serialized_batch(function):
     def command(args):
         root = root_dir()
-        with batch_lock(root, batch_id(args.batch_id)):
+        identifier = batch_id(args.batch_id)
+        with batch_lock(root, identifier) as descriptor:
+            if function.__name__ == "command_batch_integrate":
+                return function(args, descriptor)
+            if os.path.lexists(
+                    batch_intent_path(batch_path(root, identifier))):
+                fail("batch recovery required before another operation")
             return function(args)
     return command
 
@@ -24285,14 +24403,35 @@ def load_batch(root, identifier):
     if not path.is_file() or path.is_symlink():
         fail("batch is missing")
     try:
-        value = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError):
+        raw = path.read_bytes()
+        if len(raw) > BATCH_CLAIM_RECORD:
+            fail("batch metadata is invalid")
+        value = json.loads(raw.decode("utf-8"), object_pairs_hook=no_duplicate_keys)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, RuntimeError):
         fail("batch metadata is invalid")
-    if (value.get("schema_version") not in (1, 2) or value.get("batch_id") != identifier
+    if (not isinstance(value, dict) or value.get("schema_version") not in (1, 2, 3)
+            or value.get("batch_id") != identifier
             or value.get("branch") != f"rnd/batch/{identifier}"
-            or value.get("worktree") != str(batch_worktree(root, identifier))):
+            or value.get("worktree") != str(batch_worktree(root, identifier))
+            # Schema 3 is readable only with its closed field set and checkpoint reference.
+            or (value["schema_version"] == 3 and not (
+                BATCH_OPEN_FIELDS <= set(value) <= BATCH_SCHEMA3_FIELDS
+                and claim_positive(value.get("generation"))
+                and claim_digest(value.get("claim_digest"))))):
         fail("batch metadata is invalid")
     return path, value
+
+
+# A claimed schema 3 record carries these unchanged and adds only generation and claim_digest.
+BATCH_OPEN_FIELDS = frozenset({
+    "batch_id", "branch", "base", "worktree", "sources", "state", "graphify", "graphify_policy_set",
+    "github", "created_at"})
+BATCH_SCHEMA3_FIELDS = BATCH_OPEN_FIELDS | frozenset({
+    "schema_version", "generation", "claim_digest", "updated_at"})
+
+
+def batch_claimed(value):
+    return value.get("schema_version") == 3
 
 
 def batch_source_tip(value):
@@ -24330,15 +24469,15 @@ def recover_batch_merges(worktree, value, source_heads):
     head = git(worktree, "rev-parse", "HEAD").stdout.strip()
     if head == expected:
         return []
-    candidates = {sha: (source, sha) for source, sha, _record in source_heads}
     recovered, entries = [], []
     known = {item["branch"] for item in value["sources"]}
-    for commit in git(worktree, "rev-list", "--first-parent", "--reverse", f"{expected}..{head}").stdout.splitlines():
+    commits = git(worktree, "rev-list", "--first-parent", "--reverse", f"{expected}..{head}").stdout.splitlines()
+    if len(commits) > len(source_heads):
+        return []
+    for commit, (source, sha, _record) in zip(commits, source_heads):
         parents = git(worktree, "show", "-s", "--format=%P", commit).stdout.split()
-        candidate = candidates.get(parents[1]) if len(parents) == 2 and parents[0] == expected else None
-        if candidate is None or candidate[0] in known:
+        if parents != [expected, sha] or source in known:
             return []
-        source, sha = candidate
         entries.append({"branch": source, "sha": sha, "merge": commit})
         recovered.append(source)
         known.add(source)
@@ -24421,7 +24560,8 @@ def graphify_finalization_transaction(worktree, output):
             index_backup.unlink(missing_ok=True)
 
 
-def completed_source(root, source, sha):
+def completed_deliveries(root, source, sha):
+    """Cycle records of completed draft-PR deliveries at this exact branch and published head."""
     matches = []
     for path in (cycle_dir(root) / "cycles").glob("*.json"):
         try:
@@ -24433,6 +24573,11 @@ def completed_source(root, source, sha):
                 and delivery.get("branch") == source
                 and delivery.get("published_feature_head") == sha):
             matches.append(record)
+    return matches
+
+
+def completed_source(root, source, sha):
+    matches = completed_deliveries(root, source, sha)
     if len(matches) != 1:
         fail("batch source is not one completed DBSCTR draft-PR delivery")
     return matches[0]
@@ -24476,40 +24621,203 @@ def batch_source(root, source):
     return sha, completed_source(root, source, sha)
 
 
-@serialized_batch
-def command_batch_integrate(args):
-    root = root_dir()
-    identifier = batch_id(args.batch_id)
-    sources = list(dict.fromkeys(args.source))
-    if len(sources) != len(args.source):
-        fail("batch source is duplicated")
-    git(root, "fetch", "origin", "main")
-    source_heads = [(source, *batch_source(root, source)) for source in sources]
-    if args.preview:
-        parent = Path(tempfile.mkdtemp(prefix=f"dbsctr-batch-{identifier}-"))
-        temporary = parent / "worktree"
-        added = False
+class BatchTrialConflict(RuntimeError):
+    """A detached trial conflict; a frozen claim closes its member with this failure."""
+
+
+def preview_batch_merges(root, identifier, base, source_heads):
+    """Build the entire ordered sequence without advancing the owned batch ref."""
+    parent = Path(tempfile.mkdtemp(prefix=f"dbsctr-batch-{identifier}-"))
+    temporary = parent / "worktree"
+    added = False
+    try:
+        git(root, "worktree", "add", "--detach", str(temporary), base)
+        added = True
+        entries = []
+        previous = base
+        for source, sha, _record in source_heads:
+            trial = git(temporary, "merge", "--no-ff", "--no-edit", sha, check=False)
+            if trial.returncode:
+                # Conflict messages can land on stdout, stderr, or both.
+                # Read index state and do not forward merge or hook output.
+                unmerged = git(temporary, "ls-files", "--unmerged", "--format=%(objectname)",
+                               check=False)
+                if unmerged.returncode:
+                    fail("batch trial merge failed; conflict state unavailable")
+                if unmerged.stdout.strip():
+                    raise BatchTrialConflict("batch trial merge conflict; owned integration was not advanced")
+                fail("batch trial merge failed without unmerged entries")
+            merge = git(temporary, "rev-parse", "HEAD").stdout.strip()
+            if git(temporary, "show", "-s", "--format=%P", merge).stdout.split() != [previous, sha]:
+                fail("batch trial did not produce the exact requested merge")
+            entries.append({"branch": source, "sha": sha, "merge": merge})
+            previous = merge
+        return previous, entries
+    finally:
+        if added:
+            removed = git(root, "worktree", "remove", "--force", str(temporary), check=False)
+            if removed.returncode:
+                fail(removed.stderr.strip() or "cannot remove batch preview worktree")
+        shutil.rmtree(parent)
+
+
+def batch_preview_digest(root, value, base, tip, sources):
+    return continuation_digest({
+        "schema_version": 1, "kind": "dbsctr-batch-preview",
+        "repository": value["github"]["repository"].casefold(),
+        "origin": git(root, "remote", "get-url", "origin").stdout.strip(),
+        "batch_id": value["batch_id"], "batch_branch": value["branch"],
+        "base": base, "integration_tip": tip, "sources": sources,
+    })
+
+
+def batch_intent_path(path):
+    return path.with_suffix(".pending")
+
+
+# Only this custodian inherits the held lock. It drops inheritance before
+# starting Git, and publishes terminal evidence only after waiting for Git.
+# If the custodian itself is lost, no terminal evidence means recovery holds.
+BATCH_REF_WRITER = r'''
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+descriptor, target, candidate, seal = sys.argv[1:]
+os.set_inheritable(int(descriptor), False)
+path = Path(target)
+result = subprocess.run(
+    ["git", "merge", "--ff-only", "--no-overwrite-ignore", candidate],
+    close_fds=True, capture_output=True,
+)
+fd, temporary = tempfile.mkstemp(dir=path.parent)
+try:
+    with os.fdopen(fd, "w", encoding="ascii") as handle:
+        handle.write(seal + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, path)
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+finally:
+    Path(temporary).unlink(missing_ok=True)
+if result.returncode:
+    try:
+        os.write(2, result.stderr[:8192])
+    except BrokenPipeError:
+        pass
+sys.exit(result.returncode if result.returncode >= 0 else 128 - result.returncode)
+'''
+
+
+def batch_drained_path(pending: Path) -> Path:
+    return pending.with_suffix(".drained")
+
+
+def batch_require_drained(pending: Path, seal: str) -> None:
+    path = batch_drained_path(pending)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        fail("batch ref writer drainage is unconfirmed; preserve recovery intent")
+    with os.fdopen(fd, "rb") as handle:
+        details = os.fstat(handle.fileno())
+        if (not stat.S_ISREG(details.st_mode) or details.st_uid != os.getuid()
+                or stat.S_IMODE(details.st_mode) != 0o600 or details.st_nlink != 1
+                or handle.read(66) != (seal + "\n").encode("ascii")):
+            fail("batch ref writer drainage is unconfirmed; preserve recovery intent")
+
+
+def batch_finish_intent(pending: Path) -> None:
+    pending.unlink()
+    fsync_directory(pending.parent)
+    batch_drained_path(pending).unlink(missing_ok=True)
+    fsync_directory(pending.parent)
+
+
+def batch_read_pending(root, pending, value):
+    """Read the one pending old/new intent once its identity and lineage are proven."""
+    directory = pending.parent.lstat()
+    if (not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.getuid()
+            or stat.S_IMODE(directory.st_mode) != 0o700):
+        fail("batch recovery directory is unsafe")
+    fd = os.open(pending, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as handle:
+        details = os.fstat(handle.fileno())
+        if (not stat.S_ISREG(details.st_mode) or details.st_uid != os.getuid()
+                or stat.S_IMODE(details.st_mode) != 0o600 or details.st_nlink != 1):
+            fail("batch recovery intent is unsafe")
         try:
-            base = git(root, "rev-parse", "refs/remotes/origin/main").stdout.strip()
-            git(root, "worktree", "add", "--detach", str(temporary), base)
-            added = True
-            for _source, sha, _record in source_heads:
-                git(temporary, "merge", "--no-ff", "--no-edit", sha)
-            print(json.dumps({"batch_id": identifier, "preview": True,
-                              "head": git(temporary, "rev-parse", "HEAD").stdout.strip()}, sort_keys=True))
-        finally:
-            if added:
-                removed = git(root, "worktree", "remove", "--force", str(temporary), check=False)
-                if removed.returncode:
-                    fail(removed.stderr.strip() or "cannot remove batch preview worktree")
-            shutil.rmtree(parent)
-        return
-    path, value = load_batch(root, identifier)
-    if value.get("state", "open") != "open":
-        fail("batch source admission is closed")
-    worktree = Path(value["worktree"])
-    if not worktree.is_dir() or status_paths(worktree):
-        fail("batch worktree is missing or dirty")
+            payload = handle.read(1024 * 1024 + 1)
+            if len(payload) > 1024 * 1024:
+                fail("batch recovery intent is too large")
+            intent = json.loads(payload, object_pairs_hook=no_duplicate_keys)
+            body = intent["body"]
+            if (set(intent) != {"body", "digest"}
+                    or intent["digest"] != continuation_digest(body)
+                    or set(body) != {"schema", "common_dir", "old", "new", "preview", "nonce"}
+                    or body["schema"] != 1
+                    or body["common_dir"] != str(common_git_dir(root).resolve())):
+                fail("batch recovery intent identity is invalid")
+            old, new = body["old"], body["new"]
+            if not all(old[k] == new[k] == value[k]
+                       for k in ("base", "batch_id", "branch", "worktree", "github")):
+                fail("batch recovery record identity is invalid")
+            if (old.get("state", "open") != "open" or new.get("state", "open") != "open"
+                    or len(new["sources"]) <= len(old["sources"])
+                    or new["sources"][:len(old["sources"])] != old["sources"]):
+                fail("batch recovery source lineage is invalid")
+            if body["preview"] is not None:
+                suffix = new["sources"][len(old["sources"]):]
+                expected = batch_preview_digest(root, old, old["base"], batch_source_tip(old),
+                                                [[row["branch"], row["sha"]] for row in suffix])
+                if body["preview"] != expected:
+                    fail("batch recovery preview binding is invalid")
+        except (KeyError, TypeError, ValueError, AttributeError):
+            fail("batch recovery intent is malformed")
+    return intent
+
+
+def batch_pending_outcome(root, path, pending, value, worktree):
+    """Classify one sealed intent against the actual record and tip; the ref is never written."""
+    intent = batch_read_pending(root, pending, value)
+    try:
+        old, new = intent["body"]["old"], intent["body"]["new"]
+        batch_require_drained(pending, intent["digest"])
+        head = git(worktree, "rev-parse", "HEAD").stdout.strip()
+        if value == old and head == batch_source_tip(old):
+            validate_batch_tip(worktree, old)
+            return "not_applied", old, intent
+        if value in (old, new) and head == batch_source_tip(new):
+            validate_batch_tip(worktree, new)
+            if value == old:
+                private_json(path, new, strict=True)
+            else:
+                # A previous writer may have died after replace but before fsync.
+                fsync_directory(path.parent)
+            return ("reconciled" if value == old else "already_committed"), new, intent
+        fail("batch recovery refuses unexplained ref or publication state")
+    except (KeyError, TypeError, ValueError, AttributeError):
+        fail("batch recovery intent is malformed")
+
+
+def batch_reconcile_local(root, path, value, worktree):
+    pending = batch_intent_path(path)
+    if not os.path.lexists(pending):
+        validate_batch_tip(worktree, value)
+        return "no_pending"
+    status, _record, _intent = batch_pending_outcome(root, path, pending, value, worktree)
+    batch_finish_intent(pending)
+    return status
+
+
+def batch_graphify_admission(root, value, source_heads):
+    """Return the one Graphify selection these sources may carry, or refuse the set."""
     selections = [record.get("applicability_plan", {}).get("graphify")
                   for _source, _sha, record in source_heads]
     selected = [selection for selection in selections if selection is not None]
@@ -24521,15 +24829,67 @@ def command_batch_integrate(args):
     if selected:
         for selection, (_source, sha, _record) in zip(selections, source_heads):
             validate_graphify_selection(root, selection, sha)
-    value.update({"schema_version": 2, "graphify": incoming, "graphify_policy_set": True})
-    recovered = recover_batch_merges(worktree, value, source_heads)
-    if recovered:
-        value["updated_at"] = now()
-        private_json(path, value)
-        if set(recovered) == set(sources):
-            print(json.dumps(value, sort_keys=True))
+    return incoming
+
+
+def batch_invoke_ref_writer(worktree, lock_descriptor, pending, candidate, seal):
+    """Start the one lock-inheriting custodian that fast-forwards the owned ref."""
+    return subprocess.run(
+        [sys.executable, "-I", "-S", "-B", "-c", BATCH_REF_WRITER,
+         str(lock_descriptor), str(batch_drained_path(pending)), candidate, seal],
+        cwd=worktree, env=git_environment(GIT_REPOSITORY_ENV),
+        pass_fds=(lock_descriptor,), start_new_session=True, capture_output=True, text=True,
+    )
+
+
+@serialized_batch
+def command_batch_integrate(args, lock_descriptor: int):
+    root = root_dir()
+    identifier = batch_id(args.batch_id)
+    path, value = load_batch(root, identifier)
+    if batch_claimed(value):
+        fail("claimed batch custody refuses ordinary integration; only its frozen claim may advance the ref")
+    worktree = Path(value["worktree"])
+    if not worktree.is_dir() or branch(worktree) != value["branch"] or status_paths(worktree):
+        fail("batch worktree is missing, dirty, or not on its owned branch")
+    if args.recover_local:
+        if args.source:
+            fail("batch recovery takes no source arguments")
+        status = batch_reconcile_local(root, path, value, worktree)
+        print(json.dumps({"batch_id": identifier, "recovery": status}, sort_keys=True))
+        return
+    if os.path.lexists(batch_intent_path(path)):
+        fail("batch recovery required; use --recover-local")
+    if not args.source:
+        fail("batch integration requires --source")
+    sources = list(dict.fromkeys(args.source))
+    if len(sources) != len(args.source):
+        fail("batch source is duplicated")
+    if not args.preview and not args.manual and args.expected_preview_digest is None:
+        fail("batch apply requires --expected-preview-digest from a fresh local --preview (or explicit --manual)")
+    if args.expected_preview_digest is not None:
+        require_begin_digest(args.expected_preview_digest, "--expected-preview-digest")
+    git(root, "fetch", "origin", "main")
+    source_heads = [(source, *batch_source(root, source)) for source in sources]
+    if value.get("state", "open") != "open":
+        fail("batch source admission is closed")
+    base = git(root, "rev-parse", "refs/remotes/origin/main").stdout.strip()
+    tip = git(worktree, "rev-parse", "HEAD").stdout.strip()
+    if args.preview or not args.manual:
+        digest = batch_preview_digest(root, value, base, tip,
+                                      [[source, sha] for source, sha, _ in source_heads])
+        if args.expected_preview_digest is not None and args.expected_preview_digest != digest:
+            fail("batch preview input drifted; run a fresh local --preview")
+        if base != value["base"]:
+            fail("protected base branch drifted")
+        validate_batch_tip(worktree, value)
+        if args.preview:
+            head, _entries = preview_batch_merges(root, identifier, tip, source_heads)
+            print(json.dumps({"batch_id": identifier, "preview": True, "head": head,
+                              "preview_digest": digest, "preview_schema_version": 1}, sort_keys=True))
             return
-    validate_batch_tip(worktree, value)
+    incoming = batch_graphify_admission(root, value, source_heads)
+    value.update({"schema_version": 2, "graphify": incoming, "graphify_policy_set": True})
     if git(root, "rev-parse", "refs/remotes/origin/main").stdout.strip() != value["base"]:
         fail("protected base branch drifted")
     recorded = {item["branch"] for item in value["sources"]}
@@ -24540,12 +24900,49 @@ def command_batch_integrate(args):
         current = git(root, "rev-parse", f"refs/remotes/origin/{item['branch']}").stdout.strip()
         if current != item["sha"]:
             fail("batch source drifted")
-    for source, sha, _record in source_heads:
-        git(worktree, "merge", "--no-ff", "--no-edit", sha)
-        value["sources"].append({"branch": source, "sha": sha,
-                                 "merge": git(worktree, "rev-parse", "HEAD").stdout.strip()})
+    recovered = recover_batch_merges(worktree, value, source_heads)
+    validate_batch_tip(worktree, value)
+    if recovered:
         value["updated_at"] = now()
         private_json(path, value)
+    remaining = source_heads[len(recovered):]
+    if remaining:
+        expected = batch_source_tip(value)
+        candidate, entries = preview_batch_merges(root, identifier, expected, remaining)
+        git(root, "fetch", "origin", "main")
+        if git(root, "rev-parse", "refs/remotes/origin/main").stdout.strip() != value["base"]:
+            fail("protected base branch drifted")
+        for item in [*value["sources"], *entries]:
+            git(root, "fetch", "origin", item["branch"])
+            if git(root, "rev-parse", f"refs/remotes/origin/{item['branch']}").stdout.strip() != item["sha"]:
+                fail("batch source drifted")
+        if branch(worktree) != value["branch"] or status_paths(worktree):
+            fail("owned batch worktree changed during trial")
+        validate_batch_tip(worktree, value)
+        _marker_path, marker = load_batch(root, identifier)
+        if batch_source_tip(marker) != expected:
+            fail("batch publication marker drifted")
+        proposed = {**value, "sources": [*value["sources"], *entries], "updated_at": now()}
+        intent = {"schema": 1, "common_dir": str(common_git_dir(root).resolve()),
+                  "old": marker, "new": proposed, "preview": args.expected_preview_digest,
+                  "nonce": os.urandom(32).hex()}
+        pending = batch_intent_path(path)
+        envelope = {"body": intent, "digest": continuation_digest(intent)}
+        if len(json.dumps(envelope, sort_keys=True, separators=(",", ":")).encode()) + 1 > 1024 * 1024:
+            fail("batch recovery intent is too large")
+        private_json(pending, envelope, strict=True)
+        # Git updates the checked-out branch and working state as one native
+        # fast-forward from its observed old HEAD. No per-source ref writes.
+        result = batch_invoke_ref_writer(worktree, lock_descriptor, pending, candidate, envelope["digest"])
+        batch_require_drained(pending, envelope["digest"])
+        if result.returncode:
+            fail(result.stderr.strip() or "batch ref writer failed; use --recover-local")
+        if branch(worktree) != value["branch"] or git(worktree, "rev-parse", "HEAD").stdout.strip() != candidate:
+            fail("batch fast-forward outcome is uncertain; reconcile before retry")
+        validate_batch_tip(worktree, proposed)
+        private_json(path, proposed, strict=True)
+        batch_finish_intent(pending)
+        value = proposed
     print(json.dumps(value, sort_keys=True))
 
 
@@ -24554,6 +24951,8 @@ def command_batch_finalize(args):
     root = root_dir()
     identifier = batch_id(args.batch_id)
     path, value = load_batch(root, identifier)
+    if batch_claimed(value):
+        batch_claim_require_settled(root, value)
     if value.get("state", "open") != "open":
         fail("batch source admission is closed")
     selection = value.get("graphify")
@@ -24566,7 +24965,9 @@ def command_batch_finalize(args):
     current_head = git(worktree, "rev-parse", "HEAD").stdout.strip()
     if current_head != source_head:
         graph = batch_graph_value(worktree, value, source_head, current_head)
-        value.update({"schema_version": 2, "state": "finalized", "finalized_at": now(), "graph": graph})
+        # A claimed batch is never downgraded to an unclaimed schema.
+        value.update({"schema_version": max(2, value["schema_version"]), "state": "finalized",
+                      "finalized_at": now(), "graph": graph})
         private_json(path, value)
         print(json.dumps({"batch_id": identifier, "state": value["state"], "graph": graph},
                          sort_keys=True, separators=(",", ":")))
@@ -24610,8 +25011,8 @@ def command_batch_finalize(args):
         git(worktree, "commit", "-m", f"chore(graphify): finalize {identifier}")
     commit = git(worktree, "rev-parse", "HEAD").stdout.strip()
     graph = batch_graph_value(worktree, value, source_head, commit)
-    value.update({"schema_version": 2, "state": "finalized", "finalized_at": now(),
-                  "graph": graph})
+    value.update({"schema_version": max(2, value["schema_version"]), "state": "finalized",
+                  "finalized_at": now(), "graph": graph})
     private_json(path, value)
     print(json.dumps({"batch_id": identifier, "state": value["state"], "graph": value["graph"]},
                      sort_keys=True, separators=(",", ":")))
@@ -24622,6 +25023,8 @@ def command_batch_record_dvc_push(args):
     root = root_dir()
     identifier = batch_id(args.batch_id)
     path, value = load_batch(root, identifier)
+    if batch_claimed(value):
+        batch_claim_require_settled(root, value)
     graph = value.get("graph", {})
     if value.get("state") != "finalized" or not graph.get("requires_dvc_push"):
         fail("batch does not require DVC push evidence")
@@ -24639,6 +25042,8 @@ def command_batch_publish(args):
     if batch_id(args.confirm) != identifier:
         fail("batch confirmation does not match")
     path, value = load_batch(root, identifier)
+    if batch_claimed(value):
+        batch_claim_require_settled(root, value)
     worktree = Path(value["worktree"])
     if not value["sources"] or not worktree.is_dir() or status_paths(worktree):
         fail("batch is not ready for publication")
@@ -24663,6 +25068,749 @@ def command_batch_publish(args):
     value["published_at"] = now()
     private_json(path, value)
     print(json.dumps({"batch_id": identifier, "pull_request": pull_request}, sort_keys=True))
+
+
+# Offline frozen batch claims (#452). No command, flag, environment variable,
+# policy or ordinary batch-integrate invocation reaches this protocol. Only an
+# in-process caller supplies the ordered members, policy, check plan and evidence
+# gate; an absent gate is unavailable before any admission, trial merge or provider.
+BATCH_CLAIM_RECORD = 1024 * 1024
+CLAIM_OUTCOMES = ("landed", "not_issued", "not_applied", "failed", "invalidated")
+
+
+def claim_bounded(value, limit):
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        return len(value.encode()) <= limit
+    except UnicodeEncodeError:
+        return False
+
+
+def claim_text(value):
+    return claim_bounded(value, 512)
+
+
+def claim_path(value):
+    return isinstance(value, str) and value.startswith("/") and claim_bounded(value, 4096)
+
+
+def claim_oid(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40,64}", value) is not None
+
+
+def claim_digest(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def claim_positive(value):
+    return type(value) is int and 0 < value <= 2**53 - 1
+
+
+def claim_count(value):
+    return type(value) is int and 0 <= value <= 2**53 - 1
+
+
+def claim_batch(value):
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}", value) is not None
+
+
+def claim_ref(value):
+    return (isinstance(value, str)
+            and re.fullmatch(r"refs/heads/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*", value) is not None
+            and all(not part.startswith(".") and not part.endswith(".lock")
+                    for part in value.split("/")[2:]))
+
+
+def claim_source(value):
+    return claim_ref(value) and value.startswith("refs/heads/dbsctr/")
+
+
+def claim_version(value):
+    return type(value) is int and value == 1
+
+
+def claim_outcome(value):
+    return isinstance(value, str) and value in CLAIM_OUTCOMES
+
+
+def claim_reason(value):
+    return isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", value) is not None
+
+
+def claim_valid(value, rule):
+    """One closed record: every field present, none extra, each within its bound."""
+    if callable(rule):
+        return rule(value)
+    if isinstance(rule, dict):
+        return (isinstance(value, dict) and set(value) == set(rule)
+                and all(claim_valid(value[name], item) for name, item in rule.items()))
+    low, high, item = rule
+    return (isinstance(value, list) and low <= len(value) <= high
+            and all(claim_valid(entry, item) for entry in value))
+
+
+CLAIM_CHECK = {"check_id": claim_text, "definition_digest": claim_digest, "producer": claim_text,
+               "run_id": claim_positive, "job_id": claim_positive, "attempt": claim_positive,
+               "conclusion": claim_text}
+CLAIM_QUALIFICATION = {
+    "schema_version": claim_version, "claim_digest": claim_digest, "generation": claim_positive,
+    "position": claim_count, "landing_ref": claim_ref, "base": claim_oid, "head": claim_oid,
+    "tested_oid": claim_oid, "tested_parents": (2, 2, claim_oid), "plan_digest": claim_digest,
+    "checks": (1, 512, CLAIM_CHECK),
+}
+# The exact candidate a producer must echo: checkpoint, generation, position, landing ref,
+# actual predecessor tip, frozen head, tested object and its ordered parents.
+CLAIM_BINDING = {name: CLAIM_QUALIFICATION[name] for name in (
+    "claim_digest", "generation", "position", "landing_ref", "base", "head", "tested_oid",
+    "tested_parents", "plan_digest")}
+CLAIM_OBSERVATION = {**CLAIM_CHECK, "current_run_id": claim_positive, "current_attempt": claim_positive}
+CLAIM_AUTHORIZATION = {
+    "schema_version": claim_version, "claim_digest": claim_digest, "generation": claim_positive,
+    "position": claim_count, "candidate": claim_oid, "member_preview_digest": claim_digest,
+    "qualification_digest": claim_digest, "intent_digest": claim_digest,
+}
+CLAIM_RESOLUTION = {
+    "schema_version": claim_version, "claim_digest": claim_digest, "generation": claim_positive,
+    "position": claim_count, "outcome": claim_outcome, "tip": claim_oid,
+    "authorization_digest": lambda value: value is None or claim_digest(value), "reason": claim_reason,
+}
+CLAIM_MARKER = {
+    "schema_version": claim_version, "repository": claim_text, "ref": claim_source, "head": claim_oid,
+    "batch_id": claim_batch, "generation": claim_positive, "claim_digest": claim_digest,
+}
+CLAIM_CHECKPOINT = {
+    "schema_version": claim_version, "repository": claim_text, "common_dir": claim_path,
+    "batch_id": claim_batch, "worktree": claim_path, "landing_ref": claim_ref,
+    "reference_base": claim_oid, "initial_tip": claim_oid, "start_count": claim_count,
+    "generation": claim_positive, "members": (1, 32, {"ref": claim_source, "head": claim_oid}),
+    "policy_digest": claim_digest, "plan_digest": claim_digest, "preview_digest": claim_digest,
+}
+CLAIM_OBLIGATION = {"check_id": claim_text, "definition_digest": claim_digest, "producer": claim_text}
+CLAIM_KINDS = {"qualifications": CLAIM_QUALIFICATION, "authorizations": CLAIM_AUTHORIZATION,
+               "resolutions": CLAIM_RESOLUTION}
+
+
+def batch_claim_root(root, identifier):
+    return cycle_dir(root) / "batches" / "claims" / identifier
+
+
+def batch_claim_store(root, path, record):
+    """Append one immutable record; equal bytes are idempotent and different bytes conflict."""
+    data = amendment_bytes(record)
+    if len(data) > BATCH_CLAIM_RECORD:
+        fail("claim record is too large")
+    amendment_write_once(root, path, data)
+
+
+def batch_claim_load(root, path, rule, label):
+    try:
+        data = amendment_read(root, path)
+    except FileNotFoundError:
+        fail(f"claim {label} is missing")
+    except (ContinuationError, OSError):
+        fail(f"claim {label} is unsafe")
+    if len(data) > BATCH_CLAIM_RECORD:
+        fail(f"claim {label} is too large")
+    try:
+        record = json.loads(data, object_pairs_hook=no_duplicate_keys)
+    except (RuntimeError, ValueError, RecursionError):
+        fail(f"claim {label} is malformed")
+    if not claim_valid(record, rule):
+        fail(f"claim {label} is invalid")
+    return record
+
+
+def batch_claim_digest_record(root, path, rule, label):
+    record = batch_claim_load(root, path, rule, label)
+    if path.name != f"{continuation_digest(record)}.json":
+        fail(f"claim {label} is invalid")
+    return record
+
+
+def batch_claim_records(root, directory, rule, label):
+    """Every record of one kind in a deterministic order; an unsafe store is never skipped."""
+    if not os.path.lexists(directory):
+        return []
+    managed_directory(root, directory)
+    return [batch_claim_digest_record(root, path, rule, label)
+            for path in sorted(directory.glob("*.json"))]
+
+
+def batch_claim_markers(root):
+    """Every exclusive source marker in this Git common directory."""
+    directory = cycle_dir(root) / "batches" / "claims" / "markers"
+    if not os.path.lexists(directory):
+        return []
+    managed_directory(root, directory)
+    return [batch_claim_load(root, path, CLAIM_MARKER, "marker")
+            for path in sorted(directory.glob("*.json"))]
+
+
+def batch_claim_checkpoint(root, value):
+    path = (batch_claim_root(root, value["batch_id"]) / "checkpoints"
+            / f"{value['generation']}.json")
+    checkpoint = batch_claim_load(root, path, CLAIM_CHECKPOINT, "checkpoint")
+    if (continuation_digest(checkpoint) != value["claim_digest"]
+            or checkpoint["batch_id"] != value["batch_id"]
+            or checkpoint["worktree"] != value["worktree"]
+            or checkpoint["landing_ref"] != f"refs/heads/{value['branch']}"
+            or checkpoint["reference_base"] != value["base"]
+            or checkpoint["repository"] != value["github"]["repository"].casefold()
+            or checkpoint["common_dir"] != str(common_git_dir(root).resolve())
+            or not 0 <= len(value["sources"]) - checkpoint["start_count"] <= len(checkpoint["members"])):
+        fail("claim checkpoint does not match its batch record")
+    return checkpoint
+
+
+def batch_claim_state(root, value, checkpoint):
+    """The verified source prefix is the cursor; only a durable resolution closes a claim."""
+    resolutions = [item for item in batch_claim_records(
+        root, batch_claim_root(root, value["batch_id"]) / "resolutions",
+        CLAIM_RESOLUTION, "resolution") if item["claim_digest"] == value["claim_digest"]]
+    if any(item["generation"] != value["generation"] or (
+            (item["outcome"] in {"failed", "invalidated"}) != (item["authorization_digest"] is None))
+            for item in resolutions):
+        fail("claim resolution is invalid")
+    position = len(value["sources"]) - checkpoint["start_count"]
+    landed = sorted((item for item in resolutions if item["outcome"] == "landed"),
+                    key=lambda item: item["position"])
+    if ([item["position"] for item in landed] != list(range(position)) or any(
+            item["tip"] != value["sources"][checkpoint["start_count"] + item["position"]]["merge"]
+            for item in landed)):
+        fail("claim landed prefix does not match its resolutions")
+    terminal = [item for item in resolutions
+                if item["position"] == position and item["outcome"] in {"failed", "invalidated"}]
+    outcome = ("landed" if position == len(checkpoint["members"]) else
+               terminal[0]["outcome"] if terminal else None)
+    return {"position": position, "status": "closed" if outcome else "open", "outcome": outcome,
+            "reason": terminal[0]["reason"] if terminal else None}
+
+
+def batch_claim_marker(checkpoint, member):
+    return {"schema_version": 1, "repository": checkpoint["repository"], "ref": member["ref"],
+            "head": member["head"], "batch_id": checkpoint["batch_id"],
+            "generation": checkpoint["generation"], "claim_digest": continuation_digest(checkpoint)}
+
+
+def batch_claim_marker_path(root, repository, ref):
+    # One marker per canonical repository and full ref: never per head or batch ID.
+    key = hashlib.sha256(f"{repository}\0{ref}".encode()).hexdigest()
+    return cycle_dir(root) / "batches" / "claims" / "markers" / f"{key}.json"
+
+
+def batch_claim_acquire(root, path, marker):
+    """Create one exclusive marker atomically; False means another owner holds the source."""
+    managed_directory(root, path.parent, create=True)
+    os.chmod(path.parent, 0o700)
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except FileExistsError:
+        return False
+    with os.fdopen(descriptor, "wb") as handle:
+        handle.write(amendment_bytes(marker))
+        handle.flush()
+        os.fsync(handle.fileno())
+    fsync_directory(path.parent)
+    return True
+
+
+def batch_claim_release(root, checkpoint, marker, exposed=True):
+    """Remove only the marker this claim exactly owns. A foreign marker blocks an exposed claim."""
+    path = batch_claim_marker_path(root, checkpoint["repository"], marker["ref"])
+    if not os.path.lexists(path):
+        return
+    if batch_claim_load(root, path, CLAIM_MARKER, "marker") != marker:
+        if exposed:
+            fail("claim marker is held by another owner")
+        return  # An interrupted acquisition stopped before this foreign marker.
+    path.unlink()
+    fsync_directory(path.parent)
+
+
+def batch_claim_release_all(root, checkpoint, exposed=True):
+    for member in checkpoint["members"]:
+        batch_claim_release(root, checkpoint, batch_claim_marker(checkpoint, member), exposed)
+
+
+def batch_claim_unwind(root, value):
+    """Release markers of a newer generation that was never exposed or issued any effect."""
+    claims = batch_claim_root(root, value["batch_id"])
+    directory = claims / "checkpoints"
+    if not os.path.lexists(directory):
+        return
+    managed_directory(root, directory)
+    for path in sorted(directory.glob("*.json")):
+        if re.fullmatch(r"[1-9][0-9]*", path.stem) is None:
+            fail("claim checkpoint name is invalid")
+        if int(path.stem) <= value.get("generation", 0):
+            continue  # The record already names this generation, so it was exposed.
+        checkpoint = batch_claim_load(root, path, CLAIM_CHECKPOINT, "checkpoint")
+        if checkpoint["batch_id"] != value["batch_id"] or any(
+                record["claim_digest"] == continuation_digest(checkpoint)
+                for kind, rule in CLAIM_KINDS.items()
+                for record in batch_claim_records(root, claims / kind, rule, kind[:-1])):
+            fail("unexposed claim has effect records")
+        batch_claim_release_all(root, checkpoint, exposed=False)
+
+
+def batch_claim_integrated(root):
+    """Branches listed by any batch record. An unreadable record hides integrated work."""
+    integrated = set()
+    for path in (cycle_dir(root) / "batches").glob("*.json"):
+        try:
+            branches = [item["branch"] for item in json.loads(
+                amendment_read(root, path), object_pairs_hook=no_duplicate_keys)["sources"]]
+        except (ContinuationError, OSError, UnicodeDecodeError, ValueError, TypeError, KeyError,
+                RecursionError):
+            fail("batch record is unreadable; integrated sources are unknown")
+        if not all(isinstance(name, str) for name in branches):
+            fail("batch record is unreadable; integrated sources are unknown")
+        integrated.update(branches)
+    return integrated
+
+
+def claim_graphify(record):
+    """The Graphify selection one delivery carries; a malformed plan is never one delivery."""
+    plan = record.get("applicability_plan", {})
+    if not isinstance(plan, dict):
+        fail("batch source is not one completed DBSCTR draft-PR delivery")
+    return plan.get("graphify")
+
+
+def claim_delivery(records):
+    """One delivery from repeated records of the same exact ref/head pair, or None when they disagree."""
+    graphs = [claim_graphify(record) for record in records]
+    return records[0] if records and all(graph == graphs[0] for graph in graphs) else None
+
+
+def batch_claim_eligible(root, name, head):
+    """One completed draft delivery; a repeated record of the same ref/head pair counts once."""
+    delivery = claim_delivery(completed_deliveries(root, name, head))
+    if delivery is None:
+        fail("batch source is not one completed DBSCTR draft-PR delivery")
+    return delivery
+
+
+def batch_claim_source(root, member):
+    """Recheck one frozen member: its exact published head and one completed draft delivery."""
+    name = member["ref"].removeprefix("refs/heads/")
+    git(root, "fetch", "origin", name)
+    if git(root, "rev-parse", f"refs/remotes/origin/{name}").stdout.strip() != member["head"]:
+        fail("batch source drifted; select a fresh claim")
+    return name, member["head"], batch_claim_eligible(root, name, member["head"])
+
+
+def batch_claim_view(root):
+    """Next-selection view rebuilt from durable deliveries. Nothing is queued or written."""
+    deliveries = {}
+    for path in (cycle_dir(root) / "cycles").glob("*.json"):
+        record = read_cycle_record(root, path)
+        delivery = record.get("delivery")
+        if (record.get("state") == "completed" and record.get("delivery_intent") == "draft_pr"
+                and isinstance(delivery, dict) and isinstance(delivery.get("branch"), str)
+                and isinstance(delivery.get("published_feature_head"), str)):
+            # Exact ref/head pairs deduplicate; an older head never inherits the match.
+            key = (delivery["branch"], delivery["published_feature_head"])
+            deliveries.setdefault(key, []).append(record)
+    frozen = {marker["ref"] for marker in batch_claim_markers(root)}
+    integrated = batch_claim_integrated(root)
+    ready = []
+    for name in sorted({branch for branch, _head in deliveries}):
+        ref = f"refs/heads/{name}"
+        if (not claim_source(ref) or ref in frozen or name in integrated
+                or git(root, "fetch", "origin", name, check=False).returncode):
+            continue
+        head = git(root, "rev-parse", f"refs/remotes/origin/{name}").stdout.strip()
+        if claim_delivery(deliveries.get((name, head), [])) is not None:
+            ready.append({"ref": ref, "head": head})
+    return {"schema_version": 1, "kind": "dbsctr-batch-claim-view", "ready": ready}
+
+
+def batch_claim_plan(plan, policy):
+    """Validate the caller's check obligations and policy and return their canonical digests."""
+    try:
+        encoded = json.dumps([plan, policy]).encode()
+        digests = continuation_digest(plan), continuation_digest(policy)
+    except (TypeError, ValueError, RecursionError):
+        fail("claim policy or check plan is invalid")
+    if (not isinstance(policy, dict) or not claim_valid(plan, (1, 512, CLAIM_OBLIGATION))
+            or len({item["check_id"] for item in plan}) != len(plan) or len(encoded) > BATCH_CLAIM_RECORD):
+        fail("claim policy or check plan is invalid")
+    return digests
+
+
+def batch_claim_freeze(root, identifier, members, policy, plan):
+    """Freeze one ordered selection after a clean full trial; later work waits for the next claim."""
+    plan_digest, policy_digest = batch_claim_plan(plan, policy)
+    if not claim_valid(members, (1, 32, {"ref": claim_source, "head": claim_oid})) or len(
+            {member["ref"] for member in members}) != len(members):
+        fail("claim members must be 1-32 distinct full source refs with exact heads")
+    with batch_lock(root, identifier):
+        path, value = load_batch(root, identifier)
+        claims = batch_claim_root(root, identifier)
+        worktree = Path(value["worktree"])
+        if os.path.lexists(batch_intent_path(path)):
+            fail("batch recovery required before another operation")
+        if batch_claimed(value):
+            checkpoint = batch_claim_checkpoint(root, value)
+            if batch_claim_state(root, value, checkpoint)["status"] != "closed":
+                fail("batch already has an open frozen claim")
+            batch_claim_release_all(root, checkpoint)
+        batch_claim_unwind(root, value)
+        if value.get("state", "open") != "open":
+            fail("batch source admission is closed")
+        if not worktree.is_dir() or branch(worktree) != value["branch"] or status_paths(worktree):
+            fail("batch worktree is missing, dirty, or not on its owned branch")
+        git(root, "fetch", "origin", "main")
+        if git(root, "rev-parse", "refs/remotes/origin/main").stdout.strip() != value["base"]:
+            fail("protected base branch drifted")
+        validate_batch_tip(worktree, value)
+        integrated = batch_claim_integrated(root)
+        source_heads = []
+        for member in members:
+            if member["ref"].removeprefix("refs/heads/") in integrated:
+                fail("batch source is already integrated")
+            source_heads.append(batch_claim_source(root, member))
+        tip = batch_source_tip(value)
+        # The whole ordered composition must merge cleanly at O before any member is admitted.
+        preview_batch_merges(root, identifier, tip, source_heads)
+        batch_graphify_admission(root, value, source_heads)
+        directory = claims / "checkpoints"
+        if os.path.lexists(directory):
+            managed_directory(root, directory)
+            generations = [path.stem for path in directory.glob("*.json")]
+        else:
+            generations = []
+        if any(re.fullmatch(r"[1-9][0-9]*", name) is None for name in generations):
+            fail("claim checkpoint name is invalid")
+        checkpoint = {
+            "schema_version": 1, "repository": value["github"]["repository"].casefold(),
+            "common_dir": str(common_git_dir(root).resolve()), "batch_id": identifier,
+            "worktree": value["worktree"], "landing_ref": f"refs/heads/{value['branch']}",
+            "reference_base": value["base"], "initial_tip": tip, "start_count": len(value["sources"]),
+            "generation": max(map(int, generations), default=0) + 1, "members": members,
+            "policy_digest": policy_digest, "plan_digest": plan_digest,
+            "preview_digest": batch_preview_digest(root, value, value["base"], tip,
+                                                   [[name, sha] for name, sha, _ in source_heads]),
+        }
+        batch_claim_store(root, directory / f"{checkpoint['generation']}.json", checkpoint)
+        acquired = []
+        # Deterministic ref order makes admission across batch IDs atomic per source.
+        for member in sorted(members, key=lambda item: item["ref"]):
+            marker = batch_claim_marker(checkpoint, member)
+            if not batch_claim_acquire(
+                    root, batch_claim_marker_path(root, checkpoint["repository"], member["ref"]), marker):
+                for held in reversed(acquired):
+                    batch_claim_release(root, checkpoint, held)
+                fail("batch source is frozen by another claim")
+            acquired.append(marker)
+        # Only a complete exclusive set exposes the claim to any member.
+        value.update({"schema_version": 3, "generation": checkpoint["generation"],
+                      "claim_digest": continuation_digest(checkpoint), "updated_at": now()})
+        private_json(path, value, strict=True)
+        return {"batch_id": identifier, "generation": checkpoint["generation"],
+                "claim_digest": value["claim_digest"], "initial_tip": tip, "members": members,
+                "preview_digest": checkpoint["preview_digest"]}
+
+
+def batch_claim_close(root, checkpoint, position, outcome, reason, tip):
+    """Close an open claim before any further effect and release its sources after settlement."""
+    resolution = {"schema_version": 1, "claim_digest": continuation_digest(checkpoint),
+                  "generation": checkpoint["generation"], "position": position, "outcome": outcome,
+                  "tip": tip, "authorization_digest": None, "reason": reason}
+    batch_claim_store(root, batch_claim_root(root, checkpoint["batch_id"]) / "resolutions"
+                      / f"{continuation_digest(resolution)}.json", resolution)
+    batch_claim_release_all(root, checkpoint)
+    return {"batch_id": checkpoint["batch_id"], "generation": checkpoint["generation"], "status": "closed",
+            "outcome": outcome, "reason": reason, "position": position}
+
+
+def batch_claim_settle(root, path, value, checkpoint):
+    """Finish the bookkeeping of at most one outstanding member; the ref is never written."""
+    claims = batch_claim_root(root, value["batch_id"])
+    claim, worktree = value["claim_digest"], Path(value["worktree"])
+    authorizations = [item for item in batch_claim_records(
+        root, claims / "authorizations", CLAIM_AUTHORIZATION, "authorization")
+        if item["claim_digest"] == claim]
+    resolutions = [item for item in batch_claim_records(
+        root, claims / "resolutions", CLAIM_RESOLUTION, "resolution") if item["claim_digest"] == claim]
+    pending = batch_intent_path(path)
+
+    def resolve(authorization, outcome, tip, reason):
+        resolution = {"schema_version": 1, "claim_digest": claim, "generation": value["generation"],
+                      "position": authorization["position"], "outcome": outcome, "tip": tip,
+                      "authorization_digest": continuation_digest(authorization), "reason": reason}
+        batch_claim_store(root, claims / "resolutions" / f"{continuation_digest(resolution)}.json",
+                          resolution)
+
+    def settled(authorization):
+        return [item for item in resolutions
+                if item["authorization_digest"] == continuation_digest(authorization)]
+
+    if os.path.lexists(pending):
+        # An intent, a seal or a matching tip alone proves nothing without its authorization.
+        intent = batch_read_pending(root, pending, value)
+        old, new = intent["body"]["old"], intent["body"]["new"]
+        entry = new["sources"][-1]
+        matches = [item for item in authorizations if item["intent_digest"] == intent["digest"]]
+        if len(matches) != 1 or len(settled(matches[0])) > 1:
+            fail("claim intent has no single matching authorization")
+        authorization = matches[0]
+        qualification = batch_claim_digest_record(
+            root, claims / "qualifications" / f"{authorization['qualification_digest']}.json",
+            CLAIM_QUALIFICATION, "qualification")
+        if authorization["position"] >= len(checkpoint["members"]):
+            fail("claim authorization position is outside the frozen members")
+        member = checkpoint["members"][authorization["position"]]
+        unchanged = ("sources", "updated_at", "graphify", "graphify_policy_set")
+        if (old.get("schema_version") != 3 or old.get("claim_digest") != claim
+                or old.get("generation") != value["generation"]
+                or authorization["generation"] != value["generation"]
+                or authorization["position"] != len(old["sources"]) - checkpoint["start_count"]
+                or value not in (old, new) or not isinstance(entry, dict)
+                or new["sources"] != [*old["sources"], entry]
+                or entry != {"branch": member["ref"].removeprefix("refs/heads/"), "sha": member["head"],
+                             "merge": authorization["candidate"]}
+                or {name: item for name, item in new.items() if name not in unchanged}
+                != {name: item for name, item in old.items() if name not in unchanged}
+                or authorization["member_preview_digest"] != intent["body"]["preview"]
+                or {name: qualification[name] for name in CLAIM_BINDING} != {
+                    "claim_digest": claim, "generation": value["generation"],
+                    "position": authorization["position"], "landing_ref": checkpoint["landing_ref"],
+                    "base": batch_source_tip(old), "head": member["head"],
+                    "tested_oid": authorization["candidate"],
+                    "tested_parents": [batch_source_tip(old), member["head"]],
+                    "plan_digest": checkpoint["plan_digest"]}):
+            fail("claim intent, authorization or qualification do not match")
+        status, _record, _intent = batch_pending_outcome(root, path, pending, value, worktree)
+        if status == "not_applied":
+            resolve(authorization, status, batch_source_tip(old), "writer_exited_without_effect")
+        else:
+            resolve(authorization, "landed", authorization["candidate"], "verified")
+        batch_finish_intent(pending)
+        return status
+    unresolved = [item for item in authorizations if not settled(item)]
+    if (len(unresolved) > 1
+            or any(item["generation"] != value["generation"] or item["position"] != len(
+                value["sources"]) - checkpoint["start_count"] for item in unresolved)):
+        fail("claim authorization has no matching outcome")
+    if os.path.lexists(batch_drained_path(pending)):
+        if unresolved:
+            fail("claim drain seal has no intent")
+        # Settlement removes the intent first; finish removing its seal.
+        batch_drained_path(pending).unlink()
+        fsync_directory(pending.parent)
+    if not unresolved:
+        return None
+    validate_batch_tip(worktree, value)
+    resolve(unresolved[0], "not_issued", batch_source_tip(value), "authorization_without_intent")
+    return "not_issued"
+
+
+def batch_claim_decision(request, plan, reply):
+    """Classify one producer reply. Only `success` for every current check qualifies."""
+    rows = reply.get("checks") if isinstance(reply, dict) and set(reply) == {
+        "binding", "plan_digest", "checks"} else None
+    if not isinstance(rows, list) or not all(
+            isinstance(row, dict) and set(row) == set(CLAIM_OBSERVATION) for row in rows):
+        return "unavailable", None
+    if (not claim_valid(reply["binding"], CLAIM_BINDING) or reply["binding"] != request
+            or reply["plan_digest"] != request["plan_digest"]
+            or not claim_valid(rows, (1, 512, CLAIM_OBSERVATION))):
+        return "waiting", None
+    obligations = {item["check_id"]: item for item in plan}
+    observed = {}
+    for row in rows:
+        if row["check_id"] in observed:
+            return "waiting", None
+        observed[row["check_id"]] = row
+    if set(observed) != set(obligations):
+        return "waiting", None
+    checks = []
+    for check_id, obligation in sorted(obligations.items()):
+        row = observed[check_id]
+        if (row["definition_digest"] != obligation["definition_digest"]
+                or row["producer"] != obligation["producer"]
+                or (row["run_id"], row["attempt"]) != (row["current_run_id"], row["current_attempt"])):
+            return "waiting", None
+        checks.append({name: row[name] for name in CLAIM_CHECK})
+    if any(check["conclusion"] == "failure" for check in checks):
+        return "failed", None
+    if all(check["conclusion"] == "success" for check in checks):
+        return "qualified", {"schema_version": 1, **request, "checks": checks}
+    return "waiting", None
+
+
+def batch_claim_guard(root, worktree, value, checkpoint):
+    """Hold unless the claim still exclusively owns its worktree and every frozen source."""
+    if not worktree.is_dir() or branch(worktree) != value["branch"] or status_paths(worktree):
+        fail("batch worktree is missing, dirty, or not on its owned branch")
+    for member in checkpoint["members"]:
+        path = batch_claim_marker_path(root, checkpoint["repository"], member["ref"])
+        if not os.path.lexists(path):
+            fail("claim marker is missing")
+        if batch_claim_load(root, path, CLAIM_MARKER, "marker") != batch_claim_marker(checkpoint, member):
+            fail("claim marker is held by another owner")
+
+
+def batch_claim_drift(root, worktree, value, checkpoint, position):
+    """The first reason the frozen world changed, and the next member's one completed delivery."""
+    git(root, "fetch", "origin", "main")
+    if git(root, "rev-parse", "refs/remotes/origin/main").stdout.strip() != value["base"]:
+        return "base_drift", None
+    if git(worktree, "rev-parse", "HEAD").stdout.strip() != batch_source_tip(value):
+        return "tip_advanced", None
+    member, record = checkpoint["members"][position], None
+    for item in checkpoint["members"]:
+        name = item["ref"].removeprefix("refs/heads/")
+        if (git(root, "fetch", "origin", name, check=False).returncode
+                or git(root, "rev-parse", f"refs/remotes/origin/{name}", check=False).stdout.strip() != item["head"]):
+            return "member_changed", None
+        try:
+            eligible = batch_claim_eligible(root, name, item["head"])
+        except RuntimeError:
+            return "member_ineligible", None
+        if item["ref"] == member["ref"]:
+            record = eligible
+    return None, record
+
+
+def batch_claim_land(root, identifier, policy, plan, gate):
+    """Settle any outstanding member, then land at most one exact tested merge."""
+    plan_digest, policy_digest = batch_claim_plan(plan, policy)
+    with batch_lock(root, identifier) as descriptor:
+        path, value = load_batch(root, identifier)
+        if not batch_claimed(value):
+            fail("batch has no frozen claim")
+        checkpoint = batch_claim_checkpoint(root, value)
+        claims = batch_claim_root(root, identifier)
+        worktree = Path(value["worktree"])
+        if not worktree.is_dir() or branch(worktree) != value["branch"] or status_paths(worktree):
+            fail("batch worktree is missing, dirty, or not on its owned branch")
+        if os.path.lexists(batch_intent_path(path)) or batch_claim_state(root, value, checkpoint)["status"] != "closed":
+            batch_claim_guard(root, worktree, value, checkpoint)
+        recovery = batch_claim_settle(root, path, value, checkpoint)
+        if recovery is not None:
+            value = load_batch(root, identifier)[1]
+            state = batch_claim_state(root, value, checkpoint)
+            if state["status"] == "closed":
+                batch_claim_release_all(root, checkpoint)
+            return {"batch_id": identifier, "generation": value["generation"], "status": "recovered",
+                    "recovery": recovery, "claim": state["status"]}
+        state = batch_claim_state(root, value, checkpoint)
+        position = state["position"]
+        if state["status"] == "closed":
+            batch_claim_release_all(root, checkpoint)
+            return {"batch_id": identifier, "generation": value["generation"], **state}
+        if gate is None:
+            # Unqualified input is unavailable before admitting work or touching a provider.
+            return {"batch_id": identifier, "status": "unavailable"}
+        if (checkpoint["policy_digest"] != policy_digest or checkpoint["plan_digest"] != plan_digest):
+            fail("claim policy or check plan changed")
+        member = checkpoint["members"][position]
+        batch_claim_guard(root, worktree, value, checkpoint)
+        reason, record = batch_claim_drift(root, worktree, value, checkpoint, position)
+        tip = batch_source_tip(value)
+        if reason is not None:
+            # Reconcile first, then close: an outside advance is never an owned result.
+            return batch_claim_close(root, checkpoint, position, "invalidated", reason, tip)
+        validate_batch_tip(worktree, value)
+        heads = [(member["ref"].removeprefix("refs/heads/"), member["head"], record)]
+        try:
+            candidate, entries = preview_batch_merges(root, identifier, tip, heads)
+        except BatchTrialConflict:
+            return batch_claim_close(root, checkpoint, position, "failed", "conflict", tip)
+        incoming = batch_graphify_admission(root, value, heads)
+        request = {
+            "claim_digest": value["claim_digest"], "generation": value["generation"], "position": position,
+            "landing_ref": checkpoint["landing_ref"], "base": tip, "head": member["head"],
+            "tested_oid": candidate, "tested_parents": [tip, member["head"]], "plan_digest": plan_digest,
+        }
+        try:
+            reply = gate(json.loads(json.dumps(request)), json.loads(json.dumps(plan)))
+        except Exception:
+            # An injected producer port: unreadable evidence is unknown, never a failure.
+            reply = None
+        decision, qualification = batch_claim_decision(request, plan, reply)
+        if decision not in ("qualified", "failed"):
+            # Stale, pending or missing evidence waits without spending a repair.
+            return {"batch_id": identifier, "status": decision, "position": position}
+        # A slow producer returns to a changed world: act only on what was just rechecked.
+        batch_claim_guard(root, worktree, value, checkpoint)
+        reason, _record = batch_claim_drift(root, worktree, value, checkpoint, position)
+        if reason is not None:
+            return batch_claim_close(root, checkpoint, position, "invalidated", reason, tip)
+        if decision == "failed":
+            return batch_claim_close(root, checkpoint, position, "failed", "check_failed", tip)
+        batch_claim_store(root, claims / "qualifications" / f"{continuation_digest(qualification)}.json",
+                          qualification)
+        proposed = {**value, "sources": [*value["sources"], *entries], "graphify": incoming,
+                    "graphify_policy_set": True, "updated_at": now()}
+        intent = {
+            "schema": 1, "common_dir": str(common_git_dir(root).resolve()), "old": value,
+            "new": proposed, "preview": batch_preview_digest(root, value, value["base"], tip,
+                                                             [head[:2] for head in heads]),
+            "nonce": os.urandom(32).hex(),
+        }
+        envelope = {"body": intent, "digest": continuation_digest(intent)}
+        if len(json.dumps(envelope, sort_keys=True, separators=(",", ":")).encode()) + 1 > 1024 * 1024:
+            fail("batch recovery intent is too large")
+        authorization = {
+            "schema_version": 1, "claim_digest": value["claim_digest"], "generation": value["generation"],
+            "position": position, "candidate": candidate, "member_preview_digest": intent["preview"],
+            "qualification_digest": continuation_digest(qualification), "intent_digest": envelope["digest"],
+        }
+        batch_claim_store(root, claims / "authorizations" / f"{continuation_digest(authorization)}.json",
+                          authorization)
+        pending = batch_intent_path(path)
+        # Durable order: qualification, authorization naming this exact intent, then the intent.
+        private_json(pending, envelope, strict=True)
+        writer = batch_invoke_ref_writer(worktree, descriptor, pending, candidate, envelope["digest"])
+        recovery = batch_claim_settle(root, path, value, checkpoint)
+        if recovery != "reconciled":
+            fail(writer.stderr.strip() or "batch ref writer failed; a retry needs fresh evidence")
+        state = batch_claim_state(root, load_batch(root, identifier)[1], checkpoint)
+        if state["status"] == "closed":
+            batch_claim_release_all(root, checkpoint)
+        return {"batch_id": identifier, "generation": value["generation"], "status": "landed",
+                "position": position, "tip": candidate, "claim": state["status"]}
+
+
+def batch_claim_unsettled(root, path, value):
+    """True when an intent, drain seal or unresolved authorization still awaits settlement."""
+    pending = batch_intent_path(path)
+    if os.path.lexists(pending) or os.path.lexists(batch_drained_path(pending)):
+        return True
+    claims, claim = batch_claim_root(root, value["batch_id"]), value["claim_digest"]
+    resolved = {item["authorization_digest"] for item in batch_claim_records(
+        root, claims / "resolutions", CLAIM_RESOLUTION, "resolution")
+        if item["claim_digest"] == claim and item["authorization_digest"] is not None}
+    return any(continuation_digest(item) not in resolved for item in batch_claim_records(
+        root, claims / "authorizations", CLAIM_AUTHORIZATION, "authorization")
+        if item["claim_digest"] == claim)
+
+
+def batch_claim_status(root, identifier):
+    """Read one claim under its lock; an unsettled effect is reported, never reconciled."""
+    with batch_lock(root, identifier):
+        path, value = load_batch(root, identifier)
+        if not batch_claimed(value):
+            return {"batch_id": identifier, "status": "unclaimed"}
+        checkpoint = batch_claim_checkpoint(root, value)
+        report = {"batch_id": identifier, "generation": value["generation"],
+                  "claim_digest": value["claim_digest"],
+                  "position": len(value["sources"]) - checkpoint["start_count"]}
+        if batch_claim_unsettled(root, path, value):
+            return {**report, "status": "unsettled", "outcome": None, "reason": None}
+        return {**report, **batch_claim_state(root, value, checkpoint)}
+
+
+def batch_claim_require_settled(root, value):
+    """Ordinary finalization and publication wait for a closed generation and no pending effect."""
+    if (batch_claim_unsettled(root, batch_path(root, value["batch_id"]), value)
+            or batch_claim_state(root, value, batch_claim_checkpoint(root, value))["status"] != "closed"):
+        fail("claimed batch has an open generation or unsettled effect; finalization and publication are blocked")
 
 
 def link_improvement_pull_request(record, pull_request, worktree=None, comparison_base=None):
@@ -24845,7 +25993,30 @@ def integration_birth_enrollment(root: Path, record: dict, mode: str = "inherit"
 
 
 def integration_publication_mode(root: Path, record: dict) -> str | None:
-    """Only an actual birth enrollment may change ordinary publication behavior."""
+    """A launch-only batch has its own custody and never gains ordinary enrollment."""
+    approval = record.get("initiative_approval", {})
+    if approval.get("method") == "initiative_auto":
+        runtime = DraftWorkerRuntime(root)
+        from integration_coordinator import draft_worker_batch as batch
+        auth = runtime.custody.read("initiative_begin", approval["authorization_digest"])
+        grant = auth["grant_digest"]
+        proposal, _ = batch.authority.read_grant(runtime.custody, grant)
+        if proposal["allowed_operations"] == ["launch"]:
+            graph = batch.retained_graph(runtime, grant)
+            key = effective_initiative(record)["slice_id"]
+            state = batch.journal(runtime.custody, grant, key).activation(auth["activation_digest"])
+            worker = graph["workers"][key]
+            plan = worker["plan"]
+            if (state is None or state.activation.grant_id != grant or state.activation.slice_id != key
+                    or state.activation.launch.checkout != str(root.resolve()) or worker["checkout"] != str(root.resolve())
+                    or state.activation.launch.cycle_id != record["cycle_id"] or runtime.observed(state.activation) is None
+                    or record.get("completion_contract") is not None or effective_initiative(record) != plan["receipt"]
+                    or record["delivery"]["github"]["repository"] != plan["repository"]
+                    or record["delivery"]["github"]["account"] != runtime.recipe().github_account
+                    or record["delivery"]["base_branch"] != plan["base_branch"]
+                    or record["delivery"]["branch"] != plan["checkout"]["branch"]):
+                fail("draft publication does not match the approved assignment")
+            return "draft_pr"
     selected = integration_policy_snapshot(root)
     if selected is None:
         return None
@@ -24864,7 +26035,7 @@ def integration_publication_mode(root: Path, record: dict) -> str | None:
     return integration_delivery_mode(selected, birth["delivery_mode"])
 
 
-def integration_ready_pull(root: Path, record: dict, env: dict, number: int, expected_head: str) -> dict:
+def integration_ready_pull(root: Path, record: dict, env: dict, number: int, expected_head: str, *, before_issue=None) -> dict:
     """Ready only the exact selected PR; the native API has no head-CAS input."""
     delivery = record["delivery"]
     account, repository = delivery["github"]["account"], delivery["github"]["repository"]
@@ -24876,6 +26047,8 @@ def integration_ready_pull(root: Path, record: dict, env: dict, number: int, exp
                 or not re.fullmatch(r"[A-Za-z0-9_=-]+", node)):
             raise RuntimeError("integration_native_pr_node_unavailable")
         query = "mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{id isDraft}}}"
+        if before_issue is not None:
+            before_issue()
         github_json(root, env, "api", "--hostname", "github.com", "graphql", "--method", "POST",
                     "-f", "query=" + query, "-f", "id=" + node)
     after, final = observe_follow_up(root, env, account, repository, number, delivery["branch"],
@@ -24938,15 +26111,19 @@ def integration_record_digest(record: dict, raw: bytes) -> str:
     return publication["digest"] if isinstance(publication, dict) else hashlib.sha256(raw).hexdigest()
 
 
+def integration_source_published(record: dict) -> bool:
+    """A frozen publication precedes verified completion; legacy sources must be completed."""
+    return record.get("state") == "completed" or (merge_completion(record) and record.get("state") == "awaiting_merge")
+
+
 def integration_record_entries(root: Path, cycle_id: str, expected_digest: str) -> "tuple[IntegrationRuntime.SourceEntry, ...]":
     path = cycle_dir(root) / "cycles" / (cycle_id + ".json")
     continuation_private(path)
     raw = pr_review_private_bytes(path, 512 * 1024)
     record = read_cycle_record(root, path, historical=True, max_bytes=512 * 1024)
     # A ticket for a frozen publication is read against that snapshot; it survives the completion.
-    published = merge_completion(record) and record.get("state") == "awaiting_merge"
     if (integration_record_digest(record, raw) != expected_digest or record.get("cycle_id") != cycle_id
-            or record.get("schema_version") != 5 or record.get("state") != "completed" and not published):
+            or record.get("schema_version") != 5 or not integration_source_published(record)):
         raise RuntimeError("integration retained source record changed")
     rebased_source_retention(root, record, record["commits"][-1]["id"], required=True)
     for name, gate in record["gates"].items():
@@ -25318,9 +26495,7 @@ def integration_source_snapshot(root: Path, cycle_id: str, pr_number: int, expec
         raise RuntimeError("integration_source_record_invalid")
     delivery = record.get("delivery", {})
     nested = owner.object_value(selected["coordinator"])
-    # A frozen publication is exact source authority before completion; a legacy record must be completed.
-    published = merge_completion(record) and record.get("state") == "awaiting_merge"
-    if (record.get("schema_version") != 5 or record.get("state") != "completed" and not published
+    if (record.get("schema_version") != 5 or not integration_source_published(record)
             or record.get("delivery_intent") != "draft_pr" or not record.get("initiative_approval")
             or delivery.get("pull_request", {}).get("number") != pr_number
             or not record.get("commits") or record["commits"][-1].get("id") != expected_head
@@ -25644,6 +26819,9 @@ def integration_outbox(root: Path, cycle_id: str, store: "IntegrationLifecycle.C
     if packet["cycle_id"] != cycle_id or packet["record_digest"] != integration_record_digest(record, raw):
         raise RuntimeError("integration_private_publication_record_changed")
     request = owner.object_value(packet["request"])
+    if merge_completion(record):
+        source = owner.object_value(owner.object_value(request["ticket"])["source"])
+        require_publication_pr(record, source["repository"], source["pr_number"])
     return {**packet, "request": request}
 
 
@@ -25691,7 +26869,7 @@ class GitHubInitiativeEvidence:
         obligation = runtime.decode("obligation", owner.canonical(packet["request"]["obligation"]))
         original = runtime.decode("ticket", owner.canonical(packet["request"]["ticket"]))
         if not isinstance(obligation, runtime.Obligation) or not isinstance(original, runtime.Ticket):
-            fail("Initiative native outcome lacks an exact source ticket")
+            raise RuntimeError("Initiative native outcome lacks an exact source ticket")
         ticket = packet["ticket_handle"]
         with integration_native_client(root, selected, record) as client:
             _, forge = client.configuration()
@@ -25716,13 +26894,48 @@ class GitHubInitiativeEvidence:
             if read_at is not None:
                 candidate = status.ticket.candidate
                 return None if candidate is None else forge.observe_ci(candidate, original.source.pr_number, read_at)
+            if status.ticket.reservation is not None:
+                self._observe_reserved(root, activation, status, forge, client, obligation)
+                return None
             if status.ticket.state is not runtime.State.DELIVERED:
                 return None
-            verified = client.verify_delivered(ticket, obligation.handle)
-            if verified.ticket != status.ticket or verified.obligation != status.obligation:
-                fail("Initiative native delivery changed during verification")
+            if merge_completion(record) and record["state"] == "awaiting_merge":
+                # A crash after the local outcome but before the journal append
+                # must leave a completed publication for the next reader.
+                _, _, verified = integration_accept_delivery(root, client, packet, status)
+            else:
+                verified = integration_verify_delivery(client, status)
             return Delivery(activation.activation_id, activation.target, ticket, obligation.handle,
                             verified.merge_oid, verified.verification_digest)
+
+    @staticmethod
+    def _observe_reserved(root, activation, status, forge, client, obligation):
+        """Retain native proof even when no new protected ledger write is allowed.
+
+        Only a separately verified DELIVERED ledger entry can release a dependency.
+        """
+        from dataclasses import asdict
+        from integration_coordinator import core, runtime
+
+        ticket = status.ticket
+        reservation = ticket.reservation
+        if (status.obligation != obligation or ticket.delivery_mode != "ordinary" or ticket.guarded_refresh
+                or ticket.predecessor is not None or reservation.kind != "merge"
+                or not isinstance(reservation.invocation, runtime.OperatorInvocation)):
+            fail("Initiative pending native effect does not match the approved ticket")
+        proof = forge.reconcile(ticket, reservation)
+        if (not isinstance(proof, runtime.Delivery) or proof.operation_id != reservation.operation_id
+                or proof.invocation != reservation.invocation or proof.candidate_digest != reservation.subject_digest
+                or proof.projection_digest != core.identity(ticket.projection)
+                or proof.pr_number != ticket.source.pr_number
+                or client.status(ticket.handle, obligation.handle) != status):
+            fail("Initiative pending native observation changed")
+        owner = integration_lifecycle_owner()
+        store = owner.Custody(common_git_dir(root).resolve())
+        path = store.directory / "initiative-merge-observations" / owner.hex_value(activation.activation_id)
+        store._write(path / core.identity(reservation), owner.canonical({
+            "schema_version": 1, "activation": activation.activation_id, "ticket": ticket.handle,
+            "obligation": obligation.handle, "reservation": core.identity(reservation), "delivery": asdict(proof)}))
 
     def observe_admission(self, activation):
         return self._observe(activation)
@@ -25751,34 +26964,41 @@ class ManagedInitiativeWriter:
     def __init__(self, runtime):
         self.runtime = runtime
 
-    @functools.cached_property
-    def native(self):
+    def native(self, activation):
         from integration_coordinator import core
         from integration_coordinator.initiative_opencode import OpenCodeWriter
+        from integration_coordinator.draft_worker_batch import RoutedTransport
 
         try:
+            recipe = self.runtime.recipe()
             _, qualified = self.runtime._witness()
-            return OpenCodeWriter(qualified, self.runtime._transport(qualified), managed=True)
+            qualified = self.runtime.writer_qualification(recipe, qualified)
+            transport = self.runtime._transport(qualified)
+            worker = None if recipe.workers is None else recipe.workers[activation.slice_id]
+            if worker is not None:
+                transport = RoutedTransport(transport, worker["agent"], worker["model"], worker["variant"])
+            return OpenCodeWriter(qualified, transport, managed=True,
+                                  before_issue=lambda current: self.runtime.require_launch_issue(current, worker))
         except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError):
             raise core.Unavailable("managed_initiative_writer_unavailable") from None
 
     def observe_session(self, activation):
-        return self.native.observe_session(activation)
+        return self.native(activation).observe_session(activation)
 
     def create_session(self, activation):
-        return self.native.create_session(activation)
+        return self.native(activation).create_session(activation)
 
     def observe_dispatch(self, activation):
-        return self.native.observe_dispatch(activation)
+        return self.native(activation).observe_dispatch(activation)
 
     def dispatch(self, activation):
-        return self.native.dispatch(activation)
+        return self.native(activation).dispatch(activation)
 
     def observe_release(self, activation):
-        return self.native.observe_release(activation)
+        return self.native(activation).observe_release(activation)
 
     def release(self, activation):
-        return self.native.release(activation)
+        return self.native(activation).release(activation)
 
 
 class ManagedInitiativeRuntime:
@@ -25817,7 +27037,7 @@ class ManagedInitiativeRuntime:
 
     def _selected(self):
         selected = integration_policy_snapshot(self.root)
-        if (selected is None or initiative_delivery_preference(self.root) != "auto"
+        if (selected is None
                 or selected["delivery"].get("role") != "operator" or selected["delivery"].get("mode") != "ordinary"
                 or selected["coordinator"].get("guarded_refresh", False)):
             fail("managed Initiative ordinary operator enrollment is unavailable")
@@ -25883,6 +27103,58 @@ class ManagedInitiativeRuntime:
     def writer(self, _state):
         return ManagedInitiativeWriter(self)
 
+    def writer_qualification(self, recipe, qualified):
+        """A retained session cannot be reinterpreted under another route or a serial recipe."""
+        if recipe.workers is None:
+            return qualified
+        from dataclasses import replace
+
+        return replace(qualified, writer_digest=self.owner.digest({
+            "writer": qualified.writer_digest, "worker_recipe": recipe.digest}))
+
+    def require_routes(self, workers):
+        """Prove a unique model and exact variant on the currently qualified service."""
+        if not workers:
+            return
+        response = self._transport(self._witness()[1]).request("GET", "/api/model")
+        data = response.value.get("data") if response.status == 200 and isinstance(response.value, dict) else None
+        if not isinstance(data, list):
+            raise RuntimeError("cannot read the native model catalog")
+        for key, item in workers.items():
+            provider, identifier = item["model"].split("/", 1)
+            # Session creation takes Model.Ref.id. Multiple native routes can
+            # share one upstream modelID but offer different variants.
+            matches = [model for model in data if isinstance(model, dict) and
+                       (model.get("providerID"), model.get("id")) == (provider, identifier)]
+            variants = matches[0].get("variants") if len(matches) == 1 and matches[0].get("enabled") is True else None
+            if (not isinstance(variants, list)
+                    or not all(isinstance(part, dict) and isinstance(part.get("id"), str) for part in variants)
+                    or sum(part["id"] == item["variant"] for part in variants) != 1):
+                fail(f"worker route is unavailable on this service: {key} {item['model']} {item['variant']}")
+
+    def review_selection(self, recipe, selected):
+        # Preferences select new work, never rewrite a retained grant.
+        if initiative_delivery_preference(self.root) != "auto":
+            fail("managed Initiative Auto enrollment is unavailable for new selections")
+        if recipe.workers is not None:
+            self.require_routes({key: recipe.workers[key] for key in selected})
+            checkouts = []
+            for key in selected:
+                checkout, argv = self._begin_args(recipe, key)
+                checkouts.append(checkout)
+                args = parser().parse_args(argv)
+                require_native_checkout(checkout, args)
+                require_registration_available(checkout, args.cycle_id)
+                authority = self._authority_checkout(recipe)
+                receipt = initiative_receipt(authority / recipe.manifest_path, key, authority, auto_waiting=True)
+                receipt["manifest_path"] = recipe.manifest_path
+                target, _, _ = begin_upstream(checkout, args, comparison_remote="origin")
+                plan = read_plan(args.plan, args.expected_plan_digest)
+                projection = initiative_import_plan(checkout, authority, receipt, plan, target, args)
+                require_worker_paths(recipe.workers[key], (item["path"] for item in projection["artifacts"]))
+            if len(set(checkouts)) != len(selected) or recipe.authority_checkout in checkouts:
+                fail("managed Initiative requires distinct worker checkouts")
+
     def _native_enrollment(self, recipe, selected):
         from integration_coordinator import controller, operator
 
@@ -25902,12 +27174,12 @@ class ManagedInitiativeRuntime:
     def _forgejo_enrollment(self, fixture):
         from integration_coordinator.initiative_forgejo_bridge import Bridge
 
-        if initiative_delivery_preference(self.root) != "auto":
-            fail("managed Initiative delivery preference is unavailable")
         require_repository_home(self.root, fixture.repository)
         Bridge(self.custody, fixture, credentials_directory=self.credentials).attest()
 
     def operator_identity(self):
+        if initiative_delivery_preference(self.root) != "auto":
+            fail("managed Initiative Auto enrollment is unavailable for new selections")
         recipe = self.recipe()
         fixture = recipe.forgejo
         if fixture is not None:
@@ -25943,6 +27215,15 @@ class ManagedInitiativeRuntime:
             fail("managed Initiative approving actor changed")
         witness, qualified = self._witness()
         self._transport(qualified)
+        if recipe.workers is not None:
+            # Only the new schema binds the resolved Worktrunk checkout and admin
+            # directory. A branch later checked out elsewhere needs a new review.
+            checkouts = {}
+            for key in recipe.workers:
+                _, checkout = self._task(recipe, key)
+                checkouts[key] = [str(checkout), str(git_dir(checkout).resolve())]
+            witness = {**witness, "worker_checkouts": checkouts,
+                       "writer_digest": self.writer_qualification(recipe, qualified).writer_digest}
         return {"repository": repository, "root_oid": root_oid, "target_ref": target_ref,
                 "policy_digest": policy_digest, "enrollment_digest": enrollment_digest,
                 "controller_digest": witness["controller_digest"], "writer_digest": witness["writer_digest"],
@@ -26033,6 +27314,9 @@ class ManagedInitiativeRuntime:
         from integration_coordinator.initiative_controller import Launch
 
         try:
+            if recipe.workers is not None:
+                self.require_routes({slice_id: recipe.workers[slice_id]})
+                self.require_worker_admission(grant_id)
             checkout, argv = self._begin_args(recipe, slice_id)
             launch = ManagedInitiativeLaunch(grant_id, lambda: self.binding(recipe), delivery_mode="ordinary",
                                              fixture=recipe.forgejo)
@@ -26042,10 +27326,37 @@ class ManagedInitiativeRuntime:
                 command_begin(args, auto_launch=launch)
             preflight = json.loads(output.getvalue())
             selected = preflight["plan"]
+            if recipe.workers is not None:
+                require_worker_paths(recipe.workers[slice_id], (item["path"] for item in selected["artifacts"]))
             return Launch(preflight["launch_digest"], selected["base_head"], str(checkout),
                           selected["cycle_id"], recipe.writer_agent)
         except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError):
             raise core.Unavailable("managed_initiative_launch_unavailable") from None
+
+    def require_worker_admission(self, grant_id):
+        """Multi-worker admission needs the native permission owner before dispatch."""
+        from integration_coordinator.initiative_authority import read_grant
+
+        _, scope = read_grant(self.custody, grant_id)
+        self.require_worker_selection(scope["selected"])
+
+    def require_worker_selection(self, selected):
+        if len(selected) > 1:
+            fail("native multi-session permission unavailable; select a single worker")
+
+    def require_launch_issue(self, activation, worker):
+        if worker is not None:
+            self.require_routes({activation.slice_id: worker})
+        self.require_current_grant(activation, "launch")
+
+    def require_current_grant(self, activation, operation):
+        """Recheck expiry under the effect lock after any network reads or durable claims."""
+        from integration_coordinator import initiative_authority as authority
+
+        proposal, scope = authority.read_grant(self.custody, activation.grant_id)
+        if (operation not in proposal["allowed_operations"] or activation.slice_id not in scope["selected"]
+                or authority._grant_stop(self.custody, activation.grant_id, proposal, now())):
+            fail("managed Initiative effect authority stopped")
 
     def register(self, activation, controller):
         from integration_coordinator import core
@@ -26240,6 +27551,23 @@ class ManagedInitiativeRuntime:
         except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError):
             raise core.Unavailable("initiative_protected_tick_unavailable") from None
 
+    def reconcile_publication(self, activation):
+        """Only observation is allowed here, even for a still-live grant."""
+        from integration_coordinator import core
+
+        root = Path(activation.launch.checkout)
+        try:
+            path = cycle_dir(root) / "cycles" / (activation.launch.cycle_id + ".json")
+            record = read_cycle_record(root, path, historical=True)
+            if record["state"] != "finalizing":
+                return
+            if self.observed(activation) is None:
+                fail("publication lacks registered worker")
+            with contextlib.redirect_stdout(io.StringIO()):
+                final_push_locked(root, path, record, observe_only=True)
+        except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError):
+            raise core.Unavailable("initiative_publication_unresolved") from None
+
     def _protected_tick(self, recipe, activation):
         from integration_coordinator import core, operator, runtime
         from integration_coordinator.initiative_authority import initiative_effect_lock
@@ -26249,7 +27577,7 @@ class ManagedInitiativeRuntime:
             return
         cycle = activation.launch.cycle_id
         record, raw, store = integration_cycle_custody(root, cycle)
-        if record["state"] != "completed":
+        if not integration_source_published(record):
             return
         selected = self._selected()
         if store.optional_link("outbox", cycle) is None:
@@ -26260,19 +27588,20 @@ class ManagedInitiativeRuntime:
         packet = integration_outbox(root, cycle, store, record, raw)
         expected_ticket = runtime.decode("ticket", self.owner.canonical(packet["request"]["ticket"]))
         obligation = runtime.decode("obligation", self.owner.canonical(packet["request"]["obligation"]))
-        if (not isinstance(expected_ticket, runtime.Ticket) or not isinstance(obligation, runtime.Obligation)):
-            fail("managed Initiative requires an exact completed outbox")
+        if not isinstance(expected_ticket, runtime.Ticket) or not isinstance(obligation, runtime.Obligation):
+            raise RuntimeError("managed Initiative requires an exact publication outbox")
 
         @contextlib.contextmanager
         def fence(operation, ticket, current_obligation, reservation):
-            if (operation not in {"admit", "merge"} or ticket.handle != expected_ticket.handle
+            if (operation not in {"admit", "advance", "merge"} or ticket.handle != expected_ticket.handle
                     or ticket.source != expected_ticket.source or ticket.requester_digest != expected_ticket.requester_digest
                     or current_obligation != obligation or ticket.delivery_mode != "ordinary" or ticket.guarded_refresh
-                    or (operation == "merge" and (reservation is None or ticket.reservation != reservation))):
+                    or (operation == "merge" and (reservation is None or ticket.reservation != reservation))
+                    or (operation != "merge" and reservation is not None)):
                 raise core.Conflict("initiative_protected_effect_subject_changed")
             with initiative_effect_lock(store, activation.grant_id):
                 try:
-                    self.require_operation(activation, operation)
+                    self.require_operation(activation, "merge" if operation == "advance" else operation)
                 except (OSError, ValueError, RuntimeError):
                     raise core.Unavailable("initiative_protected_effect_authority_unavailable") from None
                 yield
@@ -26280,7 +27609,8 @@ class ManagedInitiativeRuntime:
         def ready():
             with fence("admit", expected_ticket, obligation, None):
                 env = github_environment(recipe.github_account)
-                integration_ready_pull(root, record, env, expected_ticket.source.pr_number, expected_ticket.source.head)
+                integration_ready_pull(root, record, env, expected_ticket.source.pr_number, expected_ticket.source.head,
+                                       before_issue=lambda: self.require_current_grant(activation, "admit"))
 
         binding = integration_operator_binding(root, selected, record, raw, store, packet)
         with integration_native_client(root, selected, record, initiative_guard=fence) as client:
@@ -26373,8 +27703,8 @@ class DraftWorkerRuntime(ManagedInitiativeRuntime):
             "repository": git_repository_slug(self._authority_checkout(recipe))})
 
     def _draft_actor(self, recipe):
-        login = github_json(self.root, github_environment(recipe.github_account),
-                            "api", "--hostname", "github.com", "user", "--jq", ".login")
+        actor = external_github(self.root, github_environment(recipe.github_account), "user")
+        login = actor.get("login") if isinstance(actor, dict) else None
         if not isinstance(login, str) or login.lower() != recipe.github_account.lower():
             fail("draft batch requires the authenticated GitHub actor to be the approved account")
         if self.approving_actor is None:
@@ -26407,7 +27737,7 @@ class DraftWorkerRuntime(ManagedInitiativeRuntime):
                  f"did not answer as an owned loopback service ({type(error).__name__})")
 
     def _witness(self):
-        """Bind the writer version and installed code, never a hand-written qualification file."""
+        """Bind code and wire contract durably; re-qualify process and release on each connection."""
         if not self.draft_only():
             return super()._witness()
         from integration_coordinator.initiative_opencode import Qualification
@@ -26416,7 +27746,7 @@ class DraftWorkerRuntime(ManagedInitiativeRuntime):
         version, connection = self._native_service()
         qualified = Qualification(origin=connection["endpoint"], pid=connection["pid"],
                                   version=version, writer_digest=writer)
-        return {"schema_version": 1, "version": version,
+        return {"schema_version": 2, "protocol": "opencode-v2-exact-message",
                 "controller_digest": controller, "writer_digest": writer}, qualified
 
     def _transport(self, qualified):
@@ -26465,22 +27795,6 @@ class DraftWorkerRuntime(ManagedInitiativeRuntime):
         self._transport(self._witness()[1])
         return None
 
-    def require_routes(self, workers):
-        """Refuse approval or launch when this service cannot serve an approved worker route."""
-        if not self.draft_only() or not workers:
-            return None
-        response = self._transport(self._witness()[1]).request("GET", "/api/model")
-        data = response.value.get("data") if response.status == 200 and isinstance(response.value, dict) else None
-        if not isinstance(data, list):
-            fail("draft batch cannot read the native model catalog")
-        served = {(item.get("providerID"), item.get("modelID"), variant) for item in data if isinstance(item, dict)
-                  for variant in [None, *(part.get("id") for part in item.get("variants") or [] if isinstance(part, dict))]}
-        for key, item in workers.items():
-            provider, identifier = item["model"].split("/", 1)
-            if (provider, identifier, item["variant"]) not in served and (provider, identifier, None) not in served:
-                fail(f"draft batch worker route is unavailable on this service: {key} {item['model']} {item['variant']}")
-        return None
-
     def arguments(self, recipe, key):
         checkout, argv = self._begin_args(recipe, key)
         args = parser().parse_args(argv)
@@ -26527,6 +27841,8 @@ class DraftWorkerRuntime(ManagedInitiativeRuntime):
 
     def launch(self, grant, graph, key):
         from integration_coordinator.initiative_controller import Launch
+        self.require_worker_admission(grant)
+        self.require_routes({key: graph["workers"][key]})
         checkout, plan = self.preview_slice(self.recipe(), key)
         worker = graph["workers"][key]
         if plan != worker["plan"] or str(checkout) != worker["checkout"]:
@@ -26535,32 +27851,44 @@ class DraftWorkerRuntime(ManagedInitiativeRuntime):
         return Launch(digest, plan["base_head"], str(checkout), plan["cycle_id"], worker["agent"])
 
     def terminal_delivery(self, activation, worker):
-        """Re-observe exact completed draft before releasing shared resource/path claims."""
-        root = Path(activation.launch.checkout)
-        if self.observed(activation) is None or str(root) != worker["checkout"]:
+        """A retired checkout leaves its registration and publication in common custody."""
+        if activation.launch.checkout != worker["checkout"]:
             return False
-        record = read_cycle_record(root, cycle_dir(root) / "cycles" / (activation.launch.cycle_id + ".json"),
-                                   historical=True)
+        root = self.root
+        path = cycle_dir(root) / "cycles" / (activation.launch.cycle_id + ".json")
+        if not os.path.lexists(path):
+            return False
+        managed_directory(root, path.parent)
+        continuation_private(path)
+        record = read_cycle_record(root, path, historical=True)
+        self._registration_receipt(activation, record)
+        checkout = worker["plan"]["checkout"]
+        identity = continuation_digest([str(self.custody.common), str(native_git_directory(root, record)),
+                                        activation.launch.checkout])
         delivery = record["delivery"]
         pr = delivery.get("pull_request", {})
-        if (record["state"] != "completed" or pr.get("draft") is not True
+        if (identity != checkout["identity_digest"] or record["worktree"]["branch"] != checkout["branch"]
+                or record["state"] != "completed" or pr.get("draft") is not True or type(pr.get("number")) is not int
                 or record.get("completion_contract") is not None or not record["commits"]
                 or effective_initiative(record) != worker["plan"]["receipt"]
                 or (delivery["branch"], delivery["base_branch"], delivery["github"]["repository"]) !=
-                   (worker["plan"]["checkout"]["branch"], worker["plan"]["base_branch"], worker["plan"]["repository"])):
+                   (checkout["branch"], worker["plan"]["base_branch"], worker["plan"]["repository"])):
             return False
+        FeaturePublication(root, record, "draft_pr").verify_pull(pr["url"])
         account = delivery["github"]["account"]
         head = record["commits"][-1]["id"]
         _, pull = observe_follow_up(root, github_environment(account), account, delivery["github"]["repository"],
-                                    pr["number"], delivery["branch"], delivery["base_branch"], head)
-        return pull["draft"] is True and pull["html_url"] == pr["url"]
+                                    pr["number"], delivery["branch"], delivery["base_branch"], head, historical=True)
+        return pull["html_url"] == pr["url"]
 
     def worker_writer(self, worker):
         from integration_coordinator.draft_worker_batch import RoutedTransport
         from integration_coordinator.initiative_opencode import OpenCodeWriter
         _, qualified = self._witness()
-        return OpenCodeWriter(qualified, RoutedTransport(self._transport(qualified), worker["agent"],
-                                                         worker["model"], worker["variant"]), managed=True)
+        qualified = self.writer_qualification(self.recipe(), qualified)
+        transport = RoutedTransport(self._transport(qualified), worker["agent"], worker["model"], worker["variant"])
+        return OpenCodeWriter(qualified, transport, managed=True,
+                              before_issue=lambda current: self.require_launch_issue(current, worker))
 
     def register(self, activation, controller):
         from integration_coordinator import draft_worker_batch as batch
@@ -26580,17 +27908,22 @@ class DraftWorkerRuntime(ManagedInitiativeRuntime):
                 command_begin(args, auto_launch=launch)
 
     def _observed(self, activation):
-        from integration_coordinator.initiative_controller import RegistrationReceipt
         root = Path(activation.launch.checkout)
         path = cycle_dir(root) / "cycles" / (activation.launch.cycle_id + ".json")
         if not os.path.lexists(path):
             return None
         record = read_cycle_record(root, path, historical=True)
+        if not record_worktree_matches(root, record, root, bindings=False):
+            fail("draft batch registration checkout changed")
+        return self._registration_receipt(activation, record)
+
+    def _registration_receipt(self, activation, record):
+        from integration_coordinator.initiative_controller import RegistrationReceipt
         approval = record["initiative_approval"]
         auth = self.custody.read("initiative_begin", approval["authorization_digest"])
         if (approval["method"] != "initiative_auto" or record["delivery_intent"] != "draft_pr"
                 or effective_initiative(record)["slice_id"] != activation.slice_id
-                or not record_worktree_matches(root, record, root, bindings=False)
+                or record["cycle_id"] != activation.launch.cycle_id
                 or (auth["grant_digest"], auth["activation_digest"], auth["session_digest"],
                     auth["launch_digest"], auth["cycle_id"]) != (activation.grant_id, activation.activation_id,
                     continuation_digest(activation.session_id), activation.launch.launch_digest, activation.launch.cycle_id)):
@@ -26889,6 +28222,9 @@ def initiative_managed_service(root):
     return InitiativeService(runtime.custody, committed_scope=runtime.committed_scope, live_binding=runtime.live_binding,
         preflight=runtime.preflight, prior_delivery=runtime.prior_delivery, writer=runtime.writer,
         provider=runtime.provider, registration=runtime, protected_tick=tick, clock=now,
+        review_selection=runtime.review_selection,
+        reconcile_publication=runtime.reconcile_publication if fixture is None else None,
+        terminal_draft=lambda activation, worker: DraftWorkerRuntime(root).terminal_delivery(activation, worker),
         ci_reader=ci_reader or runtime.provider.observe_ci, repair_route=repair_route), runtime.operator_identity
 
 
@@ -26943,6 +28279,7 @@ def github_recipe_review(runtime, recipe):
     return {"source": "offline", "recipe_digest": recipe.digest, "github_account": recipe.github_account,
             "authority_checkout": str(checkout), "manifest_path": recipe.manifest_path,
             "authority_commit": revision, "manifest_digest": manifest_digest,
+            **({"workers": recipe.workers} if recipe.workers is not None else {}),
             "slice_plans": [asdict(item) for item in recipe.slices],
             "repository": enrollment.repository, "repository_id": enrollment.repository_id,
             "target_ref": nested["target_ref"], "control_ref": nested["control_ref"], "root_oid": enrollment.root_oid,
@@ -27029,6 +28366,27 @@ def command_initiative_auto(args):
         time.sleep(5 if next_recheck is None else max(1, min(60, next_recheck - time.time())))
 
 
+def require_worker_paths(worker, names):
+    if any(name and not any(name == path or name.startswith(path + "/") for path in worker["write_set"])
+           for name in names):
+        fail("worker publication exceeds approved write set")
+
+
+def require_worker_lineage(root, record, activation, worker):
+    verify_discovery_import(root, record)
+    base = record.get("discovery_import", {}).get("commit", activation.launch.base_head)
+    if (branch(root) != record["delivery"]["branch"]
+            or git(root, "--no-replace-objects", "merge-base", "--is-ancestor", base, "HEAD", check=False).returncode):
+        fail("worker feature lineage changed")
+    for commit in git(root, "--no-replace-objects", "rev-list", base + "..HEAD").stdout.split():
+        parents = git(root, "--no-replace-objects", "rev-list", "--parents", "-n1", commit).stdout.split()
+        if len(parents) != 2:
+            fail("publication requires linear worker commits")
+        names = git(root, "--no-replace-objects", "diff", "--no-renames", "--name-only", "-z",
+                    parents[1], commit).stdout.split("\0")
+        require_worker_paths(worker, names)
+
+
 @contextlib.contextmanager
 def initiative_publication_fence(root, record, mode):
     approval = record.get("initiative_approval", {})
@@ -27051,20 +28409,9 @@ def initiative_publication_fence(root, record, mode):
             release = runtime.worker_writer(worker).observe_release(state.activation)
             if release is None or not release.delivered:
                 fail("draft batch release unverified")
-            verify_discovery_import(root, record)
-            base = record.get("discovery_import", {}).get("commit", state.activation.launch.base_head)
-            if (branch(root) != worker["plan"]["checkout"]["branch"]
-                    or git(root, "merge-base", "--is-ancestor", base, "HEAD", check=False).returncode):
-                fail("draft batch feature lineage changed")
-            for commit in git(root, "rev-list", base + "..HEAD").stdout.split():
-                parents = git(root, "rev-list", "--parents", "-n1", commit).stdout.split()
-                if len(parents) != 2:
-                    fail("draft batch publication requires linear worker commits")
-                names = git(root, "diff", "--no-renames", "--name-only", "-z", parents[1], commit).stdout.split("\0")
-                if any(name and not any(name == path or name.startswith(path + "/") for path in worker["write_set"])
-                       for name in names):
-                    fail("draft batch publication exceeds approved write set")
-            yield
+            require_worker_lineage(root, record, state.activation, worker)
+            runtime.require_operation(state.activation, "launch")
+            yield lambda: runtime.require_current_grant(state.activation, "launch")
         return
     if mode != "ordinary":
         fail("managed Initiative publication requires its ordinary birth enrollment")
@@ -27085,10 +28432,13 @@ def initiative_publication_fence(root, record, mode):
         release = managed.writer(state).observe_release(activation)
         if release is None or not release.delivered:
             fail("managed Initiative publication lacks native writer release")
+        workers = managed.recipe().workers
+        if workers is not None:
+            require_worker_lineage(root, record, activation, workers[activation.slice_id])
         managed.require_operation(activation, "admit")
         token = INITIATIVE_PUBLICATION_DEADLINE.set(time.monotonic() + 30)
         try:
-            yield
+            yield lambda: managed.require_current_grant(activation, "admit")
         except subprocess.TimeoutExpired:
             fail("managed Initiative publication outcome is uncertain; reconcile the exact feature ref and PR")
         finally:
@@ -27224,22 +28574,29 @@ def integration_validation_repair_snapshot(root: Path, status: "IntegrationClien
             "request": request, "validation_outbox_digest": outbox_digest}
 
 
-def integration_accept_delivery(root: Path, client: "IntegrationClient.LocalClient", packet: dict) -> "tuple[str, list[str]]":
-    """Invoke the native verifier; never accept an externally supplied receipt.
+def integration_verify_delivery(client: "IntegrationClient.LocalClient", status: "IntegrationClient.Status"):
+    verified = client.verify_delivered(status.ticket.handle, status.obligation.handle)
+    if verified.ticket != status.ticket or verified.obligation != status.obligation:
+        fail("integration native delivery changed during verification")
+    return verified
 
-    Returns the accepted outcome identity and the frozen publications this call completed.
-    """
+
+def integration_accept_delivery(root: Path, client: "IntegrationClient.LocalClient", packet: dict,
+                                status: "IntegrationClient.Status") -> "tuple[str, list[str], IntegrationClient.VerifiedOutcome]":
+    """Join freshly verified native inclusion to private custody before reporting delivery."""
     owner = integration_lifecycle_owner()
     from integration_coordinator import runtime
     from integration_coordinator.gitproof import GitObjects
     request = packet["request"]
     obligation = runtime.decode("obligation", owner.canonical(request["obligation"]))
-    if not isinstance(obligation, runtime.Obligation):
+    if (not isinstance(obligation, runtime.Obligation) or status.ticket.handle != packet["ticket_handle"]
+            or status.obligation.handle != obligation.handle):
         raise RuntimeError("integration_obligation_unavailable")
-    verified = client.verify_delivered(packet["ticket_handle"], obligation.handle)
+    verified = integration_verify_delivery(client, status)
     store = owner.Custody(common_git_dir(root).resolve())
     private = store.read("obligation", packet["obligation_digest"])
     parent, _, _ = integration_cycle_custody(root, private["cycle_id"])
+    require_publication_pr(parent, verified.ticket.source.repository, verified.ticket.source.pr_number)
     delivery = parent["delivery"]
     env = github_environment(delivery["github"]["account"])
     url = github_remote_url(root, delivery["remote"], delivery["github"]["repository"])
@@ -27264,7 +28621,7 @@ def integration_accept_delivery(root: Path, client: "IntegrationClient.LocalClie
         # Only the verified outcome completes a frozen publication; the root already holds its lock.
         completed = [path.stem for path in pending if coordinated_merge_completion(
             root, path, verified, identity, lock=path.stem != private["cycle_id"])]
-    return identity, completed
+    return identity, completed, verified
 
 
 def coordinated_merge_completion(root: Path, path: Path, verified, outcome_digest: str, *, lock: bool) -> bool:
@@ -27275,6 +28632,7 @@ def coordinated_merge_completion(root: Path, path: Path, verified, outcome_diges
         if record["state"] != "awaiting_merge":
             return False
         publication, ticket, verified_at = record["publication"], verified.ticket, now()
+        require_publication_pr(record, ticket.source.repository, ticket.source.pr_number)
         record.update(state="completed", completed_at=verified_at,
                       merge_completion={"schema_version": 1, "route": "coordinator",
                           "publication_digest": publication["digest"], "observation_digest": None,
@@ -27394,7 +28752,7 @@ def command_integration_gateway(args) -> None:
                     result = {**client.submit(prepared["request"]), "validation_repair": True,
                               "correction_digest": prepared["correction_digest"]}
                 elif status.ticket.state == runtime.State.DELIVERED:
-                    outcome, completed = integration_accept_delivery(root, client, packet)
+                    outcome, completed, _ = integration_accept_delivery(root, client, packet, status)
                     result = {**result, "outcome_digest": outcome, "completed_cycles": completed,
                               "records_unchanged": not completed}
                 elif status.ticket.state == runtime.State.REPAIR_PENDING:
@@ -28764,10 +30122,18 @@ def plan_completion(intent, plan):
 
 
 def publication_identity(record):
-    """Digest every frozen section, including delivery authority without its later PR facts."""
+    """Digest the authority; the publication snapshot binds the PR separately."""
     delivery = {key: value for key, value in record["delivery"].items() if key != "pull_request"}
     return {**{name: continuation_digest(record.get(name)) for name in PUBLICATION_SECTIONS},
             "delivery_authority": continuation_digest(delivery)}
+
+
+def require_publication_pr(record, repository, number):
+    """A later projection may change the head but cannot substitute a different PR."""
+    if merge_completion(record) and (
+            not record.get("publication") or repository != record["delivery"]["github"]["repository"]
+            or type(number) is not int or number != record["publication"]["pull_request"]["number"]):
+        fail("integration ticket differs from frozen publication")
 
 
 def validate_publication(record):
@@ -28775,6 +30141,7 @@ def validate_publication(record):
     publication = record.get("publication")
     pull = publication.get("pull_request") if isinstance(publication, dict) else None
     commits = record.get("commits")
+    delivered = record.get("delivery", {}).get("pull_request")
     if (not merge_completion(record) or record.get("state") not in ("awaiting_merge", "completed")
             or not isinstance(publication, dict) or set(publication) != PUBLICATION_FIELDS
             or type(publication["schema_version"]) is not int or publication["schema_version"] != 1
@@ -28784,6 +30151,9 @@ def validate_publication(record):
             or not isinstance(pull, dict) or set(pull) != {"number", "url", "draft"}
             or type(pull["number"]) is not int or not 1 <= pull["number"] < 2**53
             or not isinstance(pull["url"], str) or type(pull["draft"]) is not bool
+            or not isinstance(delivered, dict) or type(delivered.get("number")) is not int
+            or delivered["number"] != pull["number"] or delivered.get("url") != pull["url"]
+            or delivered.get("draft") is not pull["draft"]
             or not isinstance(publication["frozen"], dict)
             or publication["digest"] != continuation_digest(
                 {key: value for key, value in publication.items() if key != "digest"})):
@@ -29926,7 +31296,7 @@ def published_follow_up_target(root, record, binding, remote_url, env, target, e
     return head, qualified_base, pull["draft"]
 
 
-def finish_push(root, path, record, *, recover_runtime=None):
+def finish_push(root, path, record, *, recover_runtime=None, observe_only=False):
     refuse_local_delivery(record)
     if "external_completion" in record:
         fail("cycle was delivered externally; use complete-external to verify its retained receipt")
@@ -29973,9 +31343,18 @@ def finish_push(root, path, record, *, recover_runtime=None):
                    if record["delivery_intent"] == "draft_pr" else remote_branch)
     if baseline.get("remote") != remote_destination(root, current_upstream):
         fail("remote push destination changed")
+    publication_mode = None
+    publication = None
     if record["delivery_intent"] == "draft_pr":
+        publication_mode = integration_publication_mode(root, record)
+        if not record["commits"]:
+            fail("ahead commits are not exactly the recorded cycle commits")
+        publication = FeaturePublication(root, record, publication_mode, observe_only=observe_only)
         remote_url = github_remote_url(root, remote, delivery["github"]["repository"])
-        fetch_github_branch(root, remote, remote_url, base_branch, delivery_env)
+        # Explicit runtime recovery proves that the current default descends from the tested
+        # base, so it reads that default even when the publication is observation-only.
+        if recover_runtime is not None or not (publication.observe_only or publication.retained("create")):
+            fetch_github_branch(root, remote, remote_url, base_branch, delivery_env)
     else:
         remote_url = remote
         git(root, "fetch", remote, base_branch)
@@ -29990,7 +31369,15 @@ def finish_push(root, path, record, *, recover_runtime=None):
         git(root, "rev-parse", f"{commit}^2", check=False).stdout.strip() == target_head
         for commit in recorded_commits
     )
-    publication_mode = integration_publication_mode(root, record) if record["delivery_intent"] == "draft_pr" else None
+    if (publication is not None and publication_mode == "draft_pr" and publication.managed
+            and publication.retained("create") and target_head != base_head):
+        # Another checkout can advance origin/main while PR acknowledgement
+        # is missing. Observe only the issued, linear draft at its approved base.
+        if git(root, "--no-replace-objects", "merge-base", "--is-ancestor",
+               base_head, target_head, check=False).returncode:
+            fail("draft publication target lineage changed")
+        publication.observe_only = True
+        target_head = base_head
     recovery = None
     if (follow_up is not None and record["state"] == "finalizing" and publication_mode is None
             and not merge_completion(record) and recorded_commits):
@@ -30056,12 +31443,20 @@ def finish_push(root, path, record, *, recover_runtime=None):
                                if "phase_profile" in record
                                else unavailable_phase_report(record["cycle_id"]))
     if current_ahead and recovered_head is None:
-        record["state"] = "finalizing"
-        save(path, record)
-        already_pushed = False
-        if record["delivery_intent"] == "draft_pr":
+        if record["state"] != "finalizing":
+            if publication is not None:
+                with initiative_publication_fence(root, record, publication_mode):
+                    publication.record_step("prepared")
+            record["state"] = "finalizing"
+            save(path, record)
+        if publication is not None:
             remote_ref = f"refs/heads/{remote_branch}"
             existing = github_remote_head(root, remote_url, remote_ref, delivery_env)
+            if existing and (len(existing) != 2 or not external_oid(existing[0]) or existing[1] != remote_ref):
+                fail("feature ref observation is invalid")
+            already_pushed = bool(existing and existing[0] == publication.head)
+            if publication.managed and existing and not publication.retained("push"):
+                fail("managed feature ref has no corresponding publication claim")
             if follow_up is not None:
                 head = git(root, "rev-parse", "HEAD").stdout.strip()
                 if not existing or existing[0] not in {follow_up["published_head"], head}:
@@ -30074,10 +31469,9 @@ def finish_push(root, path, record, *, recover_runtime=None):
                 already_pushed = existing[0] == head
             if existing and git(root, "merge-base", "--is-ancestor", existing[0], "HEAD", check=False).returncode:
                 fail("feature branch changed remotely; normal push would not be safe")
-        if record["delivery_intent"] == "draft_pr":
             if not already_pushed:
-                with initiative_publication_fence(root, record, publication_mode):
-                    push_github_branch(root, remote_url, remote_branch, delivery_env)
+                with publication.claim("push") as before_issue:
+                    push_github_branch(root, remote_url, remote_branch, delivery_env, publication.head, before_issue)
         else:
             git(root, "push", remote_url, f"HEAD:{remote_branch}")
     if recovered_head is not None:
@@ -30087,14 +31481,19 @@ def finish_push(root, path, record, *, recover_runtime=None):
         record["delivery"]["pull_request"] = observe_published_follow_up(
             root, record, follow_up, remote_url, delivery_env, recovered_head, target_head, expected_draft)
         link_improvement_pull_request(record, record["delivery"]["pull_request"], root, qualified_base)
-    elif record["delivery_intent"] == "draft_pr":
+    elif publication is not None:
         remote_head = github_remote_head(
             root, remote_url, f"refs/heads/{remote_branch}", delivery_env
         )
-        if not remote_head or git(root, "rev-parse", "HEAD").stdout.strip() != remote_head[0]:
+        if (list(remote_head) != [publication.head, f"refs/heads/{remote_branch}"]
+                or git(root, "rev-parse", "HEAD").stdout.strip() != publication.head):
             fail("push did not synchronize feature branch")
-        with initiative_publication_fence(root, record, publication_mode):
-            record["delivery"]["pull_request"] = deliver_draft_pr(root, record, delivery_env)
+        record["delivery"]["pull_request"] = deliver_draft_pr(root, record, delivery_env, publication)
+        if (list(github_remote_head(root, remote_url, f"refs/heads/{remote_branch}", delivery_env))
+                != [publication.head, f"refs/heads/{remote_branch}"]
+                or git(root, "rev-parse", "HEAD").stdout.strip() != publication.head or status_paths(root)
+                or branch(root) != remote_branch or not record_worktree_matches(root, record, root)):
+            fail("published feature checkout changed during verification")
         link_improvement_pull_request(record, record["delivery"]["pull_request"], root, target_head)
     elif git(root, "rev-parse", "HEAD").stdout.strip() != git(root, "rev-parse", current_upstream).stdout.strip():
         fail("push did not synchronize upstream")
@@ -30131,25 +31530,25 @@ def command_final_push(args):
         path, record = load(root)
     except NoActiveCycle:
         fail("no active DBSCTR cycle. To inspect a published cycle, use `dbsctrctl status --cycle-id ID --json`.")
+    final_push_locked(root, path, record, recover_runtime=getattr(args, "recover_published_runtime", None))
+
+
+def final_push_locked(root, path, record, *, observe_only=False, recover_runtime=None):
     refuse_local_delivery(record)
     with target_lock(root, record), contextlib.ExitStack() as guards:
-        recover_runtime = getattr(args, "recover_published_runtime", None)
         if recover_runtime is not None:
             guards.enter_context(evidence_lock(root, record["cycle_id"]))
-            current_path, current = load(root)
-            if current_path != path or current != record:
-                fail("cycle changed before published runtime recovery")
-            return finish_push(root, path, current, recover_runtime=recover_runtime)
-        if (record.get("initiative_approval", {}).get("method") == "initiative_auto"
-                and integration_publication_mode(root, record) == "draft_pr"):
-            # The kernel target lock covers a feature ref; serialize sibling
-            # draft publication through PR readback and local completion too.
-            from integration_coordinator.initiative_authority import initiative_effect_lock
+        if record["delivery_intent"] == "draft_pr":
+            # The kernel target lock covers a feature ref. Sibling publications
+            # also share this target lock across observation and local completion.
             owner = integration_lifecycle_owner()
-            custody = owner.Custody(common_git_dir(root).resolve())
-            guards.enter_context(initiative_effect_lock(custody, owner.digest({"draft-publication":
-                [record["delivery"]["github"]["repository"], record["delivery"]["base_branch"]]})))
-        finish_push(root, path, record)
+            from integration_coordinator.initiative_authority import initiative_effect_lock
+            guards.enter_context(initiative_effect_lock(publication_custody(root), owner.digest({"draft-publication":
+                [record["delivery"]["github"]["repository"].lower(), record["delivery"]["base_branch"]]})))
+        current_path, current = load(root)
+        if (current_path != path or current != record or observe_only and current["state"] != "finalizing"):
+            fail("publication subject changed while acquiring the delivery lock")
+        finish_push(root, path, current, observe_only=observe_only, recover_runtime=recover_runtime)
 
 
 def validate_reconciliation_paths(paths):
@@ -31411,8 +32810,13 @@ def parser():
     batch_create.set_defaults(func=command_batch_create)
     batch_integrate = commands.add_parser("batch-integrate")
     batch_integrate.add_argument("--batch-id", required=True)
-    batch_integrate.add_argument("--source", action="append", required=True)
-    batch_integrate.add_argument("--preview", action="store_true")
+    batch_integrate.add_argument("--source", action="append")
+    batch_mode = batch_integrate.add_mutually_exclusive_group()
+    batch_mode.add_argument("--preview", action="store_true")
+    batch_mode.add_argument("--recover-local", action="store_true")
+    batch_mode.add_argument("--expected-preview-digest")
+    batch_mode.add_argument("--manual", action="store_true",
+                            help="explicit unpinned local integration or recovery; no preview authority")
     batch_integrate.set_defaults(func=command_batch_integrate)
     batch_finalize = commands.add_parser("batch-finalize")
     batch_finalize.add_argument("--batch-id", required=True)
@@ -31716,7 +33120,7 @@ def agent_analytics_output(action):
     print(json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True))
 
 
-def main():
+def main(*, tracker_checkpoint=None):
     capture = None
     checkpoint = None
     registration = None
@@ -31784,6 +33188,12 @@ def main():
         if registration is not None:
             optional_validation_registration(registration)
         if checkpoint is not None:
+            # Source harness only: no installed tracker consumer is selected.
+            if tracker_checkpoint is not None:
+                try:
+                    tracker_checkpoint(**{**checkpoint, "gates": tuple(checkpoint["gates"])})
+                except Exception:
+                    print("engineering_ticket_preview_unavailable", file=sys.stderr)
             optional_shadow_checkpoint(checkpoint)
     except SourceIndexUnavailable:
         if not quiet_local:

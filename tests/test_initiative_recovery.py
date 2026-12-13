@@ -55,6 +55,9 @@ class NativeRepair:
         self.effect = []
         self.outcome = None
 
+    def qualifications(self, recipe, snapshot):
+        return {self.request.correction.kind: self.request.qualification_digest}
+
     def failure(self, activation, admission, observation):
         return self.request.failure
 
@@ -101,22 +104,24 @@ def test_shared_attempt_survives_lost_acknowledgement_and_restart(setup, kind):
     recovery = repair.Recovery(custody, evidence, route, authorize)
     with pytest.raises(core.Ambiguous, match="fixture_lost_reply"):
         recovery.advance(execution, observed, proposal(request))
-    assert evidence.reservation(request.grant_id).state == "claimed"
+    retained = evidence.reservation(request.grant_id)
+    assert retained is not None and retained.state == "claimed"
     assert evidence.snapshot(request.grant_id).repair_used == 1
     provider.land(execution.admission)
     assert run.advance(request.grant_id).state == "uncertain"
-    assert run.store.active(request.grant_id) == execution
+    assert run.store.active(request.grant_id) == (execution,)
 
     def expired(activation, reservation):
         pytest.fail("Readback of a claimed effect consulted mutation authority")
 
     restarted = Evidence(controller.ExecutionStore(database, initialize=False))
     result = repair.Recovery(custody, restarted, route, expired).advance(execution, observed, proposal(request))
-    assert result.state == "reconciling" and result.reason == "initiative_repair_effect_verified"
-    assert restarted.reservation(request.grant_id).state == "settled"
+    assert result is not None and result.state == "reconciling" and result.reason == "initiative_repair_effect_verified"
+    retained = restarted.reservation(request.grant_id)
+    assert retained is not None and retained.state == "settled"
     assert route.effect == [request]
     spent = recovery.advance(execution, observed, proposal(request))
-    assert spent.state == "blocked" and spent.reason == "initiative_repair_budget_spent"
+    assert spent is not None and spent.state == "blocked" and spent.reason == "initiative_repair_budget_spent"
     assert route.effect == [request]
 
     provider.land(execution.admission)
@@ -150,7 +155,8 @@ def test_transaction_has_one_winner_for_conflicting_repair_classes(setup):
         results = list(pool.map(reserve, (source, retry)))
     assert sum(results) == 1
     winner = source if results[0] else retry
-    assert evidence.reservation(winner.grant_id).request == winner
+    retained = evidence.reservation(winner.grant_id)
+    assert retained is not None and retained.request == winner
     assert evidence.reserve(winner) is False
 
 
@@ -202,7 +208,8 @@ def test_reserved_repair_with_changed_candidate_spends_allowance_without_mutatio
     recover = repair.Recovery(Custody(database.parent), evidence, route, lambda *_args: None)
     with pytest.raises(core.Conflict, match="initiative_repair_predecessor_changed"):
         recover.advance(execution, current, proposal(request))
-    assert evidence.reservation(request.grant_id).state == "reserved"
+    retained = evidence.reservation(request.grant_id)
+    assert retained is not None and retained.state == "reserved"
     assert evidence.snapshot(request.grant_id).repair_used == 1
     assert not route.effect
 
@@ -223,7 +230,8 @@ def test_expiring_after_reservation_uses_no_native_mutation(setup):
     recover = repair.Recovery(Custody(database.parent), evidence, route, guard)
     with pytest.raises(ValueError, match="initiative_grant_inactive"):
         recover.advance(execution, observed, proposal(request))
-    assert evidence.reservation(request.grant_id).state == "settled"
+    retained = evidence.reservation(request.grant_id)
+    assert retained is not None and retained.state == "settled"
     assert evidence.snapshot(request.grant_id).repair_used == 1
     assert not route.effect
 

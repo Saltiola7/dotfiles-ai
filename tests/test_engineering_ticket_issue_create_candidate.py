@@ -20,13 +20,12 @@ WORK = "synthetic/work"
 BODY = "## Outcome\n\nRead [fixture](https://example.invalid/artifact).\n"
 
 
-@pytest.fixture(params=["github", "forgejo"])
-def service(request):
-    provider = request.param
+def fake_service(provider):
     origin = "https://github.com" if provider == "github" else "https://forge.example.invalid"
     binding = Binding(provider, origin, "fixture/disposable", 31, "synthetic")
     rows, methods = [], []
     flags = {"mode": "lost", "page_mode": "normal"}
+    mixed_rows = []
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):
@@ -57,6 +56,13 @@ def service(request):
             mode = flags["page_mode"]
             if mode == "partial" and page == 2:
                 self.response(503, {})
+            elif mode.startswith("mixed"):
+                offset = (page - 1) * 25
+                if mode == "mixed_incomplete" and page == 10:
+                    self.response(503, {})
+                    return
+                ordered = [*mixed_rows, *rows]
+                self.response(200, ordered[offset:offset + 25])
             elif mode == "repeat":
                 self.response(200, rows[:1])
             elif mode == "budget":
@@ -111,15 +117,25 @@ def service(request):
         return IssueCreateCandidate(binding, work_id=WORK, description=BODY, send=send)
 
     try:
-        yield adapter, rows, methods, flags
+        yield adapter, rows, methods, flags, mixed_rows
     finally:
         server.shutdown()
         worker.join()
         server.server_close()
 
 
+@pytest.fixture(params=["github", "forgejo"])
+def service(request):
+    yield from fake_service(request.param)
+
+
+@pytest.fixture
+def github_service():
+    yield from fake_service("github")
+
+
 def test_uncertain_create_reconciles_once_through_raw_readback(service, tmp_path):
-    adapter, rows, methods, _ = service
+    adapter, rows, methods, _, _ = service
     request = Approval(adapter().destination, WORK, BODY)
     journal = tmp_path / "journal"
     assert Coordinator(journal).upkeep(request, adapter(), enabled=True) == "pending"
@@ -131,7 +147,7 @@ def test_uncertain_create_reconciles_once_through_raw_readback(service, tmp_path
 
 @pytest.mark.parametrize("drift", ["owner", "id", "ambiguous", "partial", "body", "repository", "repeat", "budget"])
 def test_recovery_does_not_guess_or_retry(service, tmp_path, drift):
-    adapter, rows, methods, flags = service
+    adapter, rows, methods, flags, _ = service
     request = Approval(adapter().destination, WORK, BODY)
     journal = tmp_path / "journal"
     assert Coordinator(journal).upkeep(request, adapter(), enabled=True) == "pending"
@@ -155,7 +171,7 @@ def test_recovery_does_not_guess_or_retry(service, tmp_path, drift):
 
 
 def test_success_and_update_refusal(service, tmp_path):
-    factory, rows, methods, flags = service
+    factory, rows, methods, flags, _ = service
     tracker = factory()
     flags["mode"] = "ok"
     request = Approval(tracker.destination, WORK, BODY)
@@ -169,7 +185,7 @@ def test_success_and_update_refusal(service, tmp_path):
 
 
 def test_permission_denial_is_distinct_and_does_not_retry(service, tmp_path):
-    factory, rows, methods, flags = service
+    factory, rows, methods, flags, _ = service
     flags["mode"] = "denied"
     with pytest.raises(PermissionDenied):
         factory().create(WORK, BODY)
@@ -183,7 +199,7 @@ def test_permission_denial_is_distinct_and_does_not_retry(service, tmp_path):
 
 
 def test_closed_marker_on_short_second_page_reconciles(service, tmp_path):
-    adapter, rows, methods, flags = service
+    adapter, rows, methods, flags, _ = service
     request = Approval(adapter().destination, WORK, BODY)
     journal = tmp_path / "journal"
     assert Coordinator(journal).upkeep(request, adapter(), enabled=True) == "pending"
@@ -193,3 +209,39 @@ def test_closed_marker_on_short_second_page_reconciles(service, tmp_path):
     assert Coordinator(journal).upkeep(request, adapter(), enabled=True) == "17"
     assert methods == ["META", "LIST1", "LIST2", "LIST3", "GET"]
     assert rows[0]["state"] == "closed"
+
+
+@pytest.mark.parametrize("case", ["complete", "incomplete", "ambiguous", "malformed_pr"])
+def test_github_mixed_inventory_over_old_budget(github_service, tmp_path, case):
+    adapter, rows, methods, flags, inventory = github_service
+    tracker = adapter()
+    title = tracker._title(WORK)
+    for i in range(200):
+        n = i + 100
+        row = {"number": n, "id": n, "title": "unrelated", "url": f"{tracker.collection}/{n}"}
+        if i < 194:
+            row["pull_request"] = {"url": f"{tracker.repository_url}/pulls/{n}"}
+        inventory.append(row)
+    inventory[0]["title"] = title  # A PR does not own the issue marker.
+    if case == "ambiguous":
+        for row in inventory[-2:]:
+            row["title"] = title
+    elif case == "malformed_pr":
+        inventory[-1]["pull_request"] = None
+    elif case == "incomplete":
+        extra = dict(inventory[-1])
+        extra.update(number=999, id=999, url=f"{tracker.collection}/999")
+        inventory.append(extra)  # One short nonempty page before the failure.
+    flags["page_mode"] = "mixed_incomplete" if case == "incomplete" else "mixed"
+    request = Approval(tracker.destination, WORK, BODY)
+    journal = tmp_path / "journal"
+    if case == "complete":
+        assert Coordinator(journal).upkeep(request, tracker, enabled=True) == "pending"
+        assert methods == ["META", *[f"LIST{i}" for i in range(1, 10)], "POST"]
+        methods.clear()
+        assert Coordinator(journal).upkeep(request, adapter(), enabled=True) == "17"
+        assert methods == ["META", *[f"LIST{i}" for i in range(1, 11)], "GET"]
+        assert len(rows) == 1
+    else:
+        assert Coordinator(journal).upkeep(request, tracker, enabled=True) == "held"
+        assert "POST" not in methods and not rows

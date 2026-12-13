@@ -15,18 +15,25 @@ specifications and runbooks. Tracker state confers no lifecycle gate authority.
 
 ## Coverage and ownership
 
+The [outcome reconciliation contract](ticket-reconciliation.md) defines how
+to choose work identities, account for delivery and plan the next action.
+It extends this feature prospectively. The existing description-only fixtures
+below retain their narrower approval, revision and field contracts.
+
 Search the entire approved coverage scope, including overlapping slices, before
 creating. Reuse a unique explicit link or exact work identity. Incomplete search,
 conflicting matches, multiple matches, or plausible text-only candidates hold the
-write. Only a complete search establishing a genuine gap permits creation.
+write. An exact match establishes coverage, not permission to adopt. Only a
+complete search establishing a genuine gap permits creation.
 
 For deliberately enrolled issues, DBSCTR owns the entire description. It
 regenerates the body from approved artifacts and the applicable Jira ticket
 template. Adopting an existing issue requires Discovery to grant full-description
-ownership explicitly in its issue mapping. Never rewrite unenrolled descriptions.
-Human feedback belongs in comments. Preserve comments, status, and unrelated
-fields. Guard against stale snapshots and concurrent edits. A fresh guarded
-rewrite can replace out-of-band edits to the managed description.
+ownership explicitly in its issue mapping. Never rewrite unenrolled descriptions
+or a closed ticket. Human feedback belongs in comments. Preserve comments and
+unrelated fields. Description-only operations preserve status. Managing status
+requires a separately approved mapping. A fresh guarded sync can replace
+out-of-band edits to managed fields on an open ticket.
 
 ## Recovery and planning
 
@@ -349,6 +356,7 @@ does not establish isolation from other processes running as the same user.
 
 None of these samples proves native atomic stale-write rejection, general
 issue coverage or enrollment, production fallback retirement, or planning
-authority. Keep write and board routing disabled. A later write candidate
-requires a provider-supported atomic precondition and a separately authorized
-sandbox proof, with a competing edit between read and attempted update.
+authority. Keep write and board routing disabled. For newly approved managed
+fields, [verified convergence](ticket-reconciliation.md#verified-convergence)
+supersedes the earlier universal atomic-precondition requirement. A competing
+edit remains a required case in a separately authorized sandbox proof.
