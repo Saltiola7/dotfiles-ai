@@ -88,7 +88,7 @@ def plain(launch, monkeypatch):
     core, fixture, _ = launch
     root = fixture.native_task
     plan = fixture.plan_path("draft_pr")
-    pull = {
+    pull: dict = {
         "number": NUMBER, "state": "open", "draft": True, "html_url": URL,
         "head": {"ref": "native-task", "sha": None, "repo": {"full_name": "example/test"}},
         # Deliberately stale: the current native default is observed separately.
@@ -109,18 +109,18 @@ def plain(launch, monkeypatch):
             return {"ref": "refs/heads/main", "object": {"type": "commit", "sha": sha}}
         raise AssertionError("Unexpected native read: " + endpoint)
 
-    def push(_root, url, selected, _env):
+    def push(_root, url, selected, _env, head):
         assert selected == "native-task"
-        core.git(root, "push", url, f"HEAD:{selected}")
-        pull["head"]["sha"] = core.git(root, "rev-parse", "HEAD").stdout.strip()
+        core.git(root, "push", url, f"{head}:refs/heads/{selected}")
+        pull["head"]["sha"] = head
 
     real_deliver = core.deliver_draft_pr
 
-    def deliver(root, record, env=None):
+    def deliver(root, record, env=None, publication=None):
         if "follow_up" not in record["delivery"]:
             # A first publication selects no PR yet; its creation stays synthetic.
             return {"number": NUMBER, "url": URL, "draft": True}
-        return real_deliver(root, record, env)
+        return real_deliver(root, record, env, publication)
 
     monkeypatch.setattr(core, "github_remote_head", remote_head)
     monkeypatch.setattr(core, "external_github", native)

@@ -1,6 +1,6 @@
 """Fixture-only checks for the OpenCode v2 writer adapter.
 
-Parked, released and delivered are proven from the session inbox and first
+Parked, released and delivered are proven from the session inbox and exact
 message, so these checks script native resources rather than an event log.
 """
 from dataclasses import replace
@@ -92,11 +92,45 @@ def parked(activation, waiting=None):
 
 
 def released(activation, started):
-    """The item has left the inbox; the first message shows whether work began."""
+    """A later turn can be newest. Only the exact user message proves consumption."""
+    item = item_for(activation)
+    item.update(item.pop("payload"))
+    item.pop("delivery")
     return [("GET", f"/api/session/{activation.session_id}", session_for(activation)),
             ("GET", f"/api/session/{activation.session_id}/inbox", native.Response(200, {"data": []})),
-            ("GET", f"/api/session/{activation.session_id}/message?limit=1", native.Response(200, {"data": [
-                {"id": activation.message_id}] if started else []}))]
+            ("GET", f"/api/session/{activation.session_id}/message/{activation.message_id}",
+             native.Response(200, {"data": item}) if started else native.Response(404, {}))]
+
+
+@pytest.mark.parametrize("wrong", [None, "msg_unrelated"])
+def test_park_needs_reserved_id_even_with_exact_payload(wrong):
+    item = item_for(MANAGED)
+    if wrong is None:
+        del item["id"]
+    else:
+        item["id"] = wrong
+    with pytest.raises(core.Ambiguous):
+        managed(ScriptedTransport(*parked(MANAGED, [item]))).observe_dispatch(MANAGED)
+
+
+@pytest.mark.parametrize("change", [
+    {"id": "msg_other"}, {"sessionID": "ses_other"}, {"type": "assistant"},
+    {"metadata": None}, {"text": "unrelated"}, {"files": ["unexpected"]},
+    [], [{}], {"id": MANAGED.message_id, "type": "user", "payload": item_for(MANAGED)["payload"]},
+])
+def test_release_cannot_be_proved_by_wrong_or_malformed_history(change):
+    steps = released(MANAGED, True)
+    response = steps[-1][2].value
+    if isinstance(change, dict) and "payload" not in change:
+        response["data"].update(change)
+    else:
+        response["data"] = change
+    transport = ScriptedTransport(*steps, *released(MANAGED, True))
+    writer = managed(transport)
+    with pytest.raises(core.Ambiguous):
+        writer.observe_release(MANAGED)
+    assert writer.observe_release(MANAGED).delivered
+    assert all(method == "GET" for method, _, _ in transport.calls)
 
 
 def test_writer_qualification_binds_native_service_process():
@@ -187,12 +221,13 @@ def test_only_exact_tagged_native_session_absence_is_observed(activation):
 
 def test_dispatch_admits_one_fixed_native_queue_prompt(activation):
     transport = ScriptedTransport(("GET", SESSION, session()), ("POST", SESSION + "/prompt",
-        native.Response(200, {"data": {"id": MID, "sessionID": SID, **inbox()}})), ("GET", SESSION, session()))
+        native.Response(200, {"data": {"id": MID, "sessionID": SID, **inbox()}})), *parked(activation)[:2])
     result = writer(transport).dispatch(activation)
     assert (result.session_id, result.message_id, result.activation_id) == (SID, MID, AID)
-    assert transport.calls[-2] == ("POST", SESSION + "/prompt", {
+    assert transport.calls[1] == ("POST", SESSION + "/prompt", {
         "id": MID, "text": TEXT, "metadata": META, "delivery": "queue", "resume": True,
     })
+    assert not transport.steps
 
 
 @pytest.mark.parametrize("change", [{"id": "msg_foreign"}, {"sessionID": "ses_foreign"},
@@ -206,15 +241,18 @@ def test_dispatch_ack_mismatch_remains_ambiguous_without_second_post(activation,
     assert [method for method, _, _ in transport.calls] == ["GET", "POST"]
 
 
-def test_lost_dispatch_response_is_reconciled_from_the_session(activation):
+def test_lost_dispatch_response_requires_the_reserved_message(activation):
     transport = ScriptedTransport(("GET", SESSION, session()), ("POST", SESSION + "/prompt", TimeoutError()),
-                                  ("GET", SESSION, session()))
+                                  *released(activation, False), *released(activation, True))
     adapter = writer(transport)
     with pytest.raises(core.Ambiguous):
         adapter.dispatch(activation)
+    with pytest.raises(core.Ambiguous):
+        adapter.observe_dispatch(activation)
     result = adapter.observe_dispatch(activation)
     assert (result.session_id, result.message_id, result.activation_id) == (SID, MID, AID)
-    assert [method for method, _, _ in transport.calls] == ["GET", "POST", "GET"]
+    assert [method for method, _, _ in transport.calls if method != "GET"] == ["POST"]
+    assert not transport.steps
 
 
 def test_managed_dispatch_observation_requires_only_the_parked_prompt():
@@ -231,6 +269,7 @@ def test_managed_dispatch_observation_refuses_anything_but_parked(case):
     if case == "second_item":
         waiting.append({"id": "msg_other", "type": "user", "delivery": "queue"})
     elif case == "altered":
+        assert isinstance(waiting[0]["payload"], dict)
         waiting[0]["payload"]["text"] += " extra"
     elif case == "steered":
         waiting[0]["delivery"] = "steer"
@@ -360,7 +399,7 @@ def test_loopback_live_metadata_drift_fails_before_session_route(monkeypatch, wr
         writer(transport).create_session(ACTIVATION)
 
 
-def test_loopback_reads_only_the_first_message_and_never_an_event_log(monkeypatch):
+def test_loopback_reads_only_the_exact_message_and_never_an_event_log(monkeypatch):
     paths = []
 
     class FakeConnection:
@@ -379,12 +418,13 @@ def test_loopback_reads_only_the_first_message_and_never_an_event_log(monkeypatc
 
     monkeypatch.setattr(native.http.client, "HTTPConnection", FakeConnection)
     transport = native.LoopbackTransport(native.Qualification(SERVICE, 4100, VERSION, DIGEST), "fixture")
-    assert transport.request("GET", f"{SESSION}/message?limit=1") == native.Response(200, {"data": []})
-    for refused in (f"{SESSION}/message", f"{SESSION}/message?limit=5",
+    assert transport.request("GET", f"{SESSION}/message/{MID}") == native.Response(200, {"data": []})
+    for refused in (f"{SESSION}/message", f"{SESSION}/message?limit=1", f"{SESSION}/message?limit=5",
+                    f"{SESSION}/message/{MID}/part", f"{SESSION}/message/not-an-id",
                     f"/api/experimental/session/{SID}/log?follow=false"):
         with pytest.raises(core.Invalid):
             transport.request("GET", refused)
-    assert paths == [f"{SESSION}/message?limit=1"]
+    assert paths == [f"{SESSION}/message/{MID}"]
 
 
 class FakeHTTP:

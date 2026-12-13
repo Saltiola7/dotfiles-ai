@@ -8,7 +8,7 @@ import pytest
 
 from test_integration_client import Remote
 from test_integration_controller import FakeAdapter, FakeHost, config, digest, handle, oid, requested
-from test_integration_github import ControlGitHub, MutationGitHub, admission_append, reserved_state
+from test_integration_github import AppendTransport, ControlGitHub, MutationGitHub, admission_append, reserved_state
 from integration_coordinator import client, controller as h, core as c, github as g, runtime as r
 
 
@@ -118,6 +118,18 @@ class LocalMutationGitHub(MutationGitHub):
         return files.get(path)
 
 
+def test_local_candidate_claim_checks_authority_at_control_cas():
+    state = admission_append().state
+    ticket = state.ticket(state.target.queue[0])
+    after = r.claim(state, ticket.handle, oid(900), digest(77))
+    request = r.build_append(state, after, oid(901), "integration-state", digest(456))
+    api = LocalControlGitHub(request)
+    api.initiative_guard = Guard(False)
+    with pytest.raises(c.Unavailable, match="initiative_grant_stopped"):
+        api.append(request)
+    assert api.tip == oid(901) and isinstance(api.transport, AppendTransport) and not api.transport.calls
+
+
 @pytest.mark.parametrize("allowed", [None, False, True])
 def test_exact_merge_rechecks_under_lock_at_native_put(allowed, monkeypatch) -> None:
     state = reserved_state(operator=True)
@@ -141,8 +153,10 @@ def test_exact_merge_rechecks_under_lock_at_native_put(allowed, monkeypatch) -> 
     else:
         assert api.merge(ticket, reservation).merge_oid == oid(30)
         assert len(api.writes) == 1
+        assert guard is not None
         guard.allowed = False
-        assert api.reconcile(ticket, reservation).merge_oid == oid(30)
+        result = api.reconcile(ticket, reservation)
+        assert isinstance(result, r.Delivery) and result.merge_oid == oid(30)
     if guard is not None:
         assert guard.calls == [("merge", ticket, state.obligation(ticket.obligation_handle), reservation)]
 
@@ -180,10 +194,16 @@ def test_authority_can_stop_after_final_native_candidate_observation(monkeypatch
     assert len(guard.calls) == 1
 
 
-def local_subject() -> tuple[h.HostedConfig, FakeAdapter, h.OperatorAuthority, r.Ticket, r.Obligation]:
+class LocalScheduler(FakeAdapter):
+    def __init__(self):
+        super().__init__()
+        self.initiative_guard = Guard(True)
+
+
+def local_subject() -> tuple[h.HostedConfig, LocalScheduler, h.OperatorAuthority, r.Ticket, r.Obligation]:
     selected = local_config()
     assert selected.enrollment is not None
-    adapter = FakeAdapter()
+    adapter = LocalScheduler()
     adapter.enrollment = selected.enrollment
     adapter.state = replace(adapter.state, target=replace(adapter.state.target,
                                                           policy_digest=selected.enrollment.policy_digest))
@@ -205,6 +225,17 @@ def test_local_admission_and_scoped_advance_share_protected_scheduler() -> None:
     report = h.advance_initiative(selected, authority, FakeHost(), adapter, obligation.handle)
     assert report.status == "delivered"
     assert adapter.merges == 1 and adapter.refreshes == 0
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_stopped_candidate_cannot_write_control_or_submit(pending):
+    selected, adapter, authority, ticket, obligation = local_subject()
+    h.admit_initiative(selected, authority, adapter, ticket, obligation)
+    adapter.pending = pending
+    adapter.initiative_guard = Guard(False)
+    with pytest.raises(c.Unavailable, match="initiative_grant_stopped"):
+        h.advance_initiative(selected, authority, FakeHost(), adapter, obligation.handle)
+    assert len(adapter.writes) == 1 and adapter.merges == adapter.refreshes == 0
 
 
 def test_local_advance_cannot_claim_or_merge_another_queued_ticket() -> None:

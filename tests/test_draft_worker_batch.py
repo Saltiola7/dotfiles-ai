@@ -1,4 +1,5 @@
 """Recover a three-worker handoff using actual private grants and SQLite journals."""
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -27,6 +28,9 @@ def test_rejects_ambiguous_authority(path):
 
 
 class Fixture:
+    grant: str
+    terminal_delivery: Callable
+
     def __init__(self, directory):
         self.custody = l.Custody(directory)
         self.raw = manifest()
@@ -92,7 +96,33 @@ class Fixture:
         return False
 
 
-def test_one_receipt_recovers_three_distinct_sessions_then_refuses_revocation(tmp_path):
+@pytest.mark.parametrize("alias", ["cycle", "checkout", "branch", "import", "write", "resource"])
+def test_reject_overlapping_projected_workers_before_acceptance(tmp_path, alias):
+    class Projected(Fixture):
+        def preview_slice(self, recipe, key):
+            directory, plan = super().preview_slice(recipe, key)
+            if alias == "cycle":
+                plan["cycle_id"] = "shared"
+            if alias == "checkout":
+                directory = recipe.authority_checkout / "shared"
+            if alias == "branch":
+                plan["checkout"]["branch"] = "shared"
+            if alias == "import" or alias == "write" and key == "first":
+                plan["artifacts"] = [{"path": "docs/Generated.md"}]
+            return directory, plan
+
+    spec = selection()
+    if alias == "write":
+        spec["second"]["write_set"] = ["DOCS"]
+    if alias == "resource":
+        spec["second"]["shared_resources"] = ["first"]
+    runtime = Projected(tmp_path)
+    with pytest.raises(ValueError, match="overlapping"):
+        batch.prepare(runtime, spec, APPROVED_AT, EXPIRES)
+    assert not runtime.custody.directory.exists()
+
+
+def test_one_receipt_recovers_three_distinct_sessions_then_observes_after_revocation(tmp_path):
     fixture, spec = Fixture(tmp_path), selection()
     review = batch.prepare(fixture, spec, APPROVED_AT, EXPIRES)
     assert not fixture.custody.directory.exists()
@@ -112,8 +142,10 @@ def test_one_receipt_recovers_three_distinct_sessions_then_refuses_revocation(tm
         assert {item["state"] for item in result.values()} == {"dispatched"}
     assert all(len(writer.created) == len(writer.release_calls) == 1 for writer in fixture.workers.values())
     batch.authority.revoke_grant(fixture.custody, grant, reason_digest="f" * 64, revoked_at=NOW)
-    with pytest.raises(ValueError, match="revoked"):
-        batch.build(fixture, grant, lambda: NOW)
+    stopped = batch.build(fixture, grant, lambda: NOW)
+    assert all(row["state"] == "dispatched" and row["reason"] == "initiative_grant_revoked"
+               for row in stopped.values())
+    assert all(len(writer.release_calls) == 1 for writer in fixture.workers.values())
 
 
 def test_model_readback_mismatch_stops_before_dispatch():
@@ -229,6 +261,9 @@ def test_runtime_registers_reviewed_projection_in_real_git_checkout(launch, monk
     runtime.custody._write(runtime.custody.directory / "initiative-runtime.json", l.canonical(recipe))
     live = {**binding(), "repository": {"provider": "github", "origin": "https://github.com", "repository": "example/test"}}
     monkeypatch.setattr(runtime, "live_binding", lambda _: live)
+    monkeypatch.setattr(runtime, "_witness", lambda: ({}, object()))
+    monkeypatch.setattr(runtime, "_transport", lambda _: SimpleNamespace(request=lambda method, path:
+        native.Response(200, {"data": [{"providerID": "fixture", "modelID": "model", "variants": [{"id": "medium"}]}]})))
     monkeypatch.setattr(runtime, "operator_identity", lambda: "fixture")
     monkeypatch.setattr(runtime, "_selected", lambda: {"coordinator": {"target_ref": live["target_ref"],
                                                                        "remote_repository": "example/test"}})

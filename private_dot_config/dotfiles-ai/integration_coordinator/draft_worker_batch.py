@@ -1,6 +1,7 @@
 """One reviewed launch-only grant, one durable dispatch cursor per worker."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import asdict
 import json
 from pathlib import PurePosixPath
@@ -12,10 +13,11 @@ from .initiative_service import open_execution
 
 class RoutedTransport:
     """Apply the approved route to creation and require explicit session readback."""
-    def __init__(self, transport, agent, model, variant):
+    def __init__(self, transport, agent, model, variant, *, before_issue=None):
         provider, identifier = model.split("/", 1)
         self.transport = transport
         self.agent = agent
+        self.before_issue = before_issue
         self.model = {"providerID": provider, "id": identifier, "variant": variant}
 
     def qualification(self):
@@ -24,9 +26,14 @@ class RoutedTransport:
     def request(self, method, path, payload=None):
         create = (method, path) == ("POST", "/api/session")
         if create:
-            if payload.get("agent") != self.agent:
+            if not isinstance(payload, dict) or payload.get("agent") != self.agent:
                 raise core.Conflict("draft_worker_native_agent_changed")
             payload = {**payload, "model": self.model}
+        if method in ("POST", "PATCH") and self.before_issue is not None:
+            try:
+                self.before_issue()
+            except (RuntimeError, OSError, ValueError):
+                raise core.Unavailable("worker_route_unavailable") from None
         response = self.transport.request(method, path, payload)
         if response.status == 200 and (create or method == "GET" and re.fullmatch(r"/api/session/ses_[^/]+", path)):
             data = response.value.get("data") if isinstance(response.value, dict) else None
@@ -73,6 +80,22 @@ def claims(value):
     return value
 
 
+def owned_paths(worker):
+    """Imported files participate in exclusion, without expanding edit permission."""
+    return {PurePosixPath(name.casefold()) for name in worker["write_set"]} | {
+        PurePosixPath(item["path"].casefold()) for item in worker["plan"].get("artifacts", ())}
+
+
+def conflict(left, right):
+    if (left["checkout"] == right["checkout"]
+            or left["plan"]["checkout"]["branch"] == right["plan"]["checkout"]["branch"]
+            or set(left["shared_resources"]) & set(right["shared_resources"])):
+        return True
+    paths, other = owned_paths(left), owned_paths(right)
+    return bool(paths & other or any(paths.intersection(p.parents) for p in other)
+                or any(other.intersection(p.parents) for p in paths))
+
+
 def binding(runtime, recipe, graph):
     result = dict(runtime.binding(recipe))
     result["qualification_digest"] = l.digest({"draft_worker_batch": graph, "native": result["qualification_digest"]})
@@ -107,15 +130,19 @@ def prepare(runtime, selection, approved_at, expires_at):
         checkout, plan = runtime.preview_slice(recipe, key)
         if selection[key]["agent"] != recipe.writer_agent:
             raise ValueError("draft worker agent differs from enrolled recipe")
-        graph["workers"][key] = {**selection[key], "checkout": str(checkout), "plan": plan,
-                                 "depends_on": scope["slices"][key]["depends_on"]}
+        worker = {**selection[key], "checkout": str(checkout), "plan": plan,
+                  "depends_on": scope["slices"][key]["depends_on"]}
+        if any(plan["cycle_id"] == other["plan"]["cycle_id"] or conflict(worker, other)
+               for other in graph["workers"].values()):
+            raise ValueError("overlapping draft worker ownership")
+        graph["workers"][key] = worker
     if draft_only:
         heads = {item["plan"]["base_head"] for item in graph["workers"].values()}
         if len(heads) != 1:
             raise ValueError("draft batch workers must share one approved base")
         graph["root_oid"] = heads.pop()
         runtime.adopt(graph)
-        runtime.require_routes(graph["workers"])
+    runtime.require_routes(graph["workers"])
     proposal = authority.grant_proposal(scope, binding=binding(runtime, recipe, graph),
                                         operator_id=runtime.operator_identity(), approved_at=approved_at,
                                         expires_at=expires_at, allowed_operations=("launch",), repair_limit=0)
@@ -128,54 +155,61 @@ def _directory(custody, identity, create=False):
     return path
 
 
-class _Journal:
+class _Journal(l.Custody):
     """Namespace the existing inode-anchored ExecutionStore by grant and slice."""
     def __init__(self, custody, grant, key, create):
+        super().__init__(custody.common)
         self.directory = _directory(custody, grant, create) / l.digest({"slice": key})
         custody._directory(self.directory, create)
-        self._read, self._write = custody._read, custody._write
 
 
 def journal(custody, grant, key, create=False):
     return open_execution(_Journal(custody, grant, key, create), create=create)
 
 
+def claim_lock(custody):
+    """Both Auto reservation and draft acceptance consult the same inventory."""
+    return authority.initiative_effect_lock(custody, l.digest("draft-batch-acceptance"))
+
+
+def retained_workers(custody, skip=None):
+    for prior in custody.directory.glob("draft-batch-*"):
+        old = prior.name.removeprefix("draft-batch-")
+        if old == skip:
+            continue
+        graph = json.loads(custody._read(prior / "graph.json"), object_pairs_hook=l.no_duplicates)
+        proposal, scope = authority.read_grant(custody, old)
+        native = l.hex_value(json.loads(custody._read(prior / "native.json")))
+        if (proposal["binding"]["qualification_digest"] != l.digest({"draft_worker_batch": graph, "native": native})
+                or set(graph["workers"]) != set(scope["selected"]) or proposal["allowed_operations"] != ["launch"]):
+            raise ValueError("retained draft claims changed")
+        for key, worker in graph["workers"].items():
+            yield old, key, worker
+
+
 def accept(runtime, selection, approved_at, expires_at, expected, now, *, approval="interactive"):
     custody = runtime.custody
     if approval not in {"interactive", "agent-confirmed"}:
         raise ValueError("unknown draft approval method")
-    with authority.initiative_effect_lock(custody, l.digest("draft-batch-acceptance")):
+    with claim_lock(custody):
         review = prepare(runtime, selection, approved_at, expires_at)
         if (l.hex_value(expected) != review["approval_digest"]
                 or not l.initiative_time(approved_at) <= l.initiative_time(now()) < l.initiative_time(expires_at)):
             raise ValueError("draft batch approval changed or expired")
         grant = l.digest({"schema_version": 1, "kind": "initiative_grant", "value": review["proposal"]})
-        for prior in custody.directory.glob("draft-batch-*"):
-            if prior.name == "draft-batch-" + grant:
-                continue
-            previous = json.loads(custody._read(prior / "graph.json"), object_pairs_hook=l.no_duplicates)
-            old = prior.name.removeprefix("draft-batch-")
-            prior_grant, prior_scope = authority.read_grant(custody, old)
-            native = json.loads(custody._read(prior / "native.json"))
-            if (prior_grant["binding"]["qualification_digest"] != l.digest({"draft_worker_batch": previous,
-                    "native": native}) or set(previous["workers"]) != set(prior_scope["selected"])):
-                raise ValueError("retained draft claims changed")
+        if any((custody.directory / name).exists() for name in ("initiative-execution.json", "initiative-execution.sqlite")):
+            target = authority.CustodyAuthority._review(grant, review["proposal"], review["scope"], None).target
+            if open_execution(custody).target_busy(target):
+                raise ValueError("draft batch conflicts with retained Auto claims")
+        for old, key, other in retained_workers(custody, skip=grant):
             for item in review["graph"]["workers"].values():
-                for key, other in previous["workers"].items():
-                    if item["plan"]["cycle_id"] == other["plan"]["cycle_id"]:
-                        raise ValueError("draft batch cycle identity already retained")
-                    overlap = set(item["shared_resources"]) & set(other["shared_resources"])
-                    same_worker = (item["checkout"] == other["checkout"]
-                                   or item["plan"]["checkout"]["branch"] == other["plan"]["checkout"]["branch"])
-                    if same_worker or overlap or any(
-                        a == b or a in b.parents or b in a.parents
-                        for a in map(PurePosixPath, (p.casefold() for p in item["write_set"]))
-                        for b in map(PurePosixPath, (p.casefold() for p in other["write_set"]))
-                    ):
-                        state = journal(custody, old, key).execution(old, key)
-                        if (state is None or state.state != "dispatched"
-                                or runtime.terminal_delivery(state.activation, other) is not True):
-                            raise ValueError("draft batch conflicts with retained worker claims")
+                if item["plan"]["cycle_id"] == other["plan"]["cycle_id"]:
+                    raise ValueError("draft batch cycle identity already retained")
+                if conflict(item, other):
+                    state = journal(custody, old, key).execution(old, key)
+                    if (state is None or state.state != "dispatched"
+                            or runtime.terminal_delivery(state.activation, other) is not True):
+                        raise ValueError("draft batch conflicts with retained worker claims")
         native = runtime.binding(runtime.recipe())["qualification_digest"]
         if (review["proposal"]["binding"]["qualification_digest"] != l.digest({"draft_worker_batch": review["graph"],
                 "native": native}) or l.initiative_time(now()) >= l.initiative_time(expires_at)):
@@ -191,15 +225,24 @@ def accept(runtime, selection, approved_at, expires_at, expected, now, *, approv
         return authority.store_grant(custody, review["scope"], review["proposal"], expected_approval_digest=expected)
 
 
-def read_graph(runtime, grant):
+def retained_graph(runtime, grant):
+    """Authenticate the immutable graph independently of today's launch capability."""
     proposal, scope = authority.read_grant(runtime.custody, grant)
-    graph = json.loads(runtime.custody._read(_directory(runtime.custody, grant) / "graph.json"),
-                       object_pairs_hook=l.no_duplicates)
+    directory = _directory(runtime.custody, grant)
+    graph = json.loads(runtime.custody._read(directory / "graph.json"), object_pairs_hook=l.no_duplicates)
+    native = l.hex_value(json.loads(runtime.custody._read(directory / "native.json")))
     draft_only = graph.get("enrollment") == "draft_only"
     if (graph["schema_version"] != (3 if draft_only else 2) or proposal["allowed_operations"] != ["launch"]
+            or proposal["binding"]["qualification_digest"] != l.digest({"draft_worker_batch": graph, "native": native})
             or graph["intent"] != "draft_pr" or set(scope["selected"]) != set(graph["workers"])):
         raise ValueError("draft batch binding changed")
     runtime.adopt(graph)
+    return graph
+
+
+def read_graph(runtime, grant):
+    graph = retained_graph(runtime, grant)
+    proposal, _ = authority.read_grant(runtime.custody, grant)
     if proposal["binding"] != binding(runtime, runtime.recipe(), graph):
         raise ValueError("draft batch binding changed")
     return graph
@@ -215,10 +258,69 @@ def authorize(runtime, grant, graph, key, now):
 
 
 class DraftController(controller.InitiativeController):
+    verified_dependency: Callable[[controller.Approval, str], bool]
+
     def _dependency_delivered(self, approval, selected, dependency):
         # A dispatched draft never unlocks its consumers. Re-read a
         # separately protected delivery receipt even for an in-batch producer.
         return self.verified_dependency(approval, dependency)
+
+
+def _step(runtime, grant, graph, key, now, store, execution):
+    """Observe issued work before asking for authority to do anything new."""
+    recipe = runtime.recipe()
+    item = graph["workers"][key]
+    port = authority.CustodyAuthority(runtime.custody,
+        current_binding=lambda: binding(runtime, runtime.recipe(), graph),
+        current_scope=lambda k: runtime.committed_scope(recipe, (k,)),
+        plan=lambda k: runtime.launch(grant, graph, k),
+        prior_delivery=lambda ap, k, scope: runtime.prior_delivery(recipe, ap, k, scope), clock=now)
+    approval = port.approval(grant)
+    stop = approval.mutation_stop
+    if execution is None or execution.state in {"reserved", "session_ready", "held", "registered"}:
+        if stop:
+            return {"state": "blocked", "reason": stop}
+        authorize(runtime, grant, graph, key, now)
+        runtime.require_routes({key: item})
+
+    def verified_dependency(approval, dep):
+        _, scope = authority.read_grant(runtime.custody, grant)
+        try:
+            return runtime.prior_delivery(recipe, approval, dep, scope["slices"][dep]) is True
+        except FileNotFoundError:
+            return False
+
+    if execution is None:
+        if not all(verified_dependency(approval, dep) for dep in item["depends_on"]):
+            return {"state": "waiting", "depends_on": item["depends_on"]}
+        with authority.initiative_effect_lock(runtime.custody, grant):
+            launch = port.preflight(approval, key)
+            if launch is None:
+                raise ValueError("draft batch launch scope changed")
+            activation = controller.Activation.from_launch(approval, key, launch, managed=True)
+            if not store._reserve(activation):
+                return {"state": "uncertain", "reason": "execution_changed"}
+            execution = store.execution(grant, key)
+    activation = execution.activation
+    reconcile = getattr(runtime, "reconcile_publication", None)
+    if execution.state == "dispatched" and reconcile is not None:
+        reconcile(activation)
+    ctl = DraftController(store, port, runtime.worker_writer(item), runtime.provider, registration=runtime,
+                          launch_guard=lambda grant_id: authority.initiative_effect_lock(runtime.custody, grant_id))
+    ctl.verified_dependency = verified_dependency
+    if execution.state == "dispatched":
+        assert ctl.managed_writer is not None
+        released = ctl.managed_writer.observe_release(activation)
+        if (released is None or not controller._release_matches(activation, released) or not released.delivered
+                or not controller._registration_matches(activation, runtime.observed(activation))):
+            raise ValueError("draft batch reattachment unverified")
+        row = {"state": "dispatched", "session_id": activation.session_id}
+    else:
+        report = ctl._advance_active(execution)
+        row = {**asdict(report), "session_id": activation.session_id}
+    if stop:
+        row["reason"] = stop
+    return row
 
 
 def build(runtime, grant, now):
@@ -227,66 +329,38 @@ def build(runtime, grant, now):
     Begin owns process-wide cwd; never register checkouts on Python threads.
     Re-entering after any claimed effect only observes the same native ID.
     """
-    graph = read_graph(runtime, grant)
-    recipe = runtime.recipe()
+    graph = retained_graph(runtime, grant)
     workers = graph["workers"]
     reports = {}
-    # A route may disappear after approval; only workers not yet launched depend on it.
-    runtime.require_routes({key: item for key, item in workers.items()
-                            if journal(runtime.custody, grant, key).execution(grant, key) is None})
-    for key in workers:
-        authorize(runtime, grant, graph, key, now)
+    stores = {key: journal(runtime.custody, grant, key) for key in workers}
+    if all(store.execution(grant, key) is None for key, store in stores.items()):
+        read_graph(runtime, grant)
+    settled = set()
+    observing = False
     for _ in range(8):
         changed = False
-        for key, item in workers.items():
-            authorize(runtime, grant, graph, key, now)
-            store = journal(runtime.custody, grant, key)
-            port = authority.CustodyAuthority(runtime.custody,
-                current_binding=lambda: binding(runtime, runtime.recipe(), graph),
-                current_scope=lambda k: runtime.committed_scope(recipe, (k,)),
-                plan=lambda k: runtime.launch(grant, graph, k),
-                prior_delivery=lambda ap, k, scope: runtime.prior_delivery(recipe, ap, k, scope), clock=now)
-            ctl = DraftController(store, port, runtime.worker_writer(item), runtime.provider, registration=runtime)
-            def verified_dependency(approval, dep):
-                _, scope = authority.read_grant(runtime.custody, grant)
-                try:
-                    return runtime.prior_delivery(recipe, approval, dep, scope["slices"][dep]) is True
-                except FileNotFoundError:
-                    # No prior protected delivery journal: keep the consumer
-                    # waiting without preventing independent workers starting.
-                    return False
-            ctl.verified_dependency = verified_dependency
-            approval = ctl._approval(grant)
-            if approval.mutation_stop:
-                raise ValueError(approval.mutation_stop)
-            execution = store.execution(grant, key)
-            if execution is None:
-                if not all(ctl._dependency_delivered(approval, set(workers), dep) for dep in item["depends_on"]):
-                    reports[key] = {"state": "waiting", "depends_on": item["depends_on"]}
-                    continue
-                launch = port.preflight(approval, key)
-                if launch is None:
-                    raise ValueError("draft batch launch scope changed")
-                activation = controller.Activation.from_launch(approval, key, launch, managed=True)
-                if not store._reserve(activation):
-                    raise ValueError("draft batch reservation changed")
-                execution = store.execution(grant, key)
-            activation = execution.activation
-            if execution.state == "dispatched":
-                released = ctl.writer.observe_release(activation)
-                if released is None or not released.delivered or runtime.observed(activation) is None:
-                    raise ValueError("draft batch reattachment unverified")
-                reports[key] = {"state": "dispatched", "session_id": activation.session_id}
+        for key, store in stores.items():
+            if key in settled:
                 continue
-            if execution.state in {"reserved", "session_ready"}:
-                with authority.initiative_effect_lock(runtime.custody, grant):
-                    report = ctl._advance_active(execution)
+            execution = store.execution(grant, key)
+            if observing and (execution is None or execution.state in {"reserved", "session_ready", "held", "registered"}):
+                continue
+            try:
+                row = _step(runtime, grant, graph, key, now, store, execution)
+            except (OSError, ValueError, RuntimeError):
+                row = {"state": "blocked", "reason": "draft_worker_unverified"}
+            reports[key] = row
+            if row["state"] == "uncertain" and row.get("reason") not in {
+                    "initiative_grant_inactive", "initiative_grant_revoked", "initiative_qualification_changed",
+                    "initiative_authority_unavailable"}:
+                # Hold new effects after an ambiguous reply, but do not strand
+                # already-issued siblings behind the first missing observation.
+                observing = True
+            if (row.get("reason") or row["state"] in {"waiting", "blocked", "reprepare", "discovery_reopened"}
+                    or execution is not None and row["state"] == execution.state):
+                settled.add(key)
             else:
-                report = ctl._advance_active(execution)
-            reports[key] = {**asdict(report), "session_id": activation.session_id}
-            if report.state in {"uncertain", "blocked", "discovery_reopened", "reprepare"}:
-                return reports
-            changed |= report.state != execution.state
+                changed = True
         if not changed:
             break
     return reports

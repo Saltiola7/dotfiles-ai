@@ -418,7 +418,7 @@ def test_coordinator_binds_the_frozen_publication_and_completes_once_on_its_veri
         "coordinator": {"remote_repository": external.REPOSITORY, "target_ref": "refs/heads/main",
                         "control_ref": "refs/heads/control", "guarded_refresh": False, "policy_digest": "f" * 64}})
     monkeypatch.setattr(core, "push_github_branch", lambda *_args: None)
-    monkeypatch.setattr(core, "github_remote_head", lambda *_args: (ready.head, "unused"))
+    monkeypatch.setattr(core, "github_remote_head", lambda root, url, ref, env: (ready.head, ref))
     monkeypatch.setattr(core, "deliver_draft_pr", lambda *_args, **_kwargs: {
         "number": NUMBER, "url": URL, "draft": True, "state": "OPEN", "verified_at": core.now()})
     core.git(root, "update-ref", "refs/remotes/origin/main", ready.base)  # the default has not advanced
@@ -663,8 +663,8 @@ def test_enrolled_evidence_policy_freezes_its_applicability_with_the_publication
         review = ["review-artifact", name, "--result", "changed" if name == "CHANGELOG" else "unchanged",
                   "--reason", "Fixture review."]
         helper.command_review(helper.parser().parse_args([*review, *(["--path", changelog] if name == "CHANGELOG" else [])]))
-    monkeypatch.setattr(helper, "github_remote_head", lambda *_args: (
-        helper.git(root, "rev-parse", "HEAD").stdout.strip(), "refs/heads/fixture"))
+    monkeypatch.setattr(helper, "github_remote_head", lambda root, url, ref, env: (
+        helper.git(root, "rev-parse", "HEAD").stdout.strip(), ref))
     monkeypatch.setattr(helper, "deliver_draft_pr", lambda *_args, **_kwargs: {
         "number": 1, "url": "https://github.com/example/test/pull/1", "draft": True, "state": "OPEN",
         "verified_at": helper.now()})

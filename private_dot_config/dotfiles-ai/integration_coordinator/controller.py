@@ -354,8 +354,17 @@ def _persist(adapter: Adapter, config: HostedConfig, host: Authority, head: str,
              before: r.RuntimeSnapshot, after: r.RuntimeSnapshot, kind: str, handle: str | None) -> str:
     _policy(adapter, config)
     assert config.enrollment is not None
-    return adapter.append(r.build_append(before, after, head, config.enrollment.control_branch,
-                                         _operation(host, before, kind, handle)))
+    request = r.build_append(before, after, head, config.enrollment.control_branch,
+                             _operation(host, before, kind, handle))
+    if config.initiative_local:
+        guard = getattr(adapter, "initiative_guard", None)
+        if guard is None:
+            raise c.Unavailable("initiative_private_authority_required")
+        # Refuse a stopped scheduler before submitting the transition. The
+        # adapter reacquires this lock at each native write, after its reads.
+        with guard(*g.initiative_transition(request), None):
+            pass
+    return adapter.append(request)
 
 
 Dispatch: TypeAlias = tuple[r.Ticket | r.ValidationRepair, r.Obligation, c.Admission | None]
