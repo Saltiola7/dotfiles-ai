@@ -177,6 +177,17 @@ activation still matched. No rollout was needed. Publishing the post-boot
 qualification requires fresh gate evidence for these bytes; the original
 probes and the completed pre-shutdown record are retained separately.
 
+[#445](https://github.com/Saltiola7/dotfiles-ai/pull/445) (`6df22308`)
+later landed `final-push --recover-published-runtime HEAD` for expired
+runtime evidence on an unchanged activation. When RHEL was next checked
+after a host restart and controller update, the prior finalizing cycle
+correctly refused recovery, and the owner approved a preimage-backed
+scoped Chezmoi update (`dbsctrctl` and `integration_coordinator`, zero
+service restart) followed by a fresh online cycle. [#479](https://github.com/Saltiola7/dotfiles-ai/pull/479)
+(`1ee3291b`, superseding `#443`) passed all ten required gates on current
+`main` with no exceptions, two fresh completion observations matching the
+unchanged activation, and all earlier records preserved.
+
 **Herdr.** After the owner's stop/start, all 6 workspaces, 53 tabs and
 80 panes matched the baseline. Each of the 77 exact native clients was
 running once in its original foreground pane. All 27 saved split ratios
