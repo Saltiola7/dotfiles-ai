@@ -10,15 +10,17 @@ Only verified protected delivery releases dependent work. Older recipes
 stay serial. Live multi-session launch still requires native permission.
 
 `01d9610f` reconciles #473. `628d7469` verifies consumed messages on
-the exact session route. `71c9e694` checks the authenticated GitHub actor,
-selects the enabled route by native ID and rechecks grants before writes.
-Separate grants cannot launch overlapping workers. Promoted or merged
-drafts release claims only after identity verification. Auto admits the
-frozen publication and completes its Cycle Record before reporting delivery.
+the exact session route. `71c9e694` checks the authenticated GitHub actor
+and selects the enabled route by native ID. `32c26f26` keeps separate
+grants serial across target branches and rechecks expiry after Git resolves
+the push URL. Auto verifies the frozen PR through Cycle Record completion.
+A promoted or merged draft can release its slot after checkout retirement
+only when the retained registration, publication and native PR agree.
 
-Validation covered 650 reconciliation cases, 438 integration cases, six
-host-run publication cases and 110 publication and instruction checks.
-The benchmark fingerprint matched. Scoped typing found no new diagnostics.
+Validation covered 650 reconciliation cases, 440 integration cases, eight
+host-run publication and launch cases, and 124 instruction and publication
+checks. Fresh processes recovered both fixture workers without duplicate
+effects. The benchmark fingerprint matched. Scoped typing found no new diagnostics.
 No gate exceptions or deployment. On rollback, stop new effects and
 retain journals, claims and receipts for a compatible reader.
 Intended delivery: draft PR into `main`, completed at verified merge.
