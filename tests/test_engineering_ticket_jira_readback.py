@@ -1,22 +1,24 @@
-"""Discovery fixture only. The supported Markdown subset is deliberately narrow."""
-from dataclasses import dataclass
+"""Offline Jira projection against synthetic native responses and saved Story events."""
+from dataclasses import dataclass, replace
 import json
 from pathlib import Path
-import re
 import sys
 
 import pytest
+from hypothesis import example, given, strategies as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "private_dot_config/dotfiles-ai"))
 from engineering_ticket_upkeep.core import Approval, Coordinator, Coverage, Issue, TrackerUnavailable
+from engineering_ticket_upkeep.event_preview import preview
+from engineering_ticket_upkeep.jira_readback import (
+    NativeIssue, encode, project_raw_issue, readback, text,
+)
+from test_engineering_ticket_guarded_upkeep import Case
 
 MARKDOWN = (
     "## Evidence\n\n"
     "- Verify approved source\n"
     "- Read [artifact](https://example.invalid/artifact)\n"
-)
-from engineering_ticket_upkeep.jira_readback import (
-    NativeIssue, encode, project_raw_issue, readback, text,
 )
 
 
@@ -150,12 +152,166 @@ def test_multiple_sections_and_same_label_links_keep_exact_targets(tmp_path):
 
 
 NATIVE = NativeIssue("https://jira.example.invalid", "10001", "10042", "FAKE-1")
+STORY = NativeIssue("https://jira.example.invalid", "10001", "102", "FAKE-2")
 
 
-def raw_response(description):
-    return {"id": NATIVE.issue_id, "key": NATIVE.key, "fields": {
-        "project": {"id": NATIVE.project_id}, "description": description,
+def raw_response(description, identity=NATIVE):
+    return {"id": identity.issue_id, "key": identity.key, "fields": {
+        "project": {"id": identity.project_id}, "description": description,
     }}
+
+
+def project(response, expected=NATIVE):
+    payload = json.dumps(response, sort_keys=True).encode()
+    return project_raw_issue(payload, response_site=expected.site, expected=expected)
+
+
+def paragraph_runs(item):
+    paragraph, = item["content"]
+    return paragraph["content"]
+
+
+@pytest.mark.parametrize(("stage", "rows"), [
+    pytest.param("approval", "- [ ] slice: awaiting evidence\n", id="approval"),
+    pytest.param("standalone", "- [ ] slice: awaiting evidence\n", id="standalone"),
+    pytest.param("partial", "- [ ] A_2.3-4: awaiting evidence\n- [x] slice: delivered\n", id="partial"),
+    pytest.param("verified", "- [x] slice: delivered\n", id="verified"),
+])
+def test_jira_round_trips_preview_and_guarded_story(tmp_path, stage, rows):
+    case = Case(tmp_path)
+    if stage == "standalone":
+        case.save(replace(case.item, work=replace(case.item.work, kind="standalone")),
+                  kind="standalone_registered", evidence="registration")
+        case.facts.enrollment = (replace(case.facts.enrollment[0], allow_standalone=True),)
+    elif stage in {"partial", "verified"}:
+        case.adopt()
+        case.done()
+        if stage == "partial":
+            work = replace(case.item.work, members=frozenset({"slice", "A_2.3-4"}))
+            case.save(replace(case.item, work=work), kind="verified_delivery", evidence="verified_delivery")
+        case.facts.issue = case.service.inventory(case.key)
+
+    proposal, = preview(case.notice, case.facts, enabled=True).decisions
+    body = dict(proposal.changes)["description"]
+    assert body.endswith("## Progress\n\n" + rows)
+    assert case.sync().status == "verified"
+    written = dict(case.native.issue.fields)["description"]
+    assert project(raw_response(encode(written), STORY), STORY) == body
+
+
+@given(member=st.from_regex(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", fullmatch=True),
+       state=st.sampled_from(["awaiting evidence", "planned", "active", "review", "retired", "delivered"]))
+@example(member="0" + "_" * 127, state="retired")
+@example(member="Z", state="delivered")
+def test_progress_is_literal_even_when_split_at_every_character(member, state):
+    row = f"[{'x' if state == 'delivered' else ' '}] {member}: {state}"
+    body = f"{MARKDOWN}\n## Progress\n\n- {row}\n"
+    doc = encode(body)
+    bullets = doc["content"][-1]
+    assert bullets["type"] == "bulletList"
+    item, = bullets["content"]
+    assert item == {"type": "listItem", "content": [
+        {"type": "paragraph", "content": [{"type": "text", "text": row}]},
+    ]}
+    paragraph_runs(item)[:] = [text(char) for char in row]
+    assert project(raw_response(doc)) == body
+
+
+PROGRESS = "## Progress\n\n- [ ] slice: review\n"
+
+
+def test_progress_keeps_the_raw_issue_size_bound():
+    payload = json.dumps(raw_response(encode(PROGRESS))).encode().ljust(256 * 1024)
+    assert project_raw_issue(payload, response_site=NATIVE.site, expected=NATIVE) == PROGRESS
+    with pytest.raises(ValueError, match="jira_raw_json_required"):
+        project_raw_issue(payload + b" ", response_site=NATIVE.site, expected=NATIVE)
+
+
+@pytest.mark.parametrize("row", [
+    "[X] slice: delivered", "[x] slice: active", "[ ] slice: delivered", "[] slice: review",
+    "[ ]  slice: review", "[ ] slice:review", "[ ] slice: review ", "[ ] slice: unknown",
+    "[ ] _slice: review", "[ ] slïce: review", "[ ] a/b: review", f"[ ] {'s' * 129}: review",
+    "[ ] `slice`: review", "[ ] other [label]: review",
+])
+def test_invalid_progress_refused_in_both_directions(row):
+    with pytest.raises(ValueError):
+        encode(f"## Progress\n\n- {row}\n")
+    doc = encode(PROGRESS)
+    paragraph_runs(doc["content"][-1]["content"][0])[:] = [text(row)]
+    with pytest.raises(ValueError, match="jira_unsupported_adf"):
+        project(raw_response(doc))
+
+
+@pytest.mark.parametrize("body", [
+    PROGRESS.rstrip("\n"), PROGRESS.replace("Progress", "Evidence"),
+    PROGRESS.replace("- ", ""), PROGRESS.replace("- ", "Intervening paragraph\n\n- "),
+    PROGRESS + "\n- [x] other: delivered\n", "## Progress\n\n- [arbitrary]\n",
+])
+def test_checklist_syntax_is_local_to_the_immediate_progress_list(body):
+    with pytest.raises(ValueError):
+        encode(body)
+
+
+@pytest.mark.parametrize("change", ["heading", "task", "attrs", "code", "link", "empty"])
+def test_native_progress_requires_unmarked_text_in_context(change):
+    doc = encode(PROGRESS)
+    heading, bullets = doc["content"]
+    item, = bullets["content"]
+    runs = paragraph_runs(item)
+    if change == "heading":
+        heading["content"] = [text("Evidence")]
+    elif change == "task":
+        bullets["type"] = "taskList"
+        item["type"] = "taskItem"
+    elif change == "attrs":
+        runs[0]["attrs"] = {}
+    elif change == "code":
+        runs[0]["marks"] = [{"type": "code"}]
+    elif change == "link":
+        runs[:] = [text("[ ] "), text("slice", "https://example.invalid/a"), text(": review")]
+    else:
+        runs.append(text(""))
+    with pytest.raises(ValueError, match="jira_unsupported_adf"):
+        project(raw_response(doc))
+
+
+@pytest.mark.parametrize("change", ["checked", "missing", "repeated", "reordered", "identity", "marked"])
+def test_lost_create_stays_pending_until_exact_progress_is_observed(tmp_path, monkeypatch, change):
+    case = Case(tmp_path)
+    case.save(replace(case.item, work=replace(case.item.work, members=frozenset({"one", "two"}))))
+    service = case.service
+    service.lose_reply = True
+    assert case.sync().status == "pending"
+    service.visible = True
+    service.lose_reply = False
+    body = dict(case.native.issue.fields)["description"]
+    response = raw_response(encode(body), STORY)
+    rows = response["fields"]["description"]["content"][-1]["content"]
+    if change == "checked":
+        paragraph_runs(rows[0])[:] = [text("[x] one: delivered")]
+    elif change == "missing":
+        rows.pop()
+    elif change == "repeated":
+        rows.append(rows[0])
+    elif change == "reordered":
+        rows.reverse()
+    elif change == "identity":
+        response["id"] = "99999"
+    else:
+        paragraph_runs(rows[0])[0]["marks"] = [{"type": "strong"}]
+
+    def observe(intent):
+        fields = dict(case.native.issue.fields) | {"description": project(response, STORY)}
+        issue = replace(case.native.issue, fields=frozenset(fields.items()))
+        return replace(service.receipts[intent.attempt], native=replace(case.native, issue=issue))
+
+    monkeypatch.setattr(service, "observe", observe)
+    assert case.sync().status == "pending"
+    assert case.attempts() == [("create", "pending")]
+    response = raw_response(encode(body), STORY)
+    assert case.sync().status == "verified"
+    assert service.operations == ["create"]
+    assert case.native.lifecycle(service.workflow) == "To Do"
 
 
 class RawFake(Fake):
