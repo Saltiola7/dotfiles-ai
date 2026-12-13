@@ -246,6 +246,52 @@ def test_conflicting_terminal_is_retained_and_not_forwarded(setup):
     assert report["usage"]["duplicates"] > 0
 
 
+def test_newest_first_pages_recover_the_first_terminal_after_restart(setup, monkeypatch):
+    reopen, initial, service, policy = setup
+    plan = replace(initial, recipients=initial.recipients[:1], wake_limit=2)
+    policy.allowed = plan.digest
+    key = reopen().start(plan)
+    reopen().step(key)
+    prompt = service.consume(A)
+    request = prompt["metadata"]["request"]
+    first = service.answer(A, request, 1, summary="First")
+    later = service.answer(A, request, 2, summary="Contradiction")
+    unrelated = [{"id": f"msg_Other{i}", "type": "user", "text": "other work"} for i in range(15)]
+
+    def page(sid, cursor):
+        assert sid == A
+        if cursor is None:
+            return [later, *unrelated], "older"
+        assert cursor == "older"
+        return [first, prompt], None
+
+    monkeypatch.setattr(service.client, "page", page)
+    partial = reopen().step(key)
+    assert partial["items"][0]["kind"] is None and partial["return"] == "pending"
+    recovered = reopen().step(key)["items"][0]
+    assert recovered["summary"] == "First" and recovered["conflict"]
+    assert [sid for sid, _ in service.posts] == [A]
+
+
+def test_missing_request_boundary_and_unrelated_mentions_do_not_complete_a_round(setup, monkeypatch):
+    reopen, plan, service, _ = setup
+    key = reopen().start(plan)
+    reopen().step(key)
+    prompt = service.consume(A)
+    request = prompt["metadata"]["request"]
+    mention = service.answer(A, request)
+    mention["content"][1]["text"] = f"Saw request {request}"
+    answer = service.answer(A, request, 2)
+    service.consume(B)
+    page = service.client.page
+    monkeypatch.setattr(service.client, "page", lambda sid, cursor: ([answer], None) if sid == A else page(sid, cursor))
+    row = reopen().step(key)["items"][0]
+    assert row["kind"] is None and row["hold"]
+    monkeypatch.setattr(service.client, "page", page)
+    row = reopen().step(key)["items"][0]
+    assert row["kind"] == "result" and row["hold"] is None
+
+
 def test_progress_is_silent_and_a_stopped_authority_cannot_notify(setup):
     reopen, plan, service, policy = setup
     key = reopen().start(plan)
@@ -312,6 +358,27 @@ def test_revocation_during_final_read_and_lower_wake_limit(setup, monkeypatch):
     policy.stopped = False
     assert reopen().step(key)["usage"]["wakes"] == 1
     assert not service.posts
+
+
+@pytest.mark.parametrize("sid", [ORIGIN, A])
+def test_changed_role_during_final_availability_read_holds_the_claim(setup, monkeypatch, sid):
+    reopen, initial, service, policy = setup
+    plan = replace(initial, recipients=initial.recipients[:1], wake_limit=2)
+    policy.allowed = plan.digest
+    key = reopen().start(plan)
+    calls = []
+    check = service.client.available
+
+    def change(route, mid):
+        available = check(route, mid)
+        calls.append(mid)
+        if len(calls) == 2:
+            service.sessions[sid]["agent"] = "plan"
+        return available
+
+    monkeypatch.setattr(service.client, "available", change)
+    row = reopen().step(key)["items"][0]
+    assert not service.posts and row["state"] == "claimed" and row["hold"]
 
 
 def test_direct_single_turn_and_bounded_preview(setup):
@@ -397,6 +464,17 @@ def test_draft_controller_collects_once_per_dispatch_per_tick_and_never_creates_
     batch.build(runtime, grant, lambda: NOW)
     assert len(seen) == len(reports)
     assert all(len(writer.prompted) == 1 for writer in runtime.workers.values())
+
+    def select(activation):
+        seen.append(activation.session_id)
+        if activation.slice_id == "first":
+            raise core.Unavailable("route_unavailable")
+
+    seen.clear()
+    observer = relay.WorkerHandoffs({}, Policy(), select, clock=lambda: 10)
+    assert batch.build(runtime, grant, lambda: NOW, handoffs=observer) == reports
+    assert sorted(seen) == sorted(row["session_id"] for row in reports.values())
+    assert observer.unavailable == {runtime.workers["first"].created[0].activation_id}
 
 
 def test_auto_resumes_on_the_retained_activation_only_after_proved_release(enrolled):

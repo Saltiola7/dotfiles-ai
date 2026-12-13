@@ -79,7 +79,19 @@ def project(checkout: view.Checkout, record: dict | None, custody: l.Custody, gr
             store = service.open_execution(custody)
         execution = store.execution(grant, key)
         if execution is not None and execution.state in ("dispatched", "admitted", "delivered"):
-            facts = view.task(observed, checkout, record, activation=execution.activation, grant=report, claims=claims)
+            activation = execution.activation
+            approval = record["initiative_approval"]
+            core._require(approval["method"] == "initiative_auto", "relay_begin_unavailable")
+            proof = custody.read("initiative_begin", approval["authorization_digest"])
+            # Begin uses continuation_digest (canonical JSON without a trailing newline).
+            session = hashlib.sha256(core._canonical(activation.session_id)).hexdigest()
+            if (proof["grant_digest"], proof["activation_digest"], proof["session_digest"],
+                    proof["launch_digest"], proof["cycle_id"]) != (
+                    grant, activation.activation_id, session, activation.launch.launch_digest, record["cycle_id"]):
+                facts = view.task(observed, checkout, record)
+                facts["execution"].update(status="conflicting", gap="registration_changed")
+                return facts
+            facts = view.task(observed, checkout, record, activation=activation, grant=report, claims=claims)
             if facts["owner"]:
                 facts["execution"]["activation_state"] = execution.state
                 if draft:

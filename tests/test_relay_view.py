@@ -7,7 +7,8 @@ import sys
 import pytest
 
 from test_session_relay import A, B, HEAD, ORIGIN, ROOT, Service, core, ic, session
-from integration_coordinator import relay_view as view
+from test_draft_batch_enroll import NOW, HeldWriter, accept, batch, enrolled, launch, managed_publication
+from integration_coordinator import relay_cli, relay_view as view
 
 
 def test_two_service_search_ranks_exact_matches_without_prompting_or_assuming_ownership():
@@ -106,6 +107,16 @@ def test_archive_opt_in_and_native_pagination_do_not_mix_scopes(monkeypatch):
     assert page["items"][0]["state"] == "archived"
 
 
+def test_last_page_cannot_erase_an_unavailable_service():
+    client = Service().client
+    readers = {"omarchy": view.Reader(client)}
+    query = view.Query(archived=True)
+    first = view.search(readers, query)
+    last = view.search(readers, query, first["cursor"])
+    assert last["cursor"] is None and last["coverage"] == "partial"
+    assert last["scope"] == ["omarchy", "rhel"] and last["gaps"] == first["gaps"]
+
+
 def test_linked_task_joins_only_verified_authorities_and_never_exports_local_join_keys():
     target = ic.Target("https://forge.example.invalid", "example/fixture", "refs/heads/main")
     approval = ic.Approval("1" * 64, target, "b" * 64, "c" * 64, (ic.Slice("index"),))
@@ -137,6 +148,52 @@ def test_linked_task_joins_only_verified_authorities_and_never_exports_local_joi
     assert moved["owner"] is None and moved["cycle"]["status"] == "conflicting"
     grant["slices"][0]["candidate"]["head"] = "0" * 40
     assert view.task(10, git, record, activation=activation, grant=grant)["delivery"]["status"] == "stale"
+    grant["initiative_id"] = "other"
+    assert view.task(10, git, record, activation=activation, grant=grant)["owner"] is None
+
+
+@pytest.mark.parametrize("draft", [True, False])
+def test_managed_task_requires_exact_begin_proof_in_the_selected_journal(enrolled, monkeypatch, draft):
+    helper, fixture, request, spec, _, task = enrolled
+    if draft:
+        runtime = helper.DraftWorkerRuntime(fixture.native_task, request=request)
+        _, grant = accept(runtime, spec)
+        writer = HeldWriter(batch.journal(runtime.custody, grant, "slice-a"))
+        writer.release_locked = True
+        monkeypatch.setattr(helper.DraftWorkerRuntime, "worker_writer", lambda self, item: writer)
+        batch.build(runtime, grant, lambda: NOW)
+        assert writer.release_receipt is not None
+        writer.release_receipt = replace(writer.release_receipt, delivered=True)
+        assert batch.build(runtime, grant, lambda: NOW)["slice-a"]["state"] == "dispatched"
+    else:
+        runtime, grant, writer = managed_publication(helper, fixture, spec, task, monkeypatch)
+        manager, _ = helper.initiative_managed_service(task)
+        manager.protected_tick = None
+        assert manager.resume(grant).state == "dispatched"
+
+    record = helper.load(task, bindings=False)[1]
+    activation, = writer.created
+    checkout = replace(helper.relay_checkout(task, record), repository=activation.target.repository,
+                       origin=activation.target.origin)
+    custody = runtime.custody
+    approval = record["initiative_approval"]
+    proof = custody.read("initiative_begin", approval["authorization_digest"])
+
+    def project(authorization):
+        selected = {**record, "initiative_approval": {**approval, "authorization_digest": authorization}}
+        return relay_cli.project(checkout, selected, custody, grant, helper.now, draft=draft)
+
+    history = writer.store.history(activation.activation_id)
+    result = project(approval["authorization_digest"])
+    assert result["owner"] == activation.session_id and result["execution"]["status"] == "verified"
+    assert grant not in str(result) and str(task) not in str(result)
+    if draft:
+        assert result["discovery"]["write_set"] == spec["slice-a"]["write_set"]
+    for field in ("session_digest", "grant_digest", "activation_digest", "launch_digest", "cycle_id"):
+        changed = {**proof, field: "other" if field == "cycle_id" else "a" * 64}
+        report = project(custody.write("initiative_begin", changed))
+        assert report["owner"] is None and report["execution"]["status"] == "conflicting", field
+    assert writer.store.history(activation.activation_id) == history
 
 
 def test_cli_read_only_task_outside_of_a_cycle_and_missing_status(tmp_path):

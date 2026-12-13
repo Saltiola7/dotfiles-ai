@@ -28362,7 +28362,8 @@ def command_session_relay(args):
                 else:
                     record = load(root, bindings=False)[1] if resolved_active_path(root, bindings=False).exists() else None
                     if record:
-                        record = {**record, "gates": {k: record["gates"][k] for k in GATES}}
+                        record = {**record, "initiative": effective_initiative(record),
+                                  "gates": {k: record["gates"][k] for k in GATES}}
                     report = relay_cli.project(relay_checkout(root, record), record, custody,
                                                args.grant or args.draft_grant, now, draft=bool(args.draft_grant))
             if args.relay_action == "search":

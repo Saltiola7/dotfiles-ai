@@ -61,7 +61,12 @@ def task(now: int, git: Checkout, record: dict | None, *, activation: ic.Activat
     if record is None:
         return report
     worktree, receipt = record["worktree"], record.get("initiative") or {}
-    conflict = (worktree["branch"] != git.branch or (receipt and receipt.get("repository") != git.repository))
+    repository = receipt.get("repository")
+    if isinstance(repository, dict):
+        same_repo = (repository.get("origin"), repository.get("repository")) == (git.origin, git.repository)
+    else:
+        same_repo = repository == git.repository
+    conflict = worktree["branch"] != git.branch or (receipt and not same_repo)
     if activation is not None:
         launch, target = activation.launch, activation.target
         conflict = conflict or not (
@@ -96,6 +101,7 @@ def task(now: int, git: Checkout, record: dict | None, *, activation: ic.Activat
     if grant is not None and report["owner"]:
         matches = [v for v in grant["slices"] if v["slice_id"] == receipt["slice_id"]]
         if len(matches) != 1 or grant["initiative_id"] != receipt["initiative_id"]:
+            report["owner"] = None
             report["execution"] = group("initiative-auto", git.head, "conflicting")
             return report
         row = matches[0]
@@ -254,9 +260,16 @@ def search(readers: Mapping[str, Reader], query: Query, cursor: dict | None = No
     scope = l.digest(asdict(query))
     pages = {host: {"archived": False, "cursor": None} for host in hosts}
     offset = 0
+    gaps: dict[str, list[str]] = {}
     if cursor is not None:
-        core._require(set(cursor) == {"scope", "pages", "offset", "snapshot"} and cursor["scope"] == scope,
+        core._require(set(cursor) == {"scope", "pages", "offset", "snapshot", "gaps"} and cursor["scope"] == scope,
                       "relay_search_changed")
+        for host, codes in l.object_value(cursor["gaps"]).items():
+            if (host not in hosts or not isinstance(codes, list) or not 0 < len(codes) <= 3
+                    or any(code not in ("service_unavailable", "task_context_unavailable", "excerpts_unavailable")
+                           for code in codes)):
+                raise core.Invalid("relay_search_gaps")
+            gaps[host] = list(codes)
         pages, offset = cursor["pages"], cursor["offset"]
         core._integer(offset, 0)
         core._require(isinstance(pages, dict) and 0 < len(pages) <= 2 and set(pages) <= set(hosts)
@@ -265,7 +278,7 @@ def search(readers: Mapping[str, Reader], query: Query, cursor: dict | None = No
             core._require(isinstance(page, dict) and set(page) == {"archived", "cursor"}
                           and type(page["archived"]) is bool and (query.archived or not page["archived"]),
                           "relay_archive_cursor")
-    matches, gaps, next_pages = [], {}, {}
+    matches, next_pages = [], {}
     deadline = time.monotonic() + 15
     count = 0
     for host, page in pages.items():
@@ -278,20 +291,20 @@ def search(readers: Mapping[str, Reader], query: Query, cursor: dict | None = No
             if following:
                 next_pages[host] = following
             if problems:
-                gaps[host] = problems
+                gaps[host] = sorted(set(gaps.get(host, []) + problems))
         except UNAVAILABLE:
-            gaps[host] = ["service_unavailable"]
+            gaps[host] = sorted(set(gaps.get(host, []) + ["service_unavailable"]))
     matches.sort(key=lambda v: (v["owner"] is None, v["parent"] is not None, v["host"], v["session"]))
     snapshot = l.digest([(m["host"], m["session"]) for m in matches])
     if cursor and offset and (cursor["snapshot"] != snapshot or offset >= len(matches)):
         raise core.Conflict("relay_search_snapshot_changed")
-    report = {"schema_version": 1, "scope": list(pages), "observed_at": int(time.time()), "gaps": gaps,
+    report = {"schema_version": 1, "scope": list(hosts), "observed_at": int(time.time()), "gaps": gaps,
               "coverage": "unavailable" if not count else "partial" if gaps or next_pages else "complete",
               "items": [], "page_matches": len(matches), "omitted": 0, "cursor": None}
     if next_pages:
-        report["cursor"] = {"scope": scope, "pages": next_pages, "offset": 0, "snapshot": None}
+        report["cursor"] = {"scope": scope, "pages": next_pages, "offset": 0, "snapshot": None, "gaps": gaps}
     for n, hit in enumerate(matches[offset:], offset):
-        more = {"scope": scope, "pages": pages, "offset": n + 1, "snapshot": snapshot}
+        more = {"scope": scope, "pages": pages, "offset": n + 1, "snapshot": snapshot, "gaps": gaps}
         candidate = {**report, "items": [*report["items"], hit], "cursor": more}
         if len(report["items"]) == 8 or max(len(encode(candidate)), len(encode({**candidate, "cursor": report["cursor"]}))) > 4080:
             core._require(bool(report["items"]), "relay_record_over_budget")

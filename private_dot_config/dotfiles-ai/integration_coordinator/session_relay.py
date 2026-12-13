@@ -171,6 +171,9 @@ def _initialize(db: sqlite3.Connection) -> None:
         accepted INTEGER NOT NULL, late INTEGER NOT NULL, tokens INTEGER, PRIMARY KEY(request,message))""")
     db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS relay_terminal ON relay_answer(request)
         WHERE accepted=1 AND kind='result'""")
+    db.execute("""CREATE TABLE IF NOT EXISTS relay_pending (
+        position INTEGER PRIMARY KEY, request TEXT NOT NULL REFERENCES relay_send(request),
+        message TEXT NOT NULL, UNIQUE(request,message))""")
 
 
 def _read(db: sqlite3.Connection, key: str) -> Plan:
@@ -295,6 +298,7 @@ class Relay:
         with self.store._connect(write=True) as db:
             if self.authority.current(plan, route) is not True:
                 raise core.Conflict("relay_stale_subject")
+            db.execute("DELETE FROM relay_pending WHERE request=? AND message=?", (request, mid))
             same = db.execute("""SELECT payload FROM relay_answer WHERE request=? AND message=?""",
                               (request, mid)).fetchone()
             if same and same["payload"] == payload:
@@ -317,32 +321,53 @@ class Relay:
                            (request, mid, answer.sequence, answer.kind, payload, not (duplicate or conflict),
                             late or bool(current and current["kind"] == "result"), tokens))
 
+    def _scan(self, client: Native, route: Route, row: sqlite3.Row) -> bool:
+        """Native pages are newest first. Keep only IDs until the prior boundary is proved."""
+        request = row["request"]
+        with self.store._connect() as db:
+            last = db.execute("SELECT message FROM relay_answer WHERE request=? ORDER BY rowid DESC LIMIT 1",
+                              (request,)).fetchone()
+        boundary = last["message"] if last else row["message"]
+        messages, cursor = client.page(route.session, row["cursor"])
+        pending = []
+        for item in messages:
+            mid = identifier(wire._MESSAGE_ID, item["id"])
+            if mid == boundary:
+                cursor = None
+                break
+            text = final_text(item)
+            if text and len(text.encode()) <= 2048 and text.lstrip().startswith("{") and request in text:
+                pending.append((request, mid))
+        else:
+            if cursor is None:
+                raise core.Unavailable("relay_missing_boundary")
+        # The drain marker cannot be a native cursor. A racing reader must not
+        # append a page to a scan another tick already advanced.
+        with self.store._connect(write=True) as db:
+            if not db.execute("UPDATE relay_send SET cursor=?,hold='scanning' WHERE request=? AND cursor IS ?",
+                              (cursor or ":verify", request, row["cursor"])).rowcount:
+                return False
+            db.executemany("INSERT OR IGNORE INTO relay_pending(request,message) VALUES(?,?)", pending)
+        return cursor is None
+
     def _collect(self, plan: Plan, route: Route, row: sqlite3.Row, worker: ic.Activation | None) -> None:
         client = self.hosts[route.host]
         request = row["request"]
         if self.authority.current(plan, route) is not True:
             raise core.Conflict("relay_stale_revision")
         client.verify(route, worker)
-        messages, cursor = client.page(route.session, row["cursor"])
-        # Walk back only to our own request. Never scan pre-assignment history.
-        for index, item in enumerate(messages):
-            if item.get("id") == row["message"]:
-                messages, cursor = messages[:index], None
-                break
-        hold = None
-        for item in reversed(messages):
-            text = final_text(item)
-            if not text or len(text.encode()) > 2048 or request not in text:
-                continue
-            try:
-                mid = identifier(wire._MESSAGE_ID, item["id"])
-                data, tokens = client.answer(route, mid, row["since"], worker)
-                self._record(plan, route, mid, Answer(**data), tokens)
-            except UNAVAILABLE:
-                hold = "return_unverified"
+        if row["cursor"] != ":verify" and not self._scan(client, route, row):
+            return
+        with self.store._connect() as db:
+            pending = db.execute("""SELECT message FROM relay_pending WHERE request=?
+                ORDER BY position DESC LIMIT 16""", (request,)).fetchall()
+        for entry in pending:
+            mid = entry["message"]
+            data, tokens = client.answer(route, mid, row["since"], worker)
+            self._record(plan, route, mid, Answer(**data), tokens)
         with self.store._connect(write=True) as db:
-            db.execute("""UPDATE relay_send SET hold=?,cursor=? WHERE request=? AND cursor IS ?""",
-                       (hold, cursor, request, row["cursor"]))
+            db.execute("""UPDATE relay_send SET hold=NULL,cursor=NULL WHERE request=? AND cursor=':verify'
+                AND NOT EXISTS (SELECT 1 FROM relay_pending WHERE request=?)""", (request, request))
 
     def _observe(self, plan: Plan, route: Route, worker: ic.Activation | None) -> None:
         request = plan.request(route)
@@ -409,6 +434,9 @@ class Relay:
                 core._require(changed == 1, "relay_claim")
             if not client.available(route, prompt["id"]):
                 raise core.Unavailable("relay_claim_held")
+            if not returning:
+                self.hosts[plan.origin.host].verify(plan.origin)
+            client.verify(route, worker)
             self._allow(plan, route, approved)
             client.post(route, prompt)
 
@@ -441,10 +469,21 @@ class WorkerHandoffs:
     """
 
     def __init__(self, hosts: Mapping[str, Native], authority: Authority,
-                 selection: Callable[[ic.Activation], Plan | None], *, clock: Callable[[], int]):
+                  selection: Callable[[ic.Activation], Plan | None], *, clock: Callable[[], int]):
         self.hosts, self.authority, self.selection, self.clock = hosts, authority, selection, clock
+        self.unavailable: set[str] = set()
 
     def __call__(self, store: ic.ExecutionStore, activation: ic.Activation) -> None:
+        try:
+            self._attach(store, activation)
+        except (*UNAVAILABLE, sqlite3.Error):
+            # Attachment is optional. A missing route must not strand another
+            # worker's readback or be interpreted as a controller failure.
+            self.unavailable.add(activation.activation_id)
+        else:
+            self.unavailable.discard(activation.activation_id)
+
+    def _attach(self, store: ic.ExecutionStore, activation: ic.Activation) -> None:
         key = l.digest(["assignment", activation.activation_id])
         runtime = Relay(store, self.hosts, self.authority, clock=self.clock)
         with store._connect() as db:
