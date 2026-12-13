@@ -13,11 +13,10 @@ from .initiative_service import open_execution
 
 class RoutedTransport:
     """Apply the approved route to creation and require explicit session readback."""
-    def __init__(self, transport, agent, model, variant, *, before_issue=None):
+    def __init__(self, transport, agent, model, variant):
         provider, identifier = model.split("/", 1)
         self.transport = transport
         self.agent = agent
-        self.before_issue = before_issue
         self.model = {"providerID": provider, "id": identifier, "variant": variant}
 
     def qualification(self):
@@ -29,11 +28,6 @@ class RoutedTransport:
             if not isinstance(payload, dict) or payload.get("agent") != self.agent:
                 raise core.Conflict("draft_worker_native_agent_changed")
             payload = {**payload, "model": self.model}
-        if method in ("POST", "PATCH") and self.before_issue is not None:
-            try:
-                self.before_issue()
-            except (RuntimeError, OSError, ValueError):
-                raise core.Unavailable("worker_route_unavailable") from None
         response = self.transport.request(method, path, payload)
         if response.status == 200 and (create or method == "GET" and re.fullmatch(r"/api/session/ses_[^/]+", path)):
             data = response.value.get("data") if isinstance(response.value, dict) else None
@@ -196,20 +190,23 @@ def accept(runtime, selection, approved_at, expires_at, expected, now, *, approv
         if (l.hex_value(expected) != review["approval_digest"]
                 or not l.initiative_time(approved_at) <= l.initiative_time(now()) < l.initiative_time(expires_at)):
             raise ValueError("draft batch approval changed or expired")
+        # Do not strand a sequential fallback behind an unlaunchable graph.
+        runtime.require_worker_selection(review["scope"]["selected"])
         grant = l.digest({"schema_version": 1, "kind": "initiative_grant", "value": review["proposal"]})
         if any((custody.directory / name).exists() for name in ("initiative-execution.json", "initiative-execution.sqlite")):
             target = authority.CustodyAuthority._review(grant, review["proposal"], review["scope"], None).target
             if open_execution(custody).target_busy(target):
                 raise ValueError("draft batch conflicts with retained Auto claims")
+        cycles = {item["plan"]["cycle_id"] for item in review["graph"]["workers"].values()}
         for old, key, other in retained_workers(custody, skip=grant):
-            for item in review["graph"]["workers"].values():
-                if item["plan"]["cycle_id"] == other["plan"]["cycle_id"]:
-                    raise ValueError("draft batch cycle identity already retained")
-                if conflict(item, other):
-                    state = journal(custody, old, key).execution(old, key)
-                    if (state is None or state.state != "dispatched"
-                            or runtime.terminal_delivery(state.activation, other) is not True):
-                        raise ValueError("draft batch conflicts with retained worker claims")
+            if other["plan"]["cycle_id"] in cycles:
+                raise ValueError("draft batch cycle identity already retained")
+            # Separate grants never constitute one permission-bearing wave,
+            # even when each requests just one disjoint checkout.
+            state = journal(custody, old, key).execution(old, key)
+            if (state is None or state.state != "dispatched"
+                    or runtime.terminal_delivery(state.activation, other) is not True):
+                raise ValueError("draft batch conflicts with retained worker claims")
         native = runtime.binding(runtime.recipe())["qualification_digest"]
         if (review["proposal"]["binding"]["qualification_digest"] != l.digest({"draft_worker_batch": review["graph"],
                 "native": native}) or l.initiative_time(now()) >= l.initiative_time(expires_at)):

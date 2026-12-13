@@ -22,6 +22,7 @@ of success nor permission to repeat the effect.
 | A feature ref exists and PR creation timed out | The next listing is empty | Retain both claims and inspect again. Never publish a replacement. |
 | A changed preference or restarted service | A controller reopens custody | Preserve the reviewed delivery choice. Requalify the connection, exact route, installed code, actor, target and enrollment before new effects. |
 | Expired or revoked authority | A sibling route disappears or CI becomes green | Observe retained effects independently. Do not launch, publish, qualify a new candidate, merge or spend a repair. |
+| One worker remains outstanding | Another grant requests a disjoint worker | Separate grants cannot supply permission for parallel execution. Hold the second until the first has terminal proof. |
 
 ## Interfaces and custody
 
@@ -33,6 +34,15 @@ Include generated files and imported documents in ownership. Reject path
 aliases, ancestor overlaps and duplicate resources. The prepared checkout,
 branch and cycle are distinct per worker. Existing recipe digests and grant
 limits retain their meaning. A recipe alone never grants launch permission.
+
+At review and before issue, match the session's `providerID` and `id`
+to one enabled native route and require the exact variant on that route.
+An upstream `modelID` can be shared by several routes. A sibling route
+cannot supply a missing variant or stand in for a disabled selection.
+Read the GitHub actor from the authenticated `user` JSON object. Recheck
+the grant under its effect lock after the last catalog read or publication
+claim, before the corresponding write. A late expiry leaves the claim
+available for observation only.
 
 `initiative-auto resume` reopens the inode-bound journal; `status` projects
 all selected slices. A bounded tick visits existing claims before admitting
@@ -54,6 +64,8 @@ transition table with the controller, writer and Final Push contracts.
 | `registration_claimed` | Private Cycle Record | Same activation, session, cycle and launch; assignment still parked |
 | `release_claimed` / `release_accepted` | Inbox and `GET /api/session/{sessionID}/message/{messageID}` | After the item leaves the inbox, the exact GET binds the verified session. The consumed user message must match the reserved ID, top-level text and metadata. It need not repeat the session ID; a conflicting ID fails. |
 | `finalizing` | Feature ref and open PR | Separate immutable push and create claims; exact owned head, repository, branch, base, PR identity and reviewed draft state |
+| Completed launch-only draft | Historical publication and native PR | Its same head, repository, branches and PR can release worker claims after promotion or merge. This proves neither protected delivery nor follow-up authority. |
+| `awaiting_merge` under Auto | Frozen publication and coordinator outbox | Bind one ticket to the publication digest. Verify the delivered ticket, obligation and native inclusion, then complete the Cycle Record before reporting delivery. |
 | `dispatched` / `admitted` | Protected ledger and provider | Exact admission and verified delivery. Reconcile an issued repair from its bound result. |
 
 **Text Equivalent.** The service reserves each effect once and records its

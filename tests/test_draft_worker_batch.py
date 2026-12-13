@@ -56,6 +56,10 @@ class Fixture:
     def require_routes(self, workers):
         return None
 
+    def require_worker_selection(self, selected):
+        # This offline writer exercises an already approved fixture wave.
+        assert selected
+
     def qualify(self):
         return None
 
@@ -180,10 +184,11 @@ def test_create_and_resume_require_exact_agent_and_model_ref(wrong):
         writer.request("GET", "/api/session/ses_exact")
 
 
-def test_overlap_retained_until_terminal_delivery(tmp_path):
+@pytest.mark.parametrize("disjoint", [False, True])
+def test_singleton_grants_wait_for_terminal_delivery_even_if_disjoint(tmp_path, disjoint):
     fixture, spec = Fixture(tmp_path), selection()
     first = {"first": spec["first"]}
-    second = {"second": spec["first"]}
+    second = {"independent": spec["independent"]} if disjoint else {"second": spec["first"]}
     def accept(s):
         digest = batch.prepare(fixture, s, APPROVED_AT, EXPIRES)["approval_digest"]
         return batch.accept(fixture, s, APPROVED_AT, EXPIRES, digest, lambda: NOW)
@@ -262,8 +267,9 @@ def test_runtime_registers_reviewed_projection_in_real_git_checkout(launch, monk
     live = {**binding(), "repository": {"provider": "github", "origin": "https://github.com", "repository": "example/test"}}
     monkeypatch.setattr(runtime, "live_binding", lambda _: live)
     monkeypatch.setattr(runtime, "_witness", lambda: ({}, object()))
+    model = {"providerID": "fixture", "id": "model", "modelID": "model", "enabled": True, "variants": [{"id": "medium"}]}
     monkeypatch.setattr(runtime, "_transport", lambda _: SimpleNamespace(request=lambda method, path:
-        native.Response(200, {"data": [{"providerID": "fixture", "modelID": "model", "variants": [{"id": "medium"}]}]})))
+        native.Response(200, {"data": [model]})))
     monkeypatch.setattr(runtime, "operator_identity", lambda: "fixture")
     monkeypatch.setattr(runtime, "_selected", lambda: {"coordinator": {"target_ref": live["target_ref"],
                                                                        "remote_repository": "example/test"}})

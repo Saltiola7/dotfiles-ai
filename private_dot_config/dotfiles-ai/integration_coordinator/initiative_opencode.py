@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from base64 import b64encode
+from collections.abc import Callable
 from dataclasses import dataclass
 import http.client
 import json
@@ -205,11 +206,13 @@ class OpenCodeWriter:
     closed at that step with a fixed reason.
     """
 
-    def __init__(self, approved: Qualification, transport: Transport, *, managed: bool = False) -> None:
+    def __init__(self, approved: Qualification, transport: Transport, *, managed: bool = False,
+                 before_issue: Callable[[Activation], None] | None = None) -> None:
         core._require(type(approved) is Qualification and type(managed) is bool, "opencode_writer_unqualified")
         self._approved = approved
         self._transport = transport
         self._managed = managed
+        self._before_issue = before_issue
 
     def _check(self, activation: Activation) -> None:
         core._require(type(activation) is Activation, "opencode_writer_activation_unqualified")
@@ -231,6 +234,14 @@ class OpenCodeWriter:
             raise core.Unavailable("opencode_native_response_unavailable")
         return response
 
+    def _issue(self, activation: Activation, method: str, path: str, payload: dict[str, object]) -> Response:
+        if self._before_issue is not None:
+            try:
+                self._before_issue(activation)
+            except (RuntimeError, OSError, ValueError, KeyError):
+                raise core.Unavailable("opencode_issue_authority_unavailable") from None
+        return self._request(method, path, payload)
+
     def observe_session(self, activation: Activation) -> NativeSession | None:
         self._check(activation)
         response = self._request("GET", f"/api/session/{activation.session_id}")
@@ -248,7 +259,7 @@ class OpenCodeWriter:
             "location": {"directory": activation.launch.checkout},
         }
         try:
-            _session(_data(self._request("POST", "/api/session", payload)), activation)
+            _session(_data(self._issue(activation, "POST", "/api/session", payload)), activation)
             confirmed = self.observe_session(activation)
             if confirmed is None:
                 raise core.Ambiguous("opencode_session_identity_unconfirmed")
@@ -311,7 +322,7 @@ class OpenCodeWriter:
         }
         path = f"/api/session/{activation.session_id}/prompt"
         try:
-            admission = _data(self._request("POST", path, payload))
+            admission = _data(self._issue(activation, "POST", path, payload))
             if not _matches_prompt(admission, activation):
                 raise core.Ambiguous("opencode_dispatch_identity_unconfirmed")
             return self.observe_dispatch(activation)
@@ -335,7 +346,7 @@ class OpenCodeWriter:
             raise core.Unavailable("opencode_managed_release_unavailable")
         path = f"/api/session/{activation.session_id}/inbox/{activation.message_id}"
         try:
-            response = self._request("PATCH", path, {"delivery": "steer"})
+            response = self._issue(activation, "PATCH", path, {"delivery": "steer"})
             if response.status != 204 or response.value is not None:
                 raise core.Ambiguous("opencode_release_response_unconfirmed")
             observed = self.observe_release(activation)

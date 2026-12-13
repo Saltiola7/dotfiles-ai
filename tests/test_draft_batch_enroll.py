@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from threading import Barrier
@@ -26,7 +27,7 @@ from integration_coordinator import draft_worker_batch as batch, initiative_open
 
 MANIFEST = "docs/initiatives/test/MANIFEST.json"
 PLAN = "docs/initiatives/test/cycle.plan.json"
-ROUTE = {"providerID": "fixture", "modelID": "model", "variants": [{"id": "medium"}]}
+ROUTE = {"providerID": "fixture", "id": "model", "modelID": "model", "enabled": True, "variants": [{"id": "medium"}]}
 
 
 class Service:
@@ -65,7 +66,7 @@ def enrolled(launch, monkeypatch):
     monkeypatch.setattr(native.LoopbackTransport, "qualification", lambda self: self._approved)
     monkeypatch.setattr(native.LoopbackTransport, "request", lambda self, method, path, payload=None:
                         native.Response(200, {"data": service.models}))
-    monkeypatch.setattr(helper, "github_json", lambda *args: "example")
+    monkeypatch.setattr(helper, "github_json", lambda *args: {"login": "example"})
     monkeypatch.setattr(helper, "github_remote_head", lambda root, url, ref, env:
                         [helper.git(root, "rev-parse", "origin/main").stdout.strip(), ref]
                         if ref == "refs/heads/main" else [])
@@ -81,7 +82,25 @@ def enrolled(launch, monkeypatch):
 def accept(runtime, spec):
     review = batch.prepare(runtime, spec, APPROVED_AT, EXPIRES)
     return review, batch.accept(runtime, spec, APPROVED_AT, EXPIRES, review["approval_digest"],
-                                lambda: NOW, approval="agent-confirmed")
+                                 lambda: NOW, approval="agent-confirmed")
+
+
+def test_draft_actor_reads_native_json_before_selecting_login(launch, monkeypatch):
+    helper, fixture, _ = launch
+    runtime = helper.DraftWorkerRuntime(fixture.native_task)
+    recipe = SimpleNamespace(github_account="example")
+    actor = {"login": "example", "id": 43}
+
+    def gh(args, **kwargs):
+        assert args[:5] == ["gh", "api", "--hostname", "github.com", "user"]
+        stdout = actor["login"] if "--jq" in args else json.dumps(actor)
+        return SimpleNamespace(returncode=0, stdout=f"{stdout}\n")
+
+    monkeypatch.setattr(helper.subprocess, "run", gh)
+    assert runtime._draft_actor(recipe) == "example"
+    actor["login"] = "another"
+    with pytest.raises(RuntimeError, match="authenticated GitHub actor"):
+        runtime._draft_actor(recipe)
 
 
 def test_preview_derives_recipe_without_owner_files_and_writes_nothing(enrolled):
@@ -124,7 +143,7 @@ def test_unqualified_preview_refuses_before_any_private_write(enrolled, monkeypa
         monkeypatch.setattr(helper.DraftWorkerRuntime, "_discover_service", service.real_discover)
         monkeypatch.setattr(runpy, "run_path", lambda path: {"_opencode_service": unavailable})
     elif missing == "actor":
-        monkeypatch.setattr(helper, "github_json", lambda *args: "someone-else")
+        monkeypatch.setattr(helper, "github_json", lambda *args: {"login": "someone-else"})
     elif missing == "route":
         service.models = []
     elif missing == "cycle":
@@ -172,7 +191,32 @@ def test_one_approval_registers_real_cycle_and_resumes_across_a_service_restart(
     assert helper.integration_publication_mode(task, record) == "draft_pr"
 
 
-@pytest.mark.parametrize("variants", [None, [], "medium", [{}], [{"id": "high"}], [{"id": ["medium"]}]])
+def test_preview_selects_exact_native_route_among_backend_aliases(enrolled):
+    helper, fixture, request, spec, service, _ = enrolled
+    service.models = [dict(ROUTE, id="model-fast"), ROUTE, dict(ROUTE, id="model-ultrafast")]
+    runtime = helper.DraftWorkerRuntime(fixture.native_task, request=request)
+    review = batch.prepare(runtime, spec, APPROVED_AT, EXPIRES)
+    assert review["graph"]["workers"]["slice-a"]["model"] == "fixture/model"
+    assert not runtime.custody.directory.exists()
+
+
+@pytest.mark.parametrize("catalog", [
+    [dict(ROUTE, id="model-fast")], [dict(ROUTE, enabled=False)], [dict(ROUTE, enabled="true")],
+    [{k: v for k, v in ROUTE.items() if k != "enabled"}],
+    [ROUTE, dict(ROUTE, modelID="other")],
+    [dict(ROUTE, variants=[]), dict(ROUTE, id="model-fast")],
+])
+def test_preview_cannot_borrow_a_route_or_variant(enrolled, catalog):
+    helper, fixture, request, spec, service, _ = enrolled
+    service.models = catalog
+    runtime = helper.DraftWorkerRuntime(fixture.native_task, request=request)
+    with pytest.raises(RuntimeError, match="route is unavailable"):
+        batch.prepare(runtime, spec, APPROVED_AT, EXPIRES)
+    assert not runtime.custody.directory.exists()
+
+
+@pytest.mark.parametrize("variants", [None, [], "medium", [{}], [{"id": "high"}], [{"id": ["medium"]}],
+                                      [{"id": "medium"}, {"id": "medium"}]])
 def test_model_without_exact_variant_cannot_enter_preview(enrolled, variants):
     helper, fixture, request, spec, service, _ = enrolled
     service.models = [dict(ROUTE, variants=variants)]
@@ -208,6 +252,43 @@ def test_disappearing_variant_before_prompt_holds_existing_session(enrolled, mon
     assert len(writer.created) == len(writer.prompted) == 1
 
 
+@pytest.mark.parametrize("effect", ["create_session", "dispatch", "release"])
+@pytest.mark.parametrize("expires", [True, False])
+def test_last_catalog_read_precedes_final_grant_check(enrolled, monkeypatch, effect, expires):
+    helper, fixture, request, spec, service, task = enrolled
+    runtime = helper.DraftWorkerRuntime(fixture.native_task, request=request)
+    review, grant = accept(runtime, spec)
+    graph = review["graph"]
+    approval = batch.authority.CustodyAuthority._review(grant, *batch.authority.read_grant(runtime.custody, grant), None)
+    activation = batch.controller.Activation.from_launch(
+        approval, "slice-a", runtime.launch(grant, graph, "slice-a"), managed=True)
+    writer = runtime.worker_writer(graph["workers"]["slice-a"])
+    session = {"id": activation.session_id, "agent": "build", "location": {"directory": str(task)},
+               "model": {"providerID": "fixture", "id": "model", "variant": "medium"}}
+    text, metadata = native._prompt(activation)
+    queued = {"type": "user", "sessionID": activation.session_id, "id": activation.message_id,
+              "payload": {"text": text, "metadata": metadata}, "delivery": "queue"}
+    calls = []
+
+    def exchange(self, method, path, payload=None):
+        calls.append((method, path))
+        if method != "GET":
+            return native.Response(503, {})
+        if path == "/api/model":
+            if expires:
+                monkeypatch.setattr(helper, "now", lambda: EXPIRES)
+            return native.Response(200, {"data": service.models})
+        data = [queued] if path.endswith("/inbox") else {} if path.endswith("/active") else session
+        return native.Response(200, {"data": data})
+
+    monkeypatch.setattr(native.LoopbackTransport, "request", exchange)
+    with pytest.raises((batch.core.Ambiguous, batch.core.Unavailable)):
+        getattr(writer, effect)(activation)
+    assert ("GET", "/api/model") in calls
+    writes = [method for method, _ in calls if method != "GET"]
+    assert writes == ([] if expires else ["PATCH" if effect == "release" else "POST"])
+
+
 def managed_publication(helper, fixture, spec, task, monkeypatch):
     """Real managed composition through registration, with offline identity and effect ports."""
     runtime = helper.ManagedInitiativeRuntime(task)
@@ -228,7 +309,7 @@ def managed_publication(helper, fixture, spec, task, monkeypatch):
     policy = {"policy_digest": live["policy_digest"], "enrollment_digest": live["enrollment_digest"],
               "delivery": {"role": "operator", "mode": "ordinary"},
               "coordinator": {"target_ref": live["target_ref"], "remote_repository": "example/test",
-                              "control_ref": "refs/heads/control"}}
+                               "control_ref": "refs/heads/control", "policy_digest": "f" * 64}}
     cls = helper.ManagedInitiativeRuntime
     monkeypatch.setattr(helper, "integration_policy_snapshot", lambda root: policy)
     monkeypatch.setattr(helper, "initiative_delivery_preference", lambda root: "auto")
@@ -257,8 +338,89 @@ def managed_publication(helper, fixture, spec, task, monkeypatch):
     return runtime, grant, writer
 
 
+def published_facts(head, branch, base):
+    repo = {"full_name": "example/test"}
+    return {"user": {"id": 43, "login": "example"},
+            "repos/example/test/pulls/17": {
+                "number": 17, "state": "open", "html_url": "https://github.com/example/test/pull/17",
+                "draft": False, "merged": False, "head": {"sha": head, "repo": repo, "ref": branch},
+                "base": {"ref": "main", "repo": repo}},
+            "repos/example/test/git/ref/heads/main": {"ref": "refs/heads/main",
+                "object": {"type": "commit", "sha": base}}}
+
+
+def test_managed_verified_merge_submits_the_frozen_publication_once(enrolled, monkeypatch):
+    from integration_coordinator import operator
+    from test_draft_merge_completion import verified_delivery
+
+    helper, fixture, _, spec, _, task = enrolled
+    plan = fixture.repo / PLAN
+    plan.write_text(json.dumps({**json.loads(plan.read_text()), "completion": helper.MERGE_COMPLETION}))
+    helper.git(fixture.repo, "commit", "-m", "verify protected merge", "--", PLAN)
+    spec["slice-a"]["write_set"] += ["tracked.txt", "docs/specs/test/CHANGELOG.md"]
+    runtime, grant, writer = managed_publication(helper, fixture, spec, task, monkeypatch)
+    monkeypatch.chdir(task)
+    ws = SimpleNamespace(core=helper, root=task)
+    post.prepare(ws, deferred=())
+    path, _ = helper.load(task)
+    heads = {}
+    monkeypatch.setattr(helper, "github_remote_head", lambda root, url, ref, env: heads.get(ref, []))
+
+    def push(root, url, branch, env, head):
+        ref = "refs/heads/" + branch
+        heads[ref] = [head, ref]
+
+    monkeypatch.setattr(helper, "push_github_branch", push)
+    monkeypatch.setattr(helper, "deliver_draft_pr", lambda *_: {
+        "number": 17, "url": "https://github.com/example/test/pull/17", "state": "OPEN",
+        "draft": False, "verified_at": NOW})
+    monkeypatch.setattr(helper, "link_improvement_pull_request", lambda *_: None)
+    helper.command_final_push(helper.parser().parse_args(["final-push"]))
+    frozen = path.read_bytes()
+    publication = json.loads(frozen)
+    assert publication["state"] == "awaiting_merge"
+    facts = published_facts(ws.head, helper.branch(task), publication["delivery"]["base_head"])
+    monkeypatch.setattr(helper, "github_json", lambda *args: facts[args[-1]])
+    monkeypatch.setattr(helper, "integration_native_client", lambda *a, **kw: nullcontext(None))
+    tickets = []
+    monkeypatch.setattr(operator, "initiative_tick",
+                        lambda client, store, binding, ticket, obligation, ready: tickets.append((ticket, obligation)))
+    for _ in range(3):
+        runtime._protected_tick(runtime.recipe(), writer.created[0])
+    assert len(tickets) == 3 and tickets[0] == tickets[1] == tickets[2]
+    ticket, obligation = tickets[0]
+    assert ticket.source.head == ws.head and ticket.source.pr_number == 17
+    packet = runtime.custody.linked("outbox", "local-1")
+    assert packet["record_digest"] == publication["publication"]["digest"]
+    assert packet["ticket_handle"] == ticket.handle and path.read_bytes() == frozen
+
+    # Even a stopped controller can finish the exact verified result. An
+    # unverified ledger entry cannot close the Cycle Record or release a consumer.
+    helper.git(task, "push", "origin", "HEAD:refs/pull/17/head", "HEAD:refs/heads/main")
+    verified = verified_delivery(task, ticket, obligation)
+    client = SimpleNamespace(configuration=lambda: (None, SimpleNamespace(enrollment=SimpleNamespace(root_oid="1" * 40))),
+                             status=lambda *_: verified, verify_delivered=lambda *_: replace(verified, ticket=ticket))
+    monkeypatch.setattr(helper, "integration_native_client", lambda *_: nullcontext(client))
+    batch.authority.revoke_grant(runtime.custody, grant, reason_digest="e" * 64, revoked_at=NOW)
+    manager, _ = helper.initiative_managed_service(task)
+    for state in ("dispatched", "admitted", "admitted"):
+        manager.resume(grant)
+        assert writer.store.execution(grant, "slice-a").state == state
+    assert path.read_bytes() == frozen and runtime.custody.optional_link("outcome", "local-1") is None
+    client.verify_delivered = lambda *_: verified
+    manager.resume(grant)
+    completed = path.read_bytes()
+    assert json.loads(completed)["state"] == "completed"
+    assert json.loads(completed)["merge_completion"]["publication_digest"] == packet["record_digest"]
+    execution = writer.store.execution(grant, "slice-a")
+    assert execution.state == "delivered" and execution.delivery.merge_oid == ws.head
+    assert runtime.provider.observe_delivery(execution.activation, execution.admission) == execution.delivery
+    assert path.read_bytes() == completed
+
+
 @pytest.mark.parametrize("ordinary", [False, True])
-def test_real_publication_recovers_both_lost_responses(enrolled, monkeypatch, ordinary):
+@pytest.mark.parametrize("expire_at_claim", [False, True])
+def test_real_publication_recovers_both_lost_responses(enrolled, monkeypatch, ordinary, expire_at_claim):
     helper, fixture, request, spec, service, task = enrolled
     spec["slice-a"]["write_set"] += ["tracked.txt", "docs/specs/test/CHANGELOG.md"]
     if ordinary:
@@ -301,7 +463,7 @@ def test_real_publication_recovers_both_lost_responses(enrolled, monkeypatch, or
         if args[:2] == ("pr", "list"):
             return [pull] if "create" in visible else []
         assert "user" in args
-        return "example"
+        return {"login": "example"}
 
     monkeypatch.setattr(helper, "github_json", read)
     monkeypatch.setattr(helper, "github_remote_head", lambda root, url, ref, env:
@@ -310,6 +472,20 @@ def test_real_publication_recovers_both_lost_responses(enrolled, monkeypatch, or
     monkeypatch.setattr(helper.subprocess, "run", gh)
     monkeypatch.setattr(helper, "link_improvement_pull_request", lambda *args: None)
     command = helper.parser().parse_args(["final-push"])
+    if expire_at_claim:
+        record_step = helper.FeaturePublication.record_step
+
+        def expire(self, operation):
+            record_step(self, operation)
+            if operation == "push":
+                monkeypatch.setattr(helper, "now", lambda: EXPIRES)
+
+        monkeypatch.setattr(helper.FeaturePublication, "record_step", expire)
+        with pytest.raises(RuntimeError, match="authority stopped"):
+            helper.command_final_push(command)
+        assert not effects and helper.load(task)[1]["state"] == "finalizing"
+        return
+
     for effect in ("push", "create"):
         barrier = Barrier(2, timeout=10)
 
@@ -360,6 +536,22 @@ def test_real_publication_recovers_both_lost_responses(enrolled, monkeypatch, or
     assert proof["delivery"]["pull_request"]["draft"] is not ordinary
     assert helper.git(task, "rev-parse", "origin/main").stdout.strip() == newer
     assert len(writer.created) == len(writer.prompted) == len(writer.release_calls) == 1
+    if not ordinary:
+        worker = batch.retained_graph(resumed, grant)["workers"]["slice-a"]
+        native_facts = published_facts(ws.head, branch, newer)
+        native_pr = native_facts["repos/example/test/pulls/17"]
+        monkeypatch.setattr(helper, "external_github", lambda root, env, endpoint: native_facts[endpoint])
+        assert resumed.terminal_delivery(writer.created[0], worker)
+        native_pr.update(state="closed")
+        with pytest.raises(RuntimeError):
+            resumed.terminal_delivery(writer.created[0], worker)
+        native_pr.update(state="closed", merged=True, merged_at=NOW, merge_commit_sha=newer)
+        assert resumed.terminal_delivery(writer.created[0], worker)
+        with pytest.raises(RuntimeError):
+            helper.observe_follow_up(task, {}, "example", "example/test", 17, branch, "main", ws.head)
+        native_pr["head"]["sha"] = newer
+        with pytest.raises(RuntimeError, match="head changed"):
+            resumed.terminal_delivery(writer.created[0], worker)
 
 
 def test_legacy_finalizing_only_observes_and_pins_the_existing_pull(enrolled, monkeypatch):
@@ -455,6 +647,20 @@ def test_unsupported_service_protocol_cannot_start_a_retained_worker(enrolled):
     with pytest.raises(ValueError, match="opencode_writer_version"):
         batch.build(resumed, grant, lambda: NOW)
     assert not batch.journal(runtime.custody, grant, "slice-a").active(grant)
+
+
+def test_refusing_parallel_draft_does_not_reserve_the_sequential_fallback(enrolled, monkeypatch):
+    helper, fixture, _, _, _, task = enrolled
+    runtime = helper.DraftWorkerRuntime(fixture.native_task)
+    # A fully reviewed offline graph, with the production permission boundary.
+    offline = Fixture(helper.common_git_dir(task).resolve())
+    for method in ("recipe", "preview_slice", "committed_scope", "binding", "operator_identity", "require_routes"):
+        monkeypatch.setattr(runtime, method, getattr(offline, method))
+    claims = selection()
+    with pytest.raises(RuntimeError, match="native multi-session permission unavailable"):
+        accept(runtime, claims)
+    assert not list(runtime.custody.directory.glob("draft-batch-*"))
+    assert accept(runtime, {"first": claims["first"]})[1]
 
 
 def test_unqualified_multi_session_admission_is_held_without_blocking_private_readback(enrolled):

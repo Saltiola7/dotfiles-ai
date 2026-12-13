@@ -5321,13 +5321,15 @@ def normalize_begin_delivery(root, args, delivery_branch):
     args.github_repository = repository
 
 
-def observe_follow_up(root, env, account, repository, number, feature, target, expected_head):
-    """Read one existing same-repository PR and its independently observed target."""
+def observe_follow_up(root, env, account, repository, number, feature, target, expected_head, *, historical=False):
+    """Require an open PR except when rechecking a completed draft's historical identity."""
     actor = external_github(root, env, "user")
     pull = external_github(root, env, f"repos/{repository}/pulls/{number}")
     if (not isinstance(actor, dict) or str(actor.get("login", "")).casefold() != account.casefold()
             or not isinstance(pull, dict) or type(pull.get("number")) is not int
-            or pull["number"] != number or pull.get("state") != "open"
+            or pull["number"] != number
+            or not (pull.get("state") == "open"
+                    or historical and pull.get("state") == "closed" and pull.get("merged") is True)
             or type(pull.get("draft")) is not bool
             or str(pull.get("html_url", "")).casefold() != f"https://github.com/{repository}/pull/{number}".casefold()):
         fail("follow-up native PR or account identity mismatch")
@@ -24222,12 +24224,14 @@ class FeaturePublication:
     def claim(self, operation):
         if self.observe_only or self.retained(operation):
             fail(f"publication {operation} unresolved; inspect the retained claim")
-        with initiative_publication_fence(self.root, self.record, self.mode):
+        with initiative_publication_fence(self.root, self.record, self.mode) as before_issue:
             if (git(self.root, "rev-parse", "HEAD").stdout.strip() != self.head
                     or branch(self.root) != self.record["delivery"]["branch"]
                     or not self.retained("prepared") or self.retained(operation)):
                 fail("publication source or claim changed before issue")
             self.record_step(operation)
+            if before_issue is not None:
+                before_issue()
             yield
 
 
@@ -25978,7 +25982,7 @@ def integration_publication_mode(root: Path, record: dict) -> str | None:
     return integration_delivery_mode(selected, birth["delivery_mode"])
 
 
-def integration_ready_pull(root: Path, record: dict, env: dict, number: int, expected_head: str) -> dict:
+def integration_ready_pull(root: Path, record: dict, env: dict, number: int, expected_head: str, *, before_issue=None) -> dict:
     """Ready only the exact selected PR; the native API has no head-CAS input."""
     delivery = record["delivery"]
     account, repository = delivery["github"]["account"], delivery["github"]["repository"]
@@ -25990,6 +25994,8 @@ def integration_ready_pull(root: Path, record: dict, env: dict, number: int, exp
                 or not re.fullmatch(r"[A-Za-z0-9_=-]+", node)):
             raise RuntimeError("integration_native_pr_node_unavailable")
         query = "mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{id isDraft}}}"
+        if before_issue is not None:
+            before_issue()
         github_json(root, env, "api", "--hostname", "github.com", "graphql", "--method", "POST",
                     "-f", "query=" + query, "-f", "id=" + node)
     after, final = observe_follow_up(root, env, account, repository, number, delivery["branch"],
@@ -26052,15 +26058,19 @@ def integration_record_digest(record: dict, raw: bytes) -> str:
     return publication["digest"] if isinstance(publication, dict) else hashlib.sha256(raw).hexdigest()
 
 
+def integration_source_published(record: dict) -> bool:
+    """A frozen publication precedes verified completion; legacy sources must be completed."""
+    return record.get("state") == "completed" or (merge_completion(record) and record.get("state") == "awaiting_merge")
+
+
 def integration_record_entries(root: Path, cycle_id: str, expected_digest: str) -> "tuple[IntegrationRuntime.SourceEntry, ...]":
     path = cycle_dir(root) / "cycles" / (cycle_id + ".json")
     continuation_private(path)
     raw = pr_review_private_bytes(path, 512 * 1024)
     record = read_cycle_record(root, path, historical=True, max_bytes=512 * 1024)
     # A ticket for a frozen publication is read against that snapshot; it survives the completion.
-    published = merge_completion(record) and record.get("state") == "awaiting_merge"
     if (integration_record_digest(record, raw) != expected_digest or record.get("cycle_id") != cycle_id
-            or record.get("schema_version") != 5 or record.get("state") != "completed" and not published):
+            or record.get("schema_version") != 5 or not integration_source_published(record)):
         raise RuntimeError("integration retained source record changed")
     rebased_source_retention(root, record, record["commits"][-1]["id"], required=True)
     for name, gate in record["gates"].items():
@@ -26432,9 +26442,7 @@ def integration_source_snapshot(root: Path, cycle_id: str, pr_number: int, expec
         raise RuntimeError("integration_source_record_invalid")
     delivery = record.get("delivery", {})
     nested = owner.object_value(selected["coordinator"])
-    # A frozen publication is exact source authority before completion; a legacy record must be completed.
-    published = merge_completion(record) and record.get("state") == "awaiting_merge"
-    if (record.get("schema_version") != 5 or record.get("state") != "completed" and not published
+    if (record.get("schema_version") != 5 or not integration_source_published(record)
             or record.get("delivery_intent") != "draft_pr" or not record.get("initiative_approval")
             or delivery.get("pull_request", {}).get("number") != pr_number
             or not record.get("commits") or record["commits"][-1].get("id") != expected_head
@@ -26805,7 +26813,7 @@ class GitHubInitiativeEvidence:
         obligation = runtime.decode("obligation", owner.canonical(packet["request"]["obligation"]))
         original = runtime.decode("ticket", owner.canonical(packet["request"]["ticket"]))
         if not isinstance(obligation, runtime.Obligation) or not isinstance(original, runtime.Ticket):
-            fail("Initiative native outcome lacks an exact source ticket")
+            raise RuntimeError("Initiative native outcome lacks an exact source ticket")
         ticket = packet["ticket_handle"]
         with integration_native_client(root, selected, record) as client:
             _, forge = client.configuration()
@@ -26835,9 +26843,12 @@ class GitHubInitiativeEvidence:
                 return None
             if status.ticket.state is not runtime.State.DELIVERED:
                 return None
-            verified = client.verify_delivered(ticket, obligation.handle)
-            if verified.ticket != status.ticket or verified.obligation != status.obligation:
-                fail("Initiative native delivery changed during verification")
+            if merge_completion(record) and record["state"] == "awaiting_merge":
+                # A crash after the local outcome but before the journal append
+                # must leave a completed publication for the next reader.
+                _, _, verified = integration_accept_delivery(root, client, packet, status)
+            else:
+                verified = integration_verify_delivery(client, status)
             return Delivery(activation.activation_id, activation.target, ticket, obligation.handle,
                             verified.merge_oid, verified.verification_digest)
 
@@ -26907,12 +26918,11 @@ class ManagedInitiativeWriter:
             _, qualified = self.runtime._witness()
             qualified = self.runtime.writer_qualification(recipe, qualified)
             transport = self.runtime._transport(qualified)
-            workers = recipe.workers
-            if workers is not None:
-                worker = workers[activation.slice_id]
-                transport = RoutedTransport(transport, worker["agent"], worker["model"], worker["variant"],
-                    before_issue=lambda: self.runtime.require_routes({activation.slice_id: worker}))
-            return OpenCodeWriter(qualified, transport, managed=True)
+            worker = None if recipe.workers is None else recipe.workers[activation.slice_id]
+            if worker is not None:
+                transport = RoutedTransport(transport, worker["agent"], worker["model"], worker["variant"])
+            return OpenCodeWriter(qualified, transport, managed=True,
+                                  before_issue=lambda current: self.runtime.require_launch_issue(current, worker))
         except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError):
             raise core.Unavailable("managed_initiative_writer_unavailable") from None
 
@@ -27056,9 +27066,11 @@ class ManagedInitiativeRuntime:
             raise RuntimeError("cannot read the native model catalog")
         for key, item in workers.items():
             provider, identifier = item["model"].split("/", 1)
+            # Session creation takes Model.Ref.id. Multiple native routes can
+            # share one upstream modelID but offer different variants.
             matches = [model for model in data if isinstance(model, dict) and
-                       (model.get("providerID"), model.get("modelID")) == (provider, identifier)]
-            variants = matches[0].get("variants") if len(matches) == 1 else None
+                       (model.get("providerID"), model.get("id")) == (provider, identifier)]
+            variants = matches[0].get("variants") if len(matches) == 1 and matches[0].get("enabled") is True else None
             if (not isinstance(variants, list)
                     or not all(isinstance(part, dict) and isinstance(part.get("id"), str) for part in variants)
                     or sum(part["id"] == item["variant"] for part in variants) != 1):
@@ -27270,8 +27282,25 @@ class ManagedInitiativeRuntime:
         from integration_coordinator.initiative_authority import read_grant
 
         _, scope = read_grant(self.custody, grant_id)
-        if len(scope["selected"]) > 1:
+        self.require_worker_selection(scope["selected"])
+
+    def require_worker_selection(self, selected):
+        if len(selected) > 1:
             fail("native multi-session permission unavailable; select a single worker")
+
+    def require_launch_issue(self, activation, worker):
+        if worker is not None:
+            self.require_routes({activation.slice_id: worker})
+        self.require_current_grant(activation, "launch")
+
+    def require_current_grant(self, activation, operation):
+        """Recheck expiry under the effect lock after any network reads or durable claims."""
+        from integration_coordinator import initiative_authority as authority
+
+        proposal, scope = authority.read_grant(self.custody, activation.grant_id)
+        if (operation not in proposal["allowed_operations"] or activation.slice_id not in scope["selected"]
+                or authority._grant_stop(self.custody, activation.grant_id, proposal, now())):
+            fail("managed Initiative effect authority stopped")
 
     def register(self, activation, controller):
         from integration_coordinator import core
@@ -27492,7 +27521,7 @@ class ManagedInitiativeRuntime:
             return
         cycle = activation.launch.cycle_id
         record, raw, store = integration_cycle_custody(root, cycle)
-        if record["state"] != "completed":
+        if not integration_source_published(record):
             return
         selected = self._selected()
         if store.optional_link("outbox", cycle) is None:
@@ -27503,8 +27532,8 @@ class ManagedInitiativeRuntime:
         packet = integration_outbox(root, cycle, store, record, raw)
         expected_ticket = runtime.decode("ticket", self.owner.canonical(packet["request"]["ticket"]))
         obligation = runtime.decode("obligation", self.owner.canonical(packet["request"]["obligation"]))
-        if (not isinstance(expected_ticket, runtime.Ticket) or not isinstance(obligation, runtime.Obligation)):
-            fail("managed Initiative requires an exact completed outbox")
+        if not isinstance(expected_ticket, runtime.Ticket) or not isinstance(obligation, runtime.Obligation):
+            raise RuntimeError("managed Initiative requires an exact publication outbox")
 
         @contextlib.contextmanager
         def fence(operation, ticket, current_obligation, reservation):
@@ -27524,7 +27553,8 @@ class ManagedInitiativeRuntime:
         def ready():
             with fence("admit", expected_ticket, obligation, None):
                 env = github_environment(recipe.github_account)
-                integration_ready_pull(root, record, env, expected_ticket.source.pr_number, expected_ticket.source.head)
+                integration_ready_pull(root, record, env, expected_ticket.source.pr_number, expected_ticket.source.head,
+                                       before_issue=lambda: self.require_current_grant(activation, "admit"))
 
         binding = integration_operator_binding(root, selected, record, raw, store, packet)
         with integration_native_client(root, selected, record, initiative_guard=fence) as client:
@@ -27617,8 +27647,8 @@ class DraftWorkerRuntime(ManagedInitiativeRuntime):
             "repository": git_repository_slug(self._authority_checkout(recipe))})
 
     def _draft_actor(self, recipe):
-        login = github_json(self.root, github_environment(recipe.github_account),
-                            "api", "--hostname", "github.com", "user", "--jq", ".login")
+        actor = external_github(self.root, github_environment(recipe.github_account), "user")
+        login = actor.get("login") if isinstance(actor, dict) else None
         if not isinstance(login, str) or login.lower() != recipe.github_account.lower():
             fail("draft batch requires the authenticated GitHub actor to be the approved account")
         if self.approving_actor is None:
@@ -27782,17 +27812,17 @@ class DraftWorkerRuntime(ManagedInitiativeRuntime):
         account = delivery["github"]["account"]
         head = record["commits"][-1]["id"]
         _, pull = observe_follow_up(root, github_environment(account), account, delivery["github"]["repository"],
-                                    pr["number"], delivery["branch"], delivery["base_branch"], head)
-        return pull["draft"] is True and pull["html_url"] == pr["url"]
+                                    pr["number"], delivery["branch"], delivery["base_branch"], head, historical=True)
+        return pull["html_url"] == pr["url"]
 
     def worker_writer(self, worker):
         from integration_coordinator.draft_worker_batch import RoutedTransport
         from integration_coordinator.initiative_opencode import OpenCodeWriter
         _, qualified = self._witness()
         qualified = self.writer_qualification(self.recipe(), qualified)
-        transport = RoutedTransport(self._transport(qualified), worker["agent"], worker["model"], worker["variant"],
-            before_issue=lambda: self.require_routes({worker["plan"]["cycle_id"]: worker}))
-        return OpenCodeWriter(qualified, transport, managed=True)
+        transport = RoutedTransport(self._transport(qualified), worker["agent"], worker["model"], worker["variant"])
+        return OpenCodeWriter(qualified, transport, managed=True,
+                              before_issue=lambda current: self.require_launch_issue(current, worker))
 
     def register(self, activation, controller):
         from integration_coordinator import draft_worker_batch as batch
@@ -28310,7 +28340,7 @@ def initiative_publication_fence(root, record, mode):
                 fail("draft batch release unverified")
             require_worker_lineage(root, record, state.activation, worker)
             runtime.require_operation(state.activation, "launch")
-            yield
+            yield lambda: runtime.require_current_grant(state.activation, "launch")
         return
     if mode != "ordinary":
         fail("managed Initiative publication requires its ordinary birth enrollment")
@@ -28337,7 +28367,7 @@ def initiative_publication_fence(root, record, mode):
         managed.require_operation(activation, "admit")
         token = INITIATIVE_PUBLICATION_DEADLINE.set(time.monotonic() + 30)
         try:
-            yield
+            yield lambda: managed.require_current_grant(activation, "admit")
         except subprocess.TimeoutExpired:
             fail("managed Initiative publication outcome is uncertain; reconcile the exact feature ref and PR")
         finally:
@@ -28473,19 +28503,25 @@ def integration_validation_repair_snapshot(root: Path, status: "IntegrationClien
             "request": request, "validation_outbox_digest": outbox_digest}
 
 
-def integration_accept_delivery(root: Path, client: "IntegrationClient.LocalClient", packet: dict) -> "tuple[str, list[str]]":
-    """Invoke the native verifier; never accept an externally supplied receipt.
+def integration_verify_delivery(client: "IntegrationClient.LocalClient", status: "IntegrationClient.Status"):
+    verified = client.verify_delivered(status.ticket.handle, status.obligation.handle)
+    if verified.ticket != status.ticket or verified.obligation != status.obligation:
+        fail("integration native delivery changed during verification")
+    return verified
 
-    Returns the accepted outcome identity and the frozen publications this call completed.
-    """
+
+def integration_accept_delivery(root: Path, client: "IntegrationClient.LocalClient", packet: dict,
+                                status: "IntegrationClient.Status") -> "tuple[str, list[str], IntegrationClient.VerifiedOutcome]":
+    """Join freshly verified native inclusion to private custody before reporting delivery."""
     owner = integration_lifecycle_owner()
     from integration_coordinator import runtime
     from integration_coordinator.gitproof import GitObjects
     request = packet["request"]
     obligation = runtime.decode("obligation", owner.canonical(request["obligation"]))
-    if not isinstance(obligation, runtime.Obligation):
+    if (not isinstance(obligation, runtime.Obligation) or status.ticket.handle != packet["ticket_handle"]
+            or status.obligation.handle != obligation.handle):
         raise RuntimeError("integration_obligation_unavailable")
-    verified = client.verify_delivered(packet["ticket_handle"], obligation.handle)
+    verified = integration_verify_delivery(client, status)
     store = owner.Custody(common_git_dir(root).resolve())
     private = store.read("obligation", packet["obligation_digest"])
     parent, _, _ = integration_cycle_custody(root, private["cycle_id"])
@@ -28513,7 +28549,7 @@ def integration_accept_delivery(root: Path, client: "IntegrationClient.LocalClie
         # Only the verified outcome completes a frozen publication; the root already holds its lock.
         completed = [path.stem for path in pending if coordinated_merge_completion(
             root, path, verified, identity, lock=path.stem != private["cycle_id"])]
-    return identity, completed
+    return identity, completed, verified
 
 
 def coordinated_merge_completion(root: Path, path: Path, verified, outcome_digest: str, *, lock: bool) -> bool:
@@ -28643,7 +28679,7 @@ def command_integration_gateway(args) -> None:
                     result = {**client.submit(prepared["request"]), "validation_repair": True,
                               "correction_digest": prepared["correction_digest"]}
                 elif status.ticket.state == runtime.State.DELIVERED:
-                    outcome, completed = integration_accept_delivery(root, client, packet)
+                    outcome, completed, _ = integration_accept_delivery(root, client, packet, status)
                     result = {**result, "outcome_digest": outcome, "completed_cycles": completed,
                               "records_unchanged": not completed}
                 elif status.ticket.state == runtime.State.REPAIR_PENDING:

@@ -400,6 +400,25 @@ def test_plan_completion_is_refused_outside_github_draft_pr():
         fixture.tearDown()
 
 
+def verified_delivery(root, ticket, obligation):
+    """Controlled native readback for an unchanged, locally provable source series."""
+    base, head = ticket.source.base, ticket.source.head
+    projection = ProofPort(lambda _ids: GitObjects(root)).prove_refresh(ticket.source, head, base)
+    candidate = runtime.Candidate(1, coordinator.identity(ticket.source), coordinator.identity(projection),
+        head, base, head, (base, head), GitObjects(root).tree(head), "b" * 64, "f" * 64)
+    qualification = coordinator.Qualification(coordinator.identity(candidate), "b" * 64, "f" * 64, "a" * 64,
+        (coordinator.Evidence("check", 1, 1, 1, head, "a" * 64),))
+    delivery = runtime.Delivery("9" * 32, runtime.Invocation(1, 1, "8" * 32, "a" * 64), coordinator.identity(candidate),
+        coordinator.identity(projection), ticket.source.pr_number, head,
+        tuple(coordinator.CommitPair(pair.landed, pair.landed) for pair in projection.mapping), "d" * 64)
+    delivered = dataclasses.replace(ticket, state=runtime.State.DELIVERED, sequence=1, generation=1,
+        base=base, plan_digest="b" * 64, projection=projection, admission_digest="e" * 64,
+        candidate=candidate, qualification=qualification, delivery=delivery, failure_digest=None)
+    assert isinstance(delivered, runtime.Ticket)
+    return VerifiedOutcome(base, delivered, obligation, runtime.original_to_landed(delivered), head,
+                           base, head, "2026-11-13T00:00:00Z", "b" * 64)
+
+
 @bound
 @pytest.mark.usefixtures("cycle")
 def test_coordinator_binds_the_frozen_publication_and_completes_once_on_its_verified_outcome(
@@ -444,26 +463,12 @@ def test_coordinator_binds_the_frozen_publication_and_completes_once_on_its_veri
 
     # A ticket alone proves nothing; only the coordinator's verified native outcome completes.
     assert json.loads(ready.path.read_text())["state"] == "awaiting_merge"
-    projection = ProofPort(lambda _ids: GitObjects(root)).prove_refresh(ticket.source, ready.head, ready.base)
-    candidate = runtime.Candidate(1, coordinator.identity(ticket.source), coordinator.identity(projection),
-        ready.head, ready.base, ready.head, (ready.base, ready.head), GitObjects(root).tree(ready.head),
-        "b" * 64, "f" * 64)
-    qualification = coordinator.Qualification(coordinator.identity(candidate), "b" * 64, "f" * 64, "a" * 64,
-        (coordinator.Evidence("check", 1, 1, 1, ready.head, "a" * 64),))
-    delivery = runtime.Delivery("9" * 32, runtime.Invocation(1, 1, "8" * 32, "a" * 64), coordinator.identity(candidate),
-        coordinator.identity(projection), NUMBER, ready.head,
-        tuple(coordinator.CommitPair(pair.landed, pair.landed) for pair in projection.mapping), "d" * 64)
-    delivered = dataclasses.replace(ticket, state=runtime.State.DELIVERED, sequence=1, generation=1,
-        base=ready.base, plan_digest="b" * 64, projection=projection, admission_digest="e" * 64,
-        candidate=candidate, qualification=qualification, delivery=delivery, failure_digest=None)
-    assert isinstance(delivered, runtime.Ticket)
-    verified = VerifiedOutcome(ready.base, delivered, obligation, runtime.original_to_landed(delivered), ready.head,
-                               ready.base, ready.head, "2026-11-13T00:00:00Z", "b" * 64)
+    verified = verified_delivery(root, ticket, obligation)
 
     class Delivered:
         def status(self, ticket_handle, obligation_handle):
             assert (ticket_handle, obligation_handle) == (produced["ticket_handle"], produced["obligation_handle"])
-            return Status(ready.base, delivered, obligation)
+            return Status(ready.base, verified.ticket, obligation)
 
         def verify_delivered(self, ticket_handle, obligation_handle):
             return verified
