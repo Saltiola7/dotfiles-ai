@@ -407,7 +407,37 @@ Worktrunk need the reviewed pin/qualification procedure below, not a generic
 | Optional Atuin server | [Quadlet](../private_dot_config/containers/systemd/atuin.container) pins Atuin 18.17.1 by image digest and stores SQLite state. This is distinct from the platform's Atuin client owner; changing a client does not update or qualify the server. Preserve server data and review compatibility before container replacement. |
 | Optional Omarchy security toolchain | Default-off `blackarch.enabled` gate. The [installer](../run_onchange_after_install-blackarch-toolchain.sh.tmpl) jointly owns the pinned BlackArch `strap.sh` SHA-256 and the curated pacman package list; a strap refresh reviews the new upstream script and re-pins its SHA-256 in the same change, and package-list edits re-trigger the `run_onchange` installer. pacman (official `extra` plus BlackArch repository) owns installed tools on the opting-in host; the pinned security-toolkit runtime stays the exclusive owner of Semgrep CE/Gitleaks/OSV-Scanner and is never installed through this path. AUR-only additions are host operator choices, not source-owned. The [contract](specs/dotfiles_ai_distribution/features/omarchy-security-toolchain.md) owns authorization and evidence boundaries. |
 | Reranker Python closure | [Requirements input](specs/dbsctr_knowledge_store/DKS-003.reranker-requirements.in), [macOS ARM64 hash lock](specs/dbsctr_knowledge_store/DKS-003.reranker-macos-arm64-py312.lock) and [runtime/model manifest](../private_dot_config/dotfiles-ai/knowledge/reranker-space.json.tmpl) jointly own Python 3.12.11, torch 2.9.1, transformers 5.5.0, tokenizers 0.22.2 and safetensors 0.7.0. Preserve artifact/model revisions and activation benchmark boundaries; a different global Python or package set is not equivalent. |
-| Jira and native platform utilities | Jira `acli`, Git/gh, lsof, xz, native mount tools and Apple Swift/SDK are prerequisites with their existing platform owners. [Jira adapter](../dot_local/bin/executable_pm-jira.tmpl) and [Host build hook](../run_onchange_before_build-herdr-host.sh.tmpl) define consumers. Updating the CLI/compiler does not grant authentication, publication, signing, app registration or process-control authority. |
+| Jira and native platform utilities | Jira `acli` on PATH, Git/gh, lsof, xz, native mount tools and Apple Swift/SDK are prerequisites with their existing platform owners. [Jira adapter](../dot_local/bin/executable_pm-jira.tmpl) and [Host build hook](../run_onchange_before_build-herdr-host.sh.tmpl) define consumers. Updating the CLI/compiler does not grant authentication, publication, signing, app registration or process-control authority. |
+| Engineering ticket upkeep | Distribution owns the default-off [Linux package and private setting](../README.md#offline-engineering-ticket-upkeep). The separately selected [ACLI installer](../run_after_install-tracker-acli.sh.tmpl) and [offline reader](../private_dot_config/dotfiles-ai/engineering_ticket_upkeep/host.py) share a versioned pin. Follow the procedure below. |
+
+### Managed ACLI for engineering tickets
+
+Distribution maintainers review the [Atlassian Linux guide](https://developer.atlassian.com/cloud/acli/guides/install-linux/)
+monthly and on security or deprecation notices. Reassess `1.3.42-stable`
+before June 2027 given the six-month support window and planned deprecation.
+Qualify a successor separately. No login or Jira execution is part of this check.
+
+1. Verify the stable `InRelease` signature and each architecture's `Packages.gz`
+   hash against the [reviewed key and provenance](specs/dotfiles_ai_distribution/features/tracker-distribution.md#how-does-managed-acli-arrive-and-roll-back).
+   Verify the indexed versioned `.deb` files before extracting `./usr/bin/acli`.
+   Update the version, both package and binary sizes and SHA-256 pins, and the
+   test fixtures together. Run `tests/test_tracker_distribution.py` in the
+   frozen root test environment.
+2. Preview the [two Linux choices](../README.md#offline-engineering-ticket-upkeep).
+   The installer requires both, Python 3.12+, HTTPS access to `acli.atlassian.com`
+   for a missing generation, `/proc` and a filesystem supporting `O_TMPFILE`
+   and hard links. Each apply checks the selected
+   `~/.local/share/dotfiles-ai/acli/<version>-linux-<arch>/acli` without
+   running it. Keep the previous generation. Verify with `host.py --check`.
+3. On failure, inspect the private setting, ownership, permissions and hashes.
+   Resolve conflicts individually. Reapply after fixing an outage; there is
+   no replacement of conflicting bytes or automatic fallback to another pin.
+   To roll back, disable both switches, apply on the current profile and
+   verify `enabled: false` before changing roles or restoring reviewed source.
+   Re-enable only the intended choices and check again.
+4. The host owner separately reviews any removal of retained code or binaries.
+   Preserve private receipts, journals and unresolved work. Consumer access
+   and credential revocation remain with their owners.
 
 ### Python runtime review and qualification policy
 

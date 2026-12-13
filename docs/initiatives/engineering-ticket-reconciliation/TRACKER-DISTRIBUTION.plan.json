@@ -1,0 +1,26 @@
+{
+  "profile": "docs/specs/dotfiles_ai_distribution/PROFILE.md",
+  "completion": {"schema_version": 1, "contract": "verified_merge"},
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {
+      "applicability": "not_applicable",
+      "reason": "Deliver chezmoi source and upstream checksums. No independent release or redistribution of vendor binaries."
+    },
+    "deploy": {
+      "applicability": "not_applicable",
+      "reason": "Only disposable homes exercise the installer. An operator must separately review and approve each host apply."
+    },
+    "operate": {
+      "applicability": "not_applicable",
+      "reason": "No service, session, consumer enrollment or live tracker operation starts in this source slice."
+    },
+    "maintain_retire": {"applicability": "required"}
+  }
+}
