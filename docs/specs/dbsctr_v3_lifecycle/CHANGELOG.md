@@ -9,11 +9,16 @@ outcome. Expired or revoked grants can still reconcile issued effects.
 Only verified protected delivery releases dependent work. Older recipes
 stay serial. Live multi-session launch still requires native permission.
 
-`01d9610f` reconciles #473. `628d7469` binds consumed messages to the
-exact session route because OpenCode omits the inbox session ID there.
-Validation covered 650 reconciliation cases, the corrected message
-format, both lost-response publication modes, the benchmark and 104
-publication and instruction checks. Scoped typing found no new diagnostics.
+`01d9610f` reconciles #473. `628d7469` verifies consumed messages on
+the exact session route. `71c9e694` checks the authenticated GitHub actor,
+selects the enabled route by native ID and rechecks grants before writes.
+Separate grants cannot launch overlapping workers. Promoted or merged
+drafts release claims only after identity verification. Auto admits the
+frozen publication and completes its Cycle Record before reporting delivery.
+
+Validation covered 650 reconciliation cases, 438 integration cases, six
+host-run publication cases and 110 publication and instruction checks.
+The benchmark fingerprint matched. Scoped typing found no new diagnostics.
 No gate exceptions or deployment. On rollback, stop new effects and
 retain journals, claims and receipts for a compatible reader.
 Intended delivery: draft PR into `main`, completed at verified merge.
