@@ -1,5 +1,18 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## SESSION-RELAY-001 — Recover handoffs without waking a peer twice
+
+`0c42323b` imports the approved scope. `7d2c644d` defines the
+[handoff proofs](features/session-relay.md); `38ef8139` adds the private
+journal and read-only `session-relay` commands. `6c1e4a63` reconciles
+#445. `65b9d92c` checks the Begin receipt, keeps search gaps across pages
+and verifies replies oldest first so a later result cannot replace the first.
+
+Controlled tests covered lost replies, competing resumes, changed roles,
+unavailable workers and disconnected callers. A return grants no authority.
+On rollback, stop sends and retain claims and evidence for readback. Native
+permission and live two-host qualification belong to the later slices.
+
 ## Recover runtime gates after an interrupted feature publication
 
 `final-push --recover-published-runtime HEAD` can close an already-published
