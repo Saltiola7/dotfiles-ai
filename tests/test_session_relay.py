@@ -344,6 +344,7 @@ def test_recheck_newer_messages_before_sending_after_a_multipage_scan(setup, mon
         # The previous journal had cursors and staged IDs, but no checkpoint table.
         with reopen().store._connect(write=True) as db:
             db.execute("DROP TABLE relay_scan")
+            db.execute("DROP TABLE relay_observation")
     service.answer(A, request, 2, summary="Replacement")
     assert reopen().step(key)["return"] == "pending"
     for _ in range(3):
@@ -477,6 +478,123 @@ def test_stale_verifier_cannot_certify_a_new_range(setup, monkeypatch, resuming,
         report = reopen().step(key)
     assert report["items"][0]["summary"] == "First" and report["items"][0]["conflict"]
     assert [sid for sid, _ in service.posts] == [A, B]
+
+
+@pytest.mark.parametrize("confirming", [False, True])
+def test_old_clean_page_cannot_clear_a_newer_streaming_hold(setup, monkeypatch, confirming):
+    reopen, plan, service, _ = setup
+    paginate(service, monkeypatch)
+    key = reopen().start(plan)
+    reopen().step(key)
+    service.busy[ORIGIN] = {"type": "running"}
+    if confirming:
+        request = long_history(service, A)
+        reopen().step(key)
+    else:
+        request = service.consume(A)["metadata"]["request"]
+        service.answer(A, request)
+    service.answer(B, service.consume(B)["metadata"]["request"])
+    assert reopen().step(key)["items"][0]["hold"] == ("confirming" if confirming else None)
+    service.busy.clear()
+    page = service.client.page
+    later = []
+
+    def pause(sid, cursor):
+        captured = page(sid, cursor)
+        assert sid == A and cursor is None
+        monkeypatch.setattr(service.client, "page", page)
+        reply = service.answer(A, request, 2, summary="Replacement")
+        del reply["finish"]
+        later.append(reply)
+        assert reopen().step(key)["items"][0]["hold"] == "readback_unavailable"
+        return captured
+
+    monkeypatch.setattr(service.client, "page", pause)
+    resumed = reopen().step(key)
+    assert resumed["items"][0]["hold"] and resumed["return"] == "pending"
+    later[0]["finish"] = "stop"
+    assert reopen().step(key)["items"][0]["conflict"]
+    assert [sid for sid, _ in service.posts] == [A, B]
+
+
+@pytest.mark.parametrize("stale", ["stream", "timeout"])
+def test_old_read_failure_cannot_block_a_newly_verified_digest(setup, monkeypatch, stale):
+    reopen, plan, service, _ = setup
+    key = reopen().start(plan)
+    reopen().step(key)
+    first = service.answer(A, service.consume(A)["metadata"]["request"])
+    del first["finish"]
+    service.answer(B, service.consume(B)["metadata"]["request"])
+    captured, release = Event(), Event()
+    reader = native.Native("omarchy", service.witness, service)
+    earlier = reopen()
+    earlier.hosts = {"omarchy": reader}
+    available, checks = service.client.available, []
+
+    def delay(sid, cursor):
+        rows, following = service.client.page(sid, cursor)
+        if sid == A:
+            rows = [dict(row) for row in rows]
+            captured.set()
+            assert release.wait(10)
+            if stale == "timeout":
+                raise TimeoutError
+        return rows, following
+
+    def after_claim(route, mid):
+        ready = available(route, mid)
+        checks.append(mid)
+        if len(checks) == 2:
+            release.set()
+            delayed.result(timeout=10)
+        return ready
+
+    monkeypatch.setattr(reader, "page", delay)
+    monkeypatch.setattr(service.client, "available", after_claim)
+    with ThreadPoolExecutor(1) as pool:
+        delayed = pool.submit(earlier.step, key)
+        try:
+            assert captured.wait(10)
+            first["finish"] = "stop"
+            report = reopen().step(key)
+        finally:
+            release.set()
+    assert not report["items"][0]["hold"]
+    recovered = reopen().step(key)
+    assert recovered["return"] == "queued" and not recovered["return_hold"]
+    assert [sid for sid, _ in service.posts] == [A, B, ORIGIN]
+
+
+@pytest.mark.parametrize("contradiction", [False, True])
+def test_interrupted_newer_reader_cannot_release_an_old_summary(setup, monkeypatch, contradiction):
+    reopen, plan, service, _ = setup
+    key = reopen().start(plan)
+    reopen().step(key)
+    request = service.consume(A)["metadata"]["request"]
+    service.answer(A, request)
+    service.answer(B, service.consume(B)["metadata"]["request"])
+    service.busy[ORIGIN] = {"type": "waiting"}
+    assert reopen().step(key)["return"] == "pending"
+    service.busy.clear()
+    if contradiction:
+        service.answer(A, request, 2, summary="Contradiction")
+    page = service.client.page
+
+    def stop(*args):
+        raise SystemExit
+
+    def interleave(sid, cursor):
+        captured = page(sid, cursor)
+        monkeypatch.setattr(service.client, "page", stop)
+        with pytest.raises(SystemExit):
+            reopen().step(key)
+        monkeypatch.setattr(service.client, "page", page)
+        return captured
+
+    monkeypatch.setattr(service.client, "page", interleave)
+    assert reopen().step(key)["return"] == "pending"
+    assert reopen().step(key)["items"][0]["conflict"] is contradiction
+    assert [sid for sid, _ in service.posts] == ([A, B] if contradiction else [A, B, ORIGIN])
 
 
 def test_missing_request_boundary_and_unrelated_mentions_do_not_complete_a_round(setup, monkeypatch):

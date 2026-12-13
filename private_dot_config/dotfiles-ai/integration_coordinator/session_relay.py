@@ -177,6 +177,9 @@ def _initialize(db: sqlite3.Connection) -> None:
     db.execute("""CREATE TABLE IF NOT EXISTS relay_scan (
         request TEXT PRIMARY KEY REFERENCES relay_send(request),
         boundary TEXT NOT NULL, newest TEXT NOT NULL, multipage INTEGER NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS relay_observation (
+        request TEXT PRIMARY KEY REFERENCES relay_send(request),
+        generation INTEGER NOT NULL, scanned INTEGER NOT NULL)""")
 
 
 def _read(db: sqlite3.Connection, key: str) -> Plan:
@@ -194,6 +197,23 @@ def _latest(db: sqlite3.Connection, request: str) -> sqlite3.Row | None:
         WHERE request=? AND accepted=1
         ORDER BY kind='result' DESC, kind IN ('question','blocker','finding') DESC, sequence DESC LIMIT 1""",
                       (request,)).fetchone()
+
+
+def _begin_read(db: sqlite3.Connection, request: str) -> sqlite3.Row | None:
+    """Order competing reads before I/O. No lock or durable lease spans a native call."""
+    changed = db.execute("""INSERT INTO relay_observation
+        SELECT request,1,0 FROM relay_send WHERE request=? AND state!='pending'
+        AND (ordinal>0 OR state!='consumed')
+        ON CONFLICT(request) DO UPDATE SET generation=generation+1,scanned=0""", (request,))
+    if not changed.rowcount:
+        return None
+    return db.execute("SELECT * FROM relay_send JOIN relay_observation USING(request) WHERE request=?",
+                      (request,)).fetchone()
+
+
+def _current_read(db: sqlite3.Connection, row: sqlite3.Row) -> bool:
+    return db.execute("SELECT 1 FROM relay_observation WHERE request=? AND generation=?",
+                      (row["request"], row["generation"])).fetchone() is not None
 
 
 def _boundary(db: sqlite3.Connection, row: sqlite3.Row) -> str:
@@ -218,6 +238,7 @@ def _finish_scan(db: sqlite3.Connection, request: str, boundary: str | None) -> 
     if not updated.rowcount:
         return False
     db.execute("UPDATE relay_scan SET boundary=newest WHERE request=?", (request,))
+    db.execute("UPDATE relay_observation SET scanned=1 WHERE request=?", (request,))
     return True
 
 
@@ -361,11 +382,13 @@ class Relay:
                                                  l.canonical(prompt) if n else b""))
         return plan.key
 
-    def _record(self, plan: Plan, route: Route, mid: str, answer: Answer, tokens: int | None) -> None:
+    def _record(self, plan: Plan, route: Route, row: sqlite3.Row, mid: str, answer: Answer, tokens: int | None) -> None:
         request = plan.request(route)
         core._require(answer.request == request and answer.revision == plan.revision, "relay_wrong_subject")
         payload = l.canonical(asdict(answer))
         with self.store._connect(write=True) as db:
+            if not _current_read(db, row):
+                return
             if self.authority.current(plan, route) is not True:
                 raise core.Conflict("relay_stale_subject")
             removed = db.execute("""DELETE FROM relay_pending WHERE request=? AND message=?
@@ -398,6 +421,8 @@ class Relay:
         """Stage newest-first IDs. Return the proved boundary when ready to verify."""
         request = row["request"]
         with self.store._connect() as db:
+            if not _current_read(db, row):
+                return None
             boundary = _boundary(db, row)
         messages, cursor = client.page(route.session, row["cursor"])
         pending = []
@@ -432,9 +457,8 @@ class Relay:
         # The drain marker cannot be a native cursor. A racing reader must not
         # append a page to a scan another tick already advanced.
         with self.store._connect(write=True) as db:
-            if _boundary(db, row) != boundary:
-                # A competing scan can drain and reset the cursor while the
-                # native page is in flight. Do not stage those IDs again.
+            if not _current_read(db, row):
+                # Even an unchanged boundary may have a newer streaming hold.
                 return None
             if not db.execute("UPDATE relay_send SET cursor=?,hold='scanning' WHERE request=? AND cursor IS ?",
                               (cursor or ":verify", request, row["cursor"])).rowcount:
@@ -464,20 +488,18 @@ class Relay:
             # A competing tick may already be collecting the next range.
             # Its newest page is not ready for oldest-first verification.
             pending = db.execute("""SELECT p.message FROM relay_pending p JOIN relay_send s USING(request)
-                WHERE request=? AND s.cursor=':verify' ORDER BY p.position DESC LIMIT 16""", (request,)).fetchall()
+                JOIN relay_observation USING(request) WHERE request=? AND generation=? AND s.cursor=':verify'
+                ORDER BY p.position DESC LIMIT 16""", (request, row["generation"])).fetchall()
         for entry in pending:
             mid = entry["message"]
             data, tokens = client.answer(route, mid, row["since"], worker)
-            self._record(plan, route, mid, Answer(**data), tokens)
+            self._record(plan, route, row, mid, Answer(**data), tokens)
         with self.store._connect(write=True) as db:
-            _finish_scan(db, request, boundary)
+            if _current_read(db, row):
+                _finish_scan(db, request, boundary)
 
-    def _observe(self, plan: Plan, route: Route, worker: ic.Activation | None) -> None:
-        request = plan.request(route)
-        with self.store._connect() as db:
-            row = db.execute("SELECT * FROM relay_send WHERE request=?", (request,)).fetchone()
-        if row["state"] == "pending":
-            return
+    def _observe(self, plan: Plan, route: Route, row: sqlite3.Row, worker: ic.Activation | None) -> None:
+        request = row["request"]
         if row["state"] != "consumed":
             prompt = l.object_value(wire._json(row["prompt"]))
             if route != plan.origin:
@@ -489,17 +511,26 @@ class Relay:
                 core._require(l.canonical(expected) == row["prompt"], "relay_request_changed")
             since = self.hosts[route.host].observe(route, prompt, worker)
             with self.store._connect(write=True) as db:
+                if not _current_read(db, row):
+                    return
                 db.execute("""UPDATE relay_send SET state=?,since=?,hold=NULL
                     WHERE request=? AND state!='consumed'""", ("queued" if since is None else "consumed", since, request))
-                row = db.execute("SELECT * FROM relay_send WHERE request=?", (request,)).fetchone()
+                row = db.execute("SELECT * FROM relay_send JOIN relay_observation USING(request) WHERE request=?",
+                                 (request,)).fetchone()
         if row["state"] == "consumed" and route != plan.origin:
             self._collect(plan, route, row, worker)
 
     @staticmethod
-    def _summary(db: sqlite3.Connection, plan: Plan) -> tuple[str, dict[Route, tuple[str, int, bytes]]] | None:
-        if db.execute("""SELECT 1 FROM relay_send WHERE exchange_id=? AND ordinal>0 AND
-                (conflict OR (state='consumed' AND (hold IS NOT NULL OR cursor IS NOT NULL))) LIMIT 1""",
-                      (plan.key,)).fetchone():
+    def _summary(
+        db: sqlite3.Connection, plan: Plan, *, claimed: bool = False,
+    ) -> tuple[str, dict[Route, tuple[str, int, bytes]]] | None:
+        # An interrupted observer cannot release a new digest on old facts.
+        # After claim, a concurrent read alone is not a changed observation;
+        # actual holds, conflicts and changed replies still stop delivery.
+        if db.execute("""SELECT 1 FROM relay_send LEFT JOIN relay_observation USING(request)
+                WHERE exchange_id=? AND ordinal>0 AND (conflict OR (state='consumed' AND
+                (hold IS NOT NULL OR cursor IS NOT NULL OR (? AND scanned IS NOT 1)))) LIMIT 1""",
+                      (plan.key, not claimed)).fetchone():
             return None
         replies = {r: row for r in plan.recipients if (row := _latest(db, plan.request(r))) is not None}
         done = sum(row["kind"] == "result" for row in replies.values())
@@ -559,7 +590,7 @@ class Relay:
                         (conflict OR (request=? AND (state!='claimed' OR prompt!=?)))""",
                               (plan.key, request, l.canonical(prompt))).fetchone():
                     raise core.Conflict("relay_claim_changed")
-                if returning and self._summary(db, plan) != summary:
+                if returning and self._summary(db, plan, claimed=True) != summary:
                     raise core.Conflict("relay_summary_changed")
                 self._allow(plan, route, approved)
             client.post(route, prompt)
@@ -568,24 +599,35 @@ class Relay:
         """One bounded controller tick, not a poll loop. A claimed send is read-only forever."""
         with self.store._connect() as db:
             plan = _read(db, key)
-            legacy = not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='relay_scan'").fetchone()
+            legacy = db.execute("""SELECT count(*) FROM sqlite_master WHERE type='table'
+                AND name IN ('relay_scan','relay_observation')""").fetchone()[0] != 2
         if legacy:
             with self.store._connect(write=True) as db:
                 _initialize(db)
-        for action in (self._observe, self._issue):
-            for route in (*plan.recipients, plan.origin):
-                request = plan.request(route)
-                try:
-                    if action == self._issue:
-                        with self.store._connect() as db:
-                            row = db.execute("SELECT state FROM relay_send WHERE request=?", (request,)).fetchone()
-                            if row["state"] != "pending":
-                                continue
-                    action(plan, route, self._worker(plan) if route != plan.origin else None)
-                except UNAVAILABLE:
-                    with self.store._connect(write=True) as db:
-                        db.execute("UPDATE relay_send SET hold=? WHERE request=?",
-                                   ("readback_unavailable" if action == self._observe else "delivery_held", request))
+        routes = (*plan.recipients, plan.origin)
+        for route in routes:
+            request = plan.request(route)
+            with self.store._connect(write=True) as db:
+                row = _begin_read(db, request)
+            if row is None:
+                continue
+            try:
+                self._observe(plan, route, row, self._worker(plan) if route != plan.origin else None)
+            except UNAVAILABLE:
+                with self.store._connect(write=True) as db:
+                    if _current_read(db, row):
+                        db.execute("UPDATE relay_send SET hold='readback_unavailable' WHERE request=?", (request,))
+        for route in routes:
+            request = plan.request(route)
+            with self.store._connect() as db:
+                if not db.execute("SELECT 1 FROM relay_send WHERE request=? AND state='pending'", (request,)).fetchone():
+                    continue
+            try:
+                self._issue(plan, route, self._worker(plan) if route != plan.origin else None)
+            except UNAVAILABLE:
+                with self.store._connect(write=True) as db:
+                    db.execute("""UPDATE relay_send SET hold='delivery_held' WHERE request=?
+                        AND state IN ('pending','claimed')""", (request,))
         return status(self.store, key)
 
 
