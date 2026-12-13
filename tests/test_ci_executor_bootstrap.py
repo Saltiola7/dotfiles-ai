@@ -1,4 +1,5 @@
 """The CI executor bootstrap reports without changing anything and fails closed."""
+import errno
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -7,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import stat
 import subprocess
 import sys
@@ -21,10 +23,32 @@ SCRIPT = ROOT / "dot_local/bin/executable_ci-executor"
 SPEC = ROOT / "docs/specs/dotfiles_ai_distribution/features/ci-executor-bootstrap.md"
 RUNTIME = ROOT / "private_dot_config/dotfiles-ai/continuous_validation/dagger_runtime"
 GIB = 2 ** 30
+MIB = 2 ** 20
 UID = 2000
-LOCKFILE = 'version = 1\n\n[[package]]\nname = "dagger-io"\nversion = "0.21.10"\n'
-PAYLOAD = {"pyproject.toml": '[project]\ndependencies = ["dagger-io==0.21.10"]\n', "uv.lock": LOCKFILE}
+PYPROJECT = (
+    '[project]\n'
+    'name = "dotfiles-ai-continuous-validation-dagger"\n'
+    'version = "0.1.0"\n'
+    'requires-python = ">=3.12,<3.15"\n'
+    'dependencies = ["dagger-io==0.21.10"]\n'
+)
+LOCKFILE = (
+    'version = 1\n\n'
+    '[[package]]\n'
+    'name = "dagger-io"\n'
+    'version = "0.21.10"\n\n'
+    '[[package]]\n'
+    'name = "dotfiles-ai-continuous-validation-dagger"\n'
+    'version = "0.1.0"\n'
+    'dependencies = [{ name = "dagger-io" }]\n\n'
+    '[package.metadata]\n'
+    'requires-dist = [{ name = "dagger-io", specifier = "==0.21.10" }]\n'
+)
+PAYLOAD = {"pyproject.toml": PYPROJECT, "uv.lock": LOCKFILE}
 BINARY = b"#!/bin/sh\necho dagger\n"
+FS_UUID = "d7006720-1788-4bcd-9ff2-142419c8b1f3"
+PART_UUID = "b86b2a78-947d-4e8c-8db7-946ed3591516"
+IMAGE_ID = "a" * 64
 
 
 def load():
@@ -45,29 +69,122 @@ def archive_with(binary):
     return buffer.getvalue()
 
 
-def block_devices(disk=150 * GIB, partition=148 * GIB, fstype="btrfs", name="vda"):
-    partition = {"name": name + "2", "path": "/dev/" + name + "2", "type": "part", "size": partition,
-                 "pkname": name, "fstype": fstype}
-    return json.dumps({"blockdevices": [
-        {"name": name, "path": "/dev/" + name, "type": "disk", "size": disk, "children": [partition]}]})
+def gpt_devices(
+    *,
+    disk: int = 150 * GIB,
+    part_size: int | None = None,
+    fs_size: int | None = None,
+    fstype: str = "btrfs",
+    name: str = "vda",
+    efi_size: int = 2 * GIB,
+    trailing_part_size: int = 0,
+    fs_uuid: str = FS_UUID,
+    part_uuid: str = PART_UUID,
+    extra_devices: list[dict] | None = None,
+) -> str:
+    """Realistic GPT block device tree with an EFI partition before the CI partition."""
+    log_sec = 512
+    efi_start = 2048
+    part_start = efi_start + (efi_size // log_sec)
+    gpt_reserve = 33 * log_sec
+    if part_size is None:
+        part_size = disk - (part_start * log_sec) - trailing_part_size - gpt_reserve
+    if fs_size is None:
+        fs_size = part_size
+    children = [
+        {
+            "name": f"{name}1", "path": f"/dev/{name}1", "type": "part",
+            "size": efi_size, "start": efi_start, "log-sec": log_sec,
+            "pttype": "gpt", "partn": 1, "pkname": name, "fstype": "vfat",
+            "uuid": "B6F3-67C1", "partuuid": "891f57bc-fff4-48b5-af46-f3245d0a7859",
+            "fssize": efi_size,
+        },
+        {
+            "name": f"{name}2", "path": f"/dev/{name}2", "type": "part",
+            "size": part_size, "start": part_start, "log-sec": log_sec,
+            "pttype": "gpt", "partn": 2, "pkname": name, "fstype": fstype,
+            "uuid": fs_uuid, "partuuid": part_uuid, "fssize": fs_size,
+        },
+    ]
+    if trailing_part_size:
+        next_start = part_start + (part_size // log_sec)
+        children.append({
+            "name": f"{name}3", "path": f"/dev/{name}3", "type": "part",
+            "size": trailing_part_size, "start": next_start, "log-sec": log_sec,
+            "pttype": "gpt", "partn": 3, "pkname": name, "fstype": "swap",
+            "uuid": "99999999-9999-4999-8999-999999999999",
+            "partuuid": "88888888-8888-4888-8888-888888888888", "fssize": None,
+        })
+    devices = [{
+        "name": name, "path": f"/dev/{name}", "type": "disk",
+        "size": disk, "start": None, "log-sec": log_sec, "pttype": "gpt",
+        "partn": None, "pkname": None, "fstype": None, "uuid": None,
+        "partuuid": None, "fssize": None, "children": children,
+    }]
+    if extra_devices:
+        devices.extend(extra_devices)
+    return json.dumps({"blockdevices": devices})
 
 
-def bind_socket(path):
-    """Stand in for the engine socket; the probe answer below is what proves it."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.touch()
+def findmnt_json(target: str = "/home", source: str = "/dev/vda2[/@home]", fstype: str = "btrfs") -> str:
+    return json.dumps({"filesystems": [{"target": target, "source": source, "fstype": fstype}]})
+
+
+def bind_unix_socket(path: Path) -> socket.socket | None:
+    """Create a real AF_UNIX socket inode (listening when AF_UNIX is not seccomp-filtered)."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path.parent.chmod(0o700)
+    path.unlink(missing_ok=True)
+    try:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    except OSError as error:
+        if error.errno != errno.EPERM:
+            raise
+        os.mknod(path, stat.S_IFSOCK | 0o660)
+        path.chmod(0o660)
+        return None
+    dirfd: int | None = None
+    try:
+        target = str(path)
+        if len(target.encode()) >= 100:
+            dirfd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            target = f"/proc/self/fd/{dirfd}/{path.name}"
+        sock.bind(target)
+        sock.listen(1)
+    except BaseException:
+        sock.close()
+        raise
+    finally:
+        if dirfd is not None:
+            os.close(dirfd)
     path.chmod(0o660)
+    return sock
 
 
 class Host:
     """The owner's side of one workstation: read-only probes answered, every command recorded."""
 
-    def __init__(self, module, monkeypatch, tmp_path, *, account=None, free=10 * GIB):
+    def __init__(self, module, monkeypatch, tmp_path, *, account=None, free=10 * GIB,
+                 disk=150 * GIB, part_size=None, fs_size=None, fstype="btrfs",
+                 mountpoint="/home", source="/dev/vda2[/@home]", disk_name="vda",
+                 trailing_part_size=0, fs_uuid=FS_UUID, part_uuid=PART_UUID):
         self.module, self.calls, self.ci_phases, self.free, self.account = module, [], [], free, account
         self.linger, self.subid, self.answers = "no", "", {}
+        self.fs_total = fs_size if fs_size is not None else (
+            part_size if part_size is not None else disk - 2 * GIB - 2048 * 512 - 33 * 512
+        )
+        self.mountpoint = mountpoint
+        self.source = source
+        self.fstype = fstype
+        self.devices_json = gpt_devices(
+            disk=disk, part_size=part_size, fs_size=self.fs_total, fstype=fstype,
+            name=disk_name, trailing_part_size=trailing_part_size,
+            fs_uuid=fs_uuid, part_uuid=part_uuid,
+        )
+        self.layout_enabled = True
         monkeypatch.setattr(module, "run", self.run)
         monkeypatch.setattr(module, "read_text", self.read)
-        monkeypatch.setattr(module, "free_bytes", lambda path: self.free)
+        monkeypatch.setattr(module, "filesystem_usage", lambda path: (self.free, self.fs_total))
         monkeypatch.setattr(module, "account_of", lambda name: self.account)
         monkeypatch.setattr(module, "system", lambda name: "/usr/bin/" + name)
         monkeypatch.setattr(module, "as_ci", self.as_ci)
@@ -84,49 +201,166 @@ class Host:
 
     def as_ci(self, phase, payload):
         self.ci_phases.append((phase, payload))
-        return {"result": "applied" if phase == "apply" else "stopped", "components": {}}
+        return {"schema_version": 1, "result": "applied" if phase == "apply" else "stopped", "components": {}}
 
     def run(self, argv, *, check=True, **_):
         self.calls.append(list(argv))
         if tuple(argv) in self.answers:
             return self.answers[tuple(argv)]
-        if argv[0].endswith("loginctl"):
+        name = Path(argv[0]).name
+        if name == "loginctl":
             return 0, self.linger + "\n"
         if argv[1:] == ["--version"]:
-            return 0, "podman version 6.2.1\n" if "podman" in argv[0] else "uv 0.13.13\n"
-        if argv[0].endswith(("findmnt", "lsblk")):
-            return 1, ""
+            return 0, "podman version 6.2.1\n" if name == "podman" else "uv 0.13.13\n"
+        if name == "findmnt":
+            if not self.layout_enabled:
+                return 1, ""
+            return 0, findmnt_json(self.mountpoint, self.source, self.fstype)
+        if name == "lsblk":
+            if not self.layout_enabled:
+                return 1, ""
+            return 0, self.devices_json
         raise AssertionError(f"unexpected command {argv}")
 
-    def answer_layout(self, source, devices):
-        for target in ("/home", str(self.account.pw_dir) if self.account else None):
-            if target:
-                self.answers[("/usr/bin/findmnt", "-n", "-o", "SOURCE", "-T", target)] = (0, source + "\n")
-        self.answers[("/usr/bin/lsblk", "--json", "--bytes", "--output", "NAME,PATH,TYPE,SIZE,PKNAME,FSTYPE")] = (0, devices)
+    def answer_layout(self, source, devices, *, mountpoint="/home", fstype="btrfs", fs_total=None):
+        self.source = source
+        self.mountpoint = mountpoint
+        self.fstype = fstype
+        self.devices_json = devices
+        self.layout_enabled = True
+        if fs_total is not None:
+            self.fs_total = fs_total
 
 
 class Executor(Host):
-    """The CI user's side: fake Podman, systemd, uv and Dagger answers around a real home directory."""
+    """The CI user's side: fake Podman, Quadlet-generated systemd, uv and Dagger around a real home."""
 
-    def __init__(self, module, monkeypatch, tmp_path, free=50 * GIB):
-        super().__init__(module, monkeypatch, tmp_path, free=free)
+    def __init__(self, module, monkeypatch, tmp_path, *, free=50 * GIB, disk=190 * GIB,
+                 part_size=None, fs_size=None, used_bytes=2 * GIB, fs_uuid=FS_UUID, part_uuid=PART_UUID):
+        super().__init__(
+            module, monkeypatch, tmp_path, free=free, disk=disk,
+            part_size=part_size, fs_size=fs_size, fs_uuid=fs_uuid, part_uuid=part_uuid,
+        )
         home = tmp_path / "ci"
         home.mkdir(mode=0o700)
         self.home, self.mutating = home, []
-        self.image = self.enabled = self.active = self.installed = self.running = False
+        self.used_bytes = used_bytes
+        self.image_present = False
+        self.image_id = IMAGE_ID
+        self.image_digest = module.ENGINE_MANIFEST_DIGEST
+        self.image_repo_digests = [module.ENGINE_IMAGE, f"registry.dagger.io/engine@{module.ENGINE_MANIFEST_DIGEST}"]
+        self.image_os = "linux"
+        self.image_arch = "arm64"
+        self.container_image_id: str | None = None
+        self.container_image_digest: str | None = None
+        self.container_extra_mounts: list[dict] = []
+        self.container_ports: dict = {}
+        self.generated = False
+        self.wanted_by_default = False
+        self.need_reload = False
+        self.active = False
+        self.active_state = "inactive"
+        self.sub_state = "dead"
+        self.installed = False
+        self.extra_units: list[str] = []
+        self.os_units: list[str] = ["init.scope", "dbus-broker.service"]
+        self.pause_scope_present = False
+        self.running_containers: list[str] = []
+        self.podman_ps_rc = 0
+        self.list_units_rc = 0
+        self.ci_processes: list[str] | None = []
         self.archive = archive_with(BINARY)
         self.probe = f"{module.DAGGER_VERSION} linux/arm64"
-        self.socket = home / ".local/share/dagger-ci/run/engine.sock"
+        self.probe_rc = 0
+        self.socket_path = home / ".local/share/dagger-ci/run/engine.sock"
+        self._listeners: list[socket.socket] = []
+        self.create_socket_on_start = True
+        self.socket_kind = "unix"  # "unix", "file", "symlink"
+        self.download_count = 0
         runtime = tmp_path / "runtime"
         runtime.mkdir()
-        monkeypatch.setattr(module, "account_of", lambda name: SimpleNamespace(pw_uid=UID, pw_dir=str(home)))
-        monkeypatch.setattr(module, "download", lambda url: self.archive)
+        self.runtime = runtime
+        monkeypatch.setattr(module, "account_of", lambda name: SimpleNamespace(pw_uid=os.getuid(), pw_dir=str(home)))
+        monkeypatch.setattr(module, "download", self._download)
         monkeypatch.setattr(module, "CLI_ARCHIVE_SHA256", hashlib.sha256(self.archive).hexdigest())
         monkeypatch.setattr(module, "CLI_BINARY_SHA256", hashlib.sha256(BINARY).hexdigest())
         monkeypatch.setattr(module, "SOCKET_WAIT_SECONDS", 0)
+        monkeypatch.setattr(module, "ci_usage_bytes", lambda path: self.used_bytes)
+        monkeypatch.setattr(module, "unexpected_ci_processes", lambda uid: self.ci_processes)
         environment = module.ci_environment
         monkeypatch.setattr(module, "ci_environment",
                             lambda path: {**environment(path), "XDG_RUNTIME_DIR": str(runtime)})
+
+    def close(self):
+        for sock in self._listeners:
+            sock.close()
+        self._listeners.clear()
+
+    def _download(self, url):
+        self.download_count += 1
+        return self.archive
+
+    def _start_engine(self):
+        self.active = True
+        self.active_state = "active"
+        self.sub_state = "running"
+        self.pause_scope_present = True
+        if self.container_image_id is None:
+            self.container_image_id = self.image_id
+        if self.container_image_digest is None:
+            self.container_image_digest = self.image_digest
+        if not self.create_socket_on_start:
+            return
+        self.socket_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if self.socket_kind == "unix":
+            listener = bind_unix_socket(self.socket_path)
+            if listener is not None:
+                self._listeners.append(listener)
+        elif self.socket_kind == "file":
+            self.socket_path.unlink(missing_ok=True)
+            self.socket_path.write_text("not a socket")
+        elif self.socket_kind == "symlink":
+            target = self.socket_path.parent / "real.sock"
+            listener = bind_unix_socket(target)
+            if listener is not None:
+                self._listeners.append(listener)
+            self.socket_path.unlink(missing_ok=True)
+            self.socket_path.symlink_to(target)
+
+    def _stop_engine(self):
+        self.active = False
+        self.active_state = "inactive"
+        self.sub_state = "dead"
+        self.close()
+        self.socket_path.unlink(missing_ok=True)
+
+    def _container_json(self):
+        state = self.home / ".local/share/dagger-ci"
+        mounts = [
+            {"Type": "volume", "Name": "dagger-engine", "Source": str(self.home / ".local/share/containers/storage/volumes/dagger-engine/_data"), "Destination": "/var/lib/dagger"},
+            {"Type": "bind", "Source": str(state / "engine.json"), "Destination": "/etc/dagger/engine.json"},
+            {"Type": "bind", "Source": str(state / "run"), "Destination": "/run/dagger"},
+            *self.container_extra_mounts,
+        ]
+        return json.dumps([{
+            "Name": "dagger-engine",
+            "Image": self.container_image_id or self.image_id,
+            "ImageDigest": self.container_image_digest or self.image_digest,
+            "ImageName": self.module.ENGINE_IMAGE,
+            "State": {"Status": "running" if self.active else "exited", "Running": self.active},
+            "Mounts": mounts,
+            "HostConfig": {"PortBindings": self.container_ports},
+            "NetworkSettings": {"Ports": self.container_ports},
+        }])
+
+    def _image_json(self):
+        return json.dumps([{
+            "Id": self.image_id,
+            "Digest": self.image_digest,
+            "RepoDigests": self.image_repo_digests,
+            "Os": self.image_os,
+            "Architecture": self.image_arch,
+        }])
 
     def run(self, argv, *, check=True, **_):
         self.calls.append(list(argv))
@@ -138,38 +372,113 @@ class Executor(Host):
         if name == "uv":
             self.mutating.append(list(argv))
             self.installed = True
+            venv_py = self.home / ".local/share/dagger-ci/sdk/.venv/bin/python"
+            venv_py.parent.mkdir(parents=True, exist_ok=True)
+            venv_py.write_text("#!/bin/sh\n")
+            venv_py.chmod(0o755)
             return 0, ""
-        if "importlib.metadata" in arguments[-1]:
+        if arguments and "importlib.metadata" in arguments[-1]:
             return (0, self.module.DAGGER_VERSION + "\n") if self.installed else (1, "")
         if self.module.PROBE in arguments:
-            return 0, self.probe + "\n"
+            return self.probe_rc, self.probe + "\n"
         if name == "podman":
-            if arguments[0] == "image":
-                return (0, self.module.ENGINE_IMAGE.split("@", 1)[1] + "\n") if self.image else (1, "")
-            if arguments[0] == "ps":
+            if arguments[:2] == ["image", "inspect"]:
+                return (0, self._image_json()) if self.image_present else (125, "")
+            if arguments[:2] == ["container", "inspect"]:
+                return (0, self._container_json()) if self.active else (125, "")
+            if arguments[:1] == ["ps"]:
+                self.pause_scope_present = True
+                if self.podman_ps_rc != 0:
+                    return self.podman_ps_rc, ""
+                ids = list(self.running_containers)
+                if self.active:
+                    ids.append("cid-dagger-engine")
+                return 0, ("\n".join(ids) + "\n") if ids else ""
+            if arguments[:1] == ["pull"]:
+                self.mutating.append(list(argv))
+                self.image_present = True
                 return 0, ""
-            self.mutating.append(list(argv))
-            self.image = True
-            return 0, ""
-        return self.systemctl(argv, arguments[1]) if arguments[:1] == ["--user"] else super().run(argv, check=check)
+            raise AssertionError(f"unexpected podman command {argv}")
+        if name == "systemctl" and arguments[:1] == ["--user"]:
+            return self.systemctl(argv, arguments[1:], check=check)
+        return super().run(argv, check=check)
 
-    def systemctl(self, argv, verb):
+    def systemctl(self, argv, args, *, check=True):
+        verb = args[0]
+        if verb == "enable":
+            raise AssertionError("generated Quadlet units must never be enabled with systemctl enable")
         if verb == "is-enabled":
-            return 0, "enabled\n" if self.enabled else "disabled\n"
-        if verb == "is-active":
-            return (0, "active\n") if self.active else (3, "inactive\n")
+            raise AssertionError("generated Quadlet units must not rely on is-enabled == enabled")
+        if verb == "show":
+            unit = args[-1]
+            if unit == "default.target":
+                wants = "dagger-engine.service" if self.wanted_by_default else ""
+                return 0, f"Wants={wants}\n"
+            units_dir = self.home / ".config/containers/systemd"
+            if unit == "dagger-engine.service":
+                if not self.generated:
+                    return 0, (
+                        "LoadState=not-found\nUnitFileState=\nFragmentPath=\nSourcePath=\n"
+                        "WantedBy=\nActiveState=inactive\nSubState=dead\nNeedDaemonReload=no\n"
+                    )
+                return 0, (
+                    f"LoadState=loaded\n"
+                    f"UnitFileState=generated\n"
+                    f"FragmentPath={self.runtime}/systemd/generator/dagger-engine.service\n"
+                    f"SourcePath={units_dir}/dagger-engine.container\n"
+                    f"WantedBy={'default.target' if self.wanted_by_default else ''}\n"
+                    f"ActiveState={self.active_state}\n"
+                    f"SubState={self.sub_state}\n"
+                    f"NeedDaemonReload={'yes' if self.need_reload else 'no'}\n"
+                )
+            if unit == "dagger-engine-volume.service":
+                if not self.generated:
+                    return 0, (
+                        "LoadState=not-found\nUnitFileState=\nFragmentPath=\nSourcePath=\n"
+                        "WantedBy=\nActiveState=inactive\nSubState=dead\nNeedDaemonReload=no\n"
+                    )
+                return 0, (
+                    f"LoadState=loaded\n"
+                    f"UnitFileState=generated\n"
+                    f"FragmentPath={self.runtime}/systemd/generator/dagger-engine-volume.service\n"
+                    f"SourcePath={units_dir}/dagger-engine.volume\n"
+                    f"WantedBy=\nActiveState=inactive\nSubState=dead\n"
+                    f"NeedDaemonReload={'yes' if self.need_reload else 'no'}\n"
+                )
+            raise AssertionError(f"unexpected systemctl show {argv}")
         if verb == "list-units":
-            return 0, "unit.service running unit\n" if self.running else ""
+            if self.list_units_rc != 0:
+                return self.list_units_rc, ""
+            units = list(self.os_units)
+            if self.active:
+                units.append("dagger-engine.service")
+            if self.pause_scope_present:
+                units.append("podman-pause-deadbeef.scope")
+            units.extend(self.extra_units)
+            return 0, "\n".join(f"{u} loaded active running {u}" for u in units) + ("\n" if units else "")
+        if verb == "daemon-reload":
+            self.mutating.append(list(argv))
+            units_dir = self.home / ".config/containers/systemd"
+            if (units_dir / "dagger-engine.container").is_file() and (units_dir / "dagger-engine.volume").is_file():
+                self.generated = True
+                self.wanted_by_default = True
+                self.need_reload = False
+            return 0, ""
         if verb == "stop":
-            self.active = False
-            self.socket.unlink(missing_ok=True)
-        elif verb in ("start", "restart"):
-            bind_socket(self.socket)
-            self.active = True
-        elif verb == "enable":
-            self.enabled = True
-        self.mutating.append(list(argv))
-        return 0, ""
+            target = args[-1]
+            self.mutating.append(list(argv))
+            if target == "dagger-engine.service":
+                self._stop_engine()
+            elif target.startswith("podman-pause-"):
+                self.pause_scope_present = False
+            return 0, ""
+        if verb in ("start", "restart"):
+            self.mutating.append(list(argv))
+            self.container_image_id = self.image_id
+            self.container_image_digest = self.image_digest
+            self._start_engine()
+            return 0, ""
+        raise AssertionError(f"unexpected systemctl {argv}")
 
 
 def outcome(capsys):
@@ -178,78 +487,190 @@ def outcome(capsys):
     return json.loads(captured.out)
 
 
-def ready_host(module, monkeypatch, tmp_path, free=50 * GIB):
-    host = Host(module, monkeypatch, tmp_path, account=SimpleNamespace(pw_uid=UID, pw_dir=str(tmp_path / "ci")), free=free)
+def ready_host(module, monkeypatch, tmp_path, *, free=50 * GIB, disk=190 * GIB,
+               part_size=None, fs_size=None, fstype="btrfs", mountpoint="/home",
+               source="/dev/vda2[/@home]", trailing_part_size=0):
+    ci_home = tmp_path / "ci"
+    ci_home.mkdir(mode=0o700, exist_ok=True)
+    host = Host(
+        module, monkeypatch, tmp_path,
+        account=SimpleNamespace(pw_uid=UID, pw_dir=str(ci_home)),
+        free=free, disk=disk, part_size=part_size, fs_size=fs_size,
+        fstype=fstype, mountpoint=mountpoint, source=source,
+        trailing_part_size=trailing_part_size,
+    )
     host.linger, host.subid = "yes", "ci-executor:165536:65536\n"
     return host
 
 
+# --- Report-only, unknown state, and owner root-step planning ---
+
 def test_report_lists_root_steps_and_changes_nothing(tmp_path, monkeypatch, capsys):
     module = load()
-    host = Host(module, monkeypatch, tmp_path)
+    host = Host(module, monkeypatch, tmp_path, free=5 * GIB, disk=150 * GIB)
     assert module.main([]) == 0
     report = outcome(capsys)
     assert report["result"] == "reported"
     assert [step["id"] for step in report["root_steps"] if not step["done"]] == ["ci_user", "linger", "disk"]
     assert report["root_steps"][0]["commands"] == [
-        "sudo useradd --create-home --shell /usr/bin/nologin --user-group ci-executor"]
+        "sudo useradd --create-home --shell /usr/bin/nologin --user-group ci-executor"
+    ]
+    disk = report["root_steps"][2]
+    assert disk["commands"] == [] and disk["note"] == "grow_the_virtual_disk_first"
+    # 2 GiB EFI partition is occupied space, never counted as unallocated.
+    assert disk["grow_bytes"] == 40 * GIB
     assert report["pin_drift"] == {"status": "not_applied", "last_apply": None}
     assert report["host"]["podman"] == "podman version 6.2.1"
     assert host.ci_phases == [] and not (tmp_path / ".local").exists()
     assert {command[0] for command in host.calls} <= {
-        "/usr/bin/loginctl", "/usr/bin/podman", "/usr/bin/uv", "/usr/bin/findmnt", "/usr/bin/lsblk"}
-    assert all(command[1:] == ["--version"] for command in host.calls if command[0] in ("/usr/bin/podman", "/usr/bin/uv"))
+        "/usr/bin/loginctl", "/usr/bin/podman", "/usr/bin/uv", "/usr/bin/findmnt", "/usr/bin/lsblk"
+    }
 
 
-def test_report_prints_subordinate_ranges_linger_and_disk_commands(tmp_path, monkeypatch, capsys):
+def test_report_distinguishes_inaccessible_receipt_as_unknown(tmp_path, monkeypatch, capsys):
     module = load()
-    host = Host(module, monkeypatch, tmp_path, account=SimpleNamespace(pw_uid=UID, pw_dir=str(tmp_path / "ci")))
+    ci_home = tmp_path / "ci"
+    ci_home.mkdir(mode=0o700)
+    host = ready_host(module, monkeypatch, tmp_path, free=50 * GIB, disk=190 * GIB)
+    orig_read = Path.read_text
+
+    def deny_ci_receipt(self, *args, **kwargs):
+        if self == ci_home / module.LAST_SUCCESS:
+            raise PermissionError("permission denied")
+        return orig_read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", deny_ci_receipt)
+    assert module.main([]) == 0
+    report = outcome(capsys)
+    assert report["pin_drift"]["status"] == "unknown"
+    assert report["pin_drift"]["last_apply"] is None
+    assert not (tmp_path / ".local").exists()
+    assert host.ci_phases == []
+
+
+def test_report_prints_subordinate_ranges_linger_and_resolved_mount_commands(tmp_path, monkeypatch, capsys):
+    module = load()
+    ci_home = tmp_path / "ci"
+    ci_home.mkdir(mode=0o700)
+    host = Host(
+        module, monkeypatch, tmp_path,
+        account=SimpleNamespace(pw_uid=UID, pw_dir=str(ci_home)),
+        free=10 * GIB, disk=190 * GIB, part_size=148 * GIB, fs_size=148 * GIB,
+        mountpoint="/home", source="/dev/vda2[/@home]",
+    )
     host.subid = "ci-executor:100000:1024\nother:101024:65536\n"
-    host.answer_layout("/dev/vda2[/@home]", block_devices(disk=200 * GIB))
     assert module.main([]) == 0
     user, linger, disk = outcome(capsys)["root_steps"]
-    assert user["commands"] == ["sudo usermod --add-subuids 166560-232095 ci-executor",
-                                "sudo usermod --add-subgids 166560-232095 ci-executor"]
+    assert user["commands"] == [
+        "sudo usermod --add-subuids 166560-232095 ci-executor",
+        "sudo usermod --add-subgids 166560-232095 ci-executor",
+    ]
     assert linger["commands"] == ["sudo loginctl enable-linger ci-executor"]
-    assert disk["commands"] == ["sudo parted --script /dev/vda resizepart 2 100%", "sudo partx --update /dev/vda",
-                                "sudo btrfs filesystem resize max /"]
+    assert disk["commands"] == [
+        "sudo parted --script /dev/vda resizepart 2 100%",
+        "sudo partx --update /dev/vda",
+        "sudo btrfs filesystem resize max /home",
+    ]
     assert not any(step["done"] for step in (user, linger, disk))
 
 
-@pytest.mark.parametrize("disk", [150 * GIB, 160 * GIB])
-def test_disk_step_names_the_hypervisor_when_the_virtual_disk_is_too_small(tmp_path, monkeypatch, capsys, disk):
+def test_disk_step_refuses_free_space_alone_without_actual_growth(tmp_path, monkeypatch, capsys):
     module = load()
-    host = ready_host(module, monkeypatch, tmp_path, free=10 * GIB)
-    host.answer_layout("/dev/vda2[/@home]", block_devices(disk=disk))
+    host = ready_host(module, monkeypatch, tmp_path, free=60 * GIB, disk=150 * GIB)
     assert module.main(["--apply"]) == 2
     result = outcome(capsys)
     assert (result["result"], result["reason"]) == ("root_step_required", "disk")
     step = result["root_steps"][2]
     assert step["commands"] == [] and step["note"] == "grow_the_virtual_disk_first"
-    assert step["grow_bytes"] == 40 * GIB - (disk - 148 * GIB)
+    assert step["grow_bytes"] == 40 * GIB
     assert host.ci_phases == []
 
 
-def test_disk_step_refuses_commands_for_a_layout_it_does_not_recognize(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("disk, expected_grow", [(150 * GIB, 40 * GIB), (160 * GIB, 30 * GIB), (189 * GIB, 1 * GIB)])
+def test_disk_step_computes_exact_virtual_disk_shortfall_ignoring_efi(tmp_path, monkeypatch, capsys, disk, expected_grow):
     module = load()
-    host = ready_host(module, monkeypatch, tmp_path, free=10 * GIB)
-    host.answer_layout("/dev/mapper/root", block_devices(disk=300 * GIB))
+    # Realistic 150 GiB guest root/home partition after 1 MiB GPT alignment + 2 GiB EFI + 33-sector backup GPT.
+    real_part = 150 * GIB - 2 * GIB - 2048 * 512 - 33 * 512
+    host = ready_host(module, monkeypatch, tmp_path, free=10 * GIB, disk=disk, part_size=real_part, fs_size=real_part)
+    assert module.main(["--apply"]) == 2
+    result = outcome(capsys)
+    assert (result["result"], result["reason"]) == ("root_step_required", "disk")
+    step = result["root_steps"][2]
+    assert step["commands"] == [] and step["note"] == "grow_the_virtual_disk_first"
+    assert step["grow_bytes"] == expected_grow
+    assert host.ci_phases == []
+
+
+def test_disk_step_prints_only_filesystem_resize_after_partial_growth(tmp_path, monkeypatch, capsys):
+    module = load()
+    # Disk grown to 190 GiB and partition extended to full ~188 GiB, but filesystem still at 148 GiB.
+    host = ready_host(module, monkeypatch, tmp_path, free=10 * GIB, disk=190 * GIB, fs_size=148 * GIB, mountpoint="/srv/ci")
+    assert module.main(["--apply"]) == 2
+    result = outcome(capsys)
+    step = result["root_steps"][2]
+    assert step["note"] == "extend_filesystem_only"
+    assert step["commands"] == ["sudo btrfs filesystem resize max /srv/ci"]
+    assert host.ci_phases == []
+
+
+def test_disk_step_refuses_commands_for_non_final_partition_and_unrecognized_layouts(tmp_path, monkeypatch, capsys):
+    module = load()
+    host = ready_host(
+        module, monkeypatch, tmp_path, free=10 * GIB, disk=200 * GIB,
+        part_size=148 * GIB, fs_size=148 * GIB, trailing_part_size=1 * GIB,
+    )
     assert module.main([]) == 0
     step = outcome(capsys)["root_steps"][2]
-    assert step["commands"] == [] and (step["note"], step["source"]) == ("layout_unrecognized", "/dev/mapper/root")
+    assert step["done"] is False and step["commands"] == [] and step["note"] == "partition_not_last"
+
+    host.answer_layout("/dev/mapper/root", gpt_devices(disk=300 * GIB))
+    assert module.main([]) == 0
+    step = outcome(capsys)["root_steps"][2]
+    assert step["done"] is False and step["commands"] == [] and (step["note"], step["source"]) == (
+        "layout_unrecognized", "/dev/mapper/root"
+    )
+
+    # Multi-device btrfs shares one fs_uuid across two disks -> refuse commands.
+    extra = [{
+        "name": "vdb", "path": "/dev/vdb", "type": "disk", "size": 100 * GIB,
+        "start": None, "log-sec": 512, "pttype": "gpt", "partn": None,
+        "pkname": None, "fstype": "btrfs", "uuid": FS_UUID, "partuuid": None, "fssize": 100 * GIB,
+    }]
+    host.answer_layout("/dev/vda2[/@home]", gpt_devices(disk=200 * GIB, part_size=148 * GIB, extra_devices=extra))
+    assert module.main([]) == 0
+    step = outcome(capsys)["root_steps"][2]
+    assert step["done"] is False and step["commands"] == [] and step["note"] == "layout_unrecognized"
 
 
-def test_every_printed_root_command_passes_shell_syntax(tmp_path, monkeypatch, capsys):
+def test_every_printed_root_command_passes_shell_syntax(tmp_path, monkeypatch):
     module = load()
     commands = set()
     for absent in (True, False):
-        host = Host(module, monkeypatch, tmp_path) if absent else ready_host(module, monkeypatch, tmp_path, free=10 * GIB)
-        host.subid = "ci-executor:100000:1024\nother:101024:65536\n"
-        for source, devices in (("/dev/vda2[/@home]", block_devices(disk=200 * GIB)),
-                                ("/dev/sda2", block_devices(disk=200 * GIB, fstype="ext4", name="sda"))):
-            host.answer_layout(source, devices)
+        if absent:
+            host = Host(module, monkeypatch, tmp_path, free=10 * GIB, disk=190 * GIB, part_size=148 * GIB, fs_size=148 * GIB)
+        else:
+            host = ready_host(module, monkeypatch, tmp_path, free=10 * GIB, disk=190 * GIB, part_size=148 * GIB, fs_size=148 * GIB)
+            host.subid = "ci-executor:100000:1024\nother:101024:65536\n"
+            host.linger = "no"
+        for mount, source, fstype, name in (
+            ("/home", "/dev/vda2[/@home]", "btrfs", "vda"),
+            ("/srv/ci home", "/dev/vda2[/@ci]", "btrfs", "vda"),
+            ("/home", "/dev/sda2", "ext4", "sda"),
+        ):
+            host.answer_layout(
+                source,
+                gpt_devices(disk=200 * GIB, part_size=148 * GIB, fs_size=148 * GIB, fstype=fstype, name=name),
+                mountpoint=mount, fstype=fstype, fs_total=148 * GIB,
+            )
             commands.update(command for step in module.root_steps() for command in step["commands"])
-    assert len(commands) == 10 and all(command.startswith("sudo ") for command in commands)
+            # Also partial-growth filesystem-only command.
+            host.answer_layout(
+                source,
+                gpt_devices(disk=200 * GIB, fs_size=148 * GIB, fstype=fstype, name=name),
+                mountpoint=mount, fstype=fstype, fs_total=148 * GIB,
+            )
+            commands.update(command for step in module.root_steps() for command in step["commands"])
+    assert len(commands) >= 11 and all(command.startswith("sudo ") for command in commands)
     subprocess.run(["bash", "-n"], input="\n".join(sorted(commands)), text=True, check=True)
 
 
@@ -260,6 +681,7 @@ def test_apply_stops_at_an_outstanding_root_step_without_escalating(tmp_path, mo
     result = outcome(capsys)
     assert (result["result"], result["reason"]) == ("root_step_required", "ci_user")
     assert host.ci_phases == []
+    assert not (tmp_path / ".local").exists()
     assert all("sudo" not in command[0] and "systemctl" not in command[0] for command in host.calls)
 
 
@@ -271,43 +693,41 @@ def test_apply_refuses_an_unsupported_machine_before_touching_the_ci_user(tmp_pa
     result = outcome(capsys)
     assert (result["result"], result["reason"], result["detail"]) == ("refused", "unsupported_platform", "x86_64")
     assert host.ci_phases == []
+    assert not (tmp_path / ".local").exists()
 
 
-def test_apply_passes_the_lockfile_to_one_ci_phase_and_records_a_private_receipt(tmp_path, monkeypatch, capsys):
+def test_owner_apply_never_writes_owner_receipt_and_enters_ci_phase_on_unknown_reapply_headroom(tmp_path, monkeypatch, capsys):
     module = load()
-    host = ready_host(module, monkeypatch, tmp_path)
-    monkeypatch.setattr(module.platform, "machine", lambda: "aarch64")
+    # Disk/part/fs extended to 190 GiB, but only 17 GiB free (< 40 GiB) and owner cannot read CI receipt.
+    host = ready_host(module, monkeypatch, tmp_path, free=17 * GIB, disk=190 * GIB)
     assert module.main(["--apply"]) == 0
     result = outcome(capsys)
-    assert result["result"] == "applied" and result["pins"] == module.pins()
+    assert result["result"] == "applied"
     [(phase, files)] = host.ci_phases
     assert phase == "apply" and files == {name: (RUNTIME / name).read_text() for name in PAYLOAD}
-    receipt = tmp_path / ".local/state/dagger-ci/last-run.json"
-    assert json.loads(receipt.read_text()) == result
-    assert stat.S_IMODE(receipt.stat().st_mode) == 0o600 and stat.S_IMODE(receipt.parent.stat().st_mode) == 0o700
-    assert module.main([]) == 0
-    report = outcome(capsys)
-    assert report["pin_drift"]["status"] == "none" and report["planned_changes"] == []
-    monkeypatch.setattr(module, "ENGINE_IMAGE", "registry.dagger.io/engine@sha256:" + "0" * 64)
-    assert module.main([]) == 0
-    report = outcome(capsys)
-    assert report["pin_drift"]["status"] == "installer_pins_changed"
-    assert report["planned_changes"] == ["apply the installer pins to the executor"]
+    # Owner home NEVER gets a mirror receipt.
+    assert not (tmp_path / ".local").exists()
 
 
-def test_stop_stops_at_the_account_root_step_and_otherwise_runs_one_ci_phase(tmp_path, monkeypatch, capsys):
+def test_stop_runs_under_disk_pressure_and_without_runtime_files(tmp_path, monkeypatch, capsys):
     module = load()
     Host(module, monkeypatch, tmp_path)
     assert module.main(["--stop"]) == 2
     assert outcome(capsys)["result"] == "root_step_required"
-    host = ready_host(module, monkeypatch, tmp_path, free=1 * GIB)
+
+    host = ready_host(module, monkeypatch, tmp_path, free=0, disk=150 * GIB)
+    host.layout_enabled = False
+    monkeypatch.setattr(module, "runtime_files", lambda: (_ for _ in ()).throw(AssertionError("stop must not read runtime files")))
     assert module.main(["--stop"]) == 0
     assert outcome(capsys)["result"] == "stopped"
     assert host.ci_phases == [("stop", {})]
+    assert not (tmp_path / ".local").exists()
 
 
-@pytest.mark.parametrize("stderr, reason", [("sudo: a password is required\n", "sudo_credential_required"),
-                                            ("sudo: unknown user: ci-executor\n", "ci_phase_failed")])
+@pytest.mark.parametrize("stderr, reason", [
+    ("sudo: a password is required\n", "sudo_credential_required"),
+    ("sudo: unknown user: ci-executor\n", "ci_phase_failed"),
+])
 def test_the_ci_phase_never_prompts_for_a_password(monkeypatch, stderr, reason):
     module = load()
     seen = []
@@ -325,137 +745,481 @@ def test_the_ci_phase_never_prompts_for_a_password(monkeypatch, stderr, reason):
     assert options["input"] == json.dumps(PAYLOAD) and options["env"]["PATH"] == "/usr/bin:/bin"
 
 
+@pytest.mark.parametrize("returncode, payload_out, phase", [
+    (1, {"schema_version": 1, "result": "applied"}, "apply"),
+    (0, {"schema_version": 1, "result": "applied"}, "stop"),
+    (0, {"schema_version": 2, "result": "applied"}, "apply"),
+])
+def test_as_ci_rejects_inconsistent_phase_results(monkeypatch, returncode, payload_out, phase):
+    module = load()
+    monkeypatch.setattr(
+        module.subprocess, "run",
+        lambda argv, **options: SimpleNamespace(returncode=returncode, stdout=json.dumps(payload_out), stderr=""),
+    )
+    with pytest.raises(module.Refused, match="^ci_phase_failed$"):
+        module.as_ci(phase, PAYLOAD if phase == "apply" else {})
+
+
 def test_the_ci_phase_refuses_any_account_but_the_ci_user(tmp_path, monkeypatch):
     module = load()
-    monkeypatch.setattr(module, "account_of", lambda name: SimpleNamespace(pw_uid=UID + 1, pw_dir=str(tmp_path)))
+    monkeypatch.setattr(module, "account_of", lambda name: SimpleNamespace(pw_uid=os.getuid() + 1, pw_dir=str(tmp_path)))
     with pytest.raises(module.Refused, match="^wrong_user$"):
         module.ci("apply", PAYLOAD)
 
 
-def test_apply_installs_each_pinned_component_and_verifies_the_engine(tmp_path, monkeypatch):
+# --- CI-user apply, generated Quadlets, receipt, budget, no-op, and failure regressions ---
+
+def test_apply_installs_each_pinned_component_generates_quadlets_and_writes_ci_receipt(tmp_path, monkeypatch):
     module = load()
     executor = Executor(module, monkeypatch, tmp_path)
-    result = module.ci_apply(executor.home, PAYLOAD)
-    assert result["result"] == "applied"
-    assert {name: item["result"] for name, item in result["components"].items()} == {
-        "cli": "applied", "sdk": "applied", "engine": "applied"}
-    binary = executor.home / ".local/bin/dagger"
-    assert binary.read_bytes() == BINARY and stat.S_IMODE(binary.stat().st_mode) == 0o755
-    state = executor.home / ".local/share/dagger-ci"
-    assert (state / "sdk/uv.lock").read_text() == LOCKFILE
-    assert json.loads((state / "engine.json").read_text()) == module.CACHE_CAP
-    units = executor.home / ".config/containers/systemd"
-    assert (units / "dagger-engine.container").read_text() == module.CONTAINER_UNIT
-    assert (units / "dagger-engine.volume").read_text() == module.VOLUME_UNIT
-    assert module.ENGINE_IMAGE in module.CONTAINER_UNIT and "/run/dagger" in module.CONTAINER_UNIT
-    assert stat.S_IMODE(executor.home.stat().st_mode) == 0o700 and stat.S_IMODE(state.stat().st_mode) == 0o700
-    # One SDK sync, then the engine: image, manager reload, enablement, start.
-    assert [[Path(command[0]).name, command[1]] for command in executor.mutating] == [
-        ["uv", "sync"], ["podman", "pull"], ["systemctl", "--user"], ["systemctl", "--user"], ["systemctl", "--user"]]
-    assert [command[2] for command in executor.mutating if command[0] == "systemctl"] == [
-        "daemon-reload", "enable", "start"]
-    sync = next(command for command in executor.mutating if command[0].endswith("uv"))
-    assert sync[1:4] == ["sync", "--frozen", "--project"]
-    engine = result["components"]["engine"]
-    assert (engine["version"], engine["platform"], engine["socket_mode"], engine["directory_mode"]) == (
-        "0.21.10", "linux/arm64", "0o660", "0o700")
+    try:
+        result = module.ci_apply(executor.home, PAYLOAD)
+        assert result["result"] == "applied"
+        assert {name: item["result"] for name, item in result["components"].items()} == {
+            "cli": "applied", "sdk": "applied", "engine": "applied"
+        }
+        binary = executor.home / ".local/bin/dagger"
+        assert binary.read_bytes() == BINARY and stat.S_IMODE(binary.stat().st_mode) == 0o755
+        state = executor.home / ".local/share/dagger-ci"
+        assert (state / "sdk/uv.lock").read_text() == LOCKFILE
+        assert json.loads((state / "engine.json").read_text()) == module.CACHE_CAP
+        units = executor.home / ".config/containers/systemd"
+        assert (units / "dagger-engine.container").read_text() == module.CONTAINER_UNIT
+        assert (units / "dagger-engine.volume").read_text() == module.VOLUME_UNIT
+        assert stat.S_IMODE(executor.home.stat().st_mode) == 0o700
+        assert stat.S_IMODE(state.stat().st_mode) == 0o700
+        # No systemctl enable! Only uv sync, podman pull, daemon-reload, start.
+        assert [[Path(cmd[0]).name, cmd[1]] for cmd in executor.mutating] == [
+            ["uv", "sync"], ["podman", "pull"], ["systemctl", "--user"], ["systemctl", "--user"]
+        ]
+        assert [cmd[2] for cmd in executor.mutating if Path(cmd[0]).name == "systemctl"] == [
+            "daemon-reload", "start"
+        ]
+        # CI-owned last-success receipt with private permissions and provisioning proof.
+        receipt_path = executor.home / module.LAST_SUCCESS
+        assert stat.S_IMODE(receipt_path.stat().st_mode) == 0o600
+        assert stat.S_IMODE(receipt_path.parent.stat().st_mode) == 0o700
+        receipt = json.loads(receipt_path.read_text())
+        assert receipt["schema_version"] == 1 and receipt["result"] == "applied"
+        assert receipt["verified_at"] == result["verified_at"]
+        assert receipt["pins"]["engine_manifest_digest"] == module.ENGINE_MANIFEST_DIGEST
+        assert receipt["provisioning"]["original_disk_bytes"] == 150 * GIB
+        assert receipt["provisioning"]["expanded_disk_bytes"] == 190 * GIB
+        assert receipt["provisioning"]["initial_free_bytes"] == 50 * GIB
+        assert receipt["provisioning"]["backing_storage"]["fs_uuid"] == FS_UUID
+        assert not (tmp_path / ".local").exists()
+        engine = result["components"]["engine"]
+        assert (engine["version"], engine["platform"], engine["image_manifest_digest"]) == (
+            "0.21.10", "linux/arm64", module.ENGINE_MANIFEST_DIGEST
+        )
+    finally:
+        executor.close()
 
 
-def test_second_apply_changes_nothing_and_reports_already_current(tmp_path, monkeypatch):
+def test_second_apply_is_true_noop_and_leaves_receipt_bytes_and_mtime_untouched(tmp_path, monkeypatch):
     module = load()
     executor = Executor(module, monkeypatch, tmp_path)
-    assert module.ci_apply(executor.home, PAYLOAD)["result"] == "applied"
-    before = {path: path.stat().st_mtime_ns for path in executor.home.rglob("*")}
-    executor.mutating.clear()
-    result = module.ci_apply(executor.home, PAYLOAD)
-    assert result["result"] == "already_current" and executor.mutating == []
-    assert {name: item["result"] for name, item in result["components"].items()} == {
-        "cli": "already_current", "sdk": "already_current", "engine": "already_current"}
-    assert {path: path.stat().st_mtime_ns for path in executor.home.rglob("*")} == before
+    try:
+        first = module.ci_apply(executor.home, PAYLOAD)
+        assert first["result"] == "applied"
+        receipt_path = executor.home / module.LAST_SUCCESS
+        receipt_bytes = receipt_path.read_bytes()
+        before = {path: path.stat().st_mtime_ns for path in executor.home.rglob("*") if path != executor.socket_path}
+        executor.mutating.clear()
+        executor.download_count = 0
+
+        second = module.ci_apply(executor.home, PAYLOAD)
+        assert second["result"] == "already_current"
+        assert executor.mutating == [] and executor.download_count == 0
+        assert {name: item["result"] for name, item in second["components"].items()} == {
+            "cli": "already_current", "sdk": "already_current", "engine": "already_current"
+        }
+        assert receipt_path.read_bytes() == receipt_bytes
+        after = {path: path.stat().st_mtime_ns for path in executor.home.rglob("*") if path != executor.socket_path}
+        assert after == before
+    finally:
+        executor.close()
 
 
-def test_a_changed_lockfile_resyncs_only_the_sdk_environment(tmp_path, monkeypatch):
+def test_reapply_enforces_25_gib_budget_plus_8_gib_floor_and_retains_provisioning_proof(tmp_path, monkeypatch):
+    module = load()
+    executor = Executor(module, monkeypatch, tmp_path, free=50 * GIB, disk=190 * GIB, used_bytes=2 * GIB)
+    try:
+        first = module.ci_apply(executor.home, PAYLOAD)
+        original_provisioning = json.loads((executor.home / module.LAST_SUCCESS).read_text())["provisioning"]
+        assert first["result"] == "applied"
+
+        # Worked example: 16 GiB used -> 9 GiB remaining budget + 8 GiB floor = 17 GiB required.
+        executor.used_bytes = 16 * GIB
+        executor.free = 17 * GIB
+        executor.mutating.clear()
+        assert module.ci_apply(executor.home, PAYLOAD)["result"] == "already_current"
+        assert executor.mutating == []
+
+        # Upgrade retains original provisioning proof across upgrades.
+        upgraded = module.ci_apply(executor.home, {**PAYLOAD, "uv.lock": LOCKFILE + "# refreshed\n"})
+        assert upgraded["result"] == "applied"
+        assert {name: item["result"] for name, item in upgraded["components"].items()} == {
+            "cli": "already_current", "sdk": "applied", "engine": "already_current"
+        }
+        receipt = json.loads((executor.home / module.LAST_SUCCESS).read_text())
+        assert receipt["provisioning"] == original_provisioning
+
+        # 1 byte below 17 GiB free -> refused, previous receipt preserved!
+        before_bytes = (executor.home / module.LAST_SUCCESS).read_bytes()
+        executor.free = 17 * GIB - 1
+        with pytest.raises(module.Refused, match="^disk_headroom_lost$"):
+            module.ci_apply(executor.home, PAYLOAD)
+        assert (executor.home / module.LAST_SUCCESS).read_bytes() == before_bytes
+
+        # Over 25 GiB CI usage even with ample free space -> refused!
+        executor.used_bytes = 25 * GIB + 1
+        executor.free = 40 * GIB
+        with pytest.raises(module.Refused, match="^disk_headroom_lost$"):
+            module.ci_apply(executor.home, PAYLOAD)
+        assert (executor.home / module.LAST_SUCCESS).read_bytes() == before_bytes
+
+        # Unknown CI usage measurement -> fail closed!
+        executor.used_bytes = None
+        executor.free = 50 * GIB
+        with pytest.raises(module.Refused, match="^disk_headroom_lost$"):
+            module.ci_apply(executor.home, PAYLOAD)
+        assert (executor.home / module.LAST_SUCCESS).read_bytes() == before_bytes
+    finally:
+        executor.close()
+
+
+def test_corrupt_or_different_storage_receipt_cannot_authorize_reapply_budget(tmp_path, monkeypatch):
+    module = load()
+    executor = Executor(module, monkeypatch, tmp_path, free=50 * GIB, disk=190 * GIB, used_bytes=2 * GIB)
+    try:
+        assert module.ci_apply(executor.home, PAYLOAD)["result"] == "applied"
+        receipt_path = executor.home / module.LAST_SUCCESS
+
+        # Different backing filesystem UUID -> cannot reuse old provisioning, needs initial 40 GiB.
+        executor.free = 17 * GIB
+        executor.used_bytes = 16 * GIB
+        executor.devices_json = gpt_devices(disk=190 * GIB, fs_uuid="11111111-1111-4111-8111-111111111111")
+        result = module.ci_apply(executor.home, PAYLOAD)
+        assert (result["result"], result["reason"]) == ("root_step_required", "disk")
+
+        # Restore UUID, corrupt receipt -> cannot reuse old provisioning.
+        executor.devices_json = gpt_devices(disk=190 * GIB, fs_uuid=FS_UUID)
+        receipt_path.write_text("{corrupt")
+        result = module.ci_apply(executor.home, PAYLOAD)
+        assert (result["result"], result["reason"]) == ("root_step_required", "disk")
+
+        # Unsupported receipt schema -> cannot reuse old provisioning.
+        receipt_path.write_text(json.dumps({"schema_version": 99, "result": "applied"}))
+        result = module.ci_apply(executor.home, PAYLOAD)
+        assert (result["result"], result["reason"]) == ("root_step_required", "disk")
+    finally:
+        executor.close()
+
+
+def test_apply_rejects_stale_or_unlinked_generated_unit(tmp_path, monkeypatch):
     module = load()
     executor = Executor(module, monkeypatch, tmp_path)
-    module.ci_apply(executor.home, PAYLOAD)
-    executor.mutating.clear()
-    result = module.ci_apply(executor.home, {**PAYLOAD, "uv.lock": LOCKFILE + "# one new line\n"})
-    assert {name: item["result"] for name, item in result["components"].items()} == {
-        "cli": "already_current", "sdk": "applied", "engine": "already_current"}
-    assert [Path(command[0]).name for command in executor.mutating] == ["uv"]
+    try:
+        # Simulate daemon-reload failing to produce default.target dependency.
+        orig_systemctl = executor.systemctl
+
+        def broken_reload(argv, args, *, check=True):
+            result = orig_systemctl(argv, args, check=check)
+            if args[0] == "daemon-reload":
+                executor.wanted_by_default = False
+            return result
+
+        monkeypatch.setattr(executor, "systemctl", broken_reload)
+        with pytest.raises(module.Refused, match="^command_failed$"):
+            module.ci_apply(executor.home, PAYLOAD)
+        assert not (executor.home / module.LAST_SUCCESS).exists()
+    finally:
+        executor.close()
 
 
-def test_apply_refuses_a_cli_checksum_mismatch_before_the_next_component(tmp_path, monkeypatch):
+def test_apply_verifies_index_and_platform_manifest_digests_and_restarts_drifted_container(tmp_path, monkeypatch):
     module = load()
     executor = Executor(module, monkeypatch, tmp_path)
-    monkeypatch.setattr(module, "CLI_ARCHIVE_SHA256", "0" * 64)
-    with pytest.raises(module.Refused, match="^cli_checksum_mismatch$") as refused:
-        module.ci_apply(executor.home, PAYLOAD)
-    assert refused.value.components == {"cli": {"result": "refused", "reason": "cli_checksum_mismatch"}}
-    assert list((executor.home / ".local/bin").iterdir()) == []
-    assert executor.mutating == [] and not (executor.home / ".local/share/dagger-ci/sdk/uv.lock").exists()
+    try:
+        # Wrong platform manifest digest even if RepoDigests lists index -> refused!
+        executor.image_digest = "sha256:" + "0" * 64
+        with pytest.raises(module.Refused, match="^engine_image_mismatch$"):
+            module.ci_apply(executor.home, PAYLOAD)
+
+        # Missing index digest in RepoDigests -> refused!
+        executor.image_digest = module.ENGINE_MANIFEST_DIGEST
+        executor.image_repo_digests = [f"registry.dagger.io/engine@{module.ENGINE_MANIFEST_DIGEST}"]
+        with pytest.raises(module.Refused, match="^engine_image_mismatch$"):
+            module.ci_apply(executor.home, PAYLOAD)
+
+        # Valid image succeeds.
+        executor.image_repo_digests = [module.ENGINE_IMAGE, f"registry.dagger.io/engine@{module.ENGINE_MANIFEST_DIGEST}"]
+        assert module.ci_apply(executor.home, PAYLOAD)["result"] == "applied"
+
+        # Already-active container running a different image ID triggers restart to reconcile!
+        executor.mutating.clear()
+        executor.container_image_id = "f" * 64
+        reconciled = module.ci_apply(executor.home, PAYLOAD)
+        assert reconciled["result"] == "applied"
+        assert reconciled["components"]["engine"]["result"] == "applied"
+        assert [cmd[2] for cmd in executor.mutating if Path(cmd[0]).name == "systemctl"] == ["restart"]
+    finally:
+        executor.close()
 
 
-@pytest.mark.parametrize("probe, reason", [("0.21.11 linux/arm64\n", "engine_version_mismatch"),
-                                           ("0.21.10 linux/amd64\n", "engine_platform_mismatch"),
-                                           ("", "engine_version_mismatch")])
-def test_apply_refuses_an_engine_that_reports_another_version_or_platform(tmp_path, monkeypatch, probe, reason):
+@pytest.mark.parametrize("socket_kind, create_sock, expected", [
+    ("unix", False, "engine_socket_missing"),
+    ("file", True, "engine_socket_exposed"),
+    ("symlink", True, "engine_socket_exposed"),
+])
+def test_apply_rejects_missing_non_socket_and_symlink_endpoints(tmp_path, monkeypatch, socket_kind, create_sock, expected):
     module = load()
     executor = Executor(module, monkeypatch, tmp_path)
-    executor.probe = probe.strip()
-    with pytest.raises(module.Refused, match=f"^{reason}$") as refused:
-        module.ci_apply(executor.home, PAYLOAD)
-    assert refused.value.components["engine"] == {"result": "refused", "reason": reason}
+    try:
+        executor.socket_kind = socket_kind
+        executor.create_socket_on_start = create_sock
+        with pytest.raises(module.Refused, match=f"^{expected}$"):
+            module.ci_apply(executor.home, PAYLOAD)
+        assert not (executor.home / module.LAST_SUCCESS).exists()
+    finally:
+        executor.close()
 
 
-def test_apply_refuses_a_socket_another_account_can_reach(tmp_path, monkeypatch):
+def test_apply_rejects_exposed_socket_dir_external_bind_and_exposed_ports(tmp_path, monkeypatch):
     module = load()
     executor = Executor(module, monkeypatch, tmp_path)
-    executor.socket.parent.mkdir(parents=True, exist_ok=True)
-    executor.socket.parent.chmod(0o755)
-    with pytest.raises(module.Refused, match="^engine_socket_exposed$"):
-        module.ci_apply(executor.home, PAYLOAD)
+    try:
+        # Exposed socket directory permissions.
+        executor.socket_path.parent.mkdir(parents=True, exist_ok=True)
+        orig_start = executor._start_engine
+
+        def start_exposed_dir():
+            orig_start()
+            executor.socket_path.parent.chmod(0o755)
+
+        monkeypatch.setattr(executor, "_start_engine", start_exposed_dir)
+        with pytest.raises(module.Refused, match="^engine_socket_exposed$"):
+            module.ci_apply(executor.home, PAYLOAD)
+
+        # External bind mount outside CI home.
+        monkeypatch.setattr(executor, "_start_engine", orig_start)
+        executor.socket_path.parent.chmod(0o700)
+        executor.container_extra_mounts = [{"Type": "bind", "Source": "/etc/passwd", "Destination": "/host-passwd"}]
+        with pytest.raises(module.Refused, match="^engine_socket_exposed$"):
+            module.ci_apply(executor.home, PAYLOAD)
+
+        # Exposed TCP port.
+        executor.container_extra_mounts = []
+        executor.container_ports = {"1234/tcp": [{"HostIp": "127.0.0.1", "HostPort": "1234"}]}
+        with pytest.raises(module.Refused, match="^engine_socket_exposed$"):
+            module.ci_apply(executor.home, PAYLOAD)
+    finally:
+        executor.close()
+
+
+def test_apply_refuses_cli_checksum_mismatch_before_next_component(tmp_path, monkeypatch):
+    module = load()
+    executor = Executor(module, monkeypatch, tmp_path)
+    try:
+        monkeypatch.setattr(module, "CLI_ARCHIVE_SHA256", "0" * 64)
+        with pytest.raises(module.Refused, match="^cli_checksum_mismatch$") as refused:
+            module.ci_apply(executor.home, PAYLOAD)
+        assert refused.value.components == {"cli": {"result": "refused", "reason": "cli_checksum_mismatch"}}
+        assert list((executor.home / ".local/bin").iterdir()) == []
+        assert executor.mutating == [] and not (executor.home / ".local/share/dagger-ci/sdk/uv.lock").exists()
+    finally:
+        executor.close()
+
+
+@pytest.mark.parametrize("probe, probe_rc, reason", [
+    ("0.21.11 linux/arm64", 0, "engine_version_mismatch"),
+    ("0.21.10 linux/amd64", 0, "engine_platform_mismatch"),
+    ("", 0, "engine_version_mismatch"),
+    ("0.21.10 linux/arm64", 1, "engine_version_mismatch"),
+])
+def test_apply_refuses_wrong_engine_version_platform_or_failed_probe(tmp_path, monkeypatch, probe, probe_rc, reason):
+    module = load()
+    executor = Executor(module, monkeypatch, tmp_path)
+    try:
+        executor.probe = probe
+        executor.probe_rc = probe_rc
+        with pytest.raises(module.Refused, match=f"^{reason}$") as refused:
+            module.ci_apply(executor.home, PAYLOAD)
+        assert refused.value.components["engine"] == {"result": "refused", "reason": reason}
+        assert not (executor.home / module.LAST_SUCCESS).exists()
+    finally:
+        executor.close()
 
 
 def test_apply_refuses_without_the_ci_users_system_manager(tmp_path, monkeypatch):
     module = load()
     executor = Executor(module, monkeypatch, tmp_path)
-    monkeypatch.setattr(module, "ci_environment", lambda home: {"XDG_RUNTIME_DIR": str(tmp_path / "absent")})
-    with pytest.raises(module.Refused, match="^user_manager_unavailable$"):
-        module.ci_apply(executor.home, PAYLOAD)
-    assert executor.calls == []
+    try:
+        monkeypatch.setattr(module, "ci_environment", lambda home: {"XDG_RUNTIME_DIR": str(tmp_path / "absent")})
+        with pytest.raises(module.Refused, match="^user_manager_unavailable$"):
+            module.ci_apply(executor.home, PAYLOAD)
+        assert executor.calls == []
+    finally:
+        executor.close()
 
 
-def test_stop_proves_no_unit_and_no_container_remains(tmp_path, monkeypatch):
+# --- Verified stop, OS runtime tolerance, failure probes, and restart after stop ---
+
+def test_stop_permits_lingering_os_services_preserves_state_and_reapply_restarts_cleanly(tmp_path, monkeypatch):
     module = load()
     executor = Executor(module, monkeypatch, tmp_path)
-    module.ci_apply(executor.home, PAYLOAD)
-    executor.mutating.clear()
-    assert module.ci_stop(executor.home, {}) == {"result": "stopped", "components": {"engine": {"result": "stopped"}}}
-    assert executor.mutating == [["systemctl", "--user", "stop", "dagger-engine.service"]] and not executor.socket.exists()
-    assert (executor.home / ".local/share/dagger-ci/engine.json").exists()
-    executor.running = True
-    with pytest.raises(module.Refused, match="^executor_still_running$"):
-        module.ci_stop(executor.home, {})
+    try:
+        assert module.ci_apply(executor.home, PAYLOAD)["result"] == "applied"
+        receipt_path = executor.home / module.LAST_SUCCESS
+        receipt_before = receipt_path.read_bytes()
+        executor.mutating.clear()
+        executor.download_count = 0
+
+        # Low space does not block stop; lingering init.scope + dbus-broker.service + systemd-* are allowed.
+        executor.free = 0
+        executor.os_units = ["init.scope", "dbus-broker.service", "systemd-tmpfiles-clean.service"]
+        stopped = module.ci_stop(executor.home, {})
+        assert stopped == {"schema_version": 1, "result": "stopped", "components": {"engine": {"result": "stopped"}}}
+        assert not executor.socket_path.exists()
+        assert (executor.home / ".local/share/dagger-ci/engine.json").exists()
+        assert receipt_path.read_bytes() == receipt_before
+
+        # Reapply after stop restores service without redownloading, resyncing, pulling, or reloading.
+        # With 2 GiB used, (25 - 2) + 8 = 31 GiB free is required; 30 GiB refuses cleanly.
+        executor.free = 30 * GIB
+        with pytest.raises(module.Refused, match="^disk_headroom_lost$"):
+            module.ci_apply(executor.home, PAYLOAD)
+        executor.free = 31 * GIB
+        executor.mutating.clear()
+        restarted = module.ci_apply(executor.home, PAYLOAD)
+        assert restarted["result"] == "applied"
+        assert {name: item["result"] for name, item in restarted["components"].items()} == {
+            "cli": "already_current", "sdk": "already_current", "engine": "applied"
+        }
+        assert executor.download_count == 0
+        assert executor.mutating == [["systemctl", "--user", "start", "dagger-engine.service"]]
+    finally:
+        executor.close()
 
 
-def test_runtime_files_must_pin_the_installed_sdk_version(monkeypatch):
+def test_stop_fails_closed_on_active_scope_container_process_live_socket_or_failed_probes(tmp_path, monkeypatch):
     module = load()
-    monkeypatch.setattr(module, "DAGGER_VERSION", "0.21.11")
+    executor = Executor(module, monkeypatch, tmp_path)
+    try:
+        assert module.ci_apply(executor.home, PAYLOAD)["result"] == "applied"
+
+        # 1. Running executor scope remains.
+        executor.extra_units = ["libpod-abc123.scope"]
+        with pytest.raises(module.Refused, match="^executor_still_running$"):
+            module.ci_stop(executor.home, {})
+        executor.extra_units = []
+
+        # 2. Failed podman ps probe cannot prove stop.
+        executor.podman_ps_rc = 125
+        with pytest.raises(module.Refused, match="^executor_still_running$"):
+            module.ci_stop(executor.home, {})
+        executor.podman_ps_rc = 0
+
+        # 3. Failed systemctl list-units probe cannot prove stop.
+        executor.list_units_rc = 1
+        with pytest.raises(module.Refused, match="^executor_still_running$"):
+            module.ci_stop(executor.home, {})
+        executor.list_units_rc = 0
+
+        # 4. Rogue CI workload process remains.
+        executor.ci_processes = ["pid:4242:dagger-engine"]
+        with pytest.raises(module.Refused, match="^executor_still_running$"):
+            module.ci_stop(executor.home, {})
+        executor.ci_processes = []
+
+        # 5. Live listening socket remains even if systemd claims inactive.
+        live = bind_unix_socket(executor.socket_path)
+        try:
+            orig_stop = executor._stop_engine
+
+            def stop_leaving_socket():
+                executor.active = False
+                executor.active_state = "inactive"
+                executor.sub_state = "dead"
+
+            monkeypatch.setattr(executor, "_stop_engine", stop_leaving_socket)
+            with pytest.raises(module.Refused, match="^executor_still_running$"):
+                module.ci_stop(executor.home, {})
+            monkeypatch.setattr(executor, "_stop_engine", orig_stop)
+        finally:
+            if live is not None:
+                live.close()
+    finally:
+        executor.close()
+
+
+def test_unexpected_ci_processes_allows_os_units_and_catches_workload_processes(tmp_path):
+    module = load()
+    proc = tmp_path / "proc"
+    proc.mkdir()
+    uid = 2000
+
+    def add_proc(pid: int, ppid: int, proc_uid: int, name: str, cgroup: str):
+        d = proc / str(pid)
+        d.mkdir()
+        (d / "status").write_text(f"Name:\t{name}\nPPid:\t{ppid}\nUid:\t{proc_uid}\t{proc_uid}\t{proc_uid}\t{proc_uid}\n")
+        (d / "cgroup").write_text(f"0::{cgroup}\n")
+
+    # Allowed OS units for uid 2000.
+    add_proc(100, 1, uid, "systemd", f"/user.slice/user-{uid}.slice/user@{uid}.service/init.scope")
+    add_proc(101, 100, uid, "(sd-pam)", f"/user.slice/user-{uid}.slice/user@{uid}.service/init.scope")
+    add_proc(102, 100, uid, "dbus-broker", f"/user.slice/user-{uid}.slice/user@{uid}.service/session.slice/dbus-broker.service")
+    # Self process (running ci_stop) and other user's process.
+    add_proc(500, 499, uid, "python3", "/user.slice/user-1000.slice/user@1000.service/app.slice/herdr.service")
+    add_proc(600, 1, 1000, "chrome", "/user.slice/user-1000.slice/user@1000.service/app.slice/chrome.scope")
+
+    assert module.unexpected_ci_processes(uid, proc_root=proc, self_pid=500) == []
+
+    # Rogue workload process in dagger-engine or libpod scope -> caught!
+    add_proc(700, 100, uid, "buildkitd", f"/user.slice/user-{uid}.slice/user@{uid}.service/libpod-123.scope")
+    assert module.unexpected_ci_processes(uid, proc_root=proc, self_pid=500) == ["pid:700:buildkitd"]
+
+    # Missing /proc -> None (fail closed).
+    assert module.unexpected_ci_processes(uid, proc_root=tmp_path / "missing", self_pid=500) is None
+
+
+# --- SDK runtime inputs, pins, contract, Quadlet dry-run, and isolated chezmoi install ---
+
+def test_runtime_files_verify_pyproject_and_lock_together(monkeypatch, tmp_path):
+    module = load()
+    assert module.validate_runtime_files(PAYLOAD)["pyproject_sha256"] == hashlib.sha256(PYPROJECT.encode()).hexdigest()
+
+    # Mismatched pyproject.toml even when uv.lock matches -> refused!
+    bad_pyproject = PYPROJECT.replace("0.21.10", "0.21.11")
     with pytest.raises(module.Refused, match="^sdk_pin_mismatch$"):
-        module.runtime_files()
+        module.validate_runtime_files({"pyproject.toml": bad_pyproject, "uv.lock": LOCKFILE})
+
+    # Mismatched uv.lock -> refused!
+    bad_lock = LOCKFILE.replace('version = "0.21.10"', 'version = "0.21.11"')
+    with pytest.raises(module.Refused, match="^sdk_pin_mismatch$"):
+        module.validate_runtime_files({"pyproject.toml": PYPROJECT, "uv.lock": bad_lock})
+
+    # Unrelated project name in uv.lock -> refused!
+    unlinked_lock = LOCKFILE.replace("dotfiles-ai-continuous-validation-dagger", "other-project")
+    with pytest.raises(module.Refused, match="^sdk_pin_mismatch$"):
+        module.validate_runtime_files({"pyproject.toml": PYPROJECT, "uv.lock": unlinked_lock})
 
 
 def test_pins_match_the_inventory_the_backend_and_the_runtime_lockfile():
     module = load()
     inventory = next(line for line in (ROOT / "docs/UPDATES.md").read_text().splitlines()
                      if line.startswith("| Dagger CI executor |"))
-    for pin in (module.DAGGER_VERSION, module.CLI_ARCHIVE_SHA256, module.CLI_BINARY_SHA256, module.ENGINE_IMAGE):
+    for pin in (
+        module.DAGGER_VERSION, module.CLI_ARCHIVE_SHA256, module.CLI_BINARY_SHA256,
+        module.ENGINE_IMAGE, module.ENGINE_MANIFEST_DIGEST,
+    ):
         assert pin in inventory
     backend = ROOT / "private_dot_config/dotfiles-ai/continuous_validation/dagger_backend.py"
     assert f'DAGGER_VERSION = "{module.DAGGER_VERSION}"' in backend.read_text()
     assert tomllib.loads((RUNTIME / "pyproject.toml").read_text())["project"]["dependencies"] == [
-        f"dagger-io=={module.DAGGER_VERSION}"]
+        f"dagger-io=={module.DAGGER_VERSION}"
+    ]
     locked = tomllib.loads((RUNTIME / "uv.lock").read_text())["package"]
     assert [package["version"] for package in locked if package["name"] == "dagger-io"] == [module.DAGGER_VERSION]
     assert module.runtime_files() == {name: (RUNTIME / name).read_text() for name in PAYLOAD}
@@ -468,29 +1232,100 @@ def test_every_refusal_reason_is_documented_in_the_contract():
     assert len(documented) == len(set(documented)) and set(documented) == raised
 
 
-def test_installer_is_managed_only_on_the_linux_arm64_workstation():
+def test_quadlet_units_pass_generator_dry_run_when_installed(tmp_path):
+    quadlet = Path("/usr/lib/podman/quadlet")
+    if not quadlet.is_file():
+        pytest.skip("podman quadlet generator not installed")
+    module = load()
+    (tmp_path / "dagger-engine.volume").write_text(module.VOLUME_UNIT)
+    (tmp_path / "dagger-engine.container").write_text(module.CONTAINER_UNIT)
+    result = subprocess.run(
+        [str(quadlet), "-user", "-dryrun"],
+        env={"QUADLET_UNIT_DIRS": str(tmp_path), "PATH": "/usr/bin:/bin"},
+        capture_output=True, text=True, check=True,
+    )
+    assert "---dagger-engine-volume.service---" in result.stdout
+    assert "---dagger-engine.service---" in result.stdout
+    assert "WantedBy=default.target" in result.stdout
+    assert "Requires=dagger-engine-volume.service" in result.stdout
+
+
+def test_installer_and_sdk_runtime_selection_for_linux_arm64_workstation_only():
     def managed(data):
-        return subprocess.run(["chezmoi", "-S", str(ROOT), "--config", "/dev/null", "--config-format", "toml",
-                               "--override-data", json.dumps(data), "managed"], check=True, capture_output=True,
-                              text=True).stdout.splitlines()
+        return set(subprocess.run(
+            ["chezmoi", "-S", str(ROOT), "--config", "/dev/null", "--config-format", "toml",
+             "--override-data", json.dumps(data), "managed"],
+            check=True, capture_output=True, text=True,
+        ).stdout.splitlines())
 
     def workstation(**dotfiles_ai):
-        return {"chezmoi": {"os": "linux", "arch": "arm64"},
-                "dotfiles_ai": {"linux_workstation": {"enabled": True}, **dotfiles_ai}}
+        return {
+            "chezmoi": {"os": "linux", "arch": "arm64"},
+            "dotfiles_ai": {"linux_workstation": {"enabled": True}, **dotfiles_ai},
+        }
 
-    assert ".local/bin/ci-executor" in managed(workstation())
-    assert ".local/bin/ci-executor" not in managed({**workstation(), "chezmoi": {"os": "linux", "arch": "amd64"}})
-    assert ".local/bin/ci-executor" not in managed({**workstation(), "chezmoi": {"os": "darwin", "arch": "arm64"}})
-    assert ".local/bin/ci-executor" not in managed({
-        **workstation(), "dotfiles_ai": {"linux_workstation": {"enabled": False}, "remote_user_environment": {"enabled": True}}})
+    ws_managed = managed(workstation())
+    expected_assets = {
+        ".local/bin/ci-executor",
+        ".config/dotfiles-ai/continuous_validation/dagger_runtime/pyproject.toml",
+        ".config/dotfiles-ai/continuous_validation/dagger_runtime/uv.lock",
+    }
+    assert expected_assets <= ws_managed
+    # Keep root manifests and unrelated continuous_validation adapters outside selection.
+    assert "pyproject.toml" not in ws_managed and "uv.lock" not in ws_managed
+    assert ".config/dotfiles-ai/continuous_validation/dagger_backend.py" not in ws_managed
+    assert ".config/dotfiles-ai/continuous_validation/runner.py" not in ws_managed
+
+    # Other targets gain no executor.
+    for other in (
+        {**workstation(), "chezmoi": {"os": "linux", "arch": "amd64"}},
+        {**workstation(), "chezmoi": {"os": "darwin", "arch": "arm64"}},
+        {**workstation(), "dotfiles_ai": {"linux_workstation": {"enabled": False}, "remote_user_environment": {"enabled": True}}},
+        {**workstation(), "dotfiles_ai": {"linux_workstation": {"enabled": False}, "headless_server": {"enabled": True}}},
+    ):
+        other_managed = managed(other)
+        assert ".local/bin/ci-executor" not in other_managed
+        if other["chezmoi"]["os"] == "linux":
+            assert ".config/dotfiles-ai/continuous_validation/dagger_runtime/uv.lock" not in other_managed
 
 
-def test_installed_script_reports_as_a_process_without_side_effects(tmp_path):
-    before = sorted(path.name for path in tmp_path.iterdir())
-    result = subprocess.run([sys.executable, "-I", str(SCRIPT)], env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
-                            capture_output=True, text=True, timeout=60, check=True)
+def test_clean_isolated_chezmoi_render_runs_installed_command_without_checkout(tmp_path):
+    dest = tmp_path / "home"
+    dest.mkdir(mode=0o700)
+    data = {
+        "chezmoi": {"os": "linux", "arch": "arm64"},
+        "dotfiles_ai": {"linux_workstation": {"enabled": True}},
+    }
+    targets = [
+        dest / ".local/bin/ci-executor",
+        dest / ".config/dotfiles-ai/continuous_validation/dagger_runtime",
+    ]
+    subprocess.run(
+        ["chezmoi", "-S", str(ROOT), "-D", str(dest),
+         "--persistent-state", str(tmp_path / "chezmoi-state.boltdb"),
+         "--config", "/dev/null", "--config-format", "toml",
+         "--override-data", json.dumps(data), "apply", "--no-tty", "--exclude", "scripts", "-P",
+         *(str(t) for t in targets)],
+        check=True, capture_output=True, text=True,
+    )
+    installed_script = dest / ".local/bin/ci-executor"
+    installed_pyproject = dest / ".config/dotfiles-ai/continuous_validation/dagger_runtime/pyproject.toml"
+    installed_lock = dest / ".config/dotfiles-ai/continuous_validation/dagger_runtime/uv.lock"
+    assert installed_script.is_file() and os.access(installed_script, os.X_OK)
+    assert installed_pyproject.read_text() == (RUNTIME / "pyproject.toml").read_text()
+    assert installed_lock.read_text() == (RUNTIME / "uv.lock").read_text()
+
+    # Compile rendered script under isolated Python and run from an isolated cwd outside the repo.
+    compile(installed_script.read_text(), str(installed_script), "exec")
+    before = sorted(p.relative_to(dest).as_posix() for p in dest.rglob("*"))
+    result = subprocess.run(
+        [sys.executable, "-I", str(installed_script)],
+        cwd=str(dest), env={"HOME": str(dest), "PATH": "/usr/bin:/bin"},
+        capture_output=True, text=True, timeout=60, check=True,
+    )
     report = json.loads(result.stdout)
     assert report["result"] == "reported" and result.stderr == ""
     assert [step["id"] for step in report["root_steps"]] == ["ci_user", "linger", "disk"]
-    assert sorted(path.name for path in tmp_path.iterdir()) == before
-    compile(SCRIPT.read_text(), str(SCRIPT), "exec")
+    assert report["pins"]["sdk_pyproject_sha256"] == hashlib.sha256(installed_pyproject.read_bytes()).hexdigest()
+    assert report["pins"]["sdk_lock_sha256"] == hashlib.sha256(installed_lock.read_bytes()).hexdigest()
+    assert sorted(p.relative_to(dest).as_posix() for p in dest.rglob("*")) == before

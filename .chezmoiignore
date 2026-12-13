@@ -236,6 +236,12 @@ install-dbsctr-quality-services.sh
 !.config/dotfiles-ai/continuous_validation
 .config/dotfiles-ai/continuous_validation/*
 !.config/dotfiles-ai/continuous_validation/feedback.py
+{{ if and $workstation (eq .chezmoi.arch "arm64") (not .dotfiles_ai.remote_user_environment.enabled) (not .dotfiles_ai.headless_server.enabled) }}
+!.config/dotfiles-ai/continuous_validation/dagger_runtime
+.config/dotfiles-ai/continuous_validation/dagger_runtime/*
+!.config/dotfiles-ai/continuous_validation/dagger_runtime/pyproject.toml
+!.config/dotfiles-ai/continuous_validation/dagger_runtime/uv.lock
+{{ end }}
 {{ if or .dotfiles_ai.remote_user_environment.enabled $workstation }}
 !.config/dotfiles-ai/workflow-policy.json
 {{ end }}
@@ -289,7 +295,7 @@ install-guest-development-tools.sh
 {{ end }}
 
 # The CI executor installer targets the Linux ARM64 workstation only.
-{{ if not (and $workstation (eq .chezmoi.arch "arm64")) }}
+{{ if not (and $workstation (eq .chezmoi.arch "arm64") (not .dotfiles_ai.remote_user_environment.enabled) (not .dotfiles_ai.headless_server.enabled)) }}
 .local/bin/ci-executor
 {{ end }}
 

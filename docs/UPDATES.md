@@ -405,7 +405,7 @@ Worktrunk need the reviewed pin/qualification procedure below, not a generic
 | Inference providers and local models | [Defaults](../.chezmoidata.toml), [managed configuration](../.chezmoitemplates/opencode.json.tmpl) and [agent definitions](../private_dot_config/opencode/agents/) select hosted model IDs and optional LM Studio models. IDs such as an `@default` model are service selections, not immutable artifact checksums. Report configured identities without issuing paid requests; separately qualify availability, capabilities and any changed model behavior. LM Studio owns its installation and model downloads. |
 | Optional PostgreSQL/pgvector build | [Containerfile](../dot_local/share/pm-kernel/Containerfile.pgvector) pins the PostgreSQL 19beta3 base digest, development-package version and pgvector 0.8.6 source tuple. [Image builder](../dot_local/bin/executable_pm-postgres-image-build) owns building; configured runtime image selection is separate. Build tools still resolve from the package repository. Image rebuild, data migration, backup and service activation each require their own reviewed scope. |
 | Optional Atuin server | [Quadlet](../private_dot_config/containers/systemd/atuin.container) pins Atuin 18.17.1 by image digest and stores SQLite state. This is distinct from the platform's Atuin client owner; changing a client does not update or qualify the server. Preserve server data and review compatibility before container replacement. |
-| Dagger CI executor | The [installer](../dot_local/bin/executable_ci-executor) on the Linux ARM64 workstation owns the executor's pins: Dagger CLI 0.21.10 (release archive SHA-256 `d1b20d4b8815badc5a8478e7c8fc1031c355c02a7c1beb05509aff32965dc58e`, binary SHA-256 `67e1568cb0908ab99e279984a455dc6cacd2e98f8e06d10f2d634fea82c6b47f`), `dagger-io` 0.21.10 from the [committed runtime lockfile](../private_dot_config/dotfiles-ai/continuous_validation/dagger_runtime/uv.lock), and the engine image `registry.dagger.io/engine@sha256:2a7c054e0864e297671c24a0726ebf1c9747d70291b8843b1726daaff200a334`. Podman, systemd, uv and the system Python stay host prerequisites with their existing owners. A pin changes only together with the [bootstrap contract](specs/dotfiles_ai_distribution/features/ci-executor-bootstrap.md), the requalification the continuous validation Profile requires and a repeated real apply. The installer never performs the owner's root steps.
+| Dagger CI executor | The [installer](../dot_local/bin/executable_ci-executor) on the Linux ARM64 workstation owns the executor's pins together with the managed [SDK project](../private_dot_config/dotfiles-ai/continuous_validation/dagger_runtime/pyproject.toml) and [runtime lockfile](../private_dot_config/dotfiles-ai/continuous_validation/dagger_runtime/uv.lock): Dagger CLI 0.21.10 (release archive SHA-256 `d1b20d4b8815badc5a8478e7c8fc1031c355c02a7c1beb05509aff32965dc58e`, binary SHA-256 `67e1568cb0908ab99e279984a455dc6cacd2e98f8e06d10f2d634fea82c6b47f`), `dagger-io` 0.21.10 from the frozen lock, and the engine image index `registry.dagger.io/engine@sha256:2a7c054e0864e297671c24a0726ebf1c9747d70291b8843b1726daaff200a334` (`linux/arm64` manifest `sha256:ed032251c9adb0b1ecf2836d8187bae024f4600c55dcb6142a9f3f15e7b2d9b3`). Podman, systemd, uv and the system Python stay host prerequisites with their existing owners. A pin changes only together with the [bootstrap contract](specs/dotfiles_ai_distribution/features/ci-executor-bootstrap.md), the requalification the continuous validation Profile requires and a repeated real apply. The installer never performs the owner's root steps. |
 | Optional Omarchy security toolchain | Default-off `blackarch.enabled` gate. The [installer](../run_onchange_after_install-blackarch-toolchain.sh.tmpl) jointly owns the pinned BlackArch `strap.sh` SHA-256 and the curated pacman package list; a strap refresh reviews the new upstream script and re-pins its SHA-256 in the same change, and package-list edits re-trigger the `run_onchange` installer. pacman (official `extra` plus BlackArch repository) owns installed tools on the opting-in host; the pinned security-toolkit runtime stays the exclusive owner of Semgrep CE/Gitleaks/OSV-Scanner and is never installed through this path. AUR-only additions are host operator choices, not source-owned. The [contract](specs/dotfiles_ai_distribution/features/omarchy-security-toolchain.md) owns authorization and evidence boundaries. |
 | Reranker Python closure | [Requirements input](specs/dbsctr_knowledge_store/DKS-003.reranker-requirements.in), [macOS ARM64 hash lock](specs/dbsctr_knowledge_store/DKS-003.reranker-macos-arm64-py312.lock) and [runtime/model manifest](../private_dot_config/dotfiles-ai/knowledge/reranker-space.json.tmpl) jointly own Python 3.12.11, torch 2.9.1, transformers 5.5.0, tokenizers 0.22.2 and safetensors 0.7.0. Preserve artifact/model revisions and activation benchmark boundaries; a different global Python or package set is not equivalent. |
 | Jira and native platform utilities | Jira `acli`, Git/gh, lsof, xz, native mount tools and Apple Swift/SDK are prerequisites with their existing platform owners. [Jira adapter](../dot_local/bin/executable_pm-jira.tmpl) and [Host build hook](../run_onchange_before_build-herdr-host.sh.tmpl) define consumers. Updating the CLI/compiler does not grant authentication, publication, signing, app registration or process-control authority. |
@@ -649,18 +649,31 @@ declared and they are missing.
 The [bootstrap contract](specs/dotfiles_ai_distribution/features/ci-executor-bootstrap.md)
 is normative. `ci-executor` reports by default and changes nothing.
 
-1. Run `ci-executor`. It lists outstanding root steps with their exact
-   commands, free disk, the Podman version, pin drift against the last apply,
-   and what an apply would change.
-2. Perform the printed root steps: create the `ci-executor` account with
-   subordinate ID ranges, enable lingering for it, and grow the guest disk
-   until at least 40 GiB are free. The installer never performs these.
+1. Run `ci-executor`. It reports outstanding root steps, disk headroom, the
+   Podman version, pin drift (`unknown` while the CI user's private
+   `last-success.json` is inaccessible from the owner account), and planned
+   changes without prompting, downloading or writing files.
+2. Perform the owner root steps: create the `ci-executor` account with
+   subordinate ID ranges, enable lingering for it, and grow the guest disk by
+   at least 40 GiB (150 GiB to at least 190 GiB) then extend the backing
+   partition and CI filesystem so at least 40 GiB are free for initial
+   provisioning. The installer prints guest resize commands only for a verified
+   last partition on a single disk and never performs root steps.
 3. Run `sudo -v && ci-executor --apply` in one terminal. The installer acts
-   as the CI user through `sudo -n`, which fails instead of prompting.
-4. Read the result: `applied` once, then `already_current` on a second apply.
-   A `refused` result names its reason in the contract's failure table.
-5. Stop the executor with `ci-executor --stop`. Retirement is that stop,
-   followed by removing the account; no other host state exists.
+   as `ci-executor` through `sudo -n`, verifies CLI, frozen SDK and pinned
+   engine index plus `linux/arm64` manifest, reloads the user manager to
+   generate the Quadlet units (never `systemctl enable`), verifies the private
+   Unix socket and SDK probe, and writes `~ci-executor/.local/state/dagger-ci/last-success.json`.
+   Reapply checks total CI usage against the 25 GiB budget plus 8 GiB free floor.
+4. Read the result on stdout: `applied` once, then `already_current` on an
+   unchanged reapply (no writes or receipt updates). A `refused` result names
+   its reason in the contract's failure table without overwriting prior
+   last-success evidence.
+5. Stop the executor with `ci-executor --stop` (works even under disk pressure
+   and permits the lingering user manager and ordinary OS services). Reapply
+   restores and verifies service without reinstalling current components.
+   Retirement requires explicit owner authorization: verify stop, disable
+   lingering, then remove the `ci-executor` account, ranges and owned data.
 
 ## Managed DVC owner and update boundary
 
