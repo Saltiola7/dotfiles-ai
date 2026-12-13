@@ -1,0 +1,12 @@
+{{- $options := .dotfiles_ai.engineering_ticket_upkeep -}}
+{{- if not (and (kindIs "bool" $options.enabled) (kindIs "bool" $options.install_acli)) -}}
+  {{- fail "engineering_ticket_upkeep: enabled and install_acli must be boolean" -}}
+{{- end -}}
+{{- $workstation := .dotfiles_ai.linux_workstation.enabled -}}
+{{- $remote := .dotfiles_ai.remote_user_environment.enabled -}}
+{{- $eligible := and (eq .chezmoi.os "linux") (eq .dotfiles_ai.headless_server.enabled false)
+     (kindIs "bool" $workstation) (kindIs "bool" $remote) (ne $workstation $remote)
+     (or (eq .chezmoi.arch "amd64") (and $workstation (eq .chezmoi.arch "arm64"))) -}}
+{{- $enabled := and $eligible $options.enabled -}}
+{{- $settings := dict "schema_version" 1 "enabled" $enabled "install_acli" (and $enabled $options.install_acli) -}}
+{{- dict "eligible" $eligible "settings" $settings | toJson -}}

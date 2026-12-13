@@ -38,6 +38,11 @@ enabled = false
 [data.dotfiles_ai.jfrog_cli]
 enabled = false
 
+# Install the offline package. The private Jira CLI also needs enabled = true.
+[data.dotfiles_ai.engineering_ticket_upkeep]
+enabled = false
+install_acli = false
+
 [data.dotfiles_ai.history_projection]
 enabled = false
 
