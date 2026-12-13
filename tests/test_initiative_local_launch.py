@@ -294,8 +294,8 @@ def test_import_reaches_final_push_without_publishing_discovery_branch(launch, c
     base = helper.git(worktree, "rev-parse", "origin/main").stdout.strip()
     monkeypatch.setattr(helper, "github_remote_head", lambda root, url, ref, env:
                         helper.git(root, "ls-remote", "--heads", url, ref).stdout.split())
-    monkeypatch.setattr(helper, "push_github_branch", lambda root, url, branch, env:
-                        helper.git(root, "push", url, f"HEAD:{branch}"))
+    monkeypatch.setattr(helper, "push_github_branch", lambda root, url, branch, env, head, before_issue:
+                        helper.git(root, "push", url, f"{head}:refs/heads/{branch}"))
     monkeypatch.setattr(helper, "deliver_draft_pr", lambda *args:
                         {"number": 1, "url": "https://github.com/example/test/pull/1", "draft": True})
     path, record = helper.load(worktree)

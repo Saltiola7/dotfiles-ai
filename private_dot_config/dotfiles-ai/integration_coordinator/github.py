@@ -9,7 +9,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 import base64
 import binascii
-from contextlib import AbstractContextManager, ExitStack
+from contextlib import AbstractContextManager, ExitStack, nullcontext
 import datetime as dt
 import hashlib
 import io
@@ -717,6 +717,35 @@ class InitiativeGuard(Protocol):
                  reservation: r.NativeReservation | None) -> AbstractContextManager[None]: ...
 
 
+def initiative_transition(request: r.AppendRequest) -> tuple[str, r.Ticket, r.Obligation]:
+    """Resolve the subject of a replay-validated control append from its preimage."""
+    action = request.state.action
+    assert action is not None
+    if action.kind == "admit":
+        ticket, obligation, _proof = action.args
+        assert isinstance(ticket, r.Ticket) and isinstance(obligation, r.Obligation)
+        if len(request.parents) != 1:
+            raise c.Unavailable("initiative_local_operation_unqualified")
+        operation = "admit"
+    else:
+        if action.kind not in {"claim", "bind_projection", "bind_candidate", "invalidate", "failure",
+                               "park_queued", "reserve_native", "uncertain", "no_effect", "native_rejected",
+                               "no_effect_reprepare", "delivery", "archive"}:
+            raise c.Unavailable("initiative_local_operation_unqualified")
+        if action.kind == "reserve_native" and (
+                action.args[2] != "merge" or not isinstance(action.args[4], r.OperatorInvocation)):
+            raise c.Unavailable("initiative_local_operation_unqualified")
+        handle = action.args[0]
+        assert isinstance(handle, str)
+        ticket = request.before.ticket(handle)
+        obligation = request.before.obligation(ticket.obligation_handle)
+        operation = "advance"
+    if (ticket.delivery_mode != "ordinary" or ticket.guarded_refresh or ticket.predecessor is not None
+            or obligation.current_ticket != ticket.handle or obligation.repair_count or obligation.repair_owner):
+        raise c.Unavailable("initiative_local_operation_unqualified")
+    return operation, ticket, obligation
+
+
 def verify_introduction(values: Sequence[object], repository: str, pr_number: int, merged_at: str) -> str:
     if len(values) != 1: raise c.Unavailable("native_introducing_pr_ambiguous")
     item = _object(values[0]); base = _object(item.get("base"))
@@ -1028,20 +1057,13 @@ class GitHub:
 
     def append(self, request: r.AppendRequest) -> str:
         guard = self._initiative_access(self._live())
-        admission: tuple[r.Ticket, r.Obligation] | None = None
-        if guard is not None:
-            action = request.state.action
-            assert action is not None
-            if (action.kind in {"repair_owner", "supersede", "validation_repair", "projection", "operator"}
-                    or action.kind == "reserve_native" and (action.args[2] != "merge"
-                    or not isinstance(action.args[4], r.OperatorInvocation))):
-                raise c.Unavailable("initiative_local_operation_unqualified")
-            if action.kind == "admit":
-                ticket, obligation, _proof = action.args
-                assert isinstance(ticket, r.Ticket) and isinstance(obligation, r.Obligation)
-                if ticket.delivery_mode != "ordinary" or ticket.guarded_refresh or len(request.parents) != 1:
-                    raise c.Unavailable("initiative_local_operation_unqualified")
-                admission = ticket, obligation
+        subject = initiative_transition(request) if guard is not None else None
+
+        def fence() -> AbstractContextManager[None]:
+            if guard is None or subject is None:
+                return nullcontext()
+            return guard(*subject, None)
+
         if (request.control_branch != self.enrollment.control_branch or request.state.target.repository != self.enrollment.repository
                 or request.state.target.root_oid != self.enrollment.root_oid or request.state.target.policy_digest != self.enrollment.policy_digest):
             raise c.Conflict("control_append_binding")
@@ -1078,12 +1100,7 @@ class GitHub:
                 "variables": {"input": request.graphql()},
             }
             result: dict[str, object] | None = None
-            with ExitStack() as stack:
-                if admission is not None and guard is not None:
-                    try:
-                        stack.enter_context(guard("admit", *admission, None))
-                    except OSError:
-                        raise c.Unavailable("initiative_private_authority_unavailable") from None
+            with fence():
                 try:
                     result = _object(self.transport.request("POST", "graphql", payload))
                 except ApiFailure as error:
@@ -1101,13 +1118,17 @@ class GitHub:
                 except (UnicodeError, ValueError, binascii.Error) as error: raise c.Invalid("control_encoding_invalid") from error
                 entries.append({"path": path, "mode": "100644", "type": "blob", "content": content})
             entries.extend({"path": path, "mode": "100644", "type": "blob", "sha": None} for path in request.deletions)
-            tree = _object(self._write("POST", "git/trees", {"base_tree": self.git_commit(request.expected_head).tree, "tree": entries}))
+            base_tree = self.git_commit(request.expected_head).tree
+            with fence():
+                tree = _object(self._write("POST", "git/trees", {"base_tree": base_tree, "tree": entries}))
             tree_oid = _oid(tree.get("sha"))
-            created = _object(self._write("POST", "git/commits", {"message": "chore(integration): append retained state", "tree": tree_oid, "parents": list(request.parents)}))
+            with fence():
+                created = _object(self._write("POST", "git/commits", {"message": "chore(integration): append retained state", "tree": tree_oid, "parents": list(request.parents)}))
             commit = _oid(created.get("sha"))
             if self.git_commit(commit).parents != request.parents or self.git_commit(commit).tree != tree_oid:
                 raise c.Ambiguous("control_append_uncertain")
-            self._write("PATCH", "git/refs/heads/" + urllib.parse.quote(request.control_branch, safe="/"), {"sha": commit, "force": False})
+            with fence():
+                self._write("PATCH", "git/refs/heads/" + urllib.parse.quote(request.control_branch, safe="/"), {"sha": commit, "force": False})
         observed = self.git_commit(commit)
         if observed.parents != request.parents or self.ref(request.control_branch) != commit:
             raise c.Ambiguous("control_append_uncertain")

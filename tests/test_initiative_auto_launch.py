@@ -118,6 +118,12 @@ def test_managed_registration_records_exact_grant_and_session(launch, monkeypatc
         draft = helper.ManagedInitiativeLaunch(identity, lambda: binding)
         with pytest.raises(RuntimeError, match="repository binding changed"):
             helper.command_begin(helper.parser().parse_args([*fixture.launch_argv, "--preflight"]), auto_launch=draft)
+        # An approved Auto grant keeps its delivery choice when new selections change.
+        monkeypatch.setattr(helper, "initiative_delivery_preference", lambda _: "draft_pr")
+        runtime = helper.ManagedInitiativeRuntime(checkout)
+        monkeypatch.setattr(runtime, "recipe", lambda: SimpleNamespace(forgejo=None))
+        with pytest.raises(RuntimeError, match="enrollment is unavailable"):
+            runtime.operator_identity()
     helper.command_begin(helper.parser().parse_args([*fixture.launch_argv, "--preflight"]), auto_launch=build)
     preflight = json.loads(capsys.readouterr().out)
     assert preflight["plan"]["integration_mode"] == delivery_mode
@@ -188,7 +194,7 @@ def test_github_evidence_requires_live_target_inclusion_not_just_a_delivered_tic
 
         def status(self, ticket, obligation_handle):
             assert (ticket, obligation_handle) == (obligation.current_ticket, obligation.handle)
-            value = SimpleNamespace(handle=ticket, state=self.state, admission_digest="f" * 64,
+            value = SimpleNamespace(handle=ticket, state=self.state, admission_digest="f" * 64, reservation=None,
                 source=self.observed_source, requester_digest=original.requester_digest,
                 obligation_handle=obligation.handle, delivery_mode=original.delivery_mode)
             return SimpleNamespace(ticket=value, obligation=obligation)
@@ -216,3 +222,47 @@ def test_github_evidence_requires_live_target_inclusion_not_just_a_delivered_tic
     native.observed_root = "0" * 40
     with pytest.raises(RuntimeError, match="initiative_native_outcome_unverified"):
         provider.observe_admission(activation)
+
+
+def test_lost_protected_response_is_observed_without_advancing_the_ledger(launch, monkeypatch):
+    from dataclasses import asdict
+    helper, fixture, _ = launch
+    owner = helper.integration_lifecycle_owner()
+    from integration_coordinator import core, initiative_controller as controller, runtime
+    from test_initiative_protected_delivery import Guard, LocalMutationGitHub, reserved_state
+
+    state = reserved_state(operator=True)
+    ticket = state.ticket("1" * 32)
+    obligation = state.obligation(ticket.obligation_handle)
+    request = runtime.Ticket(ticket.handle, obligation.handle, ticket.source, ticket.requester_digest)
+    packet = {"ticket_handle": ticket.handle,
+              "request": {"obligation": json.loads(runtime.encode(obligation)),
+                          "ticket": json.loads(runtime.encode(request))}}
+    activation = SimpleNamespace(target=controller.Target("https://github.com", ticket.source.repository,
+        "refs/heads/main"), activation_id="a" * 64)
+    forge = LocalMutationGitHub(state)
+    forge.initiative_guard = Guard(True)
+    assert ticket.reservation is not None
+    delivered = forge.merge(ticket, ticket.reservation)
+    forge.initiative_guard = Guard(False)
+    status = SimpleNamespace(ticket=ticket, obligation=obligation)
+    client = SimpleNamespace(configuration=lambda: (None, forge), status=lambda *_: status)
+    provider = helper.GitHubInitiativeEvidence()
+    root = fixture.native_task
+    store = owner.Custody(helper.common_git_dir(root).resolve())
+    monkeypatch.setattr(provider, "_subject", lambda _: (root, {}, packet, {}, forge.enrollment.root_oid))
+    monkeypatch.setattr(helper, "integration_native_client", lambda *_: nullcontext(client))
+    admission = provider.observe_admission(activation)
+    reconcile = forge.reconcile
+    monkeypatch.setattr(forge, "reconcile", lambda *_: replace(delivered, operation_id="b" * 32))
+    with pytest.raises(RuntimeError, match="initiative_native_outcome_unverified"):
+        provider.observe_delivery(activation, admission)
+    path = store.directory / "initiative-merge-observations" / activation.activation_id / core.identity(ticket.reservation)
+    assert not path.exists()
+    monkeypatch.setattr(forge, "reconcile", reconcile)
+    for _ in range(2):
+        # The positive native observation cannot retire a ticket or release
+        # a consumer while the protected delivery ledger still has its claim.
+        assert provider.observe_delivery(activation, admission) is None
+        assert json.loads(store._read(path))["delivery"] == json.loads(owner.canonical(asdict(delivered)))
+    assert forge.state == state and len(forge.writes) == 1 and not forge.initiative_guard.calls
