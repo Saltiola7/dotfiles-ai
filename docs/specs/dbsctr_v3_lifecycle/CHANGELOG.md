@@ -1,5 +1,36 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## Recover runtime gates after an interrupted feature publication
+
+`final-push --recover-published-runtime HEAD` can close an already-published
+follow-up after fresh, isolated Deploy/Operate checks at its exact recorded tip.
+Keep the original evidence and PR state. A newer default still needs its own CI.
+The [recovery procedure](features/published-feature-followup.md#recover-an-already-published-runtime-qualification)
+describes how to preserve the installed checksum. Source-only change.
+
+## SHARED-LANDING-002 — Guard recovery, failed-gate drift and schema-3 metadata
+
+Reconciled cleanly with `#476` on `main` (`e87b4564`) in `SHARED-LANDING-002-R2`.
+
+Follow-up after independent review of the merged offline frozen-batch-claim
+implementation on `main` (`53be5bba`). Fixes four contract violations and two
+hardening gaps, each covered by red-first regression tests:
+
+- Verify exclusive marker ownership before settling pending intents or
+  unresolved authorizations.
+- Recheck ownership and drift after a failed evidence decision so stale
+  surroundings invalidate instead of blaming the member, and lost markers hold.
+- Invalidate cleanly as `member_changed` when a frozen source branch is deleted
+  from `origin` instead of crashing on `git fetch`.
+- Enforce closed schema-3 fields, duplicate-key rejection and the 1 MiB record
+  bound in `load_batch`.
+- Report orphaned `.drained` seals and unresolved authorizations as `unsettled`
+  in `batch_claim_status` and `batch_claim_require_settled`, and fail closed on
+  unreadable cycle records in `batch_claim_view`.
+
+No gate exceptions, installation, provider call, live landing or publication.
+Rollback restores the previous commit; no record is migrated. Intended delivery
+is a draft PR into `main`, with completion at verified merge.
 ## WORKER-CONTINUATION-001 — Resume the original worker after a lost reply
 
 `97b8dae5` imports the reviewed scope; `22f8b71a` defines the recovery

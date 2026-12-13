@@ -9816,6 +9816,90 @@ os.execv({real_git!r}, [{real_git!r}, *args])
         self.assertEqual((json.loads(recovered.stdout)["recovery"], tools.status("plain")["status"],
                           tools.record("plain")["schema_version"]), ("no_pending", "unclaimed", 2))
 
+    def test_batch_frozen_claim_post_merge_guards(self):
+        fixture = self.batch_claim_fixture("p1", "p2", "p3", "p4", "p5", "p6")
+        tools = self.batch_claim_tools(fixture)
+        echo = {"echo": True}
+        failed = {"echo": True, "check": {"linux/test": {"conclusion": "failure"}}}
+        release = fixture.sandbox / "gate-release"
+
+        def marker_of(batch):
+            return [path for path in (fixture.claims / "markers").glob("*.json")
+                    if json.loads(path.read_text())["batch_id"] == batch][0]
+
+        # 1. Pending recovery must hold if a source marker is missing or tampered.
+        tools.create("rec")
+        tools.freeze("rec", tools.selection("p1", "p2"))
+        killed = tools.land("rec", {"0": echo}, ok=False, phase="after")
+        self.assertEqual(killed.returncode, -9)
+        marker = marker_of("rec")
+        kept = marker.read_bytes()
+        marker.unlink()
+        self.assertIn("claim marker is missing", tools.land("rec", None, ok=False).stderr)
+        self.assertTrue(tools.file("rec", ".pending").exists())
+        self.assertEqual(tools.record("rec")["sources"], [])
+        tools.keep(marker, kept)
+        self.assertEqual(tools.land("rec", None)["recovery"], "reconciled")
+
+        # 2. Failed evidence after drift must invalidate (not blame member), and lost marker must hold.
+        def during_failed(batch, members, change):
+            tools.create(batch)
+            tools.freeze(batch, tools.selection(*members))
+            calls = self.batch_claim_counts(fixture)[0]
+            release.unlink(missing_ok=True)
+            process = tools.spawn(batch, {"0": failed}, gate_release=str(release))
+            deadline = time.time() + 15
+            while self.batch_claim_counts(fixture)[0] == calls and time.time() < deadline:
+                time.sleep(0.02)
+            change(batch)
+            release.touch()
+            output, error = process.communicate(timeout=15)
+            return process.returncode, json.loads(output) if output else None, error
+
+        code, result, _error = during_failed("fdrift", ("p3",), lambda _b: self.batch_claim_advance(fixture, "p3"))
+        self.assertEqual((code, result["status"], result["outcome"], result["reason"]),
+                         (0, "closed", "invalidated", "member_changed"))
+
+        saved = {}
+        def lose(batch):
+            saved["path"], saved["bytes"] = marker_of(batch), marker_of(batch).read_bytes()
+            saved["path"].unlink()
+
+        code, result, error = during_failed("fmarker", ("p4",), lose)
+        self.assertEqual((code, result), (1, None))
+        self.assertIn("claim marker is missing", error)
+        self.assertEqual(tools.status("fmarker")["status"], "open")
+        self.assertEqual(tools.records("fmarker", "resolutions"), [])
+        tools.keep(saved["path"], saved["bytes"])
+        self.assertEqual(tools.land("fmarker", {"0": failed})["outcome"], "failed")
+
+        # 3. Deleted frozen branch on origin invalidates cleanly instead of crashing.
+        tools.create("gone")
+        tools.freeze("gone", tools.selection("p5"))
+        subprocess.run(["git", "push", "origin", ":dbsctr/test/p5"], cwd=self.repo, check=True, capture_output=True)
+        closed = tools.land("gone", {"0": echo})
+        self.assertEqual((closed["status"], closed["outcome"], closed["reason"]),
+                         ("closed", "invalidated", "member_changed"))
+
+        # 4. Schema-3 batch record rejects extra fields and duplicate keys.
+        tools.create("strict")
+        tools.freeze("strict", tools.selection("p6"))
+        record_path = tools.file("strict", ".json")
+        original = record_path.read_bytes()
+        extra = json.dumps({**json.loads(original), "unexpected": True}, sort_keys=True).encode() + b"\n"
+        tools.keep(record_path, extra)
+        self.assertIn("batch metadata is invalid", tools.land("strict", None, ok=False).stderr)
+        dup = original.rstrip(b"\n")[:-1] + b',"batch_id":"strict"}\n'
+        tools.keep(record_path, dup)
+        self.assertIn("batch metadata is invalid", tools.land("strict", None, ok=False).stderr)
+        tools.keep(record_path, original)
+
+        # 5. Unresolved authorization reports unsettled in status.
+        killed = tools.land("strict", {"0": echo}, ok=False, crash_after=[["batch_claim_store", 2]])
+        self.assertEqual(killed.returncode, -9)
+        self.assertEqual(tools.status("strict")["status"], "unsettled")
+        self.assertEqual(tools.land("strict", None)["recovery"], "not_issued")
+
     def test_batch_integration_creates_no_ff_merge_and_preview_is_ephemeral(self):
         bare = Path(self.temp.name) / "origin.git"
         subprocess.run(["git", "init", "--bare", str(bare)], check=True, capture_output=True)
