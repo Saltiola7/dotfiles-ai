@@ -34,18 +34,25 @@ class Route:
         identifier(r"[A-Za-z0-9._-]{1,80}", self.agent)
 
 
-def final_text(message: dict) -> str | None:
-    """Only one explicit text part in a completed answer, never tools or reasoning."""
-    stamp = message.get("time")
+def candidate_text(message: dict) -> str | None:
+    """Identify a submitted reply before validating its native timestamps."""
     parts = message.get("content")
     if (message.get("type") != "assistant" or message.get("finish") != "stop"
-            or not isinstance(stamp, dict) or type(stamp.get("created")) is not int
-            or type(stamp.get("completed")) is not int or stamp["completed"] < stamp["created"]
             or not isinstance(parts, list) or any(not isinstance(p, dict)
                 or p.get("type") not in ("reasoning", "text") for p in parts)):
         return None
     values = [p.get("text") for p in parts if p["type"] == "text"]
     return values[0] if len(values) == 1 and isinstance(values[0], str) else None
+
+
+def final_text(message: dict) -> str | None:
+    """Only one explicit text part in a completed answer, never tools or reasoning."""
+    stamp = message.get("time")
+    if (not isinstance(stamp, dict) or type(stamp.get("created")) is not int
+            or type(stamp.get("completed")) is not int
+            or not 0 < stamp["created"] <= stamp["completed"] <= core.MAX_INTEGER):
+        return None
+    return candidate_text(message)
 
 
 class Native:
@@ -167,9 +174,7 @@ class Native:
         # exact GET so a concurrent move cannot validate an old answer.
         producer = self.verify(route, worker)
         text = final_text(item)
-        core._integer(item["time"]["created"], since)
-        core._integer(item["time"]["completed"], item["time"]["created"])
-        core._require(text is not None and len(text.encode()) <= 2048
+        core._require(text is not None and len(text.encode()) <= 2048 and item["time"]["created"] >= since
                       and item["agent"] == route.agent and item["model"] == producer["model"], "relay_answer")
         usage = item.get("tokens")
         total = usage.get("total") if isinstance(usage, dict) else None

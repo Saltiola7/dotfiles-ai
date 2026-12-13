@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from test_session_relay import A, B, HEAD, ORIGIN, ROOT, Service, core, ic, session
+from test_session_relay import A, B, HEAD, ORIGIN, ROOT, Service, core, ic, session, wire
 from test_draft_batch_enroll import NOW, HeldWriter, accept, batch, enrolled, launch, managed_publication
 from integration_coordinator import relay_cli, relay_view as view
 
@@ -208,6 +208,10 @@ def test_linked_task_joins_only_verified_authorities_and_never_exports_local_joi
         else:
             assert match["owner"] == sid and match["task"] == "index"
         assert launch.checkout not in str(page)
+    service.sessions = {A: session(A)}
+    for selection in (view.Query(host="omarchy"), view.Query(host="omarchy", session=sid)):
+        missing = view.search({"omarchy": reader}, selection)
+        assert missing["coverage"] == "partial" and "task_context_unavailable" in missing["gaps"]["omarchy"]
     service.sessions = {sid: worker}
     service.witness = replace(service.witness, writer_digest="d" * 64)
     reader.client = type(service.client)("omarchy", service.witness, service)
@@ -230,6 +234,39 @@ def test_linked_task_joins_only_verified_authorities_and_never_exports_local_joi
     assert view.task(10, git, record, activation=activation, grant=grant)["owner"] is None
 
 
+@pytest.mark.parametrize("present_on", [None, 0, 1])
+def test_inventory_checks_assignment_presence_across_native_pages(monkeypatch, present_on):
+    service = Service()
+    target = ic.Target("https://forge.example.invalid", "example/fixture", "refs/heads/main")
+    approval = ic.Approval("1" * 64, target, "b" * 64, service.witness.writer_digest, (ic.Slice("index"),))
+    launch = ic.Launch("d" * 64, "2" * 40, "/private/checkout", "cycle", "build")
+    activation = ic.Activation.from_launch(approval, "index", launch, managed=True)
+    sid = activation.session_id
+    facts = {"owner": sid, "cycle": {"status": "verified"}, "discovery": {"slice": "index"}}
+    readers = {"omarchy": view.Reader(service.client, tasks={sid: (activation, facts)})}
+
+    def page(*, cursor, archived):
+        index = int(cursor is not None)
+        rows = [session(sid)] if present_on == index else [session(A if index else B)]
+        return rows, None if index else "next"
+
+    monkeypatch.setattr(service.client, "page", page)
+    query = view.Query(host="omarchy", session=sid)
+    first = view.search(readers, query)
+    assert first["cursor"] and not first["gaps"]
+    if present_on is None:
+        altered = json.loads(json.dumps(first["cursor"]))
+        altered["pages"]["omarchy"]["found"] = "1"
+        with pytest.raises(core.Invalid):
+            view.search(readers, query, altered)
+    last = view.search(readers, query, first["cursor"])
+    if present_on is None:
+        assert last["coverage"] == "partial" and last["gaps"] == {"omarchy": ["task_context_unavailable"]}
+    else:
+        assert last["coverage"] == "complete" and not last["gaps"]
+        assert [row["owner"] for row in first["items"] + last["items"]] == [sid]
+
+
 @pytest.mark.parametrize("draft", [True, False])
 def test_managed_task_requires_exact_begin_proof_in_the_selected_journal(enrolled, monkeypatch, draft):
     helper, fixture, request, spec, _, task = enrolled
@@ -244,6 +281,17 @@ def test_managed_task_requires_exact_begin_proof_in_the_selected_journal(enrolle
         writer.release_receipt = replace(writer.release_receipt, delivered=True)
         assert batch.build(runtime, grant, lambda: NOW)["slice-a"]["state"] == "dispatched"
     else:
+        # The shared enrollment fixture stubs native identity. Use the real
+        # installed writer and recipe composition for this integration test.
+        bind = relay_cli.service.bind_recipe
+
+        def installed_binding(recipe, native):
+            runtime = helper.ManagedInitiativeRuntime(task)
+            witness = replace(Service().witness, writer_digest=runtime.running_identities()[1])
+            writer = runtime.writer_qualification(recipe, witness)
+            return bind(recipe, {**native, "writer_digest": writer.writer_digest})
+
+        monkeypatch.setattr(relay_cli.service, "bind_recipe", installed_binding)
         runtime, grant, writer = managed_publication(helper, fixture, spec, task, monkeypatch)
         manager, _ = helper.initiative_managed_service(task)
         manager.protected_tick = None
@@ -268,6 +316,20 @@ def test_managed_task_requires_exact_begin_proof_in_the_selected_journal(enrolle
     assert grant not in str(result) and str(task) not in str(result)
     if draft:
         assert result["discovery"]["write_set"] == spec["slice-a"]["write_set"]
+    inventory = Service()
+    sid = activation.session_id
+    inventory.sessions = {sid: session(sid, agent=activation.launch.agent, location={"directory": str(task)})}
+    connection = {"endpoint": inventory.witness.origin, "pid": inventory.witness.pid,
+                  "version": inventory.witness.version, "environment": {"OPENCODE_PASSWORD": "fixture"}}
+    with monkeypatch.context() as local:
+        local.setattr(relay_cli.platform, "freedesktop_os_release", lambda: {"ID": "omarchy"})
+        local.setattr(relay_cli.runpy, "run_path", lambda _: {"_opencode_service": lambda _: connection})
+        local.setattr(wire.LoopbackTransport, "request", lambda _, *args: inventory.request(*args))
+        args = Namespace(**asdict(view.Query(host="omarchy", session=sid)), cursor=None,
+                         grant=None if draft else grant, draft_grant=grant if draft else None)
+        page = relay_cli.search(args, assignment=(binding, result), custody=custody)
+        assert page["coverage"] == "complete" and page["items"][0]["owner"] == sid
+        assert grant not in str(page) and not inventory.posts
     for field in ("session_digest", "grant_digest", "activation_digest", "launch_digest", "cycle_id"):
         changed = {**proof, field: "other" if field == "cycle_id" else "a" * 64}
         report, binding = project(custody.write("initiative_begin", changed))

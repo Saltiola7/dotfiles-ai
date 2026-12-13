@@ -27065,6 +27065,8 @@ class ManagedInitiativeRuntime:
                                     version=value["version"], writer_digest=value["writer_digest"])
 
     def running_identities(self):
+        from integration_coordinator.initiative_service import installed_writer_digest
+
         package = Path(self.owner.__file__).resolve().parent
         names = ("initiative_service.py", "initiative_authority.py", "initiative_controller.py", "lifecycle.py",
                  "operator.py", "controller.py", "client.py", "github.py", "core.py", "runtime.py", "gitproof.py",
@@ -27073,7 +27075,6 @@ class ManagedInitiativeRuntime:
                  "session_relay.py", "relay_native.py", "relay_view.py", "relay_cli.py",
                  "initiative_ci.py", "initiative_evidence.py", "initiative_repair.py", "initiative_status.py",
                  "initiative_forgejo_repair.py")
-        credential_reader = package.parent / "continuous_validation" / "feedback.py"
 
         def digest_file(path):
             if path.resolve(strict=True) != path or not stat.S_ISREG(path.lstat().st_mode):
@@ -27082,9 +27083,7 @@ class ManagedInitiativeRuntime:
 
         controller = {name: digest_file(package / name) for name in names}
         controller["dbsctrctl"] = digest_file(Path(__file__).absolute())
-        writer = {"writer": digest_file(package / "initiative_opencode.py"),
-                  "credential_reader": digest_file(credential_reader)}
-        return self.owner.digest(controller), self.owner.digest(writer)
+        return self.owner.digest(controller), installed_writer_digest(package)
 
     def _transport(self, qualified):
         from integration_coordinator.initiative_opencode import LoopbackTransport
@@ -27106,12 +27105,13 @@ class ManagedInitiativeRuntime:
 
     def writer_qualification(self, recipe, qualified):
         """A retained session cannot be reinterpreted under another route or a serial recipe."""
+        from integration_coordinator.initiative_service import recipe_writer_digest
+
         if recipe.workers is None:
             return qualified
         from dataclasses import replace
 
-        return replace(qualified, writer_digest=self.owner.digest({
-            "writer": qualified.writer_digest, "worker_recipe": recipe.digest}))
+        return replace(qualified, writer_digest=recipe_writer_digest(recipe, qualified.writer_digest))
 
     def require_routes(self, workers):
         """Prove a unique model and exact variant on the currently qualified service."""
@@ -28367,7 +28367,7 @@ def command_session_relay(args):
                     report, activation = relay_cli.project(relay_checkout(root, record), record, custody,
                                                            args.grant or args.draft_grant, now, draft=bool(args.draft_grant))
             if args.relay_action == "search":
-                report = relay_cli.search(args, assignment=(activation, report) if activation else None)
+                report = relay_cli.search(args, assignment=(activation, report) if activation else None, custody=custody)
         relay_cli.emit(report)
     except (OSError, RuntimeError, ValueError, TypeError, KeyError, ImportError, sqlite3.Error, subprocess.SubprocessError):
         fail("session relay: invalid selection or unavailable evidence")

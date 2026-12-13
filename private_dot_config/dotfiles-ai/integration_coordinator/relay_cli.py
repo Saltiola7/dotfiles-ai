@@ -7,7 +7,6 @@ from pathlib import Path
 import platform
 import runpy
 import sqlite3
-import stat
 import subprocess
 import sys
 import time
@@ -18,23 +17,23 @@ from .initiative_controller import Activation
 from .relay_native import HOSTS, UNAVAILABLE, Native
 
 
-def _local_reader() -> view.Reader:
+def _local_reader(recipe: service.RuntimeRecipe | None = None) -> view.Reader:
     """Use the existing service-local credential owner, never an endpoint from the request."""
     host = platform.freedesktop_os_release()["ID"]
     core._require(host in HOSTS, "relay_host_unavailable")
     package = Path(__file__).absolute().parent
     source = package.parent / "continuous_validation" / "feedback.py"
-    if source.resolve(strict=True) != source or not stat.S_ISREG(source.lstat().st_mode):
-        raise core.Unavailable("relay_reader_unavailable")
+    writer = service.installed_writer_digest(package)
+    if recipe is not None:
+        writer = service.recipe_writer_digest(recipe, writer)
     connection = runpy.run_path(str(source))["_opencode_service"](Path.home())
-    writer = hashlib.sha256((package / "initiative_opencode.py").read_bytes()).hexdigest()
     approved = wire.Qualification(connection["endpoint"], connection["pid"], connection["version"], writer)
     transport = wire.LoopbackTransport(approved, connection["environment"]["OPENCODE_PASSWORD"])
     return view.Reader(Native(host, approved, transport))
 
 
 def search(args: argparse.Namespace, readers: dict[str, view.Reader] | None = None, *,
-           assignment: view.Assignment | None = None) -> dict:
+           assignment: view.Assignment | None = None, custody: l.Custody | None = None) -> dict:
     query = view.Query(**{k: getattr(args, k) for k in ("text", "host", "session", "role", "state", "project",
                                                         "owner", "branch", "pr", "archived")})
     cursor = None
@@ -50,7 +49,18 @@ def search(args: argparse.Namespace, readers: dict[str, view.Reader] | None = No
         try:
             host = platform.freedesktop_os_release()["ID"]
             if query.host in (None, host):
-                reader = _local_reader()
+                recipe = None
+                if assignment is not None:
+                    try:
+                        if custody is None:
+                            raise core.Unavailable("relay_custody_unavailable")
+                        graph = (draft_worker_batch.read_retained_graph(custody, args.draft_grant)
+                                 if args.draft_grant else {})
+                        if graph.get("enrollment") != "draft_only":
+                            recipe = service.read_recipe(custody)
+                    except UNAVAILABLE:
+                        assignment = None  # Keep the inventory, report the missing task proof.
+                reader = _local_reader(recipe)
                 if assignment is not None:
                     reader.tasks = {assignment[0].session_id: assignment}
                 readers[host] = reader

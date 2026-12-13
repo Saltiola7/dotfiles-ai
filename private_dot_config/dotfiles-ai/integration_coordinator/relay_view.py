@@ -264,12 +264,19 @@ class Reader:
         _check_time(deadline)
         matches, gaps = [], []
         seen = set()
+        # Carry a bitmap, not private task IDs. Count verified assignments
+        # before applying display filters, across all native inventory pages.
+        expected = {sid: n for n, sid in enumerate(sorted(self.tasks))}
+        found = int(page["found"], 16)
+        core._require(found.bit_length() <= len(expected), "relay_search_assignments")
         for row in rows:
             _check_time(deadline)
             sid = identifier(wire._SESSION_ID, row["id"])
             core._require(sid not in seen, "relay_ambiguous_session")
             seen.add(sid)
             facts = self._task(row)
+            if facts:
+                found |= 1 << expected[sid]
             if (not facts and (sid in self.tasks or any((query.branch, query.pr, query.owner)))
                     and "task_context_unavailable" not in gaps):
                 gaps.append("task_context_unavailable")
@@ -284,9 +291,11 @@ class Reader:
             matches.append({"host": host, **value})
         next_page = None
         if following:
-            next_page = {"archived": archived, "cursor": following}
+            next_page = {"archived": archived, "cursor": following, "found": f"{found:x}"}
         elif query.archived and not archived:
-            next_page = {"archived": True, "cursor": None}
+            next_page = {"archived": True, "cursor": None, "found": f"{found:x}"}
+        elif found.bit_count() != len(expected):
+            gaps.append("task_context_unavailable")
         return matches, next_page, gaps
 
 
@@ -294,12 +303,16 @@ def search(readers: Mapping[str, Reader], query: Query, cursor: dict | None = No
            selection: str | None = None) -> dict:
     """One finite native page per service. Resuming a split page verifies its membership."""
     hosts = (query.host,) if query.host else HOSTS
-    scope = l.digest([asdict(query), selection])
-    pages = {host: {"archived": False, "cursor": None} for host in hosts}
+    bindings = {host: sorted(a.activation_id for a, _ in readers[host].tasks.values())
+                for host in hosts if host in readers and readers[host].tasks}
+    scope = l.digest([asdict(query), selection, bindings])
+    pages = {host: {"archived": False, "cursor": None, "found": "0"} for host in hosts}
     offset = 0
     gaps: dict[str, list[str]] = {}
     if cursor is not None:
-        core._require(set(cursor) == {"scope", "pages", "offset", "snapshot", "gaps"} and cursor["scope"] == scope,
+        core._require(set(cursor) == {"scope", "pages", "offset", "snapshot", "gaps"}
+                      and cursor["scope"] == l.digest([scope, cursor["pages"], cursor["offset"],
+                                                      cursor["snapshot"], cursor["gaps"]]),
                       "relay_search_changed")
         for host, codes in l.object_value(cursor["gaps"]).items():
             if (host not in hosts or not isinstance(codes, list) or not 0 < len(codes) <= 3
@@ -310,9 +323,10 @@ def search(readers: Mapping[str, Reader], query: Query, cursor: dict | None = No
         pages, offset = cursor["pages"], cursor["offset"]
         core._integer(offset, 0)
         core._require(isinstance(pages, dict) and 0 < len(pages) <= 2 and set(pages) <= set(hosts)
-                      and len(encode(pages)) <= 1200, "relay_search_cursor")
+                      and len(encode(pages)) <= 1400, "relay_search_cursor")
         for page in pages.values():
-            core._require(isinstance(page, dict) and set(page) == {"archived", "cursor"}
+            core._require(isinstance(page, dict) and set(page) == {"archived", "cursor", "found"}
+                          and isinstance(page["found"], str) and re.fullmatch(r"[0-9a-f]{1,128}", page["found"]) is not None
                           and type(page["archived"]) is bool and (query.archived or not page["archived"]),
                           "relay_archive_cursor")
     matches, next_pages = [], {}
@@ -338,16 +352,21 @@ def search(readers: Mapping[str, Reader], query: Query, cursor: dict | None = No
     if cursor and offset and (cursor["snapshot"] != snapshot or offset >= len(matches)):
         raise core.Conflict("relay_search_snapshot_changed")
     report = {"schema_version": 1, "scope": list(hosts), "observed_at": int(time.time()), "gaps": gaps,
-              "coverage": "unavailable" if not count else "partial" if gaps or next_pages else "complete",
-              "items": [], "page_matches": len(matches), "omitted": 0, "cursor": None}
+               "coverage": "unavailable" if not count else "partial" if gaps or next_pages else "complete",
+               "items": [], "page_matches": len(matches), "omitted": 0, "cursor": None}
+
+    def continuation(remaining: dict, position: int, membership: str | None) -> dict:
+        return {"scope": l.digest([scope, remaining, position, membership, gaps]), "pages": remaining,
+                "offset": position, "snapshot": membership, "gaps": gaps}
+
     if next_pages:
-        report["cursor"] = {"scope": scope, "pages": next_pages, "offset": 0, "snapshot": None, "gaps": gaps}
+        report["cursor"] = continuation(next_pages, 0, None)
     for n, hit in enumerate(matches[offset:], offset):
-        more = {"scope": scope, "pages": pages, "offset": n + 1, "snapshot": snapshot, "gaps": gaps}
+        more = continuation(pages, n + 1, snapshot)
         candidate = {**report, "items": [*report["items"], hit], "cursor": more}
         if len(report["items"]) == 8 or max(len(encode(candidate)), len(encode({**candidate, "cursor": report["cursor"]}))) > 4080:
             core._require(bool(report["items"]), "relay_record_over_budget")
-            report.update(coverage="partial", omitted=len(matches) - n, cursor={**more, "offset": n})
+            report.update(coverage="partial", omitted=len(matches) - n, cursor=continuation(pages, n, snapshot))
             break
         report["items"].append(hit)
     core._require(len(encode(report)) <= 4096, "relay_page_over_budget")

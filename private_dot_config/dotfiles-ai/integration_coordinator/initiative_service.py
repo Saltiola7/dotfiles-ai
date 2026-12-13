@@ -5,9 +5,11 @@ from __future__ import annotations
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
+import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import re
+import stat
 from typing import Literal
 
 from . import core, initiative_authority as authority, initiative_controller as controller, initiative_forgejo as forgejo_fixture
@@ -174,6 +176,23 @@ def parse_recipe(document: object) -> RuntimeRecipe:
         raise ValueError("initiative_recipe_slice_duplicate")
     return RuntimeRecipe(checkout, manifest, account, agent, tuple(slices), fixture, credential_source,
                          telemetry, repair_policy, workers)
+
+
+def installed_writer_digest(package: Path) -> str:
+    """One installed identity for both managed launch and read-only attribution."""
+    def digest_file(path: Path) -> str:
+        if path.resolve(strict=True) != path or not stat.S_ISREG(path.lstat().st_mode):
+            raise core.Unavailable("initiative_writer_source_unavailable")
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    return l.digest({"writer": digest_file(package / "initiative_opencode.py"),
+                     "credential_reader": digest_file(package.parent / "continuous_validation" / "feedback.py")})
+
+
+def recipe_writer_digest(recipe: RuntimeRecipe, writer: str) -> str:
+    if recipe.workers is None:
+        return writer
+    return l.digest({"writer": writer, "worker_recipe": recipe.digest})
 
 
 def bind_recipe(recipe: RuntimeRecipe, native_binding: dict) -> dict:

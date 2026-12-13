@@ -273,6 +273,96 @@ def test_newest_first_pages_recover_the_first_terminal_after_restart(setup, monk
     assert [sid for sid, _ in service.posts] == [A]
 
 
+def long_history(service, sid):
+    request = service.consume(sid)["metadata"]["request"]
+    service.answer(sid, request)
+    for n in range(16):
+        mid = f"msg_Other{sid[4:]}{n}"
+        service.messages[sid, mid] = {"id": mid, "type": "user", "text": "other work"}
+    return request
+
+
+def paginate(service, monkeypatch):
+    def page(sid, cursor):
+        rows = [item for (session_id, _), item in service.messages.items() if session_id == sid][::-1]
+        start = int(cursor or 0)
+        return rows[start:start + 16], str(start + 16) if start + 16 < len(rows) else None
+
+    monkeypatch.setattr(service.client, "page", page)
+
+
+def test_staggered_long_histories_converge_and_still_detect_new_conflicts(setup, monkeypatch):
+    reopen, plan, service, _ = setup
+    paginate(service, monkeypatch)
+    key = reopen().start(plan)
+    reopen().step(key)
+    request = long_history(service, A)
+    reopen().step(key)
+    long_history(service, B)
+    for _ in range(6):
+        report = reopen().step(key)
+    assert [row["kind"] for row in report["items"]] == ["result", "result"]
+    assert report["return"] == "queued" and [sid for sid, _ in service.posts] == [A, B, ORIGIN]
+    service.answer(A, request, 2, summary="Replacement")
+    assert reopen().step(key)["items"][0]["conflict"]
+    assert len(service.posts) == 3
+
+
+def test_long_history_rescan_during_claim_does_not_reopen_a_proved_page(setup, monkeypatch):
+    reopen, plan, service, _ = setup
+    paginate(service, monkeypatch)
+    key = reopen().start(plan)
+    reopen().step(key)
+    long_history(service, A)
+    service.answer(B, service.consume(B)["metadata"]["request"])
+    available, calls = service.client.available, []
+
+    def interleave(route, mid):
+        ready = available(route, mid)
+        calls.append(mid)
+        if len(calls) == 2:
+            reopen().step(key)
+        return ready
+
+    monkeypatch.setattr(service.client, "available", interleave)
+    for _ in range(5):
+        report = reopen().step(key)
+    assert len(calls) == 2 and report["return"] == "queued"
+    assert [sid for sid, _ in service.posts] == [A, B, ORIGIN]
+
+
+def test_recheck_newer_messages_before_sending_after_a_multipage_scan(setup, monkeypatch):
+    reopen, plan, service, _ = setup
+    paginate(service, monkeypatch)
+    key = reopen().start(plan)
+    reopen().step(key)
+    request = long_history(service, A)
+    service.answer(B, service.consume(B)["metadata"]["request"])
+    assert reopen().step(key)["items"][0]["kind"] is None
+    service.answer(A, request, 2, summary="Replacement")
+    assert reopen().step(key)["return"] == "pending"
+    item = reopen().step(key)["items"][0]
+    assert item["conflict"] and item["summary"] == "Ready"
+    assert [sid for sid, _ in service.posts] == [A, B]
+
+
+def test_malformed_first_terminal_stays_at_verification_boundary_until_repaired(setup):
+    reopen, plan, service, _ = setup
+    key = reopen().start(plan)
+    reopen().step(key)
+    request = service.consume(A)["metadata"]["request"]
+    first = service.answer(A, request, summary="First")
+    first["time"]["completed"] = 100
+    service.answer(A, request, 2, summary="Replacement")
+    service.answer(B, service.consume(B)["metadata"]["request"])
+    held, sibling = reopen().step(key)["items"]
+    assert held["hold"] and held["kind"] is None and sibling["kind"] == "result"
+    first["time"]["completed"] = 2001
+    recovered = reopen().step(key)["items"][0]
+    assert recovered["summary"] == "First" and recovered["conflict"]
+    assert [sid for sid, _ in service.posts] == [A, B]
+
+
 def test_missing_request_boundary_and_unrelated_mentions_do_not_complete_a_round(setup, monkeypatch):
     reopen, plan, service, _ = setup
     key = reopen().start(plan)
