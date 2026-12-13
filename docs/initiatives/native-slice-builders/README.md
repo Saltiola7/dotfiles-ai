@@ -1,8 +1,20 @@
-# Delegate DBSCTR slices from Discovery
+# Coordinate OpenCode sessions and deliver DBSCTR slices
 
-Discovery proposal. The operator selected end-to-end delegation, durable
-managed source, reusable worker test results, and one review of the selected
-plan. No builder or grant is activated by this document.
+The operator can work in one conversation while independent sessions build,
+review and land changes. Sessions share the relevant state without copying
+messages between windows. The operator reviews one bounded plan and gets
+one question at the responsible conversation when work needs a decision.
+
+| I want to… | Discovery contract |
+| --- | --- |
+| Start disjoint workers and recover them after closing the chat | [Worker execution and automatic handoffs](WORKER-EXECUTION.md) · INT-015–INT-023, INT-036, INT-038 |
+| Keep independently opened sessions in sync when `main` moves | [CI coordination and frozen landing claims](SESSION-COORDINATION.md) · INT-024–INT-027, INT-034, INT-037 |
+| Share one current CI result across sessions on this repository | [Local Dagger evidence and fallback](SESSION-COORDINATION.md#local-dagger-evidence-for-dotfiles-ai) · INT-039 |
+| Find work across both hosts or coordinate any task from my current session | [The `/handoff-relay` skill and optional `swarm` primary](HANDOFF-RELAY.md) · INT-028–INT-033 |
+
+These are Discovery decisions. The [manifest](MANIFEST.json) and declared
+artifacts control readiness. No preference, message or coordinator pane
+enrolls work or authorizes an effect.
 
 The [same-repository marker test](CHILD-WRITER-READINESS.md#marker-test-routing-overlap-and-feedback)
 verified concurrent work and result collection for two Herdr-launched
@@ -19,6 +31,10 @@ qualifies the supervised procedure; it is not a throughput benchmark.
 The [Linux worker rollout](WORKER-EXECUTION.md) defines the current delivery
 and permission decisions for ordinary `/discovery` in Plan and `/dbsctr` in
 Build. It uses top-level workers. Native child writers remain deferred.
+The [earlier context lanes](../initiative-discovery/README.md) established
+the ownership and evidence model. Keep those contracts while retiring the
+separate Discovery primary and its obsolete launch guidance. Ordinary
+commands retain the selected primary.
 
 The handoff (#359), model routes (#382), [draft batches](DRAFT-WORKER-BATCH.md)
 (#384), [draft enrollment](DRAFT-ENROLL.md) (#391) and
@@ -28,6 +44,42 @@ double. Approval reuse (#438), ordinary restart composition (#447) and
 interrupted batch recovery (#455) supply individual mechanisms. These results
 do not establish installed unattended delivery on either current host.
 Draft #373 and its separate regression remain outside this rollout.
+
+Direct one-to-one exchanges on an existing service demonstrated scoped
+delivery, exact request readback and retrieval of a named response. They
+do not establish automated return, fleet search or CI coordination.
+
+## Linux delivery order
+
+**Can the two Discovery efforts proceed together?** Yes, with one boundary:
+the local Git owner orders frozen sources on an isolated landing ref.
+The existing integration coordinator orders individual protected PRs.
+Swarm reports the state of both. It never orders a merge. The two paths
+cannot concurrently change a claimed source. The
+[landing agreement](SESSION-COORDINATION.md#shared-landing-interlock)
+pins the local owner's committed contract and the consumer checks.
+
+| When | Build handoff | What must be true |
+| --- | --- | --- |
+| Delivered | `worker-policy` · [plan](WORKER-POLICY.plan.json) | #470 merged at `8c0b7b93`. All four source cycles verified delivery. The paired rollout owns activation. |
+| Ready | `worker-continuation` · [plan](WORKER-CONTINUATION.plan.json) | Import this amendment and reproduce the [recovery cases](WORKER-EXECUTION.md#regression-obligations-for-continuation) on the merged base. Serialize CLI, benchmark fingerprint, shared tests and Lifecycle changelog edits with the #452 owner (#473). |
+| After recovery | `session-relay` · [plan](SESSION-RELAY.plan.json) | Use the recovered identities and journal for assignments, scoped returns and read-only task context. |
+| After relay | `worker-permission` · [plan](WORKER-PERMISSION.plan.json) | Wire ordinary commands, the optional primary and permissions without requiring live landing. |
+| After relay | `protected-ci` · [plan](PROTECTED-CI.plan.json) | Recheck the INT-037 pin against the target. Test exclusion at the existing mutation boundary. Independent of the agent profile. |
+| After all five source merges | `linux-worker-rollout` · [plan](LINUX-WORKER-ROLLOUT.plan.json) | One reviewed revision for both hosts. Verify activation and operator work separately on each. |
+
+**Text Equivalent.** The policy, recovery and relay share a source and
+custody chain. Then OpenCode permissions and protected CI have different
+owners. The local landing design is settled. Overlapping live writers
+still require shared exclusion or proof that they operate on disjoint refs.
+The primary updates the [manifest](MANIFEST.json) and this table together
+when dependencies change. See [exclusive writes](WORKER-EXECUTION.md#delivery-ownership-and-validation).
+
+At each promotion reconcile Discovery against the actual merged base and
+account for every changed document in the import, including sibling plans.
+The first import has one writer even if a later slice uses the same files.
+Recheck publication, the manifest, receipt and exact launch preview before
+requesting approval. The release group is a delivery plan, not a grant.
 
 ## The operator journey
 
@@ -41,8 +93,14 @@ including its test and review gates, draft PR or other approved output, CI
 feedback and bounded repair. A fresh session can read how many slices have
 finished. A draft awaiting review is distinct from a verified merge.
 
-The first Build slice can improve today's handoff before a writer has any new
-permissions. It changes the managed Discovery and Build guidance to derive
+Independently opened sessions automatically share verified repository CI
+state. A moving base can trigger one authorized clean refresh at the
+appropriate turn, never a race between sessions. A frozen member cannot
+be rewritten. A supervised or draft PR may have refresh rights without
+merge rights. The optional [Swarm home on each host](HANDOFF-RELAY.md#one-home-per-host-open-once-and-restore)
+shows the same information on demand. Ordinary CI progress requires no model turn.
+
+The first planning slice changed the managed Discovery and Build guidance to derive
 the graph, match tasks to actual native capabilities, and present runnable
 groups and reasons to serialize. An ordinary coding helper can edit and test
 an owned set; the primary handles operations the helper cannot perform.
@@ -66,6 +124,9 @@ form to own a cycle.
 | Plan and routing | Discovery and OpenCode Control Plane; read the reviewed Initiative | Recommend one writer, bounded helpers, or multiple forked sessions from dependencies and exclusive write ownership. |
 | Writer and evidence | DBSCTR Lifecycle and the native runtime | Bind the writer to the approved slice and checkout. Admit its actual test results and its delivery handoff. |
 | Approval and continuation | Existing [Initiative Auto](../dbsctr-auto-forge-parity/INITIATIVE-AUTO.md) work | Own the bounded grant, dependency eligibility, revocation, durable controller, and restart/replay. |
+| Session relay | OpenCode Control Plane and DBSCTR Lifecycle | Find relevant work, read verified task context and route bounded requests and results. The same skill serves ordinary sessions and the optional Swarm pane. |
+| Local landing | [Delivery Lifecycle](../dbsctr-delivery-lifecycle/INTEGRATION-COORDINATOR.md) and local Git owner | Own frozen membership, local landing order, worktree custody and the actual landed base. The relay consumes evidence; it cannot claim a batch. |
+| CI execution | [Dagger cutover handoff](SESSION-COORDINATION.md#local-dagger-evidence-for-dotfiles-ai) and Continuous Validation | Own execution and receipt reuse. Reconcile the exact candidate and execution owner before reporting status or requesting another run. |
 | CI, merge and progress | Existing [delivery preference](../dbsctr-auto-forge-parity/DELIVERY-PREFERENCE.md) and [integration coordinator](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md) | Own draft versus Auto, trusted CI, the protected candidate, repair limits, inclusion and the tally. |
 
 For new managed Omarchy and RHEL selections the requested defaults are
@@ -149,7 +210,7 @@ Review question: who can turn a Discovery recommendation into a write?
 ```mermaid
 flowchart LR
     accTitle: One approved plan, distinct writer and integration owners
-    accDescr: Discovery recommends work groups. The existing controller checks the grant and dependencies, then assigns a single writer per eligible slice. Test evidence returns to the cycle and the coordinator owns CI and protected integration.
+    accDescr: Discovery recommends work groups. The controller checks authority and assigns writers. Test evidence returns to the cycle and the integration coordinator owns protected delivery. Both workers and independently started sessions share scoped status through the relay.
     D[Discovery graph] --> O[Operator reviews selected plan]
     O --> P[Native permission for multiple sessions or sequential choice]
     P --> C[Initiative controller]
@@ -158,17 +219,32 @@ flowchart LR
     W -->|Authorized delivery| I[Integration coordinator]
     I -->|CI and delivery evidence| C
     C --> T[Operator tally]
+    C -->|Verified assignment and outcome| RY[Session relay]
+    I -->|Current target facts| RY
+    RY <-->|Scoped questions and results| W
+    RY <-->|Scoped handoffs| S[Independent sessions]
+    RY -->|Quiet status and decisions| T
 ```
 
 **Text Equivalent.** Discovery recommends. The operator reviews the plan
 and chooses whether to permit multiple sessions. The controller checks
 the grant, launch permissions and dependencies, then assigns each writable slice once.
 The writer supplies test evidence to its cycle and delivery to the existing
-coordinator. The controller derives progress from their receipts.
+coordinator. The controller derives progress from their receipts. The
+relay uses current target and assignment facts to route questions and
+results between their owners and summarize outstanding decisions for the
+operator. Independent sessions can participate without joining a worker
+batch. The relay cannot grant authority.
 
-Boundary, interaction and data/trust: required, shown above. Dependency:
-required, shown in the ownership table and ordering rules. State: reuse the
-linked Auto transition table. Schema: not applicable to this proposal;
-receipt and grant formats belong to their respective owners. Quantitative:
-not applicable; no speedup is claimed. The two owning contexts update the
-flow when grant, evidence or delivery ownership changes.
+| Concern | Decision |
+| --- | --- |
+| Boundary | required: approval and ownership flow above |
+| Interaction | required: writer, controller and relay handoffs in the flow |
+| State | required: linked Auto and [CI transitions](SESSION-COORDINATION.md#one-target-one-final-candidate) |
+| Data/trust | required: directional evidence and decision flow above |
+| Schema | required: [structured task context](HANDOFF-RELAY.md#structured-task-context) and private handoff contract |
+| Dependency/deployment | required: Linux delivery order and entry conditions above |
+| Quantitative | not_applicable: no speedup claim |
+
+Lifecycle and OpenCode owners update the flow from the linked execution
+and integration contracts when grants, evidence or ownership change.

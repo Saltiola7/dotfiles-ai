@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 import json
 from pathlib import Path, PurePosixPath
@@ -37,6 +38,7 @@ class RuntimeRecipe:
     credential_source: Literal["osxkeychain", "systemd"] = "osxkeychain"
     ci_policy: ci.Policy | None = None
     repair_policy: l.InitiativeRepairPolicy | None = None
+    workers: dict[str, dict] | None = None
 
     def slice(self, identifier: str) -> SliceRecipe:
         for item in self.slices:
@@ -62,6 +64,8 @@ class RuntimeRecipe:
                         "repair_policy": self.repair_policy}
         if self.consumer is not None:
             provider = {**provider, "schema_version": 5}
+        if self.workers is not None:
+            provider = {**provider, "schema_version": 6, "workers": self.workers}
         return l.digest({**provider, "authority_checkout": str(self.authority_checkout),
                          "manifest_path": self.manifest_path, "writer_agent": self.writer_agent,
                          "slices": [asdict(item) for item in self.slices]})
@@ -98,7 +102,17 @@ def parse_recipe(document: object) -> RuntimeRecipe:
     telemetry = None
     repair_policy = None
     consumer = False
-    if type(version) is int and version in (4, 5):
+    workers = None
+    if type(version) is int and version == 6:
+        from .draft_worker_batch import claims
+
+        if set(value) != common | {"github_account", "workers"}:
+            raise ValueError("initiative_recipe_invalid")
+        workers = claims(value["workers"])
+        if any("cycle_id" in item or item["agent"] != value["writer_agent"] for item in workers.values()):
+            raise ValueError("initiative_recipe_worker_invalid")
+        version = 1
+    elif type(version) is int and version in (4, 5):
         recovery_fields = {"ci_policy", "repair_policy"}
         legacy_version = 1 if "github_account" in value else (3 if "credential_source" in value else 2)
         if set(value) != common | provider_fields[legacy_version] | recovery_fields:
@@ -139,6 +153,8 @@ def parse_recipe(document: object) -> RuntimeRecipe:
     if agent not in {"build", "build-gpt", "build-claude"}:
         raise ValueError("initiative_recipe_writer_invalid")
     raw_slices = l.object_value(value["slices"])
+    if workers is not None and workers.keys() != raw_slices.keys():
+        raise ValueError("initiative_recipe_workers_unbound")
     if not 1 <= len(raw_slices) <= 256:
         raise ValueError("initiative_recipe_population_invalid")
     slices: list[SliceRecipe] = []
@@ -157,7 +173,7 @@ def parse_recipe(document: object) -> RuntimeRecipe:
     if len({item.branch for item in slices}) != len(slices) or len({item.cycle_id for item in slices}) != len(slices):
         raise ValueError("initiative_recipe_slice_duplicate")
     return RuntimeRecipe(checkout, manifest, account, agent, tuple(slices), fixture, credential_source,
-                         telemetry, repair_policy)
+                         telemetry, repair_policy, workers)
 
 
 def bind_recipe(recipe: RuntimeRecipe, native_binding: dict) -> dict:
@@ -190,6 +206,8 @@ class StartPreview:
                    {"forgejo_fixture_digest": self.recipe.forgejo.digest}),
                 **({"credential_source": self.recipe.credential_source} if self.recipe.credential_source == "systemd" else {}),
                 "writer_agent": self.recipe.writer_agent,
+                **({"workers": {key: self.recipe.workers[key] for key in self.snapshot["selected"]}}
+                   if self.recipe.workers is not None else {}),
                 "slice_plans": [asdict(self.recipe.slice(identifier)) for identifier in self.snapshot["selected"]]}
 
 
@@ -234,7 +252,10 @@ class InitiativeService:
                  writer: Callable[[controller.ExecutionStore], controller.Writer], provider: controller.Provider,
                  registration: controller.Registration | None, clock: Callable[[], str],
                  protected_tick: Callable[[RuntimeRecipe, controller.Activation], None] | None = None,
-                 ci_reader: CIReader | None = None, repair_route: repair.Route | None = None) -> None:
+                 ci_reader: CIReader | None = None, repair_route: repair.Route | None = None,
+                 review_selection: Callable[[RuntimeRecipe, tuple[str, ...]], None] | None = None,
+                 reconcile_publication: Callable[[controller.Activation], None] | None = None,
+                 terminal_draft: Callable[[controller.Activation, dict], bool] | None = None) -> None:
         if protected_tick is not None and registration is None:
             raise core.Invalid("initiative_protected_registration_required")
         self.custody = custody
@@ -243,6 +264,9 @@ class InitiativeService:
         )
         self.writer, self.provider, self.registration, self.clock = writer, provider, registration, clock
         self.protected_tick, self.ci_reader, self.repair_route = protected_tick, ci_reader, repair_route
+        self.review_selection = review_selection
+        self.reconcile_publication = reconcile_publication
+        self.terminal_draft = terminal_draft
 
     def _reviewed_repair(self, recipe: RuntimeRecipe, snapshot: dict, requested: tuple[str, ...]) -> l.InitiativeRepairPolicy | None:
         if requested == ("none",) or not requested and recipe.ci_policy is None:
@@ -265,6 +289,10 @@ class InitiativeService:
                  requested: tuple[str, ...] = ()) -> StartPreview:
         recipe = read_recipe(self.custody)
         chosen = [recipe.slice(identifier) for identifier in selected]
+        if recipe.workers is not None and self.registration is None:
+            raise ValueError("initiative_managed_registration_required")
+        if self.review_selection is not None:
+            self.review_selection(recipe, selected)
         snapshot = self.committed_scope(recipe, selected)
         if snapshot["manifest_path"] != recipe.manifest_path or snapshot["selected"] != list(selected):
             raise ValueError("initiative_recipe_scope_changed")
@@ -318,6 +346,27 @@ class InitiativeService:
                 raise core.Conflict("initiative_grant_identity_changed")
             return identity
 
+    @contextmanager
+    def _reserve_guard(self, grant_id: str, slice_id: str) -> Generator[None]:
+        from . import draft_worker_batch as batch
+
+        with batch.claim_lock(self.custody):
+            try:
+                cycle_id = read_recipe(self.custody).slice(slice_id).cycle_id
+                for grant, key, worker in batch.retained_workers(self.custody):
+                    if worker["plan"]["cycle_id"] == cycle_id:
+                        raise core.Conflict("initiative_cycle_already_retained")
+                    state = batch.journal(self.custody, grant, key).execution(grant, key)
+                    if (self.terminal_draft is None or state is None or state.state != "dispatched"
+                            or self.terminal_draft(state.activation, worker) is not True):
+                        raise core.Conflict("initiative_draft_claim_pending")
+            except (OSError, RuntimeError, ValueError, KeyError):
+                raise core.Unavailable("initiative_draft_claim_unverified") from None
+            # Preflight may refresh a prepared checkout. Cover it as well as the
+            # SQLite insert, with the grant checked inside both locks.
+            with authority.initiative_effect_lock(self.custody, grant_id):
+                yield
+
     def resume(self, grant_digest: str, *, wakeup: bool = False) -> controller.Report:
         proposal, _ = authority.read_grant(self.custody, grant_digest)
         store = open_execution(self.custody)
@@ -336,15 +385,36 @@ class InitiativeService:
             prior_delivery=dependency, clock=self.clock,
         )
         runtime = controller.InitiativeController(store, port, self.writer(store), self.provider,
-                                                  registration=self.registration)
-        report = runtime.advance(grant_digest)
-        if report.state in {"dispatched", "admitted", "uncertain"}:
-            active = store.active(grant_digest)
-            if (active is not None and active.activation.activation_id == report.activation_id
-                    and (active.state == report.state or active.state == "admitted" and "ci_policy" in proposal)):
-                report = self._advance_protected(recipe, proposal, evidence, active, report, wakeup)
-        evidence.report(grant_digest, report)
-        return report
+            registration=self.registration, reserve_guard=self._reserve_guard,
+            launch_guard=lambda identity: authority.initiative_effect_lock(self.custody, identity))
+        reports = runtime.advance_wave(grant_digest, frozenset(recipe.workers or ()))
+        settled = []
+        for report in reports:
+            if report.activation_id is not None and report.state in {"dispatched", "admitted", "uncertain"}:
+                active = store.activation(report.activation_id)
+                if (active is not None and active.activation.grant_id == grant_digest
+                        and (active.state == report.state or active.state == "admitted" and "ci_policy" in proposal)):
+                    report = self._advance_protected(recipe, proposal, evidence, active, report, wakeup)
+            evidence.report(grant_digest, report)
+            settled.append(report)
+        # Keep the single-report CLI compatible. A held sibling cannot end
+        # --watch while another assignment can still make progress.
+        runnable = [row for row in settled if row.state not in {"blocked", "discovery_reopened", "delivered"}]
+        if not runnable:
+            return next((row for row in settled if row.state != "delivered"), settled[0])
+        return min(runnable, key=lambda row: row.next_recheck_at or 0)
+
+    def _authorize_tick(self, activation: controller.Activation, operation: str) -> None:
+        proposal, _ = authority.read_grant(self.custody, activation.grant_id)
+        stopped = authority._grant_stop(self.custody, activation.grant_id, proposal, self.clock())
+        if stopped:
+            raise ValueError(stopped)
+        recipe = read_recipe(self.custody)
+        authority.require_grant(
+            self.custody, activation.grant_id, binding=bind_recipe(recipe, self.live_binding(recipe)),
+            current=self.committed_scope(recipe, (activation.slice_id,)), slice_id=activation.slice_id,
+            operation=operation, now=self.clock(),
+        )
 
     def _authorize_repair(self, activation: controller.Activation, request: repair.Request) -> None:
         recipe = read_recipe(self.custody)
@@ -366,11 +436,23 @@ class InitiativeService:
         activation = active.activation
         telemetry = None
         try:
+            if active.admission is None and self.reconcile_publication is not None:
+                self.reconcile_publication(activation)
+            if self.protected_tick is None and "ci_policy" not in proposal:
+                return report
+            recovery = repair.Recovery(self.custody, evidence, self.repair_route, self._authorize_repair)
+            retained = evidence.reservation(activation.grant_id)
+            if (retained is not None and retained.request.activation_id == activation.activation_id
+                    and retained.state == "claimed"):
+                # Reconcile a submitted attempt even after revocation, without
+                # invoking a CI reader that may also issue work.
+                return recovery.advance(active, None, proposal) or report
+            operation = "admit" if active.admission is None else "merge"
+            self._authorize_tick(activation, operation)
             if active.admission is not None and "ci_policy" in proposal:
                 policy = ci.Policy(**proposal["ci_policy"])
                 now = int(l.initiative_time(self.clock()).timestamp())
                 previous = evidence.telemetry(activation.activation_id)
-                recovery = repair.Recovery(self.custody, evidence, self.repair_route, self._authorize_repair)
                 if previous is not None and not ci.due(previous, now, wakeup=wakeup):
                     previous_report = evidence.snapshot(activation.grant_id).reports.get(activation.slice_id)
                     return replace(previous_report or report, next_recheck_at=previous.next_recheck_at)
@@ -384,6 +466,7 @@ class InitiativeService:
                 if telemetry is not None and telemetry.observation.state not in {"passed", "stale"}:
                     return replace(report, next_recheck_at=telemetry.next_recheck_at)
             if self.protected_tick is not None and report.state != "uncertain":
+                self._authorize_tick(activation, operation)
                 self.protected_tick(recipe, activation)
         except (core.Unavailable, core.Conflict, core.Ambiguous, core.Invalid, OSError, ValueError) as error:
             reason = "initiative_protected_step_unverified"

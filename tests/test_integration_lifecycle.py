@@ -117,7 +117,7 @@ def test_completed_source_uses_actual_recorded_final_head_without_rewriting_reco
     core, root = ready.core, ready.root
     core.git(root, "update-ref", "refs/remotes/origin/main", ready.base)
     monkeypatch.setattr(core, "push_github_branch", lambda *_args: None)
-    monkeypatch.setattr(core, "github_remote_head", lambda *_args: (ready.head, "unused"))
+    monkeypatch.setattr(core, "github_remote_head", lambda root, url, ref, env: (ready.head, ref))
     monkeypatch.setattr(core, "deliver_draft_pr", lambda *_args: {
         "number": NUMBER, "url": f"https://github.com/{REPOSITORY}/pull/{NUMBER}", "draft": True})
     core.command_final_push(core.parser().parse_args(["final-push"]))
@@ -272,7 +272,7 @@ def test_completed_source_uses_actual_recorded_final_head_without_rewriting_reco
         def readline(self, size: int = -1) -> str:
             raise AssertionError("inherited authority must not synthesize human confirmation")
     monkeypatch.setattr(core.sys, "stdin", NoInput())
-    monkeypatch.setattr(core, "github_remote_head", lambda *_args: (ready.native.pull["head"]["sha"], "unused"))
+    monkeypatch.setattr(core, "github_remote_head", lambda root, url, ref, env: (ready.native.pull["head"]["sha"], ref))
     core.command_begin(core.parser().parse_args(live))
     child_path = core.cycle_dir(root) / "cycles/child-1.json"
     child = core.read_cycle_record(root, child_path)
@@ -300,7 +300,7 @@ def test_completed_source_uses_actual_recorded_final_head_without_rewriting_reco
     for gate in core.GATES:
         if gate not in {"domain", "release"}: record_evidence(ready, gate)
     child_head = core.git(root, "rev-parse", "HEAD").stdout.strip()
-    monkeypatch.setattr(core, "github_remote_head", lambda *_args: (ready.native.pull["head"]["sha"], "unused"))
+    monkeypatch.setattr(core, "github_remote_head", lambda root, url, ref, env: (ready.native.pull["head"]["sha"], ref))
     def push_child(*_args: object) -> None:
         ready.native.pull["head"]["sha"] = child_head
     monkeypatch.setattr(core, "push_github_branch", push_child)
@@ -576,6 +576,7 @@ def test_birth_enrolled_final_publish_is_linear_ready_and_dispatches_only_merge_
         if arguments[2:4] == ["pr", "list"]:
             return [{"number": NUMBER, "url": ready.native.pull["html_url"], "isDraft": ready.native.pull["draft"],
                 "state": "OPEN", "baseRefName": "main", "headRefName": core.branch(root),
+                "headRepository": {"name": REPOSITORY.split("/")[1]}, "headRefOid": ready.head,
                 "headRepositoryOwner": {"login": REPOSITORY.split("/")[0]}}]
         value = original_native(*arguments)
         return {**value, "id": 123} if isinstance(value, dict) and value.get("login") else value
@@ -587,7 +588,7 @@ def test_birth_enrolled_final_publish_is_linear_ready_and_dispatches_only_merge_
     monkeypatch.setattr(core, "deliver_draft_pr", FunctionType(paired.deliver_draft_pr.__code__, core.__dict__,
         name="deliver_draft_pr", argdefs=(None,)))
     monkeypatch.setattr(core, "push_github_branch", lambda *_args: None)
-    monkeypatch.setattr(core, "github_remote_head", lambda *_args: (ready.head, "unused"))
+    monkeypatch.setattr(core, "github_remote_head", lambda root, url, ref, env: (ready.head, ref))
     core.command_final_push(core.parser().parse_args(["final-push"]))
     capsys.readouterr()
     completed = ready.path.read_bytes()
@@ -719,7 +720,7 @@ def test_validation_only_correction_preserves_source_records_and_exact_dispatch(
     core, root = ready.core, ready.root
     core.git(root, "update-ref", "refs/remotes/origin/main", ready.base)
     monkeypatch.setattr(core, "push_github_branch", lambda *_args: None)
-    monkeypatch.setattr(core, "github_remote_head", lambda *_args: (ready.head, "unused"))
+    monkeypatch.setattr(core, "github_remote_head", lambda root, url, ref, env: (ready.head, ref))
     monkeypatch.setattr(core, "deliver_draft_pr", lambda *_args: {
         "number": NUMBER, "url": f"https://github.com/{REPOSITORY}/pull/{NUMBER}", "draft": False})
     core.command_final_push(core.parser().parse_args(["final-push"]))

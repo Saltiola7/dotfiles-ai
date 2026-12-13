@@ -9,9 +9,9 @@
     "test_driven_implementation": {"applicability":"required"},
     "refactor": {"applicability":"required"},
     "review_integrate": {"applicability":"required"},
-    "release": {"applicability":"not_applicable","reason":"Agent instructions and rendered native permissions ship with managed source."},
-    "deploy": {"applicability":"not_applicable","reason":"Native configuration tests use isolated roots. The paired Linux rollout owns production installation."},
-    "operate": {"applicability":"not_applicable","reason":"Live prompt and worker readback belong to the rollout on the two running services."},
+    "release": {"applicability":"not_applicable","reason":"The relay skill, command, primary and native permissions ship with managed source."},
+    "deploy": {"applicability":"not_applicable","reason":"Native tests use isolated roots. The paired rollout owns installation and retirement of the old managed profile."},
+    "operate": {"applicability":"not_applicable","reason":"The rollout verifies live search, scoped sends, permission decisions, routing and pane recovery on the two Linux targets."},
     "maintain_retire": {"applicability":"required"}
   }
 }

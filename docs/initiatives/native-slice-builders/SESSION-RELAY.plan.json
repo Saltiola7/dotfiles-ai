@@ -1,0 +1,17 @@
+{
+  "profile": "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
+  "completion": {"schema_version": 1, "contract": "verified_merge"},
+  "gates": {
+    "domain": {"applicability":"required"},
+    "behavior": {"applicability":"required"},
+    "spec": {"applicability":"required"},
+    "contract": {"applicability":"required"},
+    "test_driven_implementation": {"applicability":"required"},
+    "refactor": {"applicability":"required"},
+    "review_integrate": {"applicability":"required"},
+    "release": {"applicability":"not_applicable","reason":"The relay extends managed lifecycle source and has no independently released package."},
+    "deploy": {"applicability":"not_applicable","reason":"The paired Linux rollout installs the relay with the matching controller and OpenCode permissions."},
+    "operate": {"applicability":"not_applicable","reason":"Controlled transports verify projections, bounded delivery and recovery. The rollout owns live cross-host evidence."},
+    "maintain_retire": {"applicability":"required"}
+  }
+}
