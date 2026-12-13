@@ -11,6 +11,10 @@ and verifies replies oldest first so a later result cannot replace the first.
 `467c495e` records recovery checks and `f14af697` clarifies the integrated
 contract. After independent review, `b32db977` keeps open questions visible,
 rejects older results and rechecks the journal before sending a summary.
+`d33c2494` reconciles #478. `faab4432` prevents a competing scan from
+stranding the summary. Status now rejects a cursor if the answers change.
+Restart without `--offset` to see the current decisions.
+
 Controlled tests covered lost replies, competing resumes, changed roles,
 unavailable workers and disconnected callers. A return grants no authority.
 On rollback, stop sends and retain claims and evidence for readback. Native
