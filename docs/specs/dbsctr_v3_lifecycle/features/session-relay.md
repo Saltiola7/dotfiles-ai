@@ -36,6 +36,10 @@ RHEL readers. Narrow by topic or exact session, role, project or state;
 include archives only on request. A service-local reader filters metadata
 before export. Use a continuation cursor for more. A missing host, timeout,
 malformed page or incomplete scan is a gap, never proof of no matches.
+Carry gaps through the last page. Reject a changed query or changed membership
+when resuming a split page. The standalone CLI binds the local reader and
+reports the other host as unavailable. The paired rollout supplies the
+second authorized reader through the same read-only interface.
 Only a separately permitted, narrowed query can request excerpts from user
 text or completed answers. Never return reasoning, tool bodies or histories.
 
@@ -46,6 +50,14 @@ and freshness per group. Missing, stale and conflicting facts stay distinct.
 Unbound checkout facts are leads, not session assignments. Inspect a known
 grant only through its read-only status owner. Keep join keys, local paths,
 raw Cycle Records, receipts and unfiltered provider data private.
+
+For `task` or `search`, select either `--grant` (Initiative Auto) or
+`--draft-grant` (draft batch) with the known grant digest. Match the private
+Begin receipt's grant, activation, session, launch and cycle to the retained
+assignment and the registered checkout before naming a worker. A mismatch
+leaves the owner unknown. For a draft exchange, `status EXCHANGE --draft
+GRANT SLICE` selects that worker's existing journal. Read the next status or
+preview page with `--offset` and the returned cursor.
 
 `session-relay preview` describes an exchange without reserving it. The
 native owner supplies the verified turn, service, role, provider, workspace,
@@ -70,10 +82,13 @@ table with the native and private journal contracts.
 | Consumed → zero or more updates → one terminal | Require a completed, explicitly correlated producer response from its exact session at the right revision. Store evidence by reference. Coalesce progress, retain questions and blockers, and fence conflicting sequences or terminal outcomes transactionally. |
 | Exchange → at most one digest | Summarize results and omissions privately, reserve and verify the origin delivery like a request. Reconnect reads current facts. Never answer an acknowledgement. |
 
-**Text Equivalent.** A private reservation precedes every send. Exact
-native readback and a correlated answer are separate facts. Replays can
-recover those facts but cannot spend a wake twice. Missing proof holds
-the claim. A return goes only to its original owner.
+**Text Equivalent.** A private reservation precedes every send. Read
+native pages newest first, keeping only candidate message IDs until the
+request or last verified answer is reached. Verify the exact replies
+oldest first, resuming from the journal after interruption. A missing
+boundary holds the return. The first terminal result survives a later
+conflict. Replays cannot spend a wake twice. A return goes only to its
+original owner.
 
 | Concern | Decision |
 | --- | --- |
