@@ -5,10 +5,14 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 import sqlite3
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from .declaration import DiscoveryApproval, Repository, VerifiedTarget, WorkScope, bind_approval
 from .render import RenderApproval, RenderError, render_description
+
+if TYPE_CHECKING:
+    from .event_preview import Notice, ReadFacts
+    from .story_effects import Grants, Result, StoryAdapter
 
 
 @dataclass(frozen=True)
@@ -61,11 +65,24 @@ class TrackerUnavailable(Exception):
 class Coordinator:
     def __init__(self, journal: Path):
         self.journal = journal
+        if str(journal) != ":memory:":
+            try:
+                journal.touch(mode=0o600, exist_ok=False)
+            except FileExistsError:
+                pass
         with closing(sqlite3.connect(journal)) as db, db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS intent (destination TEXT, work_id TEXT, description_digest TEXT NOT NULL, "
                 "PRIMARY KEY (destination, work_id))"
             )
+
+    def sync_stories(
+        self, notice: "Notice", facts: "ReadFacts", grants: "Grants", adapter: "StoryAdapter",
+        *, enabled: bool = False,
+    ) -> tuple["Result", ...]:
+        # The event reader imports the existing checkpoint/coordinator contract.
+        from .guarded_upkeep import sync
+        return sync(self.journal, notice, facts, grants, adapter, enabled=enabled)
 
     def upkeep_approved_description(
         self, root: Path, repository: Repository, verified_targets: tuple[VerifiedTarget, ...],
