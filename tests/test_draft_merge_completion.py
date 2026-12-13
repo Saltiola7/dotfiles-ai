@@ -324,6 +324,12 @@ def test_changed_frozen_sections_are_refused_by_every_reader(published):
                          ("commits", lambda record: record["commits"].pop()),
                          ("evidence", lambda record: record["evidence"]["items"].clear()),
                          ("delivery", lambda record: record["delivery"].update(base_branch="release")),
+                         ("same-head PR", lambda record: record["delivery"]["pull_request"].update(
+                             number=NUMBER + 1, url=URL.rsplit("/", 1)[0] + "/" + str(NUMBER + 1))),
+                         ("PR URL", lambda record: record["delivery"]["pull_request"].update(url=URL + "1")),
+                         ("draft", lambda record: record["delivery"]["pull_request"].update(draft=False)),
+                         ("missing PR", lambda record: record["delivery"].pop("pull_request")),
+                         ("missing snapshot", lambda record: record.pop("publication")),
                          ("initiative_amendments", lambda record: record["initiative_amendments"].clear()),
                          ("artifact_reviews", lambda record: record["artifact_reviews"]["README"].update(result="changed"))):
         tampered = json.loads(frozen)

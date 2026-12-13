@@ -236,12 +236,20 @@ def test_legacy_index_migrates_atomically_and_blocks_other_grants(managed):
 
 
 @pytest.mark.parametrize("draft_first", [True, False])
-def test_draft_and_managed_registration_share_claim_exclusion(enrolled, draft_first):
+@pytest.mark.parametrize("draft_target", ["main", "release"])
+def test_draft_and_managed_registration_share_claim_exclusion(enrolled, draft_first, draft_target):
     custody, _, _, _, _, build = enrolled
-    manager = build()
+    writer = HeldWriter(None)
+    manager = build(lambda store: writer, registration=Registration(writer))
     approval = preview(manager)
     grant = manager.confirm(approval, approval.confirmation)
-    runtime = Fixture(custody.common)
+    writer.store = service.open_execution(custody)
+
+    class Draft(Fixture):
+        def binding(self, _recipe):
+            return {**super().binding(_recipe), "target_ref": "refs/heads/" + draft_target}
+
+    runtime = Draft(custody.common)
     claims = {"first": selection()["first"]}
     review = batch.prepare(runtime, claims, APPROVED_AT, EXPIRES)
 
@@ -254,23 +262,40 @@ def test_draft_and_managed_registration_share_claim_exclusion(enrolled, draft_fi
         assert manager.resume(grant).state == "blocked"
         assert not service.open_execution(custody).active(grant)
     else:
-        assert manager.resume(grant).state == "session_ready"
+        for _ in range(4):
+            manager.resume(grant)
+        assert writer.release_receipt is not None
+        writer.release_receipt = replace(writer.release_receipt, delivered=True)
+        assert manager.resume(grant).state == "dispatched"
         with pytest.raises(ValueError, match="retained Auto claims"):
             accept()
         assert not list(custody.directory.glob("draft-batch-*"))
 
 
-def test_other_grant_cannot_refresh_an_active_workers_checkout(enrolled):
-    _, _, _, _, _, build = enrolled
+@pytest.mark.parametrize("other_target", ["main", "release"])
+def test_other_grant_cannot_refresh_an_active_workers_checkout(enrolled, other_target):
+    custody, _, _, _, value, build = enrolled
     manager = build()
     first = preview(manager)
     first_grant = manager.confirm(first, first.confirmation)
     assert manager.resume(first_grant).state == "session_ready"
+    value["binding"]["target_ref"] = "refs/heads/" + other_target
     second = manager.preview(("independent",), operator_id="operator-2", expires_at=EXPIRES)
     second_grant = manager.confirm(second, second.confirmation)
     assert first_grant != second_grant
     manager.preflight = lambda *_: pytest.fail("competing grant reached checkout refresh")
     assert manager.resume(second_grant).state in {"blocked", "target_busy"}
+    assert not service.open_execution(custody).active(second_grant)
+
+
+def test_changing_target_ref_does_not_open_a_second_journal_slot(managed):
+    _, authority, _, _, _, run = managed
+    approval = authority.approval("a" * 64)
+    launch = authority.preflight(approval, "first")
+    assert run.store._reserve(ic.Activation.from_launch(approval, "first", launch, managed=True))
+    other = replace(approval, grant_id="b" * 64, target=replace(approval.target, target_ref="refs/heads/release"))
+    contender = ic.Activation.from_launch(other, "next", authority.preflight(other, "next"), managed=True)
+    assert not run.store._reserve(contender, disjoint=frozenset(("first", "next")))
 
 
 def test_ambiguous_worker_holds_new_work_but_not_sibling_readback(tmp_path):

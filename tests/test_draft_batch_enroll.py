@@ -366,7 +366,8 @@ def test_managed_verified_merge_submits_the_frozen_publication_once(enrolled, mo
     heads = {}
     monkeypatch.setattr(helper, "github_remote_head", lambda root, url, ref, env: heads.get(ref, []))
 
-    def push(root, url, branch, env, head):
+    def push(root, url, branch, env, head, before_issue):
+        before_issue()
         ref = "refs/heads/" + branch
         heads[ref] = [head, ref]
 
@@ -385,6 +386,15 @@ def test_managed_verified_merge_submits_the_frozen_publication_once(enrolled, mo
     tickets = []
     monkeypatch.setattr(operator, "initiative_tick",
                         lambda client, store, binding, ticket, obligation, ready: tickets.append((ticket, obligation)))
+    other = "https://github.com/example/test/pull/18"
+    facts["repos/example/test/pulls/18"] = dict(facts["repos/example/test/pulls/17"], number=18, html_url=other)
+    changed = json.loads(frozen)
+    changed["delivery"]["pull_request"].update(number=18, url=other)
+    path.write_text(json.dumps(changed))
+    with pytest.raises(batch.core.Unavailable, match="registration_unverified"):
+        runtime._protected_tick(runtime.recipe(), writer.created[0])
+    assert not tickets and runtime.custody.optional_link("outbox", "local-1") is None
+    path.write_bytes(frozen)
     for _ in range(3):
         runtime._protected_tick(runtime.recipe(), writer.created[0])
     assert len(tickets) == 3 and tickets[0] == tickets[1] == tickets[2]
@@ -393,11 +403,19 @@ def test_managed_verified_merge_submits_the_frozen_publication_once(enrolled, mo
     packet = runtime.custody.linked("outbox", "local-1")
     assert packet["record_digest"] == publication["publication"]["digest"]
     assert packet["ticket_handle"] == ticket.handle and path.read_bytes() == frozen
+    stale = json.loads(json.dumps(packet))
+    stale["request"]["ticket"]["source"]["pr_number"] = 18
+    with pytest.raises(RuntimeError, match="publication"):
+        helper.integration_outbox(task, "local-1", SimpleNamespace(linked=lambda *_: stale), publication, frozen)
 
     # Even a stopped controller can finish the exact verified result. An
     # unverified ledger entry cannot close the Cycle Record or release a consumer.
     helper.git(task, "push", "origin", "HEAD:refs/pull/17/head", "HEAD:refs/heads/main")
     verified = verified_delivery(task, ticket, obligation)
+    wrong = verified_delivery(task, replace(ticket, source=replace(ticket.source, pr_number=18)), obligation)
+    with pytest.raises(RuntimeError, match="publication"):
+        helper.coordinated_merge_completion(task, path, wrong, "1" * 64, lock=True)
+    assert path.read_bytes() == frozen
     client = SimpleNamespace(configuration=lambda: (None, SimpleNamespace(enrollment=SimpleNamespace(root_oid="1" * 40))),
                              status=lambda *_: verified, verify_delivered=lambda *_: replace(verified, ticket=ticket))
     monkeypatch.setattr(helper, "integration_native_client", lambda *_: nullcontext(client))
@@ -419,8 +437,8 @@ def test_managed_verified_merge_submits_the_frozen_publication_once(enrolled, mo
 
 
 @pytest.mark.parametrize("ordinary", [False, True])
-@pytest.mark.parametrize("expire_at_claim", [False, True])
-def test_real_publication_recovers_both_lost_responses(enrolled, monkeypatch, ordinary, expire_at_claim):
+@pytest.mark.parametrize("expire_during", [None, "claim", "url"])
+def test_real_publication_recovers_both_lost_responses(enrolled, monkeypatch, ordinary, expire_during):
     helper, fixture, request, spec, service, task = enrolled
     spec["slice-a"]["write_set"] += ["tracked.txt", "docs/specs/test/CHANGELOG.md"]
     if ordinary:
@@ -448,11 +466,15 @@ def test_real_publication_recovers_both_lost_responses(enrolled, monkeypatch, or
             "headRepositoryOwner": {"login": "example"}, "headRepository": {"name": "test"}}
     original = helper.subprocess.run
 
-    def push(*args):
-        effects.append("push")
-        raise TimeoutError("push reply lost")
-
     def gh(args, *a, **kwargs):
+        if args[:3] == ["git", "ls-remote", "--get-url"] and expire_during == "url":
+            result = original(args, *a, **kwargs)
+            monkeypatch.setattr(helper, "now", lambda: EXPIRES)
+            return result
+        if args[:2] == ["git", "push"]:
+            assert args[-1] == f"{ws.head}:refs/heads/{branch}"
+            effects.append("push")
+            raise TimeoutError("push reply lost")
         if args[:3] == ["gh", "pr", "create"]:
             assert ("--draft" in args) is not ordinary
             effects.append("create")
@@ -468,16 +490,15 @@ def test_real_publication_recovers_both_lost_responses(enrolled, monkeypatch, or
     monkeypatch.setattr(helper, "github_json", read)
     monkeypatch.setattr(helper, "github_remote_head", lambda root, url, ref, env:
                         [ws.head, ref] if "push" in visible else [])
-    monkeypatch.setattr(helper, "push_github_branch", push)
     monkeypatch.setattr(helper.subprocess, "run", gh)
     monkeypatch.setattr(helper, "link_improvement_pull_request", lambda *args: None)
     command = helper.parser().parse_args(["final-push"])
-    if expire_at_claim:
+    if expire_during:
         record_step = helper.FeaturePublication.record_step
 
         def expire(self, operation):
             record_step(self, operation)
-            if operation == "push":
+            if operation == "push" and expire_during == "claim":
                 monkeypatch.setattr(helper, "now", lambda: EXPIRES)
 
         monkeypatch.setattr(helper.FeaturePublication, "record_step", expire)
@@ -549,6 +570,32 @@ def test_real_publication_recovers_both_lost_responses(enrolled, monkeypatch, or
         assert resumed.terminal_delivery(writer.created[0], worker)
         with pytest.raises(RuntimeError):
             helper.observe_follow_up(task, {}, "example", "example/test", 17, branch, "main", ws.head)
+        # Only common custody and the historical PR survive normal task retirement.
+        monkeypatch.chdir(fixture.repo)
+        helper.git(fixture.repo, "worktree", "remove", str(task))
+        assert not task.exists()
+        # A later Auto reservation consults the same draft inventory before preflight.
+        recipe = batch.retained_graph(resumed, grant)["recipe"]
+        recipe["slices"]["other"] = dict(recipe["slices"].pop("slice-a"), cycle_id="local-2",
+                                         branch="dbsctr/test/local-2")
+        runtime.custody._write(runtime.custody.directory / "initiative-runtime.json", batch.l.canonical(recipe))
+        manager, _ = helper.initiative_managed_service(fixture.repo)
+        with manager._reserve_guard("a" * 64, "other"):
+            assert not task.exists()
+        wrong = {**worker, "plan": {**worker["plan"], "checkout": {
+            **worker["plan"]["checkout"], "identity_digest": "e" * 64}}}
+        assert not resumed.terminal_delivery(writer.created[0], wrong)
+        # Same head and branch on a different PR cannot release the retained claim.
+        other = "https://github.com/example/test/pull/18"
+        native_facts["repos/example/test/pulls/18"] = dict(native_pr, number=18, html_url=other)
+        original_record = path.read_bytes()
+        changed = json.loads(original_record)
+        changed["delivery"]["pull_request"].update(number=18, url=other)
+        path.write_text(json.dumps(changed))
+        with pytest.raises(batch.core.Unavailable, match="initiative_draft_claim_unverified"):
+            with manager._reserve_guard("a" * 64, "other"):
+                pytest.fail("a different PR released the retired worker claim")
+        path.write_bytes(original_record)
         native_pr["head"]["sha"] = newer
         with pytest.raises(RuntimeError, match="head changed"):
             resumed.terminal_delivery(writer.created[0], worker)

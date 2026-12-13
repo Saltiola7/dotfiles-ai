@@ -109,7 +109,8 @@ def plain(launch, monkeypatch):
             return {"ref": "refs/heads/main", "object": {"type": "commit", "sha": sha}}
         raise AssertionError("Unexpected native read: " + endpoint)
 
-    def push(_root, url, selected, _env, head):
+    def push(_root, url, selected, _env, head, before_issue):
+        assert before_issue is None
         assert selected == "native-task"
         core.git(root, "push", url, f"{head}:refs/heads/{selected}")
         pull["head"]["sha"] = head

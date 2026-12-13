@@ -46,7 +46,8 @@ def followup(launch, monkeypatch):
             return {"ref": "refs/heads/main", "object": {"type": "commit", "sha": sha}}
         raise AssertionError("Unexpected native read: " + endpoint)
 
-    def push(_root, url, selected, _env, head):
+    def push(_root, url, selected, _env, head, before_issue):
+        assert before_issue is None
         assert selected == branch
         core.git(root, "push", url, f"{head}:refs/heads/{selected}")
         published_head["sha"] = head

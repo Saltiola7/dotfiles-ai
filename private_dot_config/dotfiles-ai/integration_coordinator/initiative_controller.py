@@ -421,12 +421,13 @@ class ExecutionStore:
             """, (grant_id,)).fetchall()
         return tuple(execution for row in rows if (execution := self._decode(row)) is not None)
 
-    def target_busy(self, target: Target, *, except_grant: str | None = None) -> bool:
+    def worker_busy(self, *, except_grant: str | None = None) -> bool:
+        """Worker permission covers this common-Git journal, not just one target ref."""
         with self._connect() as database:
             return database.execute("""
-                SELECT 1 FROM activation WHERE target=? AND grant_id IS NOT ?
+                SELECT 1 FROM activation WHERE grant_id IS NOT ?
                 AND state NOT IN ('delivered', 'stopped', 'superseded') LIMIT 1
-            """, (_target_key(target), except_grant)).fetchone() is not None
+            """, (except_grant,)).fetchone() is not None
 
     def history(self, activation_id: str) -> tuple[Event, ...]:
         with self._connect() as database:
@@ -448,9 +449,8 @@ class ExecutionStore:
             if busy is not None:
                 return False
             rows = database.execute("""
-                SELECT * FROM activation WHERE (target=? OR grant_id=?)
-                AND state NOT IN ('delivered', 'stopped', 'superseded')
-            """, (target, activation.grant_id))
+                SELECT * FROM activation WHERE state NOT IN ('delivered', 'stopped', 'superseded')
+            """)
             for row in rows:
                 current = self._decode(row)
                 assert current is not None
@@ -769,7 +769,7 @@ class InitiativeController:
                         # Recheck under the shared admission lock: preflight can
                         # fast-forward a prepared checkout before SQLite admission.
                         if (self.store.execution(grant_id, item.slice_id) is not None
-                                or self.store.target_busy(approval.target, except_grant=grant_id if disjoint else None)):
+                                or self.store.worker_busy(except_grant=grant_id if disjoint else None)):
                             reports.append(Report("target_busy", item.slice_id, reason="execution_slot_owned"))
                             if not disjoint:
                                 break

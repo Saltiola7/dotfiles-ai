@@ -194,8 +194,7 @@ def accept(runtime, selection, approved_at, expires_at, expected, now, *, approv
         runtime.require_worker_selection(review["scope"]["selected"])
         grant = l.digest({"schema_version": 1, "kind": "initiative_grant", "value": review["proposal"]})
         if any((custody.directory / name).exists() for name in ("initiative-execution.json", "initiative-execution.sqlite")):
-            target = authority.CustodyAuthority._review(grant, review["proposal"], review["scope"], None).target
-            if open_execution(custody).target_busy(target):
+            if open_execution(custody).worker_busy():
                 raise ValueError("draft batch conflicts with retained Auto claims")
         cycles = {item["plan"]["cycle_id"] for item in review["graph"]["workers"].values()}
         for old, key, other in retained_workers(custody, skip=grant):

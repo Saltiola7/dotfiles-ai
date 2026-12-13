@@ -3307,7 +3307,7 @@ def read_cycle_record(root, path, label="Cycle Record", *, historical=False, max
         validate_external_completion(record)
     if "completion_contract" in record and not merge_completion(record):
         fail("invalid completion contract binding")
-    if "publication" in record:
+    if "publication" in record or (merge_completion(record) and record.get("state") in ("awaiting_merge", "completed")):
         validate_publication(record)
     if "merge_completion" in record:
         validate_merge_completion(record)
@@ -5295,8 +5295,10 @@ def github_remote_head(root, url, remote_ref, env):
     return git(root, "ls-remote", "--heads", url, remote_ref, env=env).stdout.split()
 
 
-def push_github_branch(root, url, remote_branch, env, head):
+def push_github_branch(root, url, remote_branch, env, head, before_issue):
     require_canonical_github_url(root, url, env)
+    if before_issue is not None:
+        before_issue()
     git(root, "push", url, f"{head}:refs/heads/{remote_branch}", env=env)
 
 
@@ -24213,12 +24215,20 @@ class FeaturePublication:
         self.custody._write(self.directory / operation,
                             self.owner.canonical({"publication": self.identity, "operation": operation}))
 
-    def bind_pull(self, url):
+    def _pull_claim(self, url):
         repository = self.record["delivery"]["github"]["repository"]
         if not isinstance(url, str) or not re.fullmatch(
                 r"https://github\.com/" + re.escape(repository) + r"/pull/[1-9][0-9]{0,15}", url):
             fail("publication pull request identity is invalid")
-        self.custody._write(self.directory / "pull", self.owner.canonical({"publication": self.identity, "url": url}))
+        return self.owner.canonical({"publication": self.identity, "url": url})
+
+    def bind_pull(self, url):
+        self.custody._write(self.directory / "pull", self._pull_claim(url))
+
+    def verify_pull(self, url):
+        # Older completed drafts predate the claim directory. Never create evidence on readback.
+        if os.path.lexists(self.directory) and self.custody._read(self.directory / "pull") != self._pull_claim(url):
+            fail("historical pull request differs from the retained publication")
 
     @contextlib.contextmanager
     def claim(self, operation):
@@ -24230,9 +24240,8 @@ class FeaturePublication:
                     or not self.retained("prepared") or self.retained(operation)):
                 fail("publication source or claim changed before issue")
             self.record_step(operation)
-            if before_issue is not None:
-                before_issue()
-            yield
+            # The effect owner checks after its last Git or provider read, still under this lock.
+            yield before_issue
 
 
 def deliver_draft_pr(root, record, env=None, publication=None):
@@ -24248,8 +24257,9 @@ def deliver_draft_pr(root, record, env=None, publication=None):
             root, env, github["account"], github["repository"], follow_up["number"],
             delivery["branch"], delivery["base_branch"], expected_head)
         if mode == "pr" and pull["draft"]:
-            with publication.claim("ready") if publication else contextlib.nullcontext():
-                pull = integration_ready_pull(root, record, env, follow_up["number"], expected_head)
+            with publication.claim("ready") if publication else contextlib.nullcontext() as before_issue:
+                pull = integration_ready_pull(root, record, env, follow_up["number"], expected_head,
+                                              before_issue=before_issue)
         return {"number": pull["number"], "url": pull["html_url"], "draft": pull["draft"],
                 "state": "OPEN", "verified_at": now()}
     fields = "number,url,isDraft,state,baseRefName,headRefName,headRepositoryOwner,headRepository,headRefOid"
@@ -24279,7 +24289,9 @@ def deliver_draft_pr(root, record, env=None, publication=None):
             "--base", delivery["base_branch"], "--head", head, "--title", title, "--body", body]
         if not ready:
             command.append("--draft")
-        with publication.claim("create") if publication else contextlib.nullcontext():
+        with publication.claim("create") if publication else contextlib.nullcontext() as before_issue:
+            if before_issue is not None:
+                before_issue()
             result = subprocess.run(command, cwd=root, env=env, text=True, capture_output=True,
                                     timeout=initiative_publication_timeout(30))
         if result.returncode or not result.stdout.strip():
@@ -24308,9 +24320,9 @@ def deliver_draft_pr(root, record, env=None, publication=None):
     if publication:
         publication.bind_pull(pull_request["url"])
     if ready and pull_request.get("isDraft") is True and not (publication and publication.managed):
-        with publication.claim("ready") if publication else contextlib.nullcontext():
+        with publication.claim("ready") if publication else contextlib.nullcontext() as before_issue:
             final = integration_ready_pull(root, record, env, pull_request["number"],
-                                           git(root, "rev-parse", "HEAD").stdout.strip())
+                                           git(root, "rev-parse", "HEAD").stdout.strip(), before_issue=before_issue)
         pull_request = {**pull_request, "isDraft": final["draft"]}
     if pull_request.get("isDraft") is not (not ready):
         fail("GitHub pull request is not the expected open draft")
@@ -26766,6 +26778,9 @@ def integration_outbox(root: Path, cycle_id: str, store: "IntegrationLifecycle.C
     if packet["cycle_id"] != cycle_id or packet["record_digest"] != integration_record_digest(record, raw):
         raise RuntimeError("integration_private_publication_record_changed")
     request = owner.object_value(packet["request"])
+    if merge_completion(record):
+        source = owner.object_value(owner.object_value(request["ticket"])["source"])
+        require_publication_pr(record, source["repository"], source["pr_number"])
     return {**packet, "request": request}
 
 
@@ -27795,20 +27810,30 @@ class DraftWorkerRuntime(ManagedInitiativeRuntime):
         return Launch(digest, plan["base_head"], str(checkout), plan["cycle_id"], worker["agent"])
 
     def terminal_delivery(self, activation, worker):
-        """Re-observe exact completed draft before releasing shared resource/path claims."""
-        root = Path(activation.launch.checkout)
-        if self.observed(activation) is None or str(root) != worker["checkout"]:
+        """A retired checkout leaves its registration and publication in common custody."""
+        if activation.launch.checkout != worker["checkout"]:
             return False
-        record = read_cycle_record(root, cycle_dir(root) / "cycles" / (activation.launch.cycle_id + ".json"),
-                                   historical=True)
+        root = self.root
+        path = cycle_dir(root) / "cycles" / (activation.launch.cycle_id + ".json")
+        if not os.path.lexists(path):
+            return False
+        managed_directory(root, path.parent)
+        continuation_private(path)
+        record = read_cycle_record(root, path, historical=True)
+        self._registration_receipt(activation, record)
+        checkout = worker["plan"]["checkout"]
+        identity = continuation_digest([str(self.custody.common), str(native_git_directory(root, record)),
+                                        activation.launch.checkout])
         delivery = record["delivery"]
         pr = delivery.get("pull_request", {})
-        if (record["state"] != "completed" or pr.get("draft") is not True
+        if (identity != checkout["identity_digest"] or record["worktree"]["branch"] != checkout["branch"]
+                or record["state"] != "completed" or pr.get("draft") is not True or type(pr.get("number")) is not int
                 or record.get("completion_contract") is not None or not record["commits"]
                 or effective_initiative(record) != worker["plan"]["receipt"]
                 or (delivery["branch"], delivery["base_branch"], delivery["github"]["repository"]) !=
-                   (worker["plan"]["checkout"]["branch"], worker["plan"]["base_branch"], worker["plan"]["repository"])):
+                   (checkout["branch"], worker["plan"]["base_branch"], worker["plan"]["repository"])):
             return False
+        FeaturePublication(root, record, "draft_pr").verify_pull(pr["url"])
         account = delivery["github"]["account"]
         head = record["commits"][-1]["id"]
         _, pull = observe_follow_up(root, github_environment(account), account, delivery["github"]["repository"],
@@ -27842,17 +27867,22 @@ class DraftWorkerRuntime(ManagedInitiativeRuntime):
                 command_begin(args, auto_launch=launch)
 
     def _observed(self, activation):
-        from integration_coordinator.initiative_controller import RegistrationReceipt
         root = Path(activation.launch.checkout)
         path = cycle_dir(root) / "cycles" / (activation.launch.cycle_id + ".json")
         if not os.path.lexists(path):
             return None
         record = read_cycle_record(root, path, historical=True)
+        if not record_worktree_matches(root, record, root, bindings=False):
+            fail("draft batch registration checkout changed")
+        return self._registration_receipt(activation, record)
+
+    def _registration_receipt(self, activation, record):
+        from integration_coordinator.initiative_controller import RegistrationReceipt
         approval = record["initiative_approval"]
         auth = self.custody.read("initiative_begin", approval["authorization_digest"])
         if (approval["method"] != "initiative_auto" or record["delivery_intent"] != "draft_pr"
                 or effective_initiative(record)["slice_id"] != activation.slice_id
-                or not record_worktree_matches(root, record, root, bindings=False)
+                or record["cycle_id"] != activation.launch.cycle_id
                 or (auth["grant_digest"], auth["activation_digest"], auth["session_digest"],
                     auth["launch_digest"], auth["cycle_id"]) != (activation.grant_id, activation.activation_id,
                     continuation_digest(activation.session_id), activation.launch.launch_digest, activation.launch.cycle_id)):
@@ -28525,6 +28555,7 @@ def integration_accept_delivery(root: Path, client: "IntegrationClient.LocalClie
     store = owner.Custody(common_git_dir(root).resolve())
     private = store.read("obligation", packet["obligation_digest"])
     parent, _, _ = integration_cycle_custody(root, private["cycle_id"])
+    require_publication_pr(parent, verified.ticket.source.repository, verified.ticket.source.pr_number)
     delivery = parent["delivery"]
     env = github_environment(delivery["github"]["account"])
     url = github_remote_url(root, delivery["remote"], delivery["github"]["repository"])
@@ -28560,6 +28591,7 @@ def coordinated_merge_completion(root: Path, path: Path, verified, outcome_diges
         if record["state"] != "awaiting_merge":
             return False
         publication, ticket, verified_at = record["publication"], verified.ticket, now()
+        require_publication_pr(record, ticket.source.repository, ticket.source.pr_number)
         record.update(state="completed", completed_at=verified_at,
                       merge_completion={"schema_version": 1, "route": "coordinator",
                           "publication_digest": publication["digest"], "observation_digest": None,
@@ -30046,10 +30078,18 @@ def plan_completion(intent, plan):
 
 
 def publication_identity(record):
-    """Digest every frozen section, including delivery authority without its later PR facts."""
+    """Digest the authority; the publication snapshot binds the PR separately."""
     delivery = {key: value for key, value in record["delivery"].items() if key != "pull_request"}
     return {**{name: continuation_digest(record.get(name)) for name in PUBLICATION_SECTIONS},
             "delivery_authority": continuation_digest(delivery)}
+
+
+def require_publication_pr(record, repository, number):
+    """A later projection may change the head but cannot substitute a different PR."""
+    if merge_completion(record) and (
+            not record.get("publication") or repository != record["delivery"]["github"]["repository"]
+            or type(number) is not int or number != record["publication"]["pull_request"]["number"]):
+        fail("integration ticket differs from frozen publication")
 
 
 def validate_publication(record):
@@ -30057,6 +30097,7 @@ def validate_publication(record):
     publication = record.get("publication")
     pull = publication.get("pull_request") if isinstance(publication, dict) else None
     commits = record.get("commits")
+    delivered = record.get("delivery", {}).get("pull_request")
     if (not merge_completion(record) or record.get("state") not in ("awaiting_merge", "completed")
             or not isinstance(publication, dict) or set(publication) != PUBLICATION_FIELDS
             or type(publication["schema_version"]) is not int or publication["schema_version"] != 1
@@ -30066,6 +30107,9 @@ def validate_publication(record):
             or not isinstance(pull, dict) or set(pull) != {"number", "url", "draft"}
             or type(pull["number"]) is not int or not 1 <= pull["number"] < 2**53
             or not isinstance(pull["url"], str) or type(pull["draft"]) is not bool
+            or not isinstance(delivered, dict) or type(delivered.get("number")) is not int
+            or delivered["number"] != pull["number"] or delivered.get("url") != pull["url"]
+            or delivered.get("draft") is not pull["draft"]
             or not isinstance(publication["frozen"], dict)
             or publication["digest"] != continuation_digest(
                 {key: value for key, value in publication.items() if key != "digest"})):
@@ -31317,8 +31361,8 @@ def finish_push(root, path, record, *, observe_only=False):
             if existing and git(root, "merge-base", "--is-ancestor", existing[0], "HEAD", check=False).returncode:
                 fail("feature branch changed remotely; normal push would not be safe")
             if not already_pushed:
-                with publication.claim("push"):
-                    push_github_branch(root, remote_url, remote_branch, delivery_env, publication.head)
+                with publication.claim("push") as before_issue:
+                    push_github_branch(root, remote_url, remote_branch, delivery_env, publication.head, before_issue)
         else:
             git(root, "push", remote_url, f"HEAD:{remote_branch}")
     if recovered_head is not None:
