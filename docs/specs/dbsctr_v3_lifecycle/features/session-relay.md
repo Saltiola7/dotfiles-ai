@@ -107,6 +107,12 @@ first. An invalid timestamp holds that worker at the affected message.
 Other workers can continue. A missing boundary or regressing sequence holds
 the return. The first terminal result survives a later conflict.
 
+Check the service identity before and after each GET. Verify the session
+again after reading an inbox item, consumed message or answer page, even
+if the page has no replies. If the service changes or the session moves,
+keep the previous delivery state and checkpoint. Resume with the original
+binding and message ID.
+
 An unfinished reply holds its page even when a newer user turn is visible.
 Only verify staged IDs once the scan reaches its boundary. A paused reader
 cannot verify the first page of a newer, incomplete scan. Advance the

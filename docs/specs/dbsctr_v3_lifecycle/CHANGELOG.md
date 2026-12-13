@@ -38,6 +38,8 @@ an interruption. Restart a paged assignment search if its writer changes.
 before reserving or sending the return, including peers still in the queue.
 `8ebd61b4` keeps a late busy check from blocking a newer send and requires
 proof that each request reached its queue or session before the return.
+`693cc471` rechecks the service and session after reading delivery evidence
+so a restart or checkout move cannot confirm the wrong handoff.
 
 Controlled tests covered lost replies, competing resumes, changed roles,
 unavailable workers and disconnected callers. A return grants no authority.
