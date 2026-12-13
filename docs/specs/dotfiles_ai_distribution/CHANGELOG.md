@@ -1,5 +1,18 @@
 # dotfiles-ai Distribution Changelog
 
+## TICKET-DISTRIBUTION-001 — Opt Linux hosts into engineering ticket upkeep
+
+Install the offline package and receipt reader together. A second opt-in
+selects a verified private ACLI generation. Disabling retains code, tools
+and pending work. See [setup](../../../README.md#offline-engineering-ticket-upkeep)
+and [rollback](../../UPDATES.md#managed-acli-for-engineering-tickets).
+
+Discovery `537becfe`, implementation `231275c6`, guidance `ed6b4712`.
+Validation covered isolated apply, imports, reapply, opt-out, integrity,
+races, interruption, upgrade and rollback, affected distribution and ticket
+tests, scoped typing, shell syntax and publication checks. Source-only draft
+PR to `main`; no deployment, tracker writes or Gate Exceptions.
+
 ## WORKER-POLICY-004 — Refresh PR #470 after #474 and #472
 
 Gate Commit `8c22bcc5` reconciled `0a733b4b` with `main` at `09255100`.
