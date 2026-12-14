@@ -1,5 +1,16 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## BASE-REFRESH-CHAIN-001 — Verify consecutive clean target updates
+
+`2243a6f4` defines the [history proof](features/draft-merge-completion.md#consecutive-clean-base-updates).
+`b853de03` checks each of 2–32 refreshes and the direct union before crediting
+the frozen publication. Disposable Git tests cover changed intermediate trees,
+reverted edits, wrong parents, stale approvals and interrupted completion.
+Competing identical requests recorded one receipt. Older readers refused
+the new proof; qualify consumers before use and retain a compatible reader
+on rollback. Source only, no gate exceptions. Intended delivery: draft PR
+to `main` with completion at verified merge.
+
 ## Service qualification after restart
 
 A completed Deploy or Operate record identifies one service activation.
