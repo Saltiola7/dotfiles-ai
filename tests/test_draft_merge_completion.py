@@ -1069,15 +1069,21 @@ def test_enrolled_evidence_policy_freezes_its_applicability_with_the_publication
 
     # Completing later keeps that custody valid: it binds the frozen sections, not the completion fields.
     head, base = published["commits"][-1]["id"], published["git"]["head"]
-    receipt = {"digest": "c" * 64, "observed_at": helper.now(),
-               "binding": helper.merge_observation_binding(published, path.read_bytes()),
-               "completion": {"status": "ready"},
-               "native": {"pull_request": {key: publication["pull_request"][key] for key in ("number", "url")},
-                          "head": head, "merge": "a" * 40, "merge_parent": base, "target_branch": "main",
-                          "target_head": "b" * 40, "merged_at": external.MERGED_AT},
-               "delivery": {"proof": "unchanged_head",
-                            "recorded_commits": [entry["id"] for entry in published["commits"]]}}
-    assert helper.complete_publication(root, path, receipt) == {"cycle_state": "completed"}
+    native = {"status": "merged", "merged": True, "state": "closed",
+              "pull_request": {key: publication["pull_request"][key] for key in ("number", "url")},
+              "head": head, "merge": "a" * 40, "merge_parent": base, "target_branch": "main",
+              "target_head": "b" * 40, "merged_at": external.MERGED_AT}
+    delivery = {"status": "verified", "proof": "unchanged_head", "head": head, "reason": None,
+                "recorded_commits": [entry["id"] for entry in published["commits"]]}
+    monkeypatch.setattr(helper, "merge_observation_landing", lambda *_: (native, delivery, helper.now()))
+    argv = ["complete-external", "--cycle-id", published["cycle_id"], "--pr-number", "1",
+            "--expected-head", head, "--expected-merge", native["merge"]]
+    helper.merge_observation(helper.parser().parse_args([*argv, "--preview"]))
+    digest = json.loads(capsys.readouterr().out)["receipt_digest"]
+    helper.merge_observation(helper.parser().parse_args(
+        [*argv, "--expected-receipt-digest", digest, "--approval", "agent-confirmed"]))
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["cycle_state"] == "completed" and receipt["digest"] == digest
     completed = helper.read_cycle_record(root, path, historical=True)
     assert completed["state"] == "completed" and completed["completed_at"] == receipt["observed_at"]
     assert completed["merge_completion"]["publication_digest"] == publication["digest"]
