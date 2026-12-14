@@ -203,6 +203,27 @@ def refresh(ws, *, tree=None):
     return land(ws, pr_head=pr_head, tree=ws.refresh_tree, parents=(ws.new_base, pr_head))
 
 
+def commit_tree(ws, tree, *parents):
+    return real("commit-tree", tree, *(arg for parent in parents for arg in ("-p", parent)),
+                "-m", "Fixture history", cwd=ws.root)
+
+
+def refresh_chain(ws, count=2):
+    """Advance the protected line and merge each new tip into the same PR before landing it."""
+    heads = []
+    base, head = ws.base, ws.head
+    for index in range(count):
+        text = f"first {min(index, 1)}\nunchanged\nlast {max(index - 1, 0)}\n"
+        entry = [("later.txt", text)]
+        tree = tree_with(ws, base, replacements=entry) if index else tree_with(ws, base, additions=entry)
+        base = commit_tree(ws, tree, base)
+        merged = real("merge-tree", "--write-tree", head, base, cwd=ws.root)
+        head = commit_tree(ws, merged, head, base)
+        heads.append(head)
+    land(ws, pr_head=head, tree=merged, parents=(base, head))
+    return heads
+
+
 def later_cycle(ws, monkeypatch, *, authority="hosted-check", code=0, finish=True, cycle_id="cycle-2"):
     """A second real cycle in its own checkout; its evidence is a later observation."""
     core, root = ws.core, ws.root
@@ -519,6 +540,18 @@ def test_changed_heads_without_a_clean_base_only_refresh_are_unverified(delivere
     assert "nothing to record" in rejected(
         delivered, "--expected-receipt-digest", report["receipt_digest"], "--approval", "agent-confirmed")
     assert receipt_names(delivered) == []
+
+
+def test_consecutive_updates_do_not_extend_historical_delivery_proofs(delivered):
+    ws = delivered
+    deliver(ws)
+    refresh_chain(ws)
+    report = preview(ws)
+    assert not report["recordable"] and report["landing"]["reason"] == "head_changed_beyond_base_refresh"
+    observation = preview_argv(ws, [arg for arg in post(ws) if arg != "--post-delivery"])
+    assert observation["delivery"]["status"] == "unverified"
+    assert observation["completion"] == {"status": "already_completed", "route": "final_push"}
+    assert not receipt_names(ws)
 
 
 def test_a_squashed_clean_refresh_is_verified(delivered):

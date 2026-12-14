@@ -3314,7 +3314,7 @@ def read_cycle_record(root, path, label="Cycle Record", *, historical=False, max
     elif published or (merge_completion(record) and record.get("state") in ("awaiting_merge", "completed")):
         validate_publication(record)
         if record["state"] == "completed":
-            validate_merge_completion(record)
+            validate_merge_completion(root, record)
     if "completion_reconciliation" in record:
         with local_completion_git_context():
             validate_completion_reconciliation(root, record)
@@ -28646,7 +28646,7 @@ def coordinated_merge_completion(root: Path, path: Path, verified, outcome_diges
                           "verified_at": verified_at},
                       source_sync={"status": "not_applicable", "reason": "verified_merge_completion"})
         validate_publication(record)
-        validate_merge_completion(record)
+        validate_merge_completion(root, record)
         save(path, record)
         release_owned_pointer(root, record)
         return True
@@ -30164,7 +30164,7 @@ def validate_publication(record):
         fail("publication completion state is inconsistent")
 
 
-def validate_merge_completion(record):
+def validate_merge_completion(root, record):
     """Completion binds the frozen publication to one qualified proof; it is no cleanup authority."""
     value, publication = record.get("merge_completion"), record["publication"]
     commits = [entry["id"] for entry in record["commits"]]
@@ -30195,6 +30195,15 @@ def validate_merge_completion(record):
         bound = False
     if not bound:
         fail("invalid merge completion proof binding")
+    if value["route"] == "external":
+        # Check custody as well as the label: a shortened list cannot disguise a chain as one refresh.
+        ready = ready_refresh_receipt(post_delivery_chain(root, record["cycle_id"]))
+        if ready is not None or value["proof"] == "base_refresh_chain":
+            if (ready is None or "follow_up" in record["delivery"]
+                    or ready["binding"] != merge_observation_binding(record, None)
+                    or ready["gates"] != merge_observation_gates(record)
+                    or value != external_publication_completion(ready)):
+                fail("invalid base refresh chain observation binding")
 
 
 def publish_awaiting_merge(root, path, record, pointer, decisions, probes):
@@ -30250,7 +30259,8 @@ POST_DELIVERY_FIELDS = {"schema_version", "kind", "sequence", "digest", "approva
                         *POST_DELIVERY_CORE}
 POST_DELIVERY_APPROVAL = {"method": "agent_confirmed", "attribution": "caller_assertion"}
 OBSERVATION_CORE = ("cycle_id", "previous", "binding", "native", "delivery", "gates", "conditions", "completion")
-OBSERVATION_PROOFS = ("unchanged_head", "base_refresh", "follow_up_extension")
+OBSERVATION_PROOFS = ("unchanged_head", "base_refresh", "base_refresh_chain", "follow_up_extension")
+MAX_BASE_REFRESHES = 32
 # One custody owner and one sequence per cycle: v1 verified landings and v2 merge observations.
 RECEIPT_KINDS = {"post_delivery_receipt": (POST_DELIVERY_CORE, 1), "merge_observation": (OBSERVATION_CORE, 2)}
 RECEIPT_FIELDS = {kind: {"schema_version", "kind", "sequence", "digest", "approval", "observed_at", "recorded_at", *core}
@@ -30580,8 +30590,36 @@ def post_delivery_selectors(args, conditions):
     return known
 
 
+def valid_refresh_observation(item):
+    """Validate the stored v2 chain shape without requiring Git objects or provider access."""
+    binding, native, delivery = item["binding"], item["native"], item["delivery"]
+    source, accounted = binding["recorded_commits"], delivery["recorded_commits"]
+    return (binding["kind"] == "publication" and native["status"] == "merged" and native["merged"] is True
+            and native["state"] == "closed" and external_timestamp(native["merged_at"])
+            and isinstance(native["pull_request"], dict) and native["target_branch"] == binding["base_branch"]
+            and delivery["status"] == "verified" and delivery["reason"] is None
+            and isinstance(source, list) and bool(source) and isinstance(accounted, list)
+            and 2 <= len(accounted) - len(source) <= MAX_BASE_REFRESHES and accounted[:len(source)] == source
+            and accounted[-1] == delivery["head"] == native["head"] and external_oid(native["head"])
+            and all(external_oid(oid, len(native["head"])) for oid in
+                    (*accounted, native["merge"], native["merge_parent"], native["target_head"]))
+            and len(set(accounted)) == len(accounted)
+            and (item["completion"]["status"] in ("pending", "already_completed")
+                 or (item["completion"] == {"status": "ready"} and all(g["disposed"] is True for g in item["gates"].values()))))
+
+
+def ready_refresh_receipt(chain):
+    ready = [item for item in chain if item["kind"] == "merge_observation"
+             and item["delivery"].get("proof") == "base_refresh_chain" and item["completion"] == {"status": "ready"}]
+    if len(ready) > 1:
+        fail("conflicting base refresh chain completions")
+    return ready[0] if ready else None
+
+
 def post_delivery_chain(root, cycle_id):
     """Read and verify the immutable receipt chain; this is never a fresh native observation."""
+    if not isinstance(cycle_id, str) or not OPAQUE_ID.fullmatch(cycle_id):
+        fail("invalid post-delivery cycle identity")
     directory = cycle_dir(root) / "evidence" / cycle_id / "post-delivery"
     chain = []
     if not safe_directory(cycle_dir(root), directory):
@@ -30610,6 +30648,8 @@ def post_delivery_chain(root, cycle_id):
                        or value["previous"] != (chain[-1]["digest"] if chain else None)
                        or value["approval"] != POST_DELIVERY_APPROVAL
                        or not shapes[kind]()
+                       or (kind == "merge_observation" and value["delivery"].get("proof") == "base_refresh_chain"
+                           and not valid_refresh_observation(value))
                        or not all(isinstance(stated, dict) for stated in value["conditions"])
                        or value["digest"] != continuation_digest({key: value[key] for key in RECEIPT_KINDS[kind][0]})
                        or not external_timestamp(value["observed_at"]) or not external_timestamp(value["recorded_at"])
@@ -30819,7 +30859,55 @@ def follow_up_extension(root, store, record, args):
     return extension or None
 
 
-def merge_delivery_correspondence(root, store, record, args, binding):
+def on_first_parent_line(store, older, newer):
+    """Count the interval, then check the literal ancestor: reachability through a side parent is insufficient."""
+    if older == newer:
+        return True
+    distance = lineage_git(store, "rev-list", "--first-parent", "--count", f"{older}..{newer}").strip()
+    return lineage_git(store, "rev-parse", "--verify", f"{newer}~{distance}").strip() == older
+
+
+def base_refresh_chain(store, binding, native):
+    """Prove a bounded series of clean, advancing target imports and the direct published union."""
+    commits = binding["recorded_commits"]
+    tip, head = commits[-1], native["head"]
+    base, merge = native["merge_parent"], native["merge"]
+    try:
+        if (lineage_git(store, "show", "-s", "--format=%P", merge).split() != [base, head]
+                or not on_first_parent_line(store, merge, native["target_head"])
+                or lineage_git(store, "rev-parse", "--verify", f"{commits[0]}^1").strip() != binding["cycle_base"]):
+            return None
+        history = lineage_git(store, "log", "--first-parent", f"--max-count={MAX_BASE_REFRESHES}",
+                              "--format=%H %T %P", head)
+        links = []
+        for line in history.splitlines():
+            fields = line.split()
+            if len(fields) != 4:
+                return None
+            oid, tree, previous, imported = fields
+            links.append((oid, tree, previous, imported))
+            if previous == tip:
+                break
+        if len(links) < 2 or links[-1][2] != tip or links[0][3] != base:
+            return None
+        links.reverse()
+        prior_base = binding["cycle_base"]
+        for _, tree, previous, imported in links:
+            if (not on_first_parent_line(store, prior_base, imported)
+                    or lineage_ancestor(store, imported, previous) or lineage_ancestor(store, tip, imported)
+                    or lineage_merge_tree(store, previous, imported) != tree):
+                return None
+            prior_base = imported
+        # Individually clean merges may drop a change duplicated and later reverted on the target.
+        if lineage_merge_tree(store, tip, base) != links[-1][1]:
+            return None
+    except RuntimeError:
+        # Incomplete history or a conflicting merge cannot establish delivery.
+        return None
+    return [link[0] for link in links]
+
+
+def merge_delivery_correspondence(root, store, record, args, binding, native):
     """Classify how the merged pull request head relates to this cycle's retained source."""
     unverified = {"status": "unverified", "proof": None, "head": None, "recorded_commits": None}
     if not post_delivery_source(store, binding):
@@ -30829,8 +30917,11 @@ def merge_delivery_correspondence(root, store, record, args, binding):
     if refresh is not None:
         commits.append(args.expected_head)
     elif proof is None and reason not in {"pull_head_not_retained", "delivered_tip_outside_pull_head"}:
-        extension = follow_up_extension(root, store, record, args)
-        if extension is not None:
+        if (reason == "head_changed_beyond_base_refresh" and binding["kind"] == "publication"
+                and "follow_up" not in record["delivery"] and (updates := base_refresh_chain(store, binding, native))):
+            proof, reason = "base_refresh_chain", None
+            commits.extend(updates)
+        elif (extension := follow_up_extension(root, store, record, args)) is not None:
             proof, reason = "follow_up_extension", None
             commits.extend(extension)
     if proof is None:
@@ -30916,14 +31007,16 @@ def merge_observation_landing(root, record, args, binding):
                 store = stack.enter_context(post_delivery_store(root, url, delivery["remote"]))
             target = post_delivery_target(store, binding, url, env, delivery["base_branch"])
             with local_completion_git_context():
-                delivered = merge_delivery_correspondence(root, store, record, args, binding)
                 native = merge_native_fact(root, record, args, env, store, target)
+                delivered = merge_delivery_correspondence(root, store, record, args, binding, native)
                 if delivered["status"] == "verified":
                     # The same qualified proof as the active-cycle route, read from the disposable store.
                     # A follow-up's pull request branch starts at the protected base, not at its own baseline.
                     lineage = {**record, "git": {**record["git"], "head": binding["cycle_base"]}}
-                    external_merge_proof(root, lineage, args, env, delivered["head"], delivered["tree"],
-                                         delivered["recorded_commits"], observed_target=target, objects=store)
+                    proof = external_merge_proof(root, lineage, args, env, delivered["head"], delivered["tree"],
+                                                 delivered["recorded_commits"], observed_target=target, objects=store)
+                    if proof["merged_at"] != native["merged_at"]:
+                        fail("merge observation native merge time changed during verification")
                     require_completion_target_pin(root, record, env, target)
     finally:
         LOCAL_COMPLETION_GIT.reset(token)
@@ -30955,24 +31048,26 @@ def merge_observation_completion(record, delivered, ready):
     return {"status": "pending", "reason": delivered["reason"] or "required_gates_pending"}
 
 
+def external_publication_completion(receipt):
+    native = receipt["native"]
+    return {"schema_version": 1, "route": "external", "publication_digest": receipt["binding"]["digest"],
+            "observation_digest": receipt["digest"], "outcome_digest": None, "proof": receipt["delivery"]["proof"],
+            "pull_request": dict(native["pull_request"]), **{key: native[key] for key in (
+                "head", "merge", "merge_parent", "target_branch", "target_head", "merged_at")},
+            "recorded_commits": receipt["delivery"]["recorded_commits"], "verified_at": receipt["observed_at"]}
+
+
 def complete_publication(root, path, receipt):
     """Finish the one completion an observation allows; an identical retry changes nothing."""
     record = read_cycle_record(root, path, historical=True)
     if merge_observation_binding(record, path.read_bytes()) != receipt["binding"]:
         fail("merge observation binding changed")
     if record["state"] == "awaiting_merge" and receipt["completion"]["status"] == "ready":
-        native, publication = receipt["native"], record["publication"]
         record.update(state="completed", completed_at=receipt["observed_at"],
-                      merge_completion={"schema_version": 1, "route": "external",
-                          "publication_digest": publication["digest"], "observation_digest": receipt["digest"],
-                          "outcome_digest": None, "proof": receipt["delivery"]["proof"],
-                          "pull_request": dict(native["pull_request"]), **{key: native[key] for key in (
-                              "head", "merge", "merge_parent", "target_branch", "target_head", "merged_at")},
-                          "recorded_commits": receipt["delivery"]["recorded_commits"],
-                          "verified_at": receipt["observed_at"]},
+                      merge_completion=external_publication_completion(receipt),
                       source_sync={"status": "not_applicable", "reason": "verified_merge_completion"})
         validate_publication(record)
-        validate_merge_completion(record)
+        validate_merge_completion(root, record)
         save(path, record)
         release_owned_pointer(root, record)
     return {"cycle_state": record["state"]}
@@ -30995,6 +31090,10 @@ def merge_observation(args):
         fail("--expected-receipt-digest and --approval apply to an append, not to a preview")
     with evidence_lock(root, args.cycle_id, timeout=1), target_lock(root, record):
         chain = post_delivery_chain(root, args.cycle_id)
+        interrupted = ready_refresh_receipt(chain)
+        if (record["state"] == "awaiting_merge" and interrupted is not None
+                and interrupted["digest"] != args.expected_receipt_digest):
+            fail("interrupted base refresh chain completion requires the original receipt digest")
         if not args.preview:
             digest, approval = args.expected_receipt_digest, args.approval
             if (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
@@ -31003,6 +31102,9 @@ def merge_observation(args):
             stored = next((item for item in chain if item["digest"] == digest), None)
             if stored is not None:
                 # An acknowledged or interrupted identical append is never duplicated.
+                if (stored["kind"] != "merge_observation" or stored["native"].get("head") != args.expected_head
+                        or stored["native"].get("merge") != args.expected_merge):
+                    fail("merge observation retry pins do not match the stored receipt")
                 print(json.dumps({**stored, **complete_publication(root, path, stored),
                                   "mode": "already_recorded"}, sort_keys=True))
                 return

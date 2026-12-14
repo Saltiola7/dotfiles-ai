@@ -235,6 +235,190 @@ def test_accepted_base_refresh_completes_and_an_absent_pointer_stays_absent(publ
 
 
 @bound
+def test_refresh_chain_completes_once_from_another_checkout(waiting, monkeypatch):
+    ws = waiting
+    original = json.loads(ws.path.read_bytes())
+    foreign = ws.pointer.read_bytes(), ws.second.read_bytes()
+    heads = post.refresh_chain(ws)
+    other = elsewhere(ws, monkeypatch)
+    report = preview(ws, other)
+    source = [entry["id"] for entry in original["commits"]]
+    assert report["delivery"] == {"status": "verified", "proof": "base_refresh_chain", "reason": None,
+                                  "head": ws.pr_head, "recorded_commits": source + heads}
+    assert report["binding"]["recorded_commits"] == source
+    assert report["completion"] == {"status": "ready"} and not receipt_names(ws)
+
+    # Target advancement changes approval, but does not change the historical landing.
+    later = post.commit_tree(ws, f"{ws.merge}^{{tree}}", ws.merge)
+    real("update-ref", "refs/remotes/origin/main", later, cwd=ws.root)
+
+    def approved(digest):
+        return observe(ws, "--expected-receipt-digest", digest, "--approval", "agent-confirmed")
+
+    assert "plan changed" in post.rejected_argv(ws, approved(report["receipt_digest"]))
+    current = preview(ws, other)
+    digest = current["receipt_digest"]
+    assert current["native"]["target_head"] == later and digest != report["receipt_digest"]
+    with ws.core.evidence_lock(ws.root, "cycle-1"):
+        post.rejected_argv(ws, approved(digest))
+    assert not receipt_names(ws)
+    awaiting = ws.path.read_bytes()
+    receipt = append(ws, other, digest)
+    assert receipt["mode"] == "recorded" and receipt["cycle_state"] == "completed"
+    completed = ws.path.read_bytes()
+    ws.path.write_bytes(awaiting)  # crash between durable receipt and Cycle Record save
+    assert "original receipt digest" in post.rejected_argv(ws, approved(report["receipt_digest"]))
+    assert "pins" in post.rejected_argv(ws, [*approved(digest), "--expected-head", heads[0]])
+    assert "pins" in post.rejected_argv(ws, [*approved(digest), "--expected-merge", later])
+    assert ws.path.read_bytes() == awaiting
+    for _ in range(2):
+        assert append(ws, other, digest)["mode"] == "already_recorded"
+        assert ws.path.read_bytes() == completed and len(receipt_names(ws)) == 1
+    stored = status(ws)
+    completion = stored["merge_completion"]
+    assert completion["proof"] == "base_refresh_chain" and completion["observation_digest"] == digest
+    assert completion["recorded_commits"] == source + heads
+    assert stored["completed_at"] == receipt["observed_at"]
+    assert all(json.loads(completed)[key] == original[key] for key in FROZEN)
+    assert (ws.pointer.read_bytes(), ws.second.read_bytes()) == foreign
+
+
+@bound
+def test_refresh_chain_requires_every_link_and_the_direct_projection(published, monkeypatch):
+    ws = published
+    other = elsewhere(ws, monkeypatch)
+    first, second = post.refresh_chain(ws)
+    b1, b2 = [real("rev-parse", f"{head}^2", cwd=ws.root) for head in (first, second)]
+    tree = real("rev-parse", f"{second}^{{tree}}", cwd=ws.root)
+    assert tree == post.clean_merge_tree(ws, b2)
+
+    def pending(head, base=b2, landed_tree=tree, *, parents=None):
+        post.land(ws, pr_head=head, tree=landed_tree, parents=parents or (base, head))
+        report = preview(ws, other)
+        assert report["native"]["status"] == "merged"
+        assert report["delivery"]["proof"] is None and report["completion"]["status"] == "pending"
+
+    def commit(tree, *parents):
+        return post.commit_tree(ws, tree, *parents)
+
+    # Even a perfect final union cannot excuse a changed intermediate or an extra commit.
+    altered = post.tree_with(ws, first, additions=[("unrecorded", "temporary\n")])
+    pending(commit(tree, commit(altered, ws.head, b1), b2))
+    pending(commit(tree, commit(f"{first}^{{tree}}", first), b2))
+    pending(commit(tree, b2, first))
+    pending(commit(tree, first, ws.base, b2))
+    pending(commit(tree, first, b1), b1)
+    pending(commit(tree, second, b1), b1)
+    pending(second, parents=(b2,))
+    pending(second, parents=(second, b2))
+    pending(second, parents=(b1, second))
+    pending("f" * 40, parents=(b2,))
+    # The observed merge must itself be on the protected line, not imported by a different PR.
+    post.land(ws, pr_head=second, tree=tree, parents=(b2, second))
+    indirect = commit(tree, b2, ws.merge)
+    real("update-ref", "refs/remotes/origin/main", indirect, cwd=ws.root)
+    assert preview(ws, other)["delivery"]["status"] == "unverified"
+    # B1 can be a real ancestor of the landing and still not on the protected first-parent line.
+    side = commit(f"{b2}^{{tree}}", ws.base, b1)
+    pending(commit(tree, first, side), side)
+    # No intermediate base may import the source it is supposed to verify.
+    absorbed = commit(tree, b2, ws.head)
+    pending(commit(tree, first, absorbed), absorbed)
+
+    # A conflicting update resolved by hand, followed by restoration of the original base.
+    conflict = post.advance_base(ws, conflict=True)
+    restored = commit(f"{ws.base}^{{tree}}", conflict)
+    pending(commit(ws.tree, commit(ws.tree, ws.head, conflict), restored), restored, ws.tree)
+    # Two individually clean merges can lose a source change: main independently
+    # duplicates the feature edit, then reverts it. The direct union retains the edit.
+    duplicate = post.tree_with(ws, ws.base, replacements=[("tracked.txt", "Delivered fixture change\n")])
+    copied = commit(duplicate, ws.base)
+    reverted = commit(f"{ws.base}^{{tree}}", copied)
+    shared = commit(post.clean_merge_tree(ws, copied), ws.head, copied)
+    lost = real("merge-tree", "--write-tree", shared, reverted, cwd=ws.root)
+    assert lost != post.clean_merge_tree(ws, reverted)
+    pending(commit(lost, shared, reverted), reverted, lost)
+    assert not receipt_names(ws)
+
+
+@bound
+def test_refresh_chain_blocks_changed_native_observations(published, monkeypatch):
+    ws = published
+    post.refresh_chain(ws)
+    other = elsewhere(ws, monkeypatch)
+    native = ws.native.json
+    reads = 0
+
+    def changed_time(*args):
+        nonlocal reads
+        result = native(*args)
+        if "merged_at" in result:
+            reads += 1
+            if reads > 1:
+                result["merged_at"] = "2026-11-14T01:23:45Z"
+        return result
+
+    monkeypatch.setattr(ws.core, "github_json", changed_time)
+    assert "merge time changed" in refused(ws, other)
+
+
+@pytest.mark.parametrize("count", [2, 32, 33])
+def test_refresh_chain_projection_in_disposable_store(cycle, monkeypatch, capsys, count):
+    """Exercise Git and authenticated readback without nesting a publication sandbox."""
+    ws = post.transport(cycle, monkeypatch, capsys)
+    ws.tree = post.tree_with(ws, ws.base, replacements=[("tracked.txt", "Feature\n")])
+    ws.head = post.commit_tree(ws, ws.tree, ws.base)
+    heads = post.refresh_chain(ws, count)
+    record = {**json.loads(ws.path.read_bytes()), "commits": [{"id": ws.head}], "completion_contract": CONTRACT,
+              "publication": {"head": ws.head, "digest": "a" * 64}}
+    binding = ws.core.merge_observation_binding(record, None)
+    args = ws.core.parser().parse_args(observe(ws, "--preview"))
+    native, delivery, _ = ws.core.merge_observation_landing(ws.root, record, args, binding)
+    assert native["merge"] == ws.merge and native["head"] == heads[-1]
+    if count == 33:
+        assert delivery["status"] == "unverified" and delivery["proof"] is None
+    else:
+        assert delivery["proof"] == "base_refresh_chain" and delivery["recorded_commits"] == [ws.head, *heads]
+        # Substituting a sibling for the exact baseline can leave the same rev-list range.
+        sibling = post.commit_tree(ws, f"{ws.base}^{{tree}}", ws.base)
+        changed = {**binding, "cycle_base": sibling}
+        assert ws.core.merge_observation_landing(ws.root, record, args, changed)[1]["status"] == "unverified"
+
+
+@bound
+def test_refresh_chain_receipt_is_bound_to_frozen_source_and_exact_observation(published, monkeypatch):
+    ws = published
+    heads = post.refresh_chain(ws)
+    other = elsewhere(ws, monkeypatch)
+    # A previous inconclusive observation remains in custody when proof becomes available.
+    with monkeypatch.context() as patch:
+        patch.setattr(ws.core, "post_delivery_source", lambda *a, **kw: False)
+        earlier = append(ws, other, preview(ws, other)["receipt_digest"])
+    assert earlier["cycle_state"] == "awaiting_merge"
+    receipt = append(ws, other, preview(ws, other)["receipt_digest"])
+    assert receipt["previous"] == earlier["digest"] and receipt["cycle_state"] == "completed"
+    original = ws.path.read_bytes()
+    prefix = receipt["binding"]["recorded_commits"]
+    for changes in ({"observation_digest": earlier["digest"]}, {"merge_parent": ws.base},
+                    {"proof": "base_refresh"}, {"recorded_commits": heads + prefix},
+                    {"recorded_commits": prefix + heads[1:]}, {"recorded_commits": prefix + heads[::-1]},
+                    {"recorded_commits": prefix + [heads[0], *heads]},
+                    {"recorded_commits": prefix + ["a" * 40, heads[1]]}):
+        record = json.loads(original)
+        record["merge_completion"].update(changes)
+        ws.path.write_text(json.dumps(record))
+        assert ws.invoke("status", "--cycle-id", "cycle-1", "--json") == 1, changes
+        assert "dbsctrctl:" in ws.capsys.readouterr().err
+    ws.path.write_bytes(original)
+    assert [item["digest"] for item in status(ws)["observations"]] == [earlier["digest"], receipt["digest"]]
+    # Losing the evidence must not leave an apparently verified completion.
+    directory = ws.core.cycle_dir(ws.root) / "evidence" / "cycle-1" / "post-delivery"
+    (directory / receipt_names(ws)[-1]).unlink()
+    assert ws.invoke("status", "--cycle-id", "cycle-1", "--json") == 1
+    assert "observation binding" in ws.capsys.readouterr().err
+
+
+@bound
 def test_substantive_head_records_the_merge_without_completing(published, monkeypatch):
     ws = published
     other = elsewhere(ws, monkeypatch)
