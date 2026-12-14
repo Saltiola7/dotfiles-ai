@@ -9,7 +9,9 @@ import contextlib
 import dataclasses
 import hashlib
 import json
+import os
 from pathlib import Path
+import stat
 import sys
 
 import pytest
@@ -313,6 +315,8 @@ def test_refresh_chain_requires_every_link_and_the_direct_projection(published, 
     pending(second, parents=(second, b2))
     pending(second, parents=(b1, second))
     pending("f" * 40, parents=(b2,))
+    # The landing must be the final refresh itself: another tree is a merged fact that stays pending.
+    pending(second, landed_tree=post.tree_with(ws, tree, additions=[("landing-edit", "x\n")]))
     # The observed merge must itself be on the protected line, not imported by a different PR.
     post.land(ws, pr_head=second, tree=tree, parents=(b2, second))
     indirect = commit(tree, b2, ws.merge)
@@ -383,6 +387,13 @@ def test_refresh_chain_projection_in_disposable_store(cycle, monkeypatch, capsys
         sibling = post.commit_tree(ws, f"{ws.base}^{{tree}}", ws.base)
         changed = {**binding, "cycle_base": sibling}
         assert ws.core.merge_observation_landing(ws.root, record, args, changed)[1]["status"] == "unverified"
+        if count == 2:
+            # A landing that is not the final refresh is reported pending; it never aborts the observation.
+            final = real("rev-parse", f"{heads[-1]}^{{tree}}", cwd=ws.root)
+            post.land(ws, pr_head=heads[-1], tree=post.tree_with(ws, final, additions=[("landing-edit", "x\n")]),
+                      parents=(real("rev-parse", f"{heads[-1]}^2", cwd=ws.root), heads[-1]))
+            args = ws.core.parser().parse_args(observe(ws, "--preview"))
+            assert ws.core.merge_observation_landing(ws.root, record, args, binding)[1]["status"] == "unverified"
 
 
 @bound
@@ -403,7 +414,9 @@ def test_refresh_chain_receipt_is_bound_to_frozen_source_and_exact_observation(p
                     {"proof": "base_refresh"}, {"recorded_commits": heads + prefix},
                     {"recorded_commits": prefix + heads[1:]}, {"recorded_commits": prefix + heads[::-1]},
                     {"recorded_commits": prefix + [heads[0], *heads]},
-                    {"recorded_commits": prefix + ["a" * 40, heads[1]]}):
+                    {"recorded_commits": prefix + ["a" * 40, heads[1]]},
+                    {"route": "coordinator", "proof": "coordinated_outcome", "outcome_digest": "a" * 64,
+                     "observation_digest": None}):
         record = json.loads(original)
         record["merge_completion"].update(changes)
         ws.path.write_text(json.dumps(record))
@@ -416,6 +429,82 @@ def test_refresh_chain_receipt_is_bound_to_frozen_source_and_exact_observation(p
     (directory / receipt_names(ws)[-1]).unlink()
     assert ws.invoke("status", "--cycle-id", "cycle-1", "--json") == 1
     assert "observation binding" in ws.capsys.readouterr().err
+
+
+@bound
+def test_an_append_interrupted_before_publication_leaves_no_receipt_and_retries_once(waiting, monkeypatch):
+    ws = waiting
+    post.refresh_chain(ws)
+    other = elsewhere(ws, monkeypatch)
+    report = preview(ws, other)
+    awaiting = ws.path.read_bytes()
+    foreign = ws.pointer.read_bytes(), ws.second.read_bytes()
+    custody = ws.core.cycle_dir(ws.root) / "evidence" / "cycle-1" / "post-delivery"
+    replace = os.replace
+
+    def killed(source, destination, *args, **kwargs):
+        if Path(destination).parent == custody:
+            raise KeyboardInterrupt  # staged outside custody: the writer dies before publication
+        return replace(source, destination, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", killed)
+        with pytest.raises(KeyboardInterrupt):
+            append(ws, other, report["receipt_digest"])
+    ws.capsys.readouterr()
+    assert ws.path.read_bytes() == awaiting and not receipt_names(ws)
+    assert not custody.exists() or not list(custody.iterdir())  # no receipt and no linked temporary name
+    assert preview(ws, other)["receipt_digest"] == report["receipt_digest"]
+    receipt = append(ws, other, report["receipt_digest"])
+    assert receipt["mode"] == "recorded" and len(receipt_names(ws)) == 1
+    published = custody / receipt_names(ws)[0]
+    assert published.stat().st_nlink == 1 and stat.S_IMODE(published.stat().st_mode) == 0o600
+    assert append(ws, other, report["receipt_digest"])["mode"] == "already_recorded"
+    assert len(receipt_names(ws)) == 1
+    assert (ws.pointer.read_bytes(), ws.second.read_bytes()) == foreign
+
+
+@bound
+def test_the_legacy_retry_never_answers_with_a_chain_observation(waiting, monkeypatch):
+    ws = waiting
+    post.refresh_chain(ws)
+    other = elsewhere(ws, monkeypatch)
+    receipt = append(ws, other, preview(ws, other)["receipt_digest"])
+    assert receipt["mode"] == "recorded" and receipt["cycle_state"] == "completed"
+    legacy = ["complete-external", "--post-delivery", "--cycle-id", "cycle-1", "--pr-number", str(external.NUMBER),
+              "--expected-head", "f" * 40, "--expected-merge", "e" * 40,
+              "--expected-receipt-digest", receipt["digest"], "--approval", "agent-confirmed"]
+    before = state(ws, other)
+    assert ws.invoke(*legacy) == 1
+    output = ws.capsys.readouterr()
+    assert "dbsctrctl:" in output.err and not output.out
+    assert state(ws, other) == before
+
+
+@bound
+def test_an_edited_chain_observation_time_cannot_complete(waiting, monkeypatch):
+    ws = waiting
+    post.refresh_chain(ws)
+    other = elsewhere(ws, monkeypatch)
+    digest = preview(ws, other)["receipt_digest"]
+    awaiting = ws.path.read_bytes()
+    receipt = append(ws, other, digest)
+    path = ws.core.cycle_dir(ws.root) / "evidence" / "cycle-1" / "post-delivery" / receipt_names(ws)[0]
+    stored = path.read_bytes()
+    approved = observe(ws, "--expected-receipt-digest", digest, "--approval", "agent-confirmed")
+    # Clocks sit outside the digest; only their order can vouch for a stored observation time.
+    for observed in ("2001-01-01T00:00:00Z", "2999-01-01T00:00:00Z"):
+        path.write_bytes(ws.core.amendment_bytes({**json.loads(stored), "observed_at": observed}))
+        ws.path.write_bytes(awaiting)  # the state save after the durable receipt was interrupted
+        for argv in (approved, ["status", "--cycle-id", "cycle-1", "--json"]):
+            assert ws.invoke(*argv) == 1
+            output = ws.capsys.readouterr()
+            assert "dbsctrctl:" in output.err and "Traceback" not in output.err
+        assert ws.path.read_bytes() == awaiting
+    path.write_bytes(stored)
+    assert append(ws, other, digest)["mode"] == "already_recorded"
+    completed = status(ws)
+    assert completed["state"] == "completed" and completed["completed_at"] == receipt["observed_at"]
 
 
 @bound

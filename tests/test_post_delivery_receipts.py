@@ -554,6 +554,35 @@ def test_consecutive_updates_do_not_extend_historical_delivery_proofs(delivered)
     assert not receipt_names(ws)
 
 
+def test_an_interrupted_observation_write_leaves_only_staging(cycle, monkeypatch):
+    """Staging outside custody: a writer killed before publication leaves no linked temporary name."""
+    core, root = cycle.core, cycle.root
+    custody = core.cycle_dir(root) / "evidence" / "cycle-1" / "post-delivery"
+    path = custody / ("0001-" + "a" * 64 + ".json")
+    replace = os.replace
+
+    def killed(source, destination, *args, **kwargs):
+        if Path(destination).parent == custody:
+            raise KeyboardInterrupt
+        return replace(source, destination, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", killed)
+        with pytest.raises(KeyboardInterrupt):
+            core.receipt_write_once(root, path, b"{}\n")
+    staging = core.cycle_dir(root) / "post-delivery-staging"
+    (staging / "custody-leftover").write_bytes(b"{}\n")  # a killed process cannot run its own cleanup
+    assert not custody.exists() or not list(custody.iterdir())
+    core.receipt_write_once(root, path, b"{}\n")
+    core.receipt_write_once(root, path, b"{}\n")  # an identical retry changes nothing
+    assert core.amendment_read(root, path) == b"{}\n"
+    assert path.stat().st_nlink == 1 and stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert [item.name for item in custody.iterdir()] == [path.name]
+    with pytest.raises(RuntimeError):
+        core.receipt_write_once(root, path, b"different\n")
+    assert [item.name for item in custody.iterdir()] == [path.name]
+
+
 def test_a_squashed_clean_refresh_is_verified(delivered):
     deliver(delivered)
     advance_base(delivered)

@@ -5990,6 +5990,41 @@ def amendment_write_once(root, path, data):
         current = current.parent
 
 
+def receipt_write_once(root, path, data):
+    """Publish single-link receipt custody; interrupted staging stays outside the chain."""
+    managed_directory(root, path.parent, create=True)
+    for directory in (path.parent, path.parent.parent):
+        os.chmod(directory, 0o700)
+    if os.path.lexists(path):
+        if amendment_read(root, path) != data:
+            fail("conflicting post-delivery receipt")
+        return
+    # Cooperating writers hold the same evidence and target locks. Staging outside
+    # custody leaves no hard-linked custody leaf when a writer is killed.
+    staging = cycle_dir(root) / "post-delivery-staging"
+    managed_directory(root, staging, create=True)
+    os.chmod(staging, 0o700)
+    descriptor, temporary = tempfile.mkstemp(prefix="custody-", dir=staging)
+    try:
+        os.fchmod(descriptor, 0o600)
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if os.path.lexists(path):
+            fail("post-delivery receipt destination appeared during publication")
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+    fsync_directory(staging)
+    current = path.parent
+    while True:
+        fsync_directory(current)
+        if current == cycle_dir(root):
+            break
+        current = current.parent
+
+
 def amendment_json(root, path):
     return json.loads(amendment_read(root, path), object_pairs_hook=no_duplicate_keys)
 
@@ -30195,15 +30230,15 @@ def validate_merge_completion(root, record):
         bound = False
     if not bound:
         fail("invalid merge completion proof binding")
-    if value["route"] == "external":
-        # Check custody as well as the label: a shortened list cannot disguise a chain as one refresh.
-        ready = ready_refresh_receipt(post_delivery_chain(root, record["cycle_id"]))
-        if ready is not None or value["proof"] == "base_refresh_chain":
-            if (ready is None or "follow_up" in record["delivery"]
-                    or ready["binding"] != merge_observation_binding(record, None)
-                    or ready["gates"] != merge_observation_gates(record)
-                    or value != external_publication_completion(ready)):
-                fail("invalid base refresh chain observation binding")
+    # Check custody as well as the label: a shortened list or a relabelled route cannot replace the stored proof.
+    ready = ready_refresh_receipt(post_delivery_chain(root, record["cycle_id"]))
+    if ready is not None or value["proof"] == "base_refresh_chain":
+        if (ready is None or "follow_up" in record["delivery"]
+                or ready["binding"] != merge_observation_binding(record, None)
+                or ready["gates"] != merge_observation_gates(record)
+                or not valid_refresh_observation_time(ready, record)
+                or value != external_publication_completion(ready)):
+            fail("invalid base refresh chain observation binding")
 
 
 def publish_awaiting_merge(root, path, record, pointer, decisions, probes):
@@ -30608,6 +30643,18 @@ def valid_refresh_observation(item):
                  or (item["completion"] == {"status": "ready"} and all(g["disposed"] is True for g in item["gates"].values()))))
 
 
+def valid_refresh_observation_time(receipt, record):
+    """Clocks sit outside the approved digest: a stored observation lies between its publication and recording."""
+    publication = record.get("publication")
+    try:
+        published, observed, recorded = (datetime.fromisoformat(value.replace("Z", "+00:00")) for value in
+                                         (publication["published_at"], receipt["observed_at"], receipt["recorded_at"]))
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
+    return (all(moment.utcoffset() == timedelta(0) for moment in (published, observed, recorded))
+            and published <= observed <= recorded)
+
+
 def ready_refresh_receipt(chain):
     ready = [item for item in chain if item["kind"] == "merge_observation"
              and item["delivery"].get("proof") == "base_refresh_chain" and item["completion"] == {"status": "ready"}]
@@ -30677,7 +30724,8 @@ def post_delivery_receipt(args):
                     or approval != "agent-confirmed"):
                 fail("post-delivery append requires an exact receipt digest and agent-confirmed approval")
             for stored in chain:
-                if stored["digest"] == digest:
+                # Only a version 1 receipt answers this legacy route; an observation has its own retry pins.
+                if stored["kind"] == "post_delivery_receipt" and stored["digest"] == digest:
                     # An acknowledged or interrupted identical append is never duplicated.
                     print(json.dumps({**stored, "mode": "already_recorded"}, sort_keys=True))
                     return
@@ -30898,6 +30946,9 @@ def base_refresh_chain(store, binding, native):
                     or lineage_merge_tree(store, previous, imported) != tree):
                 return None
             prior_base = imported
+        # The landing must be the final refresh itself; any other tree is only a merged fact.
+        if lineage_git(store, "rev-parse", f"{merge}^{{tree}}").strip() != links[-1][1]:
+            return None
         # Individually clean merges may drop a change duplicated and later reverted on the target.
         if lineage_merge_tree(store, tip, base) != links[-1][1]:
             return None
@@ -31141,9 +31192,12 @@ def merge_observation(args):
         receipt = {"schema_version": 2, "kind": "merge_observation", "sequence": len(chain) + 1, **core,
                    "digest": digest, "approval": dict(POST_DELIVERY_APPROVAL), "observed_at": observed,
                    "recorded_at": now()}
+        if receipt["completion"] == {"status": "ready"} and delivered["proof"] == "base_refresh_chain":
+            if not valid_refresh_observation_time(receipt, record):
+                fail("base refresh chain observation time is invalid; retry the preview")
         try:
-            amendment_write_once(root, cycle_dir(root) / "evidence" / args.cycle_id / "post-delivery"
-                                 / f"{receipt['sequence']:04d}-{digest}.json", amendment_bytes(receipt))
+            receipt_write_once(root, cycle_dir(root) / "evidence" / args.cycle_id / "post-delivery"
+                               / f"{receipt['sequence']:04d}-{digest}.json", amendment_bytes(receipt))
         except RuntimeError:
             fail("merge observation could not be recorded; its custody is conflicting or unavailable")
         print(json.dumps({**receipt, **complete_publication(root, path, receipt), "mode": "recorded"}, sort_keys=True))
@@ -31161,8 +31215,12 @@ def merge_publication_status(root, args):
     record = read_cycle_record(root, path, historical=True)
     if record.get("cycle_id") != args.cycle_id:
         fail("publication status cycle identity changed")
+    chain = post_delivery_chain(root, args.cycle_id)
+    ready = ready_refresh_receipt(chain)
+    if ready is not None and not valid_refresh_observation_time(ready, record):
+        fail("base refresh chain observation time is invalid")
     keys = ("sequence", "digest", "previous", "observed_at", "recorded_at", "binding", "native", "delivery", "completion")
-    observations = [{key: item.get(key) for key in keys} for item in post_delivery_chain(root, args.cycle_id)
+    observations = [{key: item.get(key) for key in keys} for item in chain
                     if item["kind"] == "merge_observation"]
     publication, completion = record.get("publication"), record.get("merge_completion")
     if not args.json:
