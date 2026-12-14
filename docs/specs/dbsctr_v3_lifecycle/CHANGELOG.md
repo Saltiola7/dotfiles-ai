@@ -18,6 +18,13 @@ custody, limits the legacy `--post-delivery` retry to version 1 receipts and
 refuses an observation time outside its publication and recording. Version 1
 receipts keep their earlier writer.
 
+A second review found five more defects. `b287b174` requires every external
+completion to equal the ready observation it cites and to match its proof's
+commit count, publishes observations by one atomic no-replace rename, repeats
+the directory sync on the exact retry, reports a landing with more parents as
+pending, and aligns the legacy status reader with the time check and frozen
+publication digest.
+
 ## Service qualification after restart
 
 A completed Deploy or Operate record identifies one service activation.

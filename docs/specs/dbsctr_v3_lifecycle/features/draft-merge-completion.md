@@ -99,9 +99,9 @@ and protected target. No refresh is a Gate Commit or permission to update a PR.
 | Landing | Exact ordered parents `[Bn, Rn]` and the tree of `Rn`. Verify native identity, inclusion on the independently fetched protected line and fresh target readback. Later target commits are allowed. |
 
 Given an extra edit (even one later reverted), conflict resolution, missing
-link, wrong order, an unsupported landing (other parents, or a tree other than
-the final refresh's) or a 33rd refresh, a matching final tree cannot earn this
-proof. A proven merged fact alone leaves completion pending and is reported,
+link, wrong order, an unsupported landing (other parents, three or more
+parents, or a tree other than the final refresh's) or a 33rd refresh, a
+matching final tree cannot earn this proof. A proven merged fact alone leaves completion pending and is reported,
 never raised as an error. Missing native evidence or changed pins prevent the
 append. Keep the existing zero/one-update and linked follow-up proofs,
 historical Final Push and v1 receipts, coordinator outcomes and active-cycle
@@ -114,13 +114,17 @@ External completion must match that observation, its digest, the original
 publication digest and disposed gates. After an interrupted append, retry
 the same digest and pins to finish once with the original observation time.
 A stored ready observation binds the completion whatever route or label a
-later edit claims. Its times sit outside the approved digest, so the
-observation must fall between the publication and its own recording;
-otherwise status and completion refuse. An append stages its receipt outside
-the custody directory, so an interrupted writer leaves no linked temporary
-name and the retry stays available. The legacy `--post-delivery` retry answers
-only with version 1 receipts. Keep earlier observations and any other
-cycle's active pointer. Offline status reads stored evidence; protected
+later edit claims. Every external completion equals the ready observation it
+cites and carries only the commits its proof allows. Its times sit outside
+the approved digest, so the observation must fall between the publication
+and its own recording; otherwise status and completion refuse. An append
+stages its receipt outside the custody directory and publishes it with one
+atomic no-replace rename, so an interrupted writer leaves no linked
+temporary name, never replaces an existing receipt, and the exact retry
+repeats the directory syncs. The legacy `--post-delivery` retry answers only
+with version 1 receipts; its status reader shares the time check and
+identifies a publication by its frozen digest. Keep earlier observations and
+any other cycle's active pointer. Offline status reads stored evidence; protected
 dependency release still requires its own verified ledger decision.
 
 Before first live use, qualify the merged writer and all required readers.
@@ -178,10 +182,11 @@ Use disposable Git histories and the existing synthetic GitHub boundary:
    replaced or absent pointer. Verify original evidence/approvals, source
    retention, checkout and existing retirement guards survive every path.
 4. Exercise two and 32 updates, overflow, a side base, reordered and edited
-   intermediates, a divergent direct projection, a landing with another tree,
-   a relabelled route, an edited observation time, an interrupted append, stale
-   native reads, digest substitution and interrupted replay. Check both sides
-   of the v1 boundary.
+   intermediates, a divergent direct projection, a landing with another tree
+   or more parents, a relabelled route, a deleted observation, an edited
+   observation time, an interrupted append or directory sync, a rival
+   destination, stale native reads, digest substitution and interrupted
+   replay. Check both sides of the v1 boundary.
 
 Start with `tests/test_draft_merge_completion.py`, which carries the acceptance
 below, then `tests/test_dbsctr_external_completion.py`,
