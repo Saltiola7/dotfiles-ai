@@ -66,6 +66,8 @@ else:
         template = (ROOT / f'dot_local/bin/executable_{name}.tmpl').read_text()
         values = data(state_root=str(state), remote_user_environment=role == 'remote')
         values['chezmoi'] = {'os': platform, 'arch': arch}
+        if role == 'workstation':
+            values['chezmoi']['osRelease'] = {'id': 'omarchy'}
         values['dotfiles_ai']['linux_workstation'] = {'enabled': role == 'workstation'}
         # Never let a regression execute the real Homebrew installation.
         template = template.replace('/opt/homebrew/bin/opencode', str(tmp_path / 'forbidden-brew'))
@@ -77,6 +79,17 @@ else:
         subprocess.run(['/bin/bash', '-n', str(script)], check=True, capture_output=True)
         scripts[name] = script
     return native, state, scripts
+
+
+def test_desktop_service_condition_uses_workstation_state(native_host_fixture, request):
+    if request.node.callspec.params['native_host_fixture'][2] != 'workstation':
+        pytest.skip('Desktop service condition is only projected on Omarchy')
+    _, _, scripts = native_host_fixture
+    args = ['/bin/bash', str(scripts['opencode']), 'service', 'dotfiles-ai-check', 'before-start']
+    result = subprocess.run(args, capture_output=True, text=True, timeout=10)
+    assert result.returncode == 1, result.stderr
+    assert 'leaving it in place' in result.stdout
+    assert 'synthetic-private' not in result.stdout + result.stderr
 
 
 @pytest.mark.parametrize('argv,interactive,paced', [

@@ -1,5 +1,40 @@
 # Remote OpenCode Boot Service (RRW-F01)
 
+## Omarchy desktop startup
+
+Distribution supplies `opencode-shared.service` and its desktop drop-in for
+native and Try Omarchy managed workstations (Linux x86-64 and ARM64). Personal
+host configuration owns graphical activation and orders Herdr after the unit.
+Desktop apply installs the unit and drop-in without enabling, starting or
+restarting the service. The remote install hook, lingering, fixed port and
+idle policy do not apply.
+
+| Given | When | Result |
+|---|---|---|
+| Native shared service is stopped | The desktop requests startup | systemd owns one foreground native service on loopback and an ephemeral port. The managed wrapper resolves the same binary and state as ordinary desktop clients. |
+| Native shared service is already compatible | Startup checks it | Leave it running untouched. Skip managed startup; guarded clients can use the existing service. |
+| Discovery reports an existing endpoint that cannot be verified | Startup checks it | Fail visibly without replacing the existing process. |
+| systemd starts the foreground process | A dependent awaits its start job | Wait up to 30 seconds for guarded-client checks against the exact main PID: private registration, authenticated loopback API and matching version. An exec or a socket alone does not prove readiness. |
+| Verification times out or the process exits | The managed start job fails | Report failure without credentials or API output. Dependents may retain manual operation; no independent fallback daemon is launched. |
+
+Validate desktop and remote chezmoi projection separately, then exercise cold,
+delayed and failed starts and an existing compatible service with isolated
+state. For live acceptance, apply distribution before personal ordering and
+reload the user manager without restarting active clients. Check unit ordering,
+main PID and client resume at an operator-selected login. Remove the personal
+ordering before retiring this projection in a supervised maintenance window;
+preserve native registration, sessions and database.
+
+**Visual Evidence:** Boundary, interaction, state, data/trust and
+dependency/deployment are required and represented in the desktop transition
+table. Schema is not applicable: no persisted format changes. Quantitative is
+not applicable: the wait is a bound, not a performance claim.
+**Text Equivalent:** Graphical activation requests one native foreground
+backend. The start job completes after authenticated PID/version verification
+or reports failure; a compatible existing service needs no replacement.
+Private discovery stays with the user and is never logged. Distribution owns
+updates to this table when the unit, wrapper or readiness contract changes.
+
 ## Ownership and contract
 
 This completes the remaining INT-066 repair in `rrw-007d-remote-profile-repairs`.
@@ -9,7 +44,7 @@ and its idempotent enablement. Personal overlays own neither service nor wrapper
 The user still owns authentication, native service configuration, sessions and
 database. No credential, service registration or database is projected/reset.
 
-The remote-only `opencode-shared.service` is enabled under `default.target` and
+On remote users, `opencode-shared.service` is enabled under `default.target` and
 runs the existing managed wrapper in foreground native shared-service mode:
 `opencode serve --service --hostname 127.0.0.1 --port 0`. The wrapper validates
 the native binary and keeps normal remote XDG routing. Native OpenCode owns its

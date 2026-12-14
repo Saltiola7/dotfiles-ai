@@ -1,5 +1,15 @@
 # dotfiles-ai Distribution Changelog
 
+## OMARCHY-OPENCODE-SERVICE-001 — Qualify desktop service startup
+
+Project the existing OpenCode service on managed Omarchy desktops and verify
+authenticated PID and version before releasing dependent start jobs. Preserve
+an already compatible backend and retain remote enablement and idle policy.
+Focused tests cover projection, saved-state routing, delayed readiness and
+failure. A disposable systemd transaction exercised the installed native
+binary. Intended delivery: draft PR to `main`; supervised live apply and cold
+login follow the personal Herdr ordering change.
+
 ## TICKET-DISTRIBUTION-001 — Opt Linux hosts into engineering ticket upkeep
 
 Install the offline package and receipt reader together. A second opt-in
