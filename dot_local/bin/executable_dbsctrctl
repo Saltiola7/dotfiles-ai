@@ -30217,6 +30217,23 @@ def validate_publication(record):
         fail("publication completion state is inconsistent")
 
 
+def validate_coordinator_completion(root, record, value):
+    """Read the cycle's immutable outcome without re-entering Cycle Record validation."""
+    try:
+        owner = integration_lifecycle_owner()
+        store = owner.Custody(common_git_dir(root).resolve())
+        outcome = store.linked("outcome", record["cycle_id"])
+        envelope = {"schema_version": 1, "kind": "outcome", "value": outcome}
+        digest = hashlib.sha256(owner.canonical(envelope)).hexdigest()
+        records = owner.object_value(outcome["record_digests"])
+        if (digest != value["outcome_digest"] or records.get(record["cycle_id"]) != value["publication_digest"]
+                or outcome["published_head"] != value["head"] or outcome["merge"] != value["merge"]
+                or outcome["landed_base"] != value["merge_parent"] or outcome["merged_at"] != value["merged_at"]):
+            fail("coordinator completion differs from its stored outcome")
+    except (OSError, ValueError, TypeError, KeyError, ImportError):
+        fail("coordinator completion outcome unavailable")
+
+
 def validate_merge_completion(root, record):
     """Completion binds the frozen publication to one qualified proof; it is no cleanup authority."""
     value, publication = record.get("merge_completion"), record["publication"]
@@ -30252,16 +30269,10 @@ def validate_merge_completion(root, record):
     if value["route"] == "coordinator":
         if ready is not None or accounted != commits:
             fail("coordinator completion conflicts with publication evidence")
+        validate_coordinator_completion(root, record, value)
         return
     if ready is None or value != external_publication_completion(ready):
         fail("invalid external merge observation binding")
-    if "follow_up" not in record["delivery"]:
-        listed = accounted if isinstance(accounted, list) else []
-        extra = len(listed) - len(commits) if listed[:len(commits)] == commits else -1
-        fewest, most = {"unchanged_head": (0, 0), "base_refresh": (1, 1), "follow_up_extension": (1, 1024),
-                        "base_refresh_chain": (2, MAX_BASE_REFRESHES)}[value["proof"]]
-        if not fewest <= extra <= most or not listed or listed[-1] != value["head"]:
-            fail("merge completion recorded commits do not match its proof")
 
 
 def publish_awaiting_merge(root, path, record, pointer, decisions, probes):
@@ -30699,11 +30710,23 @@ def ready_publication_observation(chain, record):
             or not all(g["disposed"] for g in item["gates"].values())):
         fail("invalid ready publication observation binding")
     # A linked follow-up's expanded source list needs Git objects; offline readback uses the frozen digest.
+    source = binding.get("recorded_commits")
+    commits = [entry["id"] for entry in record["commits"]]
     if "follow_up" in record["delivery"]:
-        if item["delivery"].get("proof") == "base_refresh_chain":
+        if (delivered["proof"] == "base_refresh_chain" or not isinstance(source, list)
+                or source[-len(commits):] != commits):
             fail("invalid follow-up observation binding")
     elif binding != merge_observation_binding(record, None):
         fail("invalid publication observation binding")
+    listed = delivered["recorded_commits"]
+    if not isinstance(source, list) or not source or listed[:len(source)] != source:
+        fail("merge observation source prefix changed")
+    fewest, most = {"unchanged_head": (0, 0), "base_refresh": (1, 1), "follow_up_extension": (1, 1024),
+                    "base_refresh_chain": (2, MAX_BASE_REFRESHES)}[delivered["proof"]]
+    if (not fewest <= len(listed) - len(source) <= most
+            or listed[-1] != native["head"] or delivered.get("head") != native["head"]
+            or not all(external_oid(oid) for oid in listed) or len(set(listed)) != len(listed)):
+        fail("merge observation recorded commits do not match its proof")
     return item
 
 
@@ -31049,6 +31072,11 @@ def merge_native_fact(root, record, args, env, store, target):
     delivery, github = record["delivery"], record["delivery"]["github"]
     repository, branch = github["repository"], delivery["base_branch"]
     url = f"https://github.com/{repository}/pull/{args.pr_number}"
+    if "publication" in record:
+        frozen_url = record["publication"]["pull_request"]["url"]
+        if frozen_url.casefold() != url.casefold():
+            fail("merge observation differs from frozen pull request")
+        url = frozen_url
     actor = external_github(root, env, "user")
     if not isinstance(actor, dict) or str(actor.get("login", "")).casefold() != github["account"].casefold():
         fail("external merge authenticated GitHub account does not match the cycle")

@@ -376,7 +376,8 @@ def test_refresh_chain_projection_in_disposable_store(cycle, monkeypatch, capsys
     ws.head = post.commit_tree(ws, ws.tree, ws.base)
     heads = post.refresh_chain(ws, count)
     record = {**json.loads(ws.path.read_bytes()), "commits": [{"id": ws.head}], "completion_contract": CONTRACT,
-              "publication": {"head": ws.head, "digest": "a" * 64}}
+              "publication": {"head": ws.head, "digest": "a" * 64,
+                              "pull_request": {"number": NUMBER, "url": post.URL, "draft": True}}}
     binding = ws.core.merge_observation_binding(record, None)
     args = ws.core.parser().parse_args(observe(ws, "--preview"))
     native, delivery, _ = ws.core.merge_observation_landing(ws.root, record, args, binding)
@@ -438,7 +439,9 @@ def test_refresh_chain_receipt_is_bound_to_frozen_source_and_exact_observation(p
     ready_path.unlink()
     for changes in ({"proof": "base_refresh", "observation_digest": earlier["digest"]}, {"proof": "base_refresh"},
                     {"proof": "follow_up_extension"},
-                    {"proof": "base_refresh", "recorded_commits": prefix + heads[-1:]}):
+                    {"proof": "base_refresh", "recorded_commits": prefix + heads[-1:]},
+                    {"route": "coordinator", "proof": "coordinated_outcome", "outcome_digest": "a" * 64,
+                     "observation_digest": None, "recorded_commits": prefix}):
         record = json.loads(original)
         record["merge_completion"].update(changes)
         ws.path.write_text(json.dumps(record))
@@ -879,10 +882,18 @@ def test_coordinator_binds_the_frozen_publication_and_completes_once_on_its_veri
     stored = status(ready)
     assert stored["state"] == "completed" and stored["observations"] == []
     assert stored["merged_at"] == "2026-11-13T00:00:00Z" and stored["published_at"] == publication["published_at"]
+    for field, replacement in (("outcome_digest", "a" * 64), ("merge", "b" * 40)):
+        changed = json.loads(completed)
+        changed["merge_completion"][field] = replacement
+        ready.path.write_text(json.dumps(changed))
+        assert ready.invoke("status", "--cycle-id", "cycle-1", "--json") == 1
+        assert "dbsctrctl:" in capsys.readouterr().err
+    ready.path.write_bytes(completed)
 
 
 @bound
-def test_linked_follow_up_publication_accounts_for_the_original_cycle(published, monkeypatch, capsys):
+@pytest.mark.parametrize("canonical", [False, True])
+def test_linked_follow_up_publication_accounts_for_the_original_cycle(published, monkeypatch, capsys, canonical):
     ws = published
     core, root = ws.core, ws.root
     tip = ws.publication["head"]
@@ -891,6 +902,9 @@ def test_linked_follow_up_publication_accounts_for_the_original_cycle(published,
     real("update-ref", "refs/remotes/origin/cycle-worktree", tip, cwd=root)
     real("branch", "--set-upstream-to=origin/cycle-worktree", cwd=root)
     ws.native.pull.update(state="open", merged=False, merged_at=None, merge_commit_sha=None, draft=True)
+    if canonical:
+        ws.native.pull["html_url"] = f"https://github.com/Example-Org/Dotfiles-AI/pull/{NUMBER}"
+        monkeypatch.setattr(post, "URL", ws.native.pull["html_url"])
     ws.native.pull["head"]["sha"] = tip
     receipt = core.initiative_receipt(ws.primary / MANIFEST, "slice-a", ws.primary)
     argv = ["begin", "--cycle-id", "cycle-3", "--context", "test", "--risk", "routine",
@@ -934,8 +948,27 @@ def test_linked_follow_up_publication_accounts_for_the_original_cycle(published,
     assert json.loads(ws.path.read_text())["merge_completion"]["proof"] == "follow_up_extension"
     own = preview(ws, other, cycle_id="cycle-3")
     assert own["delivery"]["proof"] == "unchanged_head"
+    assert own["native"]["pull_request"]["url"] == follower["publication"]["pull_request"]["url"]
+    awaiting = follow.read_bytes()
     assert append(ws, other, own["receipt_digest"], cycle_id="cycle-3")["cycle_state"] == "completed"
-    assert status(ws)["state"] == status(ws)["state"] == "completed"
+    assert status(ws)["state"] == "completed"
+    directory = core.cycle_dir(root) / "evidence" / "cycle-3" / "post-delivery"
+    source, = directory.glob("*.json")
+    original_bytes = source.read_bytes()
+    follow.write_bytes(awaiting)
+    changed = json.loads(original_bytes)
+    changed["delivery"]["recorded_commits"].append("a" * 40)
+    digest = core.continuation_digest({key: changed[key] for key in core.OBSERVATION_CORE})
+    changed["digest"] = digest
+    rival = source.with_name(f"0001-{digest}.json")
+    source.rename(rival)
+    rival.write_bytes(core.amendment_bytes(changed))
+    post.rejected_argv(ws, observe(ws, "--expected-receipt-digest", digest, "--approval", "agent-confirmed",
+                                   cycle_id="cycle-3"))
+    assert follow.read_bytes() == awaiting
+    rival.rename(source)
+    source.write_bytes(original_bytes)
+    assert append(ws, other, own["receipt_digest"], cycle_id="cycle-3")["cycle_state"] == "completed"
 
 
 @bound
