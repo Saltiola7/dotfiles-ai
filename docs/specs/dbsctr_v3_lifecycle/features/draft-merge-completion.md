@@ -70,7 +70,7 @@ private receipt sequence.
 |---|---|
 | `binding` | The publication digest and recorded source, or the exact bytes of a historical completed record |
 | `native` | The merged pull request, its head, merge and first parent, and the independently fetched target that contains it |
-| `delivery` | `verified` with proof `unchanged_head`, `base_refresh` or `follow_up_extension`; otherwise `unverified` with a reason, or `unavailable` when the retained source is gone |
+| `delivery` | `verified` with proof `unchanged_head`, `base_refresh`, `base_refresh_chain` or `follow_up_extension`; otherwise `unverified` with a reason, or `unavailable` when the retained source is gone |
 | `gates`, `conditions` | Frozen evidence identities and the deferred review conditions, under their original meaning |
 | `completion` | `ready`, `pending` with a reason, or `already_completed` with its route |
 
@@ -79,6 +79,46 @@ and the merged head is the recorded source of a linked follow-up cycle on the
 same pull request. A closed-unmerged pull request, wrong pins, repository or
 target, an unavailable provider, and a merge absent from the fetched target are
 refused and leave no entry.
+
+## Consecutive clean base updates
+
+Given an original schema-5 GitHub publication bound to `verified_merge`,
+when the target advances repeatedly before an ordinary merge, the operator
+can preview `base_refresh_chain` through the existing `complete-external
+--cycle-id` command. A **refresh** is a merge into the feature branch. The
+**landing** is the separate merge into the protected target. Git supplies
+the ordered history and trees; authenticated GitHub supplies the PR, pins
+and protected target. No refresh is a Gate Commit or permission to update a PR.
+
+| Verified history, oldest first | Required evidence |
+|---|---|
+| Published tip `P` | The retained first-parent sequence starts immediately after the cycle base and exactly matches the frozen source through `P`. |
+| Refresh `R1` through `Rn` | Walk back from the pinned PR head to `P` through **2–32** first parents. Each commit has exactly two parents: the preceding head (`P` for `R1`) and a new protected base. Never accept a suffix of a longer walk. |
+| Protected bases `B1` through `Bn` | Each advances along the pre-landing target's first-parent history. No base already belongs to the preceding head or contains `P`. A side branch reachable through a protected merge's second parent does not qualify. |
+| Content | In disposable storage, recompute every clean merge in order with Git's own recursive base selection. Each tree must match. The direct clean merge of `P` and `Bn` must also yield the final tree. |
+| Landing | Exact ordered parents `[Bn, Rn]` and the tree of `Rn`. Verify native identity, inclusion on the independently fetched protected line and fresh target readback. Later target commits are allowed. |
+
+Given an extra edit (even one later reverted), conflict resolution, missing
+link, wrong order, unsupported landing or a 33rd refresh, a matching final
+tree cannot earn this proof. A proven merged fact alone leaves completion
+pending. Missing native evidence or changed pins prevent the append. Keep
+the existing zero/one-update and linked follow-up proofs, historical Final
+Push and v1 receipts, coordinator outcomes and active-cycle routes separate.
+
+Given a verified chain, `binding.recorded_commits` stays frozen.
+`delivery.recorded_commits` appends exactly the distinct refresh IDs in
+order, ending at the native head. Each ID binds its parents and tree.
+External completion must match that observation, its digest, the original
+publication digest and disposed gates. After an interrupted append, retry
+the same digest and pins to finish once with the original observation time.
+Keep earlier observations and any other cycle's active pointer. Offline
+status reads stored evidence; protected dependency release still requires
+its own verified ledger decision.
+
+Before first live use, qualify the merged writer and all required readers.
+Older writers reject the new completion proof. On rollback, stop new writes
+and retain a compatible reader, original objects, records and receipts. Never
+relabel a chain as one refresh to accommodate an older reader.
 
 ## Operator and coordinator interfaces
 
@@ -129,6 +169,9 @@ Use disposable Git histories and the existing synthetic GitHub boundary:
    contention, binding drift, interrupted publication/append/completion and a
    replaced or absent pointer. Verify original evidence/approvals, source
    retention, checkout and existing retirement guards survive every path.
+4. Exercise two and 32 updates, overflow, a side base, reordered and edited
+   intermediates, a divergent direct projection, stale native reads, digest
+   substitution and interrupted replay. Check both sides of the v1 boundary.
 
 Start with `tests/test_draft_merge_completion.py`, which carries the acceptance
 below, then `tests/test_dbsctr_external_completion.py`,
@@ -141,15 +184,17 @@ where they interpret cycle state. See the [source handoff](../../../initiatives/
 
 - **Boundary and data/trust — required:** “Which facts are known?” identifies
   the lifecycle writer, GitHub, Git and their separate authorities.
-- **Interaction, state and schema — required:** the transition table and custody
-  rules show one frozen publication, successive observations and at most one
-  successful completion.
+- **Interaction, state and schema — required:** the transition and history
+  tables show one frozen publication, ordered refreshes, successive observations
+  and at most one successful completion.
 - **Dependency/deployment — required:** the source handoff orders the slices;
   Build tests both coordinator and ordinary routes before separate activation.
-- **Quantitative — not applicable:** no measured comparison or threshold.
+- **Quantitative — not applicable:** the link limit is a protocol bound,
+  not a measured comparison.
 
 **Text Equivalent:** Publication freezes source and frees its slot. Native reads
 may establish a merge before they establish delivery. The cycle completes only
-on qualified delivery and disposed gates. A legacy completion never changes.
+on qualified delivery and disposed gates. For repeated updates, every step
+and the direct projection must agree. A legacy completion never changes.
 Owner: lifecycle maintainer; update both tables when an authority, transition,
 receipt binding or outcome changes.
