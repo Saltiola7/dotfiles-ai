@@ -30,6 +30,11 @@ publication completion. Both status views and recovery reject missing or
 conflicting evidence, a substituted v1 digest and out-of-order timestamps.
 All 18 existing external completions read back unchanged.
 
+Fourth review: `b69ab56c` exercises the enrolled policy through a durable
+append. `05ad5115` checks linked coordinator outcomes, rejects extra
+follow-up commits beyond the native head and preserves the frozen PR URL
+when GitHub returns different repository capitalization.
+
 ## Service qualification after restart
 
 A completed Deploy or Operate record identifies one service activation.

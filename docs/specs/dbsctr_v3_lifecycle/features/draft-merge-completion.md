@@ -117,9 +117,18 @@ Every external completion of a frozen publication requires exactly one
 stored ready v2 observation. Select it independently of the claimed route
 and proof. A pending observation or v1 receipt cannot substitute for it.
 The completion must equal its projection and carry only the commits its
-proof allows. A coordinator outcome cannot replace a ready observation.
-These rules apply to unchanged heads, one refresh, chains and linked
-follow-ups. The observation and recording times sit outside
+proof allows. For a linked follow-up, count from the full published
+source list. The verified list must end at the native head. Compare GitHub
+repository names case-insensitively and retain the exact frozen
+PR URL in the observation.
+
+A coordinator outcome cannot replace a ready observation. Offline readback
+requires the cycle's linked outcome to match its digest, frozen publication,
+projected head, landed base, merge and merge time. Missing custody blocks
+readback even when no external observation remains.
+
+For unchanged heads, one refresh, chains and linked follow-ups, the
+observation and recording times sit outside
 the approved digest, so the observation must fall between the publication
 and its own recording; otherwise status and completion refuse. An append
 stages its receipt outside the custody directory and publishes it with one
