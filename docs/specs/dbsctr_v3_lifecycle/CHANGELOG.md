@@ -11,6 +11,13 @@ the new proof; qualify consumers before use and retain a compatible reader
 on rollback. Source only, no gate exceptions. Intended delivery: draft PR
 to `main` with completion at verified merge.
 
+Independent review of the first candidate found five defects. `fc803a04`
+binds completion to the stored observation whatever route is claimed, keeps
+a landing with another tree pending, stages observations outside receipt
+custody, limits the legacy `--post-delivery` retry to version 1 receipts and
+refuses an observation time outside its publication and recording. Version 1
+receipts keep their earlier writer.
+
 ## Service qualification after restart
 
 A completed Deploy or Operate record identifies one service activation.
