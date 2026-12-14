@@ -436,13 +436,16 @@ def test_refresh_chain_receipt_is_bound_to_frozen_source_and_exact_observation(p
     ready_path = directory / receipt_names(ws)[-1]
     kept = ready_path.read_bytes()
     ready_path.unlink()
-    for changes in ({"proof": "base_refresh", "observation_digest": earlier["digest"]}, {"proof": "base_refresh"}):
+    for changes in ({"proof": "base_refresh", "observation_digest": earlier["digest"]}, {"proof": "base_refresh"},
+                    {"proof": "follow_up_extension"},
+                    {"proof": "base_refresh", "recorded_commits": prefix + heads[-1:]}):
         record = json.loads(original)
         record["merge_completion"].update(changes)
         ws.path.write_text(json.dumps(record))
         assert ws.invoke("status", "--cycle-id", "cycle-1", "--json") == 1, changes
         ws.capsys.readouterr()
     ready_path.write_bytes(kept)
+    ready_path.chmod(0o600)
     ws.path.write_bytes(original)
     assert ws.invoke("status", "--cycle-id", "cycle-1", "--json") == 0
     ws.capsys.readouterr()
@@ -500,9 +503,52 @@ def test_the_legacy_retry_never_answers_with_a_chain_observation(waiting, monkey
 
 
 @bound
-def test_an_edited_chain_observation_time_cannot_complete(waiting, monkeypatch):
+@pytest.mark.parametrize("refresh", [False, True])
+def test_ready_external_observation_excludes_coordinator(published, monkeypatch, refresh):
+    ws = published
+    if refresh:
+        post.advance_base(ws)
+        post.refresh(ws)
+    else:
+        post.land(ws)
+    other = elsewhere(ws, monkeypatch)
+    append(ws, other, preview(ws, other)["receipt_digest"])
+    record = json.loads(ws.path.read_bytes())
+    record["merge_completion"].update(route="coordinator", proof="coordinated_outcome",
+                                      outcome_digest="a" * 64, observation_digest=None)
+    ws.path.write_text(json.dumps(record))
+    for flags in ([], ["--post-delivery"]):
+        post.rejected_argv(ws, ["status", *flags, "--cycle-id", "cycle-1", "--json"])
+
+
+@bound
+def test_legacy_digest_cannot_identify_a_ready_observation(published, monkeypatch):
+    ws = published
+    post.land(ws)
+    other = elsewhere(ws, monkeypatch)
+    append(ws, other, preview(ws, other)["receipt_digest"])
+    legacy = post.append(ws, post.preview(ws)["receipt_digest"])
+    assert legacy["schema_version"] == 1
+    assert ws.invoke("status", "--cycle-id", "cycle-1", "--json") == 0
+    assert json.loads(ws.capsys.readouterr().out)["state"] == "completed"
+    record = json.loads(ws.path.read_bytes())
+    record["merge_completion"]["observation_digest"] = legacy["digest"]
+    ws.path.write_text(json.dumps(record))
+    for flags in ([], ["--post-delivery"]):
+        post.rejected_argv(ws, ["status", *flags, "--cycle-id", "cycle-1", "--json"])
+
+
+@bound
+@pytest.mark.parametrize("updates", [0, 1, 2])
+def test_an_edited_chain_observation_time_cannot_complete(waiting, monkeypatch, updates):
     ws = waiting
-    post.refresh_chain(ws)
+    if updates == 0:
+        post.land(ws)
+    elif updates == 1:
+        post.advance_base(ws)
+        post.refresh(ws)
+    else:
+        post.refresh_chain(ws)
     other = elsewhere(ws, monkeypatch)
     digest = preview(ws, other)["receipt_digest"]
     awaiting = ws.path.read_bytes()

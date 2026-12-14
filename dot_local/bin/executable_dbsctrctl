@@ -30248,29 +30248,20 @@ def validate_merge_completion(root, record):
         bound = False
     if not bound:
         fail("invalid merge completion proof binding")
-    chain = post_delivery_chain(root, record["cycle_id"])
-    if value["route"] == "external":
-        # Completion projects one stored ready observation: a relabelled proof, route or list cannot replace it.
-        cited = next((item for item in chain if item["digest"] == value["observation_digest"]), None)
-        if cited is not None and (cited["completion"] != {"status": "ready"}
-                                  or value != external_publication_completion(cited)):
-            fail("merge completion differs from its cited observation")
-        if "follow_up" not in record["delivery"]:
-            listed = accounted if isinstance(accounted, list) else []
-            extra = len(listed) - len(commits) if listed[:len(commits)] == commits else -1
-            fewest, most = {"unchanged_head": (0, 0), "base_refresh": (1, 1), "follow_up_extension": (1, 1024),
-                            "base_refresh_chain": (2, MAX_BASE_REFRESHES)}[value["proof"]]
-            if not fewest <= extra <= most or not listed or listed[-1] != value["head"]:
-                fail("merge completion recorded commits do not match its proof")
-    # A chain is proved by custody whatever route or label is claimed: a missing or shortened proof is refused.
-    ready = ready_refresh_receipt(chain)
-    if ready is not None or value["proof"] == "base_refresh_chain":
-        if (ready is None or "follow_up" in record["delivery"]
-                or ready["binding"] != merge_observation_binding(record, None)
-                or ready["gates"] != merge_observation_gates(record)
-                or not valid_refresh_observation_time(ready, record)
-                or value != external_publication_completion(ready)):
-            fail("invalid base refresh chain observation binding")
+    ready = ready_publication_observation(post_delivery_chain(root, record["cycle_id"]), record)
+    if value["route"] == "coordinator":
+        if ready is not None or accounted != commits:
+            fail("coordinator completion conflicts with publication evidence")
+        return
+    if ready is None or value != external_publication_completion(ready):
+        fail("invalid external merge observation binding")
+    if "follow_up" not in record["delivery"]:
+        listed = accounted if isinstance(accounted, list) else []
+        extra = len(listed) - len(commits) if listed[:len(commits)] == commits else -1
+        fewest, most = {"unchanged_head": (0, 0), "base_refresh": (1, 1), "follow_up_extension": (1, 1024),
+                        "base_refresh_chain": (2, MAX_BASE_REFRESHES)}[value["proof"]]
+        if not fewest <= extra <= most or not listed or listed[-1] != value["head"]:
+            fail("merge completion recorded commits do not match its proof")
 
 
 def publish_awaiting_merge(root, path, record, pointer, decisions, probes):
@@ -30675,7 +30666,7 @@ def valid_refresh_observation(item):
                  or (item["completion"] == {"status": "ready"} and all(g["disposed"] is True for g in item["gates"].values()))))
 
 
-def valid_refresh_observation_time(receipt, record):
+def valid_publication_observation_time(receipt, record):
     """Clocks sit outside the approved digest: a stored observation lies between its publication and recording."""
     publication = record.get("publication")
     try:
@@ -30687,12 +30678,33 @@ def valid_refresh_observation_time(receipt, record):
             and published <= observed <= recorded)
 
 
-def ready_refresh_receipt(chain):
+def ready_publication_observation(chain, record):
+    """Select by stored kind and disposition, independently of the claimed completion route."""
     ready = [item for item in chain if item["kind"] == "merge_observation"
-             and item["delivery"].get("proof") == "base_refresh_chain" and item["completion"] == {"status": "ready"}]
+             and item["completion"] == {"status": "ready"}]
+    if not ready:
+        return None
     if len(ready) > 1:
-        fail("conflicting base refresh chain completions")
-    return ready[0] if ready else None
+        fail("conflicting ready publication observations")
+    item = ready[0]
+    if not valid_publication_observation_time(item, record):
+        fail("publication observation time is invalid")
+    binding, native, delivered = item["binding"], item["native"], item["delivery"]
+    if (binding.get("kind") != "publication" or binding.get("digest") != record["publication"]["digest"]
+            or delivered.get("status") != "verified" or delivered.get("proof") not in OBSERVATION_PROOFS
+            or not isinstance(delivered.get("recorded_commits"), list)
+            or native.get("status") != "merged" or not isinstance(native.get("pull_request"), dict)
+            or not all(key in native for key in ("head", "merge", "merge_parent", "target_branch", "target_head", "merged_at"))
+            or item["gates"] != merge_observation_gates(record)
+            or not all(g["disposed"] for g in item["gates"].values())):
+        fail("invalid ready publication observation binding")
+    # A linked follow-up's expanded source list needs Git objects; offline readback uses the frozen digest.
+    if "follow_up" in record["delivery"]:
+        if item["delivery"].get("proof") == "base_refresh_chain":
+            fail("invalid follow-up observation binding")
+    elif binding != merge_observation_binding(record, None):
+        fail("invalid publication observation binding")
+    return item
 
 
 def post_delivery_chain(root, cycle_id):
@@ -30816,9 +30828,7 @@ def post_delivery_status(root, args):
     current = hashlib.sha256(raw).hexdigest()
     landing_keys, condition_keys = ("status", "proof", "reason", "head", "merge", "target_head", "merged_at"), (
         "gate", "condition", "kind", "disposition", "reason")
-    ready = ready_refresh_receipt(chain)
-    if ready is not None and not valid_refresh_observation_time(ready, record):
-        fail("base refresh chain observation time is invalid")
+    ready_publication_observation(chain, record)
     try:
         receipts = [{"sequence": item["sequence"], "digest": item["digest"], "previous": item["previous"],
                      "observed_at": item["observed_at"], "recorded_at": item["recorded_at"], "approval": item["approval"],
@@ -31178,10 +31188,10 @@ def merge_observation(args):
         fail("--expected-receipt-digest and --approval apply to an append, not to a preview")
     with evidence_lock(root, args.cycle_id, timeout=1), target_lock(root, record):
         chain = post_delivery_chain(root, args.cycle_id)
-        interrupted = ready_refresh_receipt(chain)
+        interrupted = ready_publication_observation(chain, record)
         if (record["state"] == "awaiting_merge" and interrupted is not None
                 and interrupted["digest"] != args.expected_receipt_digest):
-            fail("interrupted base refresh chain completion requires the original receipt digest")
+            fail("interrupted publication completion requires the original receipt digest")
         if not args.preview:
             digest, approval = args.expected_receipt_digest, args.approval
             if (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
@@ -31235,9 +31245,7 @@ def merge_observation(args):
         receipt = {"schema_version": 2, "kind": "merge_observation", "sequence": len(chain) + 1, **core,
                    "digest": digest, "approval": dict(POST_DELIVERY_APPROVAL), "observed_at": observed,
                    "recorded_at": now()}
-        if receipt["completion"] == {"status": "ready"} and delivered["proof"] == "base_refresh_chain":
-            if not valid_refresh_observation_time(receipt, record):
-                fail("base refresh chain observation time is invalid; retry the preview")
+        ready_publication_observation([receipt], record)
         try:
             receipt_write_once(root, cycle_dir(root) / "evidence" / args.cycle_id / "post-delivery"
                                / f"{receipt['sequence']:04d}-{digest}.json", amendment_bytes(receipt))
@@ -31259,9 +31267,7 @@ def merge_publication_status(root, args):
     if record.get("cycle_id") != args.cycle_id:
         fail("publication status cycle identity changed")
     chain = post_delivery_chain(root, args.cycle_id)
-    ready = ready_refresh_receipt(chain)
-    if ready is not None and not valid_refresh_observation_time(ready, record):
-        fail("base refresh chain observation time is invalid")
+    ready_publication_observation(chain, record)
     keys = ("sequence", "digest", "previous", "observed_at", "recorded_at", "binding", "native", "delivery", "completion")
     observations = [{key: item.get(key) for key in keys} for item in chain
                     if item["kind"] == "merge_observation"]
