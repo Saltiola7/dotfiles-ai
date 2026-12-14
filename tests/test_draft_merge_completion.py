@@ -317,6 +317,8 @@ def test_refresh_chain_requires_every_link_and_the_direct_projection(published, 
     pending("f" * 40, parents=(b2,))
     # The landing must be the final refresh itself: another tree is a merged fact that stays pending.
     pending(second, landed_tree=post.tree_with(ws, tree, additions=[("landing-edit", "x\n")]))
+    # So is a landing with more than two parents.
+    pending(second, parents=(b2, second, b1))
     # The observed merge must itself be on the protected line, not imported by a different PR.
     post.land(ws, pr_head=second, tree=tree, parents=(b2, second))
     indirect = commit(tree, b2, ws.merge)
@@ -394,6 +396,11 @@ def test_refresh_chain_projection_in_disposable_store(cycle, monkeypatch, capsys
                       parents=(real("rev-parse", f"{heads[-1]}^2", cwd=ws.root), heads[-1]))
             args = ws.core.parser().parse_args(observe(ws, "--preview"))
             assert ws.core.merge_observation_landing(ws.root, record, args, binding)[1]["status"] == "unverified"
+            # A landing with three parents is likewise a merged fact, never an error.
+            post.land(ws, pr_head=heads[-1], tree=final, parents=(
+                real("rev-parse", f"{heads[-1]}^2", cwd=ws.root), heads[-1], ws.base))
+            args = ws.core.parser().parse_args(observe(ws, "--preview"))
+            assert ws.core.merge_observation_landing(ws.root, record, args, binding)[1]["status"] == "unverified"
 
 
 @bound
@@ -424,8 +431,22 @@ def test_refresh_chain_receipt_is_bound_to_frozen_source_and_exact_observation(p
         assert "dbsctrctl:" in ws.capsys.readouterr().err
     ws.path.write_bytes(original)
     assert [item["digest"] for item in status(ws)["observations"]] == [earlier["digest"], receipt["digest"]]
-    # Losing the evidence must not leave an apparently verified completion.
     directory = ws.core.cycle_dir(ws.root) / "evidence" / "cycle-1" / "post-delivery"
+    # Removing the ready observation does not let a relabelled completion cite an earlier or a missing one.
+    ready_path = directory / receipt_names(ws)[-1]
+    kept = ready_path.read_bytes()
+    ready_path.unlink()
+    for changes in ({"proof": "base_refresh", "observation_digest": earlier["digest"]}, {"proof": "base_refresh"}):
+        record = json.loads(original)
+        record["merge_completion"].update(changes)
+        ws.path.write_text(json.dumps(record))
+        assert ws.invoke("status", "--cycle-id", "cycle-1", "--json") == 1, changes
+        ws.capsys.readouterr()
+    ready_path.write_bytes(kept)
+    ws.path.write_bytes(original)
+    assert ws.invoke("status", "--cycle-id", "cycle-1", "--json") == 0
+    ws.capsys.readouterr()
+    # Losing the evidence must not leave an apparently verified completion.
     (directory / receipt_names(ws)[-1]).unlink()
     assert ws.invoke("status", "--cycle-id", "cycle-1", "--json") == 1
     assert "observation binding" in ws.capsys.readouterr().err
@@ -440,15 +461,12 @@ def test_an_append_interrupted_before_publication_leaves_no_receipt_and_retries_
     awaiting = ws.path.read_bytes()
     foreign = ws.pointer.read_bytes(), ws.second.read_bytes()
     custody = ws.core.cycle_dir(ws.root) / "evidence" / "cycle-1" / "post-delivery"
-    replace = os.replace
 
-    def killed(source, destination, *args, **kwargs):
-        if Path(destination).parent == custody:
-            raise KeyboardInterrupt  # staged outside custody: the writer dies before publication
-        return replace(source, destination, *args, **kwargs)
+    def killed(*_args):
+        raise KeyboardInterrupt  # staged outside custody: the writer dies before publication
 
     with monkeypatch.context() as patch:
-        patch.setattr(os, "replace", killed)
+        patch.setattr(ws.core, "rename_noreplace", killed)
         with pytest.raises(KeyboardInterrupt):
             append(ws, other, report["receipt_digest"])
     ws.capsys.readouterr()
@@ -491,12 +509,15 @@ def test_an_edited_chain_observation_time_cannot_complete(waiting, monkeypatch):
     receipt = append(ws, other, digest)
     path = ws.core.cycle_dir(ws.root) / "evidence" / "cycle-1" / "post-delivery" / receipt_names(ws)[0]
     stored = path.read_bytes()
+    assert ws.invoke("status", "--post-delivery", "--cycle-id", "cycle-1", "--json") == 0
+    assert json.loads(ws.capsys.readouterr().out)["observations"][-1]["record_matches"] is True
     approved = observe(ws, "--expected-receipt-digest", digest, "--approval", "agent-confirmed")
     # Clocks sit outside the digest; only their order can vouch for a stored observation time.
     for observed in ("2001-01-01T00:00:00Z", "2999-01-01T00:00:00Z"):
         path.write_bytes(ws.core.amendment_bytes({**json.loads(stored), "observed_at": observed}))
         ws.path.write_bytes(awaiting)  # the state save after the durable receipt was interrupted
-        for argv in (approved, ["status", "--cycle-id", "cycle-1", "--json"]):
+        for argv in (approved, ["status", "--cycle-id", "cycle-1", "--json"],
+                     ["status", "--post-delivery", "--cycle-id", "cycle-1", "--json"]):
             assert ws.invoke(*argv) == 1
             output = ws.capsys.readouterr()
             assert "dbsctrctl:" in output.err and "Traceback" not in output.err
@@ -505,6 +526,34 @@ def test_an_edited_chain_observation_time_cannot_complete(waiting, monkeypatch):
     assert append(ws, other, digest)["mode"] == "already_recorded"
     completed = status(ws)
     assert completed["state"] == "completed" and completed["completed_at"] == receipt["observed_at"]
+
+
+@bound
+def test_an_observation_whose_directory_sync_failed_is_resynced_by_the_exact_retry(waiting, monkeypatch):
+    ws = waiting
+    post.refresh_chain(ws)
+    other = elsewhere(ws, monkeypatch)
+    digest = preview(ws, other)["receipt_digest"]
+    awaiting = ws.path.read_bytes()
+    custody = ws.core.cycle_dir(ws.root) / "evidence" / "cycle-1" / "post-delivery"
+    synced = []
+
+    def failing(directory):
+        if Path(directory) == custody:
+            raise OSError(5, "input/output error")  # readable already, but its directory entry is not durable
+        synced.append(Path(directory))
+
+    approved = observe(ws, "--expected-receipt-digest", digest, "--approval", "agent-confirmed")
+    with monkeypatch.context() as patch:
+        patch.setattr(ws.core, "fsync_directory", failing)
+        assert ws.invoke(*approved) == 1
+    output = ws.capsys.readouterr()
+    assert "dbsctrctl:" in output.err and custody.name not in output.err
+    assert ws.path.read_bytes() == awaiting and len(receipt_names(ws)) == 1
+    monkeypatch.setattr(ws.core, "fsync_directory", lambda directory: synced.append(Path(directory)))
+    retry = append(ws, other, digest)
+    assert retry["mode"] == "already_recorded" and retry["cycle_state"] == "completed"
+    assert custody in synced and len(receipt_names(ws)) == 1
 
 
 @bound

@@ -5,6 +5,7 @@ external completion tests. Identities are public examples. Nothing here
 establishes production authentication, consent, CI or deployment acceptance.
 """
 
+import errno
 import hashlib
 import json
 import os
@@ -559,20 +560,17 @@ def test_an_interrupted_observation_write_leaves_only_staging(cycle, monkeypatch
     core, root = cycle.core, cycle.root
     custody = core.cycle_dir(root) / "evidence" / "cycle-1" / "post-delivery"
     path = custody / ("0001-" + "a" * 64 + ".json")
-    replace = os.replace
 
-    def killed(source, destination, *args, **kwargs):
-        if Path(destination).parent == custody:
-            raise KeyboardInterrupt
-        return replace(source, destination, *args, **kwargs)
+    def killed(*_args):
+        raise KeyboardInterrupt  # staged outside custody: the writer dies before publication
 
     with monkeypatch.context() as patch:
-        patch.setattr(os, "replace", killed)
+        patch.setattr(core, "rename_noreplace", killed)
         with pytest.raises(KeyboardInterrupt):
             core.receipt_write_once(root, path, b"{}\n")
     staging = core.cycle_dir(root) / "post-delivery-staging"
     (staging / "custody-leftover").write_bytes(b"{}\n")  # a killed process cannot run its own cleanup
-    assert not custody.exists() or not list(custody.iterdir())
+    assert not path.exists() and not list(custody.iterdir())
     core.receipt_write_once(root, path, b"{}\n")
     core.receipt_write_once(root, path, b"{}\n")  # an identical retry changes nothing
     assert core.amendment_read(root, path) == b"{}\n"
@@ -581,6 +579,32 @@ def test_an_interrupted_observation_write_leaves_only_staging(cycle, monkeypatch
     with pytest.raises(RuntimeError):
         core.receipt_write_once(root, path, b"different\n")
     assert [item.name for item in custody.iterdir()] == [path.name]
+    # Publication is one atomic no-replace rename: an existing destination is never overwritten.
+    rival = custody / ("0002-" + "b" * 64 + ".json")
+    rival.write_bytes(b"rival\n")
+    staged = staging / "custody-staged"
+    staged.write_bytes(b"{}\n")
+    with pytest.raises(OSError) as refused:
+        core.rename_noreplace(staged, rival)
+    assert refused.value.errno == errno.EEXIST and rival.read_bytes() == b"rival\n" and staged.exists()
+    assert sorted(item.name for item in custody.iterdir()) == sorted([path.name, rival.name])
+    # A failed directory sync after publication is retried by the identical call before anything completes.
+    later = custody / ("0003-" + "c" * 64 + ".json")
+    synced = []
+
+    def failing(directory):
+        if Path(directory) == custody:
+            raise OSError(5, "input/output error")
+        synced.append(Path(directory))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(core, "fsync_directory", failing)
+        with pytest.raises(OSError):
+            core.receipt_write_once(root, later, b"{}\n")
+    assert later.read_bytes() == b"{}\n"
+    monkeypatch.setattr(core, "fsync_directory", lambda directory: synced.append(Path(directory)))
+    core.receipt_write_once(root, later, b"{}\n")
+    assert custody in synced
 
 
 def test_a_squashed_clean_refresh_is_verified(delivered):

@@ -5990,33 +5990,51 @@ def amendment_write_once(root, path, data):
         current = current.parent
 
 
+def rename_noreplace(source, target):
+    """Atomically publish one name; an existing destination is never replaced."""
+    source, target = os.fsencode(source), os.fsencode(target)
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform == "darwin":
+        result = libc.renamex_np(source, target, 4)
+    elif sys.platform.startswith("linux") and hasattr(libc, "renameat2"):
+        result = libc.renameat2(-100, source, -100, target, 1)
+    else:
+        raise RuntimeError("atomic no-replace rename is unavailable")
+    if result != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), os.fsdecode(target))
+
+
 def receipt_write_once(root, path, data):
     """Publish single-link receipt custody; interrupted staging stays outside the chain."""
     managed_directory(root, path.parent, create=True)
     for directory in (path.parent, path.parent.parent):
         os.chmod(directory, 0o700)
     if os.path.lexists(path):
+        # An identical retry only repeats the directory syncs an earlier writer may not have finished.
         if amendment_read(root, path) != data:
             fail("conflicting post-delivery receipt")
-        return
-    # Cooperating writers hold the same evidence and target locks. Staging outside
-    # custody leaves no hard-linked custody leaf when a writer is killed.
-    staging = cycle_dir(root) / "post-delivery-staging"
-    managed_directory(root, staging, create=True)
-    os.chmod(staging, 0o700)
-    descriptor, temporary = tempfile.mkstemp(prefix="custody-", dir=staging)
-    try:
-        os.fchmod(descriptor, 0o600)
-        with os.fdopen(descriptor, "wb") as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        if os.path.lexists(path):
-            fail("post-delivery receipt destination appeared during publication")
-        os.replace(temporary, path)
-    finally:
-        Path(temporary).unlink(missing_ok=True)
-    fsync_directory(staging)
+    else:
+        # Cooperating writers hold the same evidence and target locks. Staging outside
+        # custody leaves no hard-linked custody leaf when a writer is killed.
+        staging = cycle_dir(root) / "post-delivery-staging"
+        managed_directory(root, staging, create=True)
+        os.chmod(staging, 0o700)
+        descriptor, temporary = tempfile.mkstemp(prefix="custody-", dir=staging)
+        try:
+            os.fchmod(descriptor, 0o600)
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            rename_noreplace(temporary, path)
+        except OSError as error:
+            if error.errno != errno.EEXIST:
+                raise
+            fail("conflicting post-delivery receipt")
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+        fsync_directory(staging)
     current = path.parent
     while True:
         fsync_directory(current)
@@ -30230,8 +30248,22 @@ def validate_merge_completion(root, record):
         bound = False
     if not bound:
         fail("invalid merge completion proof binding")
-    # Check custody as well as the label: a shortened list or a relabelled route cannot replace the stored proof.
-    ready = ready_refresh_receipt(post_delivery_chain(root, record["cycle_id"]))
+    chain = post_delivery_chain(root, record["cycle_id"])
+    if value["route"] == "external":
+        # Completion projects one stored ready observation: a relabelled proof, route or list cannot replace it.
+        cited = next((item for item in chain if item["digest"] == value["observation_digest"]), None)
+        if cited is not None and (cited["completion"] != {"status": "ready"}
+                                  or value != external_publication_completion(cited)):
+            fail("merge completion differs from its cited observation")
+        if "follow_up" not in record["delivery"]:
+            listed = accounted if isinstance(accounted, list) else []
+            extra = len(listed) - len(commits) if listed[:len(commits)] == commits else -1
+            fewest, most = {"unchanged_head": (0, 0), "base_refresh": (1, 1), "follow_up_extension": (1, 1024),
+                            "base_refresh_chain": (2, MAX_BASE_REFRESHES)}[value["proof"]]
+            if not fewest <= extra <= most or not listed or listed[-1] != value["head"]:
+                fail("merge completion recorded commits do not match its proof")
+    # A chain is proved by custody whatever route or label is claimed: a missing or shortened proof is refused.
+    ready = ready_refresh_receipt(chain)
     if ready is not None or value["proof"] == "base_refresh_chain":
         if (ready is None or "follow_up" in record["delivery"]
                 or ready["binding"] != merge_observation_binding(record, None)
@@ -30784,6 +30816,9 @@ def post_delivery_status(root, args):
     current = hashlib.sha256(raw).hexdigest()
     landing_keys, condition_keys = ("status", "proof", "reason", "head", "merge", "target_head", "merged_at"), (
         "gate", "condition", "kind", "disposition", "reason")
+    ready = ready_refresh_receipt(chain)
+    if ready is not None and not valid_refresh_observation_time(ready, record):
+        fail("base refresh chain observation time is invalid")
     try:
         receipts = [{"sequence": item["sequence"], "digest": item["digest"], "previous": item["previous"],
                      "observed_at": item["observed_at"], "recorded_at": item["recorded_at"], "approval": item["approval"],
@@ -30793,7 +30828,9 @@ def post_delivery_status(root, args):
                     for item in chain if item["kind"] == "post_delivery_receipt"]
         observations = [{"sequence": item["sequence"], "digest": item["digest"], "previous": item["previous"],
                          "observed_at": item["observed_at"], "recorded_at": item["recorded_at"],
-                         "record_matches": item["binding"].get("digest", item["binding"].get("record_sha256")) == current,
+                         # A publication is identified by its frozen digest; a historical record by its exact bytes.
+                         "record_matches": item["binding"]["digest"] == record["publication"]["digest"]
+                         if item["binding"].get("kind") == "publication" else item["binding"].get("record_sha256") == current,
                          "delivery": {key: item["delivery"].get(key) for key in ("status", "proof", "reason")},
                          "completion": dict(item["completion"])}
                         for item in chain if item["kind"] == "merge_observation"]
@@ -31035,7 +31072,7 @@ def merge_native_fact(root, record, args, env, store, target):
     native_parents = native.get("parents") if isinstance(native, dict) else None
     if (not isinstance(native, dict) or native.get("sha") != merge or not isinstance(tree, dict)
             or tree.get("sha") != merge_tree or not isinstance(native_parents, list)
-            or not 1 <= len(parents) <= 2 or len(native_parents) != len(parents)
+            or not parents or len(native_parents) != len(parents)
             or not all(isinstance(item, dict) for item in native_parents)
             or [item.get("sha") for item in native_parents] != parents):
         fail("merge object is not the expected native commit")
@@ -31156,6 +31193,12 @@ def merge_observation(args):
                 if (stored["kind"] != "merge_observation" or stored["native"].get("head") != args.expected_head
                         or stored["native"].get("merge") != args.expected_merge):
                     fail("merge observation retry pins do not match the stored receipt")
+                try:
+                    # Repeat the custody syncs that an interrupted writer may not have finished.
+                    receipt_write_once(root, cycle_dir(root) / "evidence" / args.cycle_id / "post-delivery"
+                                       / f"{stored['sequence']:04d}-{stored['digest']}.json", amendment_bytes(stored))
+                except (RuntimeError, OSError):
+                    fail("merge observation custody could not be confirmed; retry the same digest")
                 print(json.dumps({**stored, **complete_publication(root, path, stored),
                                   "mode": "already_recorded"}, sort_keys=True))
                 return
@@ -31198,7 +31241,7 @@ def merge_observation(args):
         try:
             receipt_write_once(root, cycle_dir(root) / "evidence" / args.cycle_id / "post-delivery"
                                / f"{receipt['sequence']:04d}-{digest}.json", amendment_bytes(receipt))
-        except RuntimeError:
+        except (RuntimeError, OSError):
             fail("merge observation could not be recorded; its custody is conflicting or unavailable")
         print(json.dumps({**receipt, **complete_publication(root, path, receipt), "mode": "recorded"}, sort_keys=True))
 
