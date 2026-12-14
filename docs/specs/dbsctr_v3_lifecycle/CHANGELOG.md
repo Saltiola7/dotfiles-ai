@@ -18,12 +18,17 @@ custody, limits the legacy `--post-delivery` retry to version 1 receipts and
 refuses an observation time outside its publication and recording. Version 1
 receipts keep their earlier writer.
 
-A second review found five more defects. `b287b174` requires every external
-completion to equal the ready observation it cites and to match its proof's
-commit count, publishes observations by one atomic no-replace rename, repeats
+A second review found five more defects. `b287b174` checks a cited
+observation when present and validates the proof's commit count.
+It publishes observations by one atomic no-replace rename, repeats
 the directory sync on the exact retry, reports a landing with more parents as
 pending, and aligns the legacy status reader with the time check and frozen
 publication digest.
+
+Third review: `a0902fef` requires one ready v2 observation for every external
+publication completion. Both status views and recovery reject missing or
+conflicting evidence, a substituted v1 digest and out-of-order timestamps.
+All 18 existing external completions read back unchanged.
 
 ## Service qualification after restart
 

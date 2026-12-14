@@ -113,9 +113,13 @@ order, ending at the native head. Each ID binds its parents and tree.
 External completion must match that observation, its digest, the original
 publication digest and disposed gates. After an interrupted append, retry
 the same digest and pins to finish once with the original observation time.
-A stored ready observation binds the completion whatever route or label a
-later edit claims. Every external completion equals the ready observation it
-cites and carries only the commits its proof allows. Its times sit outside
+Every external completion of a frozen publication requires exactly one
+stored ready v2 observation. Select it independently of the claimed route
+and proof. A pending observation or v1 receipt cannot substitute for it.
+The completion must equal its projection and carry only the commits its
+proof allows. A coordinator outcome cannot replace a ready observation.
+These rules apply to unchanged heads, one refresh, chains and linked
+follow-ups. The observation and recording times sit outside
 the approved digest, so the observation must fall between the publication
 and its own recording; otherwise status and completion refuse. An append
 stages its receipt outside the custody directory and publishes it with one
