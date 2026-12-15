@@ -1,0 +1,1476 @@
+#!/usr/bin/env -S python3 -I
+"""Bootstrap the workstation's CI executor; report unless --apply or --stop is given.
+
+The owner runs this script. It never performs a root step and never prompts for
+a password: an outstanding root step is printed and stops the run, and the CI
+user's part runs through `sudo -n`, which fails instead of asking. Only the CI
+user's home directory is written, and no credential is read or held.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import http.client
+import io
+import json
+import os
+from pathlib import Path
+import platform
+import pwd
+import re
+import shlex
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import tomllib
+from typing import Any
+import urllib.request
+
+CI_USER = "ci-executor"
+DAGGER_VERSION = "0.21.10"
+# The archive digest is the upstream release checksum. The binary digest is of
+# the verified archive member, so an installed CLI is checked without a download.
+CLI_ARCHIVE_SHA256 = "d1b20d4b8815badc5a8478e7c8fc1031c355c02a7c1beb05509aff32965dc58e"
+CLI_BINARY_SHA256 = "67e1568cb0908ab99e279984a455dc6cacd2e98f8e06d10f2d634fea82c6b47f"
+CLI_ARCHIVE = f"dagger_v{DAGGER_VERSION}_linux_arm64.tar.gz"
+CLI_URL = f"https://github.com/dagger/dagger/releases/download/v{DAGGER_VERSION}/{CLI_ARCHIVE}"
+ENGINE_IMAGE = "registry.dagger.io/engine@sha256:2a7c054e0864e297671c24a0726ebf1c9747d70291b8843b1726daaff200a334"
+ENGINE_INDEX_DIGEST = ENGINE_IMAGE.split("@", 1)[1]
+ENGINE_MANIFEST_DIGEST = "sha256:ed032251c9adb0b1ecf2836d8187bae024f4600c55dcb6142a9f3f15e7b2d9b3"
+ENGINE_MANIFEST_IMAGE = "registry.dagger.io/engine@" + ENGINE_MANIFEST_DIGEST
+GIB = 2 ** 30
+MIB = 2 ** 20
+# Engine GC targets: 16 GiB max used, 1 GiB reserved, 8 GiB min free.
+CACHE_CAP = {"gc": {"maxUsedSpace": 16 * GIB, "reservedSpace": GIB, "minFreeSpace": 8 * GIB}}
+PRE_GROWTH_DISK_BYTES = 150 * GIB
+MIN_DISK_GROWTH_BYTES = 40 * GIB
+MIN_EXPANDED_DISK_BYTES = PRE_GROWTH_DISK_BYTES + MIN_DISK_GROWTH_BYTES
+HEADROOM_BYTES = 40 * GIB
+CI_BUDGET_BYTES = 25 * GIB
+FREE_FLOOR_BYTES = 8 * GIB
+PARTITION_ALIGN_TOLERANCE = 16 * MIB
+BTRFS_FS_TOLERANCE = 128 * MIB
+EXT4_FS_TOLERANCE_RATIO = 0.05
+SUBID_COUNT = 65536
+ENGINE_MACHINE, ENGINE_PLATFORM = "aarch64", "linux/arm64"
+SYSTEM_PYTHON, SYSTEM_PATH = "/usr/bin/python3", "/usr/bin:/bin"
+RUNTIME_FILES = "private_dot_config/dotfiles-ai/continuous_validation/dagger_runtime"
+INSTALLED_RUNTIME_FILES = ".config/dotfiles-ai/continuous_validation/dagger_runtime"
+LAST_SUCCESS = ".local/state/dagger-ci/last-success.json"
+STATE, UNITS = ".local/share/dagger-ci", ".config/containers/systemd"
+ALLOWED_OS_UNITS = frozenset({
+    "init.scope", "dbus.service", "dbus-broker.service", "dbus-daemon.service",
+    # Podman's generated dependency; it can still be waiting during an engine start.
+    "podman-user-wait-network-online.service",
+})
+SOCKET_WAIT_SECONDS = 120
+MAX_DOWNLOAD, MAX_OUTPUT = 128 * 2 ** 20, 65536
+EXIT_CODES = {
+    "reported": 0, "applied": 0, "already_current": 0, "stopped": 0,
+    "refused": 1, "root_step_required": 2,
+}
+PHASE_RESULTS = {
+    "apply": frozenset({"applied", "already_current", "root_step_required", "refused"}),
+    "stop": frozenset({"stopped", "refused"}),
+}
+
+VOLUME_UNIT = """[Unit]
+Description=Dagger engine state for the CI executor
+
+[Volume]
+VolumeName=dagger-engine
+"""
+
+# Rootless Podman unit. The engine listens on /run/dagger/engine.sock, which the
+# last volume places inside the CI user's private state directory.
+CONTAINER_UNIT = f"""[Unit]
+Description=Dagger engine for the CI executor
+
+[Container]
+Image={ENGINE_IMAGE}
+ContainerName=dagger-engine
+Exec=--debug
+PodmanArgs=--privileged --pids-limit=16384 --stop-timeout=300
+Volume=dagger-engine.volume:/var/lib/dagger
+Volume=%h/{STATE}/engine.json:/etc/dagger/engine.json:ro
+Volume=%h/{STATE}/run:/run/dagger
+
+[Service]
+Restart=always
+TimeoutStopSec=330
+
+[Install]
+WantedBy=default.target
+"""
+
+PROBE = """
+import asyncio
+
+import dagger
+
+
+async def main():
+    async with dagger.Connection(dagger.Config(log_output=None)) as client:
+        print((await client.version()).lstrip("v"), await client.default_platform())
+
+
+asyncio.run(main())
+"""
+
+
+class Refused(Exception):
+    """A typed, non-secret reason that stopped the run."""
+
+    def __init__(self, reason: str, detail: str | None = None):
+        super().__init__(reason)
+        self.reason = reason
+        self.detail = detail
+        self.components: dict[str, Any] | None = None
+
+
+class CapacityUnknown(Exception):
+    """Allocated bytes below a directory could not be established; the message names the cause."""
+
+
+def utc_now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def run_with_stderr(argv: list[str], *, env: dict[str, str] | None = None,
+                    timeout: int = 120) -> tuple[int, str, str]:
+    """Run one probe without a shell; return its exit code with bounded stdout and stderr tails."""
+    try:
+        process = subprocess.run(argv, capture_output=True, text=True, errors="replace",
+                                 env=env, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return 1, "", type(error).__name__
+    return process.returncode, process.stdout[:MAX_OUTPUT], process.stderr.strip()[-300:]
+
+
+def run(argv: list[str], *, env: dict[str, str] | None = None, check: bool = True,
+        timeout: int = 600) -> tuple[int, str]:
+    """Run one command without a shell; return its exit code and bounded stdout."""
+    try:
+        process = subprocess.run(argv, capture_output=True, text=True, errors="replace",
+                                 env=env, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        if not check:
+            return 1, ""
+        raise Refused("command_unavailable", Path(argv[0]).name) from error
+    if check and process.returncode:
+        raise Refused("command_failed", f"{Path(argv[0]).name} {argv[1] if len(argv) > 1 else ''}: "
+                      f"{process.stderr.strip()[-300:]}")
+    return process.returncode, process.stdout[:MAX_OUTPUT]
+
+
+def download(url: str) -> bytes:
+    """Fetch the pinned release archive; it is the installer's only HTTP download."""
+    request = urllib.request.Request(url, headers={"User-Agent": "ci-executor"})
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:
+            data = response.read(MAX_DOWNLOAD + 1)
+    except (OSError, http.client.HTTPException) as error:
+        raise Refused("cli_download_failed") from error
+    if len(data) > MAX_DOWNLOAD:
+        raise Refused("cli_checksum_mismatch")
+    return data
+
+
+def read_text(path: str | Path) -> str | None:
+    try:
+        return Path(path).read_text()
+    except OSError:
+        return None
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path: Path) -> str | None:
+    try:
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            for block in iter(lambda: stream.read(1 << 20), b""):
+                digest.update(block)
+        return digest.hexdigest()
+    except OSError:
+        return None
+
+
+def existing_path(path: Path) -> Path | None:
+    for candidate in (path, *path.parents):
+        try:
+            if candidate.exists():
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+def filesystem_usage(path: Path) -> tuple[int, int] | None:
+    """Return (available_bytes, total_bytes) for the filesystem backing path."""
+    target = existing_path(path)
+    if target is None:
+        return None
+    try:
+        usage = shutil.disk_usage(target)
+    except OSError:
+        return None
+    return usage.free, usage.total
+
+
+def system(name: str) -> str | None:
+    """Resolve a host command on the system path, never from a private tool directory."""
+    return shutil.which(name, path=SYSTEM_PATH)
+
+
+def account_of(name: str) -> pwd.struct_passwd | None:
+    try:
+        return pwd.getpwnam(name)
+    except KeyError:
+        return None
+
+
+def write_if_changed(path: Path, content: str, mode: int = 0o600) -> bool:
+    """Replace a file atomically unless its content and mode already match."""
+    try:
+        info = path.lstat()
+        if not stat.S_ISLNK(info.st_mode) and path.read_text() == content and stat.S_IMODE(info.st_mode) == mode:
+            return False
+    except OSError:
+        pass
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
+    try:
+        with os.fdopen(descriptor, "w") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(temporary, mode)
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+    return True
+
+
+def private_directory(path: Path) -> None:
+    for parent in reversed((path, *path.parents)):
+        if not parent.is_dir():
+            parent.mkdir(mode=0o700)
+    if stat.S_IMODE(path.lstat().st_mode) != 0o700:
+        path.chmod(0o700)
+
+
+def validate_runtime_files(files: dict[str, str]) -> dict[str, str]:
+    """Verify pyproject.toml and uv.lock together against the pinned dagger-io version."""
+    if set(files) != {"pyproject.toml", "uv.lock"} or not all(isinstance(v, str) for v in files.values()):
+        raise Refused("sdk_pin_mismatch")
+    try:
+        pyproject = tomllib.loads(files["pyproject.toml"])
+        lock = tomllib.loads(files["uv.lock"])
+    except tomllib.TOMLDecodeError as error:
+        raise Refused("sdk_pin_mismatch") from error
+    project = pyproject.get("project")
+    if not isinstance(project, dict):
+        raise Refused("sdk_pin_mismatch")
+    project_name = project.get("name")
+    dependencies = project.get("dependencies")
+    expected_dep = f"dagger-io=={DAGGER_VERSION}"
+    if not isinstance(project_name, str) or not project_name.strip() or dependencies != [expected_dep]:
+        raise Refused("sdk_pin_mismatch")
+    packages = lock.get("package")
+    if not isinstance(packages, list):
+        raise Refused("sdk_pin_mismatch")
+    dagger_versions = [pkg.get("version") for pkg in packages if isinstance(pkg, dict) and pkg.get("name") == "dagger-io"]
+    if dagger_versions != [DAGGER_VERSION]:
+        raise Refused("sdk_pin_mismatch")
+    roots = [pkg for pkg in packages if isinstance(pkg, dict) and pkg.get("name") == project_name]
+    if len(roots) != 1:
+        raise Refused("sdk_pin_mismatch")
+    root_pkg = roots[0]
+    root_deps = root_pkg.get("dependencies") or []
+    if not any(isinstance(dep, dict) and dep.get("name") == "dagger-io" for dep in root_deps):
+        raise Refused("sdk_pin_mismatch")
+    requires_dist = (root_pkg.get("metadata") or {}).get("requires-dist")
+    if requires_dist is not None and not any(
+        isinstance(req, dict) and req.get("name") == "dagger-io" and req.get("specifier") == f"=={DAGGER_VERSION}"
+        for req in requires_dist
+    ):
+        raise Refused("sdk_pin_mismatch")
+    return {
+        "pyproject_sha256": sha256_bytes(files["pyproject.toml"].encode()),
+        "lock_sha256": sha256_bytes(files["uv.lock"].encode()),
+    }
+
+
+def runtime_files() -> dict[str, str]:
+    """Read and validate the SDK project and lockfile from this checkout or the installed home."""
+    resolved = Path(__file__).resolve()
+    source = resolved.parents[2] / RUNTIME_FILES if len(resolved.parents) > 2 else None
+    installed = Path.home() / INSTALLED_RUNTIME_FILES
+    base = source if source is not None and (source / "pyproject.toml").is_file() and (source / "uv.lock").is_file() else installed
+    try:
+        files = {name: (base / name).read_text() for name in ("pyproject.toml", "uv.lock")}
+    except (OSError, UnicodeError) as error:
+        raise Refused("runtime_lockfile_unavailable") from error
+    validate_runtime_files(files)
+    return files
+
+
+def pins(sdk_digests: dict[str, str] | None = None) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "cli": DAGGER_VERSION,
+        "cli_archive_sha256": CLI_ARCHIVE_SHA256,
+        "cli_sha256": CLI_BINARY_SHA256,
+        "sdk": DAGGER_VERSION,
+        "engine": ENGINE_IMAGE,
+        "engine_manifest_digest": ENGINE_MANIFEST_DIGEST,
+        "engine_platform": ENGINE_PLATFORM,
+        "cache_cap": CACHE_CAP,
+    }
+    if sdk_digests is not None:
+        data["sdk_pyproject_sha256"] = sdk_digests["pyproject_sha256"]
+        data["sdk_lock_sha256"] = sdk_digests["lock_sha256"]
+    return data
+
+
+# Storage geometry, capacity planning, and receipt validation (shared by owner and CI phases).
+
+def _nonneg_int(value: Any) -> int | None:
+    if type(value) is int and value >= 0:
+        return value
+    if isinstance(value, str) and value.isdigit():
+        return int(value)
+    return None
+
+
+def _pos_int(value: Any) -> int | None:
+    parsed = _nonneg_int(value)
+    return parsed if parsed is not None and parsed > 0 else None
+
+
+def _all_block_devices(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for node in nodes:
+        if isinstance(node, dict):
+            items.append(node)
+            children = node.get("children")
+            if isinstance(children, list):
+                items.extend(_all_block_devices(children))
+    return items
+
+
+def storage_facts(target: Path) -> dict[str, Any]:
+    """Resolve backing mount, filesystem, partition geometry and disk capacity for target."""
+    usage = filesystem_usage(target)
+    free = usage[0] if usage is not None else None
+    fs_total_live = usage[1] if usage is not None else None
+    existing = existing_path(target)
+    if existing is None:
+        return {"ok": False, "note": "layout_unavailable", "free_bytes": free, "fs_size": fs_total_live}
+    rc_mnt, out_mnt = run([system("findmnt") or "findmnt", "--json", "--bytes", "--target", str(existing)], check=False)
+    rc_blk, out_blk = run([
+        system("lsblk") or "lsblk", "--json", "--bytes", "--output",
+        "NAME,PATH,TYPE,SIZE,START,LOG-SEC,PTTYPE,PARTN,PKNAME,FSTYPE,UUID,PARTUUID,FSSIZE",
+    ], check=False)
+    if rc_mnt != 0 or rc_blk != 0:
+        return {"ok": False, "note": "layout_unavailable", "free_bytes": free, "fs_size": fs_total_live}
+    try:
+        filesystems = json.loads(out_mnt)["filesystems"]
+        mount_entry = filesystems[0]
+        mountpoint = str(mount_entry["target"])
+        source_raw = str(mount_entry["source"])
+        mount_fstype = str(mount_entry.get("fstype") or "").lower()
+        tree = json.loads(out_blk)["blockdevices"]
+    except (ValueError, KeyError, IndexError, TypeError):
+        return {"ok": False, "note": "layout_unavailable", "free_bytes": free, "fs_size": fs_total_live}
+    source_dev = source_raw.split("[", 1)[0]
+    if not mountpoint.startswith("/") or any(c in mountpoint for c in ("\n", "\r", "\0")) or not source_dev.startswith("/dev/"):
+        return {"ok": False, "note": "layout_unrecognized", "source": source_dev, "free_bytes": free, "fs_size": fs_total_live}
+
+    disk = None
+    partition = None
+    for candidate_disk in tree:
+        if not isinstance(candidate_disk, dict) or candidate_disk.get("type") != "disk":
+            continue
+        for child in candidate_disk.get("children") or []:
+            if (isinstance(child, dict) and child.get("type") == "part"
+                    and child.get("path") == source_dev and child.get("pkname") == candidate_disk.get("name")):
+                disk, partition = candidate_disk, child
+                break
+        if partition is not None:
+            break
+    if disk is None or partition is None:
+        return {"ok": False, "note": "layout_unrecognized", "source": source_dev, "free_bytes": free, "fs_size": fs_total_live}
+
+    fstype = str(partition.get("fstype") or mount_fstype).lower()
+    fs_uuid = partition.get("uuid") if isinstance(partition.get("uuid"), str) and partition.get("uuid") else None
+    part_uuid = partition.get("partuuid") if isinstance(partition.get("partuuid"), str) and partition.get("partuuid") else None
+    if fstype == "btrfs" and fs_uuid:
+        same_uuid = [dev for dev in _all_block_devices(tree) if dev.get("uuid") == fs_uuid]
+        if len(same_uuid) > 1:
+            return {"ok": False, "note": "layout_unrecognized", "source": source_dev, "free_bytes": free, "fs_size": fs_total_live}
+
+    disk_size = _pos_int(disk.get("size"))
+    part_size = _pos_int(partition.get("size"))
+    part_start = _nonneg_int(partition.get("start"))
+    log_sec = _pos_int(partition.get("log-sec") or disk.get("log-sec") or 512)
+    part_num = _pos_int(partition.get("partn"))
+    if part_num is None and "partn" not in partition:
+        match = re.search(r"([0-9]+)$", str(partition.get("name") or ""))
+        part_num = int(match[1]) if match and int(match[1]) > 0 else None
+    disk_path = disk.get("path")
+    part_path = partition.get("path")
+    if (disk_size is None or part_size is None or part_start is None or log_sec is None or part_num is None
+            or not isinstance(disk_path, str) or not disk_path.startswith("/dev/")
+            or not isinstance(part_path, str) or not part_path.startswith("/dev/")):
+        return {"ok": False, "note": "layout_unrecognized", "source": source_dev, "free_bytes": free, "fs_size": fs_total_live}
+
+    part_start_bytes = part_start * log_sec
+    part_end_bytes = part_start_bytes + part_size
+    if part_end_bytes > disk_size:
+        return {"ok": False, "note": "layout_unrecognized", "source": source_dev, "free_bytes": free, "fs_size": fs_total_live}
+
+    siblings = [child for child in (disk.get("children") or []) if isinstance(child, dict) and child.get("type") == "part"]
+    is_last = True
+    for sibling in siblings:
+        if sibling is partition:
+            continue
+        s_start = _nonneg_int(sibling.get("start"))
+        s_size = _pos_int(sibling.get("size"))
+        s_sec = _pos_int(sibling.get("log-sec") or log_sec)
+        if s_start is None or s_size is None or s_sec is None:
+            is_last = False
+            break
+        if (s_start * s_sec) + s_size > part_start_bytes:
+            is_last = False
+            break
+
+    pttype = str(partition.get("pttype") or disk.get("pttype") or "").lower()
+    pt_reserve = (33 * log_sec) if pttype == "gpt" else 0
+    usable_end = max(0, disk_size - pt_reserve)
+    trailing_bytes = max(0, usable_end - part_end_bytes) if is_last else 0
+
+    fssize_blk = _pos_int(partition.get("fssize"))
+    fs_size = fs_total_live if fs_total_live is not None else fssize_blk
+    if fs_size is None:
+        fs_reaches_partition = False
+    elif fstype == "btrfs":
+        fs_reaches_partition = max(0, part_size - fs_size) <= BTRFS_FS_TOLERANCE
+    elif fstype == "ext4":
+        fs_reaches_partition = max(0, part_size - fs_size) <= max(BTRFS_FS_TOLERANCE, int(part_size * EXT4_FS_TOLERANCE_RATIO))
+    else:
+        fs_reaches_partition = False
+
+    return {
+        "ok": True,
+        "disk_path": disk_path,
+        "part_path": part_path,
+        "part_num": part_num,
+        "mountpoint": mountpoint,
+        "fstype": fstype,
+        "pttype": pttype,
+        "disk_size": disk_size,
+        "part_size": part_size,
+        "part_start_bytes": part_start_bytes,
+        "part_end_bytes": part_end_bytes,
+        "trailing_bytes": trailing_bytes,
+        "is_last": is_last,
+        "fs_size": fs_size,
+        "fs_reaches_partition": fs_reaches_partition,
+        "free_bytes": free,
+        "backing_storage": {
+            "disk_path": disk_path,
+            "part_path": part_path,
+            "mountpoint": mountpoint,
+            "fstype": fstype,
+            "fs_uuid": fs_uuid,
+            "part_uuid": part_uuid,
+        },
+    }
+
+
+def _fs_resize_command(facts: dict[str, Any]) -> str:
+    if facts["fstype"] == "btrfs":
+        return f"sudo btrfs filesystem resize max {shlex.quote(facts['mountpoint'])}"
+    return f"sudo resize2fs {shlex.quote(facts['part_path'])}"
+
+
+def evaluate_initial_disk(facts: dict[str, Any], *, receipt_unknown: bool = False) -> dict[str, Any]:
+    """Evaluate initial 40 GiB disk growth, partition/filesystem extension, and headroom."""
+    step: dict[str, Any] = {
+        "id": "disk",
+        "done": False,
+        "free_bytes": facts.get("free_bytes"),
+        "required_bytes": HEADROOM_BYTES,
+        "min_disk_bytes": MIN_EXPANDED_DISK_BYTES,
+        "commands": [],
+    }
+    if not facts.get("ok"):
+        step["note"] = facts.get("note", "layout_unavailable")
+        if "source" in facts:
+            step["source"] = facts["source"]
+        return step
+    step["disk_bytes"] = facts["disk_size"]
+    if facts["fstype"] not in ("btrfs", "ext4"):
+        step["note"] = "unsupported_filesystem"
+        step["filesystem"] = facts["fstype"]
+        return step
+    if facts["disk_size"] < MIN_EXPANDED_DISK_BYTES:
+        step["note"] = "grow_the_virtual_disk_first"
+        step["grow_bytes"] = MIN_EXPANDED_DISK_BYTES - facts["disk_size"]
+        return step
+    if not facts["is_last"]:
+        step["note"] = "partition_not_last"
+        return step
+    if facts["trailing_bytes"] > PARTITION_ALIGN_TOLERANCE:
+        step["note"] = "extend_partition_and_filesystem"
+        step["trailing_bytes"] = facts["trailing_bytes"]
+        step["commands"] = [
+            f"sudo parted --script {shlex.quote(facts['disk_path'])} resizepart {facts['part_num']} 100%",
+            f"sudo partx --update {shlex.quote(facts['disk_path'])}",
+            _fs_resize_command(facts),
+        ]
+        return step
+    if not facts["fs_reaches_partition"]:
+        step["note"] = "extend_filesystem_only"
+        step["commands"] = [_fs_resize_command(facts)]
+        return step
+    free = facts.get("free_bytes")
+    if free is None:
+        step["note"] = "layout_unavailable"
+        return step
+    if free < HEADROOM_BYTES:
+        step["note"] = "headroom_requires_ci_phase_check" if receipt_unknown else "insufficient_free_space"
+        step["shortfall_bytes"] = HEADROOM_BYTES - free
+        return step
+    step["done"] = True
+    return step
+
+
+def validate_receipt(raw: Any) -> dict[str, Any] | None:
+    """Return raw if it is a supported, complete last-success receipt; else None."""
+    if not isinstance(raw, dict):
+        return None
+    if raw.get("schema_version") != 1 or raw.get("result") != "applied":
+        return None
+    if not isinstance(raw.get("verified_at"), str) or not raw["verified_at"]:
+        return None
+    if not isinstance(raw.get("pins"), dict) or not isinstance(raw.get("components"), dict):
+        return None
+    prov = raw.get("provisioning")
+    if not isinstance(prov, dict):
+        return None
+    backing = prov.get("backing_storage")
+    if not isinstance(backing, dict):
+        return None
+    if not all(isinstance(backing.get(k), str) and backing[k] for k in ("disk_path", "part_path", "mountpoint", "fstype")):
+        return None
+    if not (backing.get("fs_uuid") or backing.get("part_uuid")):
+        return None
+    orig = _pos_int(prov.get("original_disk_bytes"))
+    exp = _pos_int(prov.get("expanded_disk_bytes"))
+    part_b = _pos_int(prov.get("expanded_part_bytes"))
+    fs_b = _pos_int(prov.get("expanded_fs_bytes"))
+    init_free = _pos_int(prov.get("initial_free_bytes"))
+    if (orig is None or exp is None or part_b is None or fs_b is None or init_free is None
+            or exp < orig + MIN_DISK_GROWTH_BYTES or exp < MIN_EXPANDED_DISK_BYTES
+            or init_free < HEADROOM_BYTES
+            or not isinstance(prov.get("verified_at"), str) or not prov["verified_at"]):
+        return None
+    return raw
+
+
+def same_backing_storage(recorded: dict[str, Any], current: dict[str, Any]) -> bool:
+    for key in ("disk_path", "part_path", "fstype"):
+        if recorded.get(key) != current.get(key):
+            return False
+    rec_fs, cur_fs = recorded.get("fs_uuid"), current.get("fs_uuid")
+    rec_pt, cur_pt = recorded.get("part_uuid"), current.get("part_uuid")
+    if not (rec_fs or rec_pt) or not (cur_fs or cur_pt):
+        return False
+    if (rec_fs or cur_fs) and rec_fs != cur_fs:
+        return False
+    if (rec_pt or cur_pt) and rec_pt != cur_pt:
+        return False
+    return True
+
+
+def read_receipt_state(path: Path) -> tuple[str, dict[str, Any] | None, str | None]:
+    """Read a receipt without masking permission errors as absence.
+
+    Returns (kind, receipt, note) where kind is 'present', 'absent', or 'unknown'.
+    """
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        return "absent", None, None
+    except PermissionError:
+        return "unknown", None, "receipt_inaccessible"
+    except OSError:
+        return "unknown", None, "receipt_unreadable"
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        return "unknown", None, "receipt_invalid"
+    valid = validate_receipt(parsed)
+    if valid is None:
+        return "unknown", None, "receipt_invalid"
+    return "present", valid, None
+
+
+# The owner's side: read-only reporting, and the root steps that only the owner performs.
+
+def granted_subids(path: str) -> int:
+    fields = (line.split(":") for line in (read_text(path) or "").splitlines())
+    return sum(int(field[2]) for field in fields
+               if len(field) == 3 and field[0] == CI_USER and field[2].isdigit())
+
+
+def free_subid_block() -> tuple[int, int]:
+    """The first block of SUBID_COUNT IDs that no account holds in either file."""
+    ranges = sorted((int(field[1]), int(field[1]) + int(field[2]))
+                    for name in ("/etc/subuid", "/etc/subgid")
+                    for field in (line.split(":") for line in (read_text(name) or "").splitlines())
+                    if len(field) == 3 and field[1].isdigit() and field[2].isdigit())
+    start = 65536
+    for low, high in ranges:
+        if low < start + SUBID_COUNT and high > start:
+            start = high
+    return start, start + SUBID_COUNT - 1
+
+
+def ci_user_step(account: pwd.struct_passwd | None) -> dict[str, Any]:
+    user: dict[str, Any] = {"id": "ci_user", "done": False, "commands": []}
+    if account is None:
+        user["commands"] = [
+            f"sudo useradd --create-home --shell {system('nologin') or '/bin/false'} --user-group {CI_USER}"
+        ]
+    elif not account.pw_uid or account.pw_uid == os.getuid():
+        user["note"] = "unsafe_account"
+    elif min(granted_subids("/etc/subuid"), granted_subids("/etc/subgid")) < SUBID_COUNT:
+        low, high = free_subid_block()
+        user["commands"] = [
+            f"sudo usermod --add-subuids {low}-{high} {CI_USER}",
+            f"sudo usermod --add-subgids {low}-{high} {CI_USER}",
+        ]
+    else:
+        user["done"] = True
+    return user
+
+
+def linger_step(account: pwd.struct_passwd | None) -> dict[str, Any]:
+    linger = ""
+    if account is not None:
+        linger = run([system("loginctl") or "loginctl", "show-user", CI_USER, "-P", "Linger", "--value"],
+                     check=False)[1].strip()
+    return {
+        "id": "linger",
+        "done": linger == "yes",
+        "commands": [] if linger == "yes" else [f"sudo loginctl enable-linger {CI_USER}"],
+    }
+
+
+def root_steps(*, receipt_unknown: bool = False) -> list[dict[str, Any]]:
+    """The three owner root steps, each with its exact commands while outstanding."""
+    account = account_of(CI_USER)
+    home = Path(account.pw_dir) if account else Path("/home")
+    disk = evaluate_initial_disk(storage_facts(home), receipt_unknown=receipt_unknown)
+    return [ci_user_step(account), linger_step(account), disk]
+
+
+def host_facts() -> dict[str, Any]:
+    # Podman creates its configuration directory on any invocation, so its
+    # version probe runs against a scratch home and leaves the owner's alone.
+    facts: dict[str, Any] = {"machine": platform.machine()}
+    executable = system("podman")
+    if executable:
+        with tempfile.TemporaryDirectory(prefix="ci-executor-") as scratch:
+            environment = {
+                "PATH": SYSTEM_PATH, "HOME": scratch, "XDG_CONFIG_HOME": scratch,
+                "XDG_DATA_HOME": scratch, "LANG": "C.UTF-8",
+            }
+            facts["podman"] = run([executable, "--version"], env=environment, check=False)[1].strip()
+    else:
+        facts["podman"] = None
+    return facts
+
+
+def as_ci(phase: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Run one CI-user phase. `sudo -n` never prompts, so no password is requested here.
+
+    Both homes are private, so the installer hands over its own source and the
+    lockfile instead of sharing a path with the CI user. The phase starts from
+    `/`: sudo keeps the caller's directory, which the CI user may be unable to
+    read and which no executor process should inherit.
+    """
+    try:
+        process = subprocess.run(
+            ["sudo", "-n", "-H", "-u", CI_USER, "--", SYSTEM_PYTHON, "-I", "-c",
+             Path(__file__).read_text(), "--as-ci", phase],
+            input=json.dumps(payload), capture_output=True, text=True, errors="replace", timeout=3600,
+            cwd="/", env={"PATH": SYSTEM_PATH, "HOME": str(Path.home()), "LANG": "C.UTF-8"})
+    except subprocess.TimeoutExpired:
+        raise Refused("ci_phase_timeout") from None
+    except OSError as error:
+        raise Refused("command_unavailable", "sudo") from error
+    try:
+        outcome = json.loads(process.stdout)
+    except ValueError:
+        if "password" in process.stderr.lower():
+            raise Refused("sudo_credential_required", "Run `sudo -v` in this terminal first.") from None
+        raise Refused("ci_phase_failed", process.stderr.strip()[-300:] or None) from None
+    result = outcome.get("result") if isinstance(outcome, dict) else None
+    if (not isinstance(outcome, dict) or outcome.get("schema_version") != 1
+            or result not in PHASE_RESULTS[phase] or process.returncode != EXIT_CODES[result]):
+        raise Refused("ci_phase_failed", "inconsistent CI phase result")
+    return outcome
+
+
+def report() -> dict[str, Any]:
+    account = account_of(CI_USER)
+    try:
+        sdk_digests: dict[str, str] | None = validate_runtime_files(runtime_files())
+        runtime_note: str | None = None
+    except Refused as error:
+        sdk_digests, runtime_note = None, error.reason
+    current_pins = pins(sdk_digests)
+
+    if account is None:
+        pin_drift: dict[str, Any] = {"status": "not_applied", "last_apply": None}
+        receipt_unknown = False
+    else:
+        kind, receipt, note = read_receipt_state(Path(account.pw_dir) / LAST_SUCCESS)
+        if kind == "absent":
+            pin_drift = {"status": "not_applied", "last_apply": None}
+            receipt_unknown = False
+        elif kind == "unknown":
+            pin_drift = {"status": "unknown", "last_apply": None, "note": note}
+            receipt_unknown = True
+        else:
+            assert receipt is not None
+            status = "none" if receipt.get("pins") == current_pins else "installer_pins_changed"
+            pin_drift = {"status": status, "last_apply": receipt, "note": "last_verified_apply_not_live_health"}
+            receipt_unknown = False
+
+    steps = root_steps(receipt_unknown=receipt_unknown)
+    planned = [f"root step: {step['id']}" for step in steps if not step["done"]]
+    if runtime_note is not None:
+        planned.append(f"resolve runtime inputs ({runtime_note})")
+    if pin_drift["status"] == "installer_pins_changed":
+        planned.append("apply the installer pins to the executor")
+    elif pin_drift["status"] == "unknown":
+        planned.append("verify executor state and pins in the CI phase")
+    return {
+        "schema_version": 1,
+        "result": "reported",
+        "root_steps": steps,
+        "host": host_facts(),
+        "pins": current_pins,
+        "pin_drift": pin_drift,
+        "planned_changes": planned,
+    }
+
+
+def apply() -> dict[str, Any]:
+    if platform.machine() != ENGINE_MACHINE:
+        raise Refused("unsupported_platform", platform.machine())
+    account = account_of(CI_USER)
+    receipt_unknown = False
+    if account is not None:
+        kind, _, _ = read_receipt_state(Path(account.pw_dir) / LAST_SUCCESS)
+        receipt_unknown = kind == "unknown"
+    steps = root_steps(receipt_unknown=receipt_unknown)
+    user, linger, disk = steps
+    if not user["done"]:
+        return {"schema_version": 1, "result": "root_step_required", "reason": user["id"], "root_steps": steps}
+    if not linger["done"]:
+        return {"schema_version": 1, "result": "root_step_required", "reason": linger["id"], "root_steps": steps}
+    # Always defer free-space-only checks to the CI phase once physical disk/part/fs growth is verified,
+    # so an inaccessible owner-side receipt never blocks an already qualified executor from reapplying.
+    if not disk["done"] and disk.get("note") not in ("headroom_requires_ci_phase_check", "insufficient_free_space"):
+        return {"schema_version": 1, "result": "root_step_required", "reason": disk["id"], "root_steps": steps}
+    return as_ci("apply", runtime_files())
+
+
+def stop() -> dict[str, Any]:
+    # Stop stays completely independent of disk capacity checks and SDK runtime inputs.
+    user = ci_user_step(account_of(CI_USER))
+    if not user["done"]:
+        return {"schema_version": 1, "result": "root_step_required", "reason": user["id"], "root_steps": [user]}
+    return as_ci("stop", {})
+
+
+# The CI user's side: everything it writes stays below its own home directory.
+
+def ci_environment(home: Path) -> dict[str, str]:
+    return {
+        "HOME": str(home), "PATH": SYSTEM_PATH, "LANG": "C.UTF-8",
+        "XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}",
+        "XDG_CONFIG_HOME": str(home / ".config"), "XDG_DATA_HOME": str(home / ".local/share"),
+        "XDG_CACHE_HOME": str(home / ".cache"),
+    }
+
+
+def ci_usage_bytes(home: Path, env: dict[str, str]) -> int | None:
+    """Measure total allocated bytes below home on its single filesystem.
+
+    Rootless Podman and the engine own parts of that tree through subordinate
+    IDs the CI user cannot read, so `du` runs inside the CI user's Podman user
+    namespace. `du` still prints a total when part of the walk fails, so only
+    a clean walk counts; anything else is retried, then reported as unknown.
+    """
+    du = system("du")
+    if du is None:
+        raise CapacityUnknown("du unavailable")
+    last = ""
+    for _ in range(3):
+        code, out, error = run_with_stderr(
+            ["podman", "unshare", du, "-s", "-B1", "-x", str(home)], env=env, timeout=600)
+        total = out.strip().split(None, 1)
+        if code == 0 and total and total[0].isdigit():
+            return int(total[0])
+        lines = (error.strip() or f"exit {code}").splitlines()
+        last = lines[-1][-200:]
+    raise CapacityUnknown(last)
+
+
+def check_reapply_budget(home: Path, env: dict[str, str]) -> tuple[int, int]:
+    """Verify CI usage within 25 GiB and free space >= (25 GiB - used) + 8 GiB."""
+    try:
+        used = ci_usage_bytes(home, env)
+    except CapacityUnknown as error:
+        raise Refused("disk_headroom_lost", f"capacity_unavailable: {error}") from None
+    usage = filesystem_usage(home)
+    if used is None or usage is None:
+        raise Refused("disk_headroom_lost", "capacity_unavailable")
+    free = usage[0]
+    if used > CI_BUDGET_BYTES:
+        raise Refused("disk_headroom_lost", f"used={used} budget={CI_BUDGET_BYTES}")
+    required_free = (CI_BUDGET_BYTES - used) + FREE_FLOOR_BYTES
+    if free < required_free or free < FREE_FLOOR_BYTES:
+        raise Refused("disk_headroom_lost", f"used={used} free={free} required={required_free}")
+    return used, free
+
+
+def ensure_cli(home: Path, env: dict[str, str], admit_growth: Any) -> dict[str, Any]:
+    target = home / ".local/bin/dagger"
+    try:
+        info = target.lstat()
+        current = (not stat.S_ISLNK(info.st_mode) and stat.S_ISREG(info.st_mode)
+                   and stat.S_IMODE(info.st_mode) == 0o755 and sha256_file(target) == CLI_BINARY_SHA256)
+    except OSError:
+        current = False
+    if current:
+        if f"dagger v{DAGGER_VERSION} " not in run([str(target), "version"], env=env, timeout=60)[1]:
+            raise Refused("cli_version_mismatch")
+        return {"result": "already_current", "version": DAGGER_VERSION, "sha256": CLI_BINARY_SHA256}
+    admit_growth()
+    data = download(CLI_URL)
+    if sha256_bytes(data) != CLI_ARCHIVE_SHA256:
+        raise Refused("cli_checksum_mismatch")
+    with tempfile.TemporaryDirectory(dir=target.parent) as directory:
+        try:
+            with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+                archive.extractall(directory, filter="data")
+            binary = Path(directory) / "dagger"
+            if sha256_file(binary) != CLI_BINARY_SHA256:
+                raise Refused("cli_binary_mismatch")
+            binary.chmod(0o755)
+            os.replace(binary, target)
+        except (OSError, tarfile.TarError, ValueError) as error:
+            raise Refused("cli_binary_mismatch") from error
+    if f"dagger v{DAGGER_VERSION} " not in run([str(target), "version"], env=env, timeout=60)[1]:
+        raise Refused("cli_version_mismatch")
+    return {"result": "applied", "version": DAGGER_VERSION, "sha256": CLI_BINARY_SHA256}
+
+
+def package_version(python: Path) -> str | None:
+    if not python.is_file():
+        return None
+    code, out = run([str(python), "-I", "-c", "import importlib.metadata as m; print(m.version('dagger-io'))"],
+                    check=False, timeout=60)
+    return out.strip() if code == 0 else None
+
+
+def ensure_sdk(state: Path, payload: dict[str, str], digests: dict[str, str],
+               env: dict[str, str], admit_growth: Any) -> dict[str, Any]:
+    project = state / "sdk"
+    python = project / ".venv/bin/python"
+    files_current = True
+    for name in ("pyproject.toml", "uv.lock"):
+        path = project / name
+        try:
+            info = path.lstat()
+            if stat.S_ISLNK(info.st_mode) or path.read_text() != payload[name] or stat.S_IMODE(info.st_mode) != 0o600:
+                files_current = False
+        except OSError:
+            files_current = False
+    if files_current and package_version(python) == DAGGER_VERSION:
+        return {"result": "already_current", "version": DAGGER_VERSION, **digests}
+    admit_growth()
+    for name in ("pyproject.toml", "uv.lock"):
+        write_if_changed(project / name, payload[name])
+    uv = system("uv")
+    if uv is None:
+        raise Refused("uv_unavailable")
+    run([uv, "sync", "--frozen", "--project", str(project), "--python", SYSTEM_PYTHON], env=env, timeout=1800)
+    if package_version(python) != DAGGER_VERSION:
+        raise Refused("sdk_version_mismatch")
+    return {"result": "applied", "version": DAGGER_VERSION, **digests}
+
+
+def _parse_kv(text: str) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for line in text.splitlines():
+        if "=" in line:
+            key, val = line.split("=", 1)
+            values[key] = val
+    return values
+
+
+def _image_key(value: Any) -> str | None:
+    """Normalize an image ID or digest; stores differ on the `sha256:` prefix."""
+    if not isinstance(value, str) or not value:
+        return None
+    return value.removeprefix("sha256:").lower()
+
+
+def inspect_engine_image(env: dict[str, str]) -> dict[str, Any] | None:
+    """Return the local image's ID when it is the pinned index's linux/arm64 image, else None.
+
+    Podman records the digest of the reference used to pull as `Digest` (the
+    index here, or the platform manifest) and lists both digests as repo
+    digests. Only both together tie this image to the pinned index and its
+    selected arm64 manifest.
+    """
+    code, out = run(["podman", "image", "inspect", ENGINE_IMAGE], env=env, check=False)
+    if code != 0:
+        return None
+    try:
+        items = json.loads(out)
+        image = items[0] if isinstance(items, list) and items else None
+    except ValueError:
+        return None
+    if not isinstance(image, dict):
+        return None
+    image_id = image.get("Id")
+    repo_digests = image.get("RepoDigests") or []
+    if (not isinstance(image_id, str) or not image_id
+            or ENGINE_IMAGE not in repo_digests
+            or ENGINE_MANIFEST_IMAGE not in repo_digests
+            or image.get("Os") != "linux" or image.get("Architecture") != "arm64"):
+        return None
+    return {"id": image_id}
+
+
+def inspect_engine_container(env: dict[str, str]) -> dict[str, Any] | None:
+    code, out = run(["podman", "container", "inspect", "dagger-engine"], env=env, check=False)
+    if code != 0:
+        return None
+    try:
+        items = json.loads(out)
+        container = items[0] if isinstance(items, list) and items else None
+    except ValueError:
+        return None
+    return container if isinstance(container, dict) else None
+
+
+def verify_container(container: dict[str, Any] | None, expected_image: dict[str, Any],
+                     home: Path, state: Path, *, strict: bool) -> bool:
+    """Verify running container image, private mounts within CI home, and no exposed ports."""
+    if not isinstance(container, dict):
+        if strict:
+            raise Refused("engine_image_mismatch", "container_missing")
+        return False
+    c_state = container.get("State") or {}
+    if not (c_state.get("Running") is True and c_state.get("Status") == "running"):
+        if strict:
+            raise Refused("engine_image_mismatch", "container_not_running")
+        return False
+    if (_image_key(container.get("Image")) != _image_key(expected_image["id"])
+            or _image_key(container.get("ImageDigest")) not in (
+                _image_key(ENGINE_MANIFEST_DIGEST), _image_key(ENGINE_INDEX_DIGEST))):
+        if strict:
+            raise Refused("engine_image_mismatch", "active_image_mismatch")
+        return False
+    ports = (container.get("NetworkSettings") or {}).get("Ports") or {}
+    bindings = (container.get("HostConfig") or {}).get("PortBindings") or {}
+    if ports or bindings:
+        if strict:
+            raise Refused("engine_socket_exposed", "ports_exposed")
+        return False
+    resolved_home = home.resolve()
+    expected_engine_json = (state / "engine.json").resolve()
+    expected_run_dir = (state / "run").resolve()
+    has_config = has_run = False
+    for mount in container.get("Mounts") or []:
+        if not isinstance(mount, dict):
+            continue
+        m_type = mount.get("Type")
+        source = mount.get("Source")
+        dest = mount.get("Destination")
+        if m_type == "bind":
+            if not isinstance(source, str) or not source:
+                if strict:
+                    raise Refused("engine_socket_exposed", "invalid_bind_mount")
+                return False
+            resolved_src = Path(source).resolve()
+            if not resolved_src.is_relative_to(resolved_home):
+                if strict:
+                    raise Refused("engine_socket_exposed", "external_bind_mount")
+                return False
+            if dest == "/etc/dagger/engine.json" and resolved_src == expected_engine_json:
+                has_config = True
+            if dest == "/run/dagger" and resolved_src == expected_run_dir:
+                has_run = True
+    if not (has_config and has_run):
+        if strict:
+            raise Refused("engine_image_mismatch", "required_mounts_missing")
+        return False
+    return True
+
+
+def _show_unit(unit_name: str, env: dict[str, str]) -> dict[str, str]:
+    _, out = run([
+        "systemctl", "--user", "show",
+        "--property=LoadState,UnitFileState,FragmentPath,SourcePath,WantedBy,ActiveState,SubState,NeedDaemonReload",
+        "--", unit_name,
+    ], env=env, check=True)
+    return _parse_kv(out)
+
+
+def _default_target_wants(env: dict[str, str]) -> set[str]:
+    _, out = run(["systemctl", "--user", "show", "--property=Wants", "--", "default.target"], env=env, check=True)
+    return set(_parse_kv(out).get("Wants", "").split())
+
+
+def _units_generated_valid(home: Path, svc: dict[str, str], vol: dict[str, str], wants: set[str]) -> bool:
+    units_dir = home / UNITS
+    return (
+        svc.get("LoadState") == "loaded"
+        and svc.get("UnitFileState") == "generated"
+        and svc.get("SourcePath") == str(units_dir / "dagger-engine.container")
+        and bool(svc.get("FragmentPath"))
+        and "default.target" in svc.get("WantedBy", "").split()
+        and svc.get("NeedDaemonReload") != "yes"
+        and "dagger-engine.service" in wants
+        and vol.get("LoadState") == "loaded"
+        and vol.get("UnitFileState") == "generated"
+        and vol.get("SourcePath") == str(units_dir / "dagger-engine.volume")
+        and vol.get("NeedDaemonReload") != "yes"
+    )
+
+
+def ensure_engine(home: Path, state: Path, env: dict[str, str], admit_growth: Any) -> dict[str, Any]:
+    config_changed = write_if_changed(state / "engine.json", json.dumps(CACHE_CAP, sort_keys=True) + "\n")
+    units_changed = write_if_changed(home / UNITS / "dagger-engine.volume", VOLUME_UNIT)
+    units_changed = write_if_changed(home / UNITS / "dagger-engine.container", CONTAINER_UNIT) or units_changed
+
+    image = inspect_engine_image(env)
+    image_changed = False
+    if image is None:
+        admit_growth()
+        run(["podman", "pull", "--platform", ENGINE_PLATFORM, ENGINE_IMAGE], env=env, timeout=1800)
+        image = inspect_engine_image(env)
+        if image is None:
+            raise Refused("engine_image_mismatch")
+        image_changed = True
+
+    svc = _show_unit("dagger-engine.service", env)
+    vol = _show_unit("dagger-engine-volume.service", env)
+    wants = _default_target_wants(env)
+    reloaded = False
+    if units_changed or not _units_generated_valid(home, svc, vol, wants):
+        run(["systemctl", "--user", "daemon-reload"], env=env)
+        reloaded = True
+        svc = _show_unit("dagger-engine.service", env)
+        vol = _show_unit("dagger-engine-volume.service", env)
+        wants = _default_target_wants(env)
+        if not _units_generated_valid(home, svc, vol, wants):
+            raise Refused("command_failed", "quadlet unit generation or default.target dependency invalid")
+
+    active = svc.get("ActiveState") == "active" and svc.get("SubState") == "running"
+    mutated = config_changed or units_changed or image_changed or reloaded
+    if active:
+        container_ok = verify_container(inspect_engine_container(env), image, home, state, strict=False)
+        if mutated or not container_ok:
+            run(["systemctl", "--user", "restart", "dagger-engine.service"], env=env, timeout=600)
+            mutated = True
+    else:
+        run(["systemctl", "--user", "start", "dagger-engine.service"], env=env, timeout=600)
+        mutated = True
+    details = verify_engine(home, state, image, env)
+    return {"result": "applied" if mutated else "already_current", **details}
+
+
+def verify_socket(home: Path, state: Path) -> tuple[Path, os.stat_result, os.stat_result]:
+    sock_path = state / "run/engine.sock"
+    for _ in range(SOCKET_WAIT_SECONDS + 1):
+        try:
+            sock_path.lstat()
+            break
+        except FileNotFoundError:
+            if SOCKET_WAIT_SECONDS == 0:
+                break
+            time.sleep(1)
+    try:
+        details = sock_path.lstat()
+    except FileNotFoundError:
+        raise Refused("engine_socket_missing") from None
+    except OSError:
+        raise Refused("engine_socket_exposed") from None
+
+    uid = os.getuid()
+    for directory in (home, state, sock_path.parent):
+        try:
+            d_stat = directory.lstat()
+        except OSError:
+            raise Refused("engine_socket_exposed") from None
+        if (stat.S_ISLNK(d_stat.st_mode) or not stat.S_ISDIR(d_stat.st_mode)
+                or d_stat.st_uid != uid or (stat.S_IMODE(d_stat.st_mode) & 0o077)):
+            raise Refused("engine_socket_exposed")
+    if stat.S_ISLNK(details.st_mode) or not stat.S_ISSOCK(details.st_mode) or details.st_uid != uid:
+        raise Refused("engine_socket_exposed")
+    return sock_path, details, sock_path.parent.lstat()
+
+
+def verify_engine(home: Path, state: Path, expected_image: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
+    verify_container(inspect_engine_container(env), expected_image, home, state, strict=True)
+    sock_path, details, directory = verify_socket(home, state)
+    probe_env = {
+        **env,
+        "_EXPERIMENTAL_DAGGER_RUNNER_HOST": "unix://" + str(sock_path),
+        "_EXPERIMENTAL_DAGGER_CLI_BIN": str(home / ".local/bin/dagger"),
+        "DAGGER_NO_UPDATE_CHECK": "1",
+        "DO_NOT_TRACK": "1",
+        "DAGGER_NO_NAG": "1",
+    }
+    code, out = run([str(state / "sdk/.venv/bin/python"), "-I", "-c", PROBE], env=probe_env, check=False, timeout=300)
+    version, _, machine = out.strip().rpartition(" ")
+    if code or version != DAGGER_VERSION:
+        raise Refused("engine_version_mismatch", out.strip()[-200:] or None)
+    if machine != ENGINE_PLATFORM:
+        raise Refused("engine_platform_mismatch", machine)
+    used, free = check_reapply_budget(home, env)
+    return {
+        "version": version,
+        "platform": machine,
+        "image": ENGINE_IMAGE,
+        "image_index_digest": ENGINE_INDEX_DIGEST,
+        "image_manifest_digest": ENGINE_MANIFEST_DIGEST,
+        "image_id": expected_image["id"],
+        "socket_mode": oct(stat.S_IMODE(details.st_mode)),
+        "directory_mode": oct(stat.S_IMODE(directory.st_mode)),
+        "used_bytes": used,
+        "free_bytes": free,
+    }
+
+
+def ci_apply(home: Path, payload: dict[str, str]) -> dict[str, Any]:
+    digests = validate_runtime_files(payload)
+    if stat.S_IMODE(home.lstat().st_mode) != 0o700:
+        home.chmod(0o700)
+    env = ci_environment(home)
+    if not Path(env["XDG_RUNTIME_DIR"]).is_dir():
+        raise Refused("user_manager_unavailable")
+
+    facts = storage_facts(home)
+    if not facts.get("ok"):
+        raise Refused("disk_headroom_lost", facts.get("note", "layout_unavailable"))
+
+    receipt_path = home / LAST_SUCCESS
+    _, prior_receipt, _ = read_receipt_state(receipt_path)
+    reapply_proven = (
+        prior_receipt is not None
+        and same_backing_storage(prior_receipt["provisioning"]["backing_storage"], facts["backing_storage"])
+    )
+    if reapply_proven:
+        assert prior_receipt is not None
+        check_reapply_budget(home, env)
+        provisioning = prior_receipt["provisioning"]
+        admit_growth = lambda: check_reapply_budget(home, env)
+    else:
+        disk_step = evaluate_initial_disk(facts)
+        if not disk_step["done"]:
+            return {"schema_version": 1, "result": "root_step_required", "reason": disk_step["id"], "root_steps": [disk_step]}
+        initial_free = facts["free_bytes"]
+        assert isinstance(initial_free, int)
+        provisioning = {
+            "backing_storage": facts["backing_storage"],
+            "original_disk_bytes": PRE_GROWTH_DISK_BYTES,
+            "expanded_disk_bytes": facts["disk_size"],
+            "expanded_part_bytes": facts["part_size"],
+            "expanded_fs_bytes": facts["fs_size"],
+            "initial_free_bytes": initial_free,
+            "verified_at": utc_now(),
+        }
+        admit_growth = lambda: check_reapply_budget(home, env)
+
+    state = home / STATE
+    for directory in (home / ".local", home / ".local/bin", home / ".local/state", home / ".local/state/dagger-ci",
+                      home / ".config", home / ".config/containers", home / UNITS, state, state / "run", state / "sdk"):
+        private_directory(directory)
+
+    results: dict[str, Any] = {}
+    stages = (
+        ("cli", lambda: ensure_cli(home, env, admit_growth)),
+        ("sdk", lambda: ensure_sdk(state, payload, digests, env, admit_growth)),
+        ("engine", lambda: ensure_engine(home, state, env, admit_growth)),
+    )
+    for name, action in stages:
+        try:
+            results[name] = action()
+        except Refused as error:
+            results[name] = {"result": "refused", "reason": error.reason}
+            error.components = results
+            raise
+
+    current_pins = pins(digests)
+    unchanged = (
+        reapply_proven
+        and prior_receipt is not None
+        and prior_receipt.get("pins") == current_pins
+        and all(item["result"] == "already_current" for item in results.values())
+    )
+    if unchanged:
+        assert prior_receipt is not None
+        return {
+            "schema_version": 1,
+            "result": "already_current",
+            "verified_at": prior_receipt["verified_at"],
+            "pins": current_pins,
+            "components": results,
+        }
+
+    verified_at = utc_now()
+    if not reapply_proven:
+        provisioning["verified_at"] = verified_at
+    record = {
+        "schema_version": 1,
+        "result": "applied",
+        "verified_at": verified_at,
+        "pins": current_pins,
+        "components": results,
+        "provisioning": provisioning,
+    }
+    write_if_changed(receipt_path, json.dumps(record, sort_keys=True) + "\n", mode=0o600)
+    return {
+        "schema_version": 1,
+        "result": "applied",
+        "verified_at": verified_at,
+        "pins": current_pins,
+        "components": results,
+    }
+
+
+def is_allowed_os_unit(unit_name: str) -> bool:
+    return unit_name in ALLOWED_OS_UNITS or (unit_name.startswith("systemd-") and unit_name.endswith(".service"))
+
+
+def unexpected_ci_processes(uid: int, *, proc_root: Path = Path("/proc"), self_pid: int | None = None) -> list[str] | None:
+    """Return unexpected workload processes owned by uid, or None if /proc cannot be read."""
+    if not proc_root.is_dir():
+        return None
+    current_pid = os.getpid() if self_pid is None else self_pid
+    excluded = {current_pid}
+    pid = current_pid
+    for _ in range(64):
+        status = read_text(proc_root / str(pid) / "status")
+        if status is None:
+            break
+        match = re.search(r"^PPid:\s*(\d+)$", status, re.M)
+        if not match:
+            break
+        parent = int(match[1])
+        if parent <= 1 or parent in excluded:
+            break
+        excluded.add(parent)
+        pid = parent
+
+    expected_prefix = f"/user.slice/user-{uid}.slice/user@{uid}.service/"
+    unexpected: list[str] = []
+    try:
+        entries = list(proc_root.iterdir())
+    except OSError:
+        return None
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        entry_pid = int(entry.name)
+        if entry_pid in excluded:
+            continue
+        status = read_text(entry / "status")
+        if status is None:
+            continue
+        uid_match = re.search(r"^Uid:\s*(\d+)\s+(\d+)", status, re.M)
+        if not uid_match or (int(uid_match[1]) != uid and int(uid_match[2]) != uid):
+            continue
+        name_match = re.search(r"^Name:\s*(.+)$", status, re.M)
+        comm = name_match[1].strip() if name_match else "unknown"
+        cgroup = read_text(entry / "cgroup") or ""
+        allowed = False
+        for line in cgroup.splitlines():
+            parts = line.split(":", 2)
+            if len(parts) == 3 and parts[2].startswith(expected_prefix):
+                leaf = parts[2].rsplit("/", 1)[-1]
+                if is_allowed_os_unit(leaf):
+                    allowed = True
+                    break
+        if not allowed:
+            unexpected.append(f"pid:{entry_pid}:{comm}")
+    return sorted(unexpected)
+
+
+def _list_active_units(env: dict[str, str]) -> list[str]:
+    code, out = run([
+        "systemctl", "--user", "list-units",
+        "--state=running,activating,deactivating,reloading",
+        "--type=service,scope", "--no-legend", "--plain",
+    ], env=env, check=False)
+    if code != 0:
+        raise Refused("executor_still_running", "systemd_list_failed")
+    return [line.split(None, 1)[0] for line in out.splitlines() if line.strip()]
+
+
+def ci_stop(home: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    env = ci_environment(home)
+    if not Path(env["XDG_RUNTIME_DIR"]).is_dir():
+        raise Refused("user_manager_unavailable")
+
+    svc = _show_unit("dagger-engine.service", env)
+    if svc.get("LoadState") != "not-found":
+        run(["systemctl", "--user", "stop", "dagger-engine.service"], env=env, timeout=600)
+
+    # Podman 6.2.1 rejects other status filters, including "restarting" and "dead".
+    ps_code, containers, ps_error = run_with_stderr([
+        "podman", "ps", "-a",
+        "--filter", "status=running", "--filter", "status=paused",
+        "--filter", "status=stopping", "--filter", "status=removing", "-q",
+    ], env=env)
+    if ps_code != 0:
+        raise Refused("executor_still_running", "podman_probe_failed: " + (ps_error or "no diagnostic"))
+    if containers.strip():
+        raise Refused("executor_still_running", containers.strip().splitlines()[0][:160])
+
+    # Tear down rootless Podman's idle userns pause scope once zero containers remain.
+    for unit_name in _list_active_units(env):
+        if unit_name.startswith("podman-pause-") and unit_name.endswith(".scope"):
+            run(["systemctl", "--user", "stop", unit_name], env=env, check=False, timeout=60)
+
+    # Positively verify unit inactivity, absence of non-OS units/scopes, workload processes, and live endpoint.
+    code, out = run([
+        "systemctl", "--user", "show", "--property=LoadState,ActiveState,SubState", "--", "dagger-engine.service",
+    ], env=env, check=False)
+    if code != 0:
+        raise Refused("executor_still_running", "systemd_show_failed")
+    post_svc = _parse_kv(out)
+    if post_svc.get("ActiveState") != "inactive" or post_svc.get("SubState") != "dead":
+        raise Refused("executor_still_running", f"dagger-engine.service:{post_svc.get('ActiveState')}:{post_svc.get('SubState')}")
+
+    unexpected_units = [u for u in _list_active_units(env) if not is_allowed_os_unit(u)]
+    if unexpected_units:
+        raise Refused("executor_still_running", unexpected_units[0][:160])
+
+    procs = unexpected_ci_processes(os.getuid())
+    if procs is None:
+        raise Refused("executor_still_running", "process_probe_failed")
+    if procs:
+        raise Refused("executor_still_running", procs[0][:160])
+
+    sock_path = home / STATE / "run/engine.sock"
+    try:
+        st = sock_path.lstat()
+    except FileNotFoundError:
+        st = None
+    except OSError:
+        raise Refused("executor_still_running", "socket_probe_failed") from None
+    if st is not None:
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISSOCK(st.st_mode):
+            raise Refused("executor_still_running", "unexpected_socket_path")
+        probe: socket.socket | None = None
+        dirfd: int | None = None
+        try:
+            probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            probe.settimeout(2.0)
+            target = str(sock_path)
+            if len(target.encode()) >= 100:
+                dirfd = os.open(sock_path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                target = f"/proc/self/fd/{dirfd}/{sock_path.name}"
+            probe.connect(target)
+        except (ConnectionRefusedError, FileNotFoundError):
+            sock_path.unlink(missing_ok=True)
+        except OSError:
+            raise Refused("executor_still_running", "socket_probe_failed") from None
+        else:
+            raise Refused("executor_still_running", "engine_socket_live")
+        finally:
+            if probe is not None:
+                probe.close()
+            if dirfd is not None:
+                os.close(dirfd)
+
+    return {"schema_version": 1, "result": "stopped", "components": {"engine": {"result": "stopped"}}}
+
+
+def ci(phase: str, payload: Any) -> dict[str, Any]:
+    account = account_of(CI_USER)
+    if account is None or os.getuid() != account.pw_uid:
+        raise Refused("wrong_user")
+    home = Path(account.pw_dir)
+    if not home.is_dir():
+        raise Refused("ci_home_missing")
+    if not isinstance(payload, dict) or set(payload) != ({"pyproject.toml", "uv.lock"} if phase == "apply" else set()):
+        raise Refused("payload_invalid")
+    return ci_apply(home, payload) if phase == "apply" else ci_stop(home, payload)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Report the workstation's CI executor, or apply or stop it.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--apply", action="store_true", help="install or verify the pinned components as the CI user")
+    mode.add_argument("--stop", action="store_true", help="stop the executor's units")
+    parser.add_argument("--as-ci", metavar="PHASE", choices=("apply", "stop"), help=argparse.SUPPRESS)
+    arguments = parser.parse_args(argv)
+    outcome: dict[str, Any]
+    try:
+        if arguments.as_ci:
+            payload = None
+            try:
+                payload = json.load(sys.stdin)
+            except ValueError:
+                pass
+            outcome = ci(arguments.as_ci, payload)
+        elif arguments.apply:
+            outcome = apply()
+        elif arguments.stop:
+            outcome = stop()
+        else:
+            outcome = report()
+    except Refused as error:
+        outcome = {
+            "schema_version": 1,
+            "result": "refused",
+            "reason": error.reason,
+            "detail": error.detail,
+            "components": error.components or {},
+        }
+    except (OSError, ValueError, KeyError) as error:
+        outcome = {
+            "schema_version": 1,
+            "result": "refused",
+            "reason": "installer_failed",
+            "detail": type(error).__name__,
+        }
+    print(json.dumps(outcome, sort_keys=True))
+    return EXIT_CODES[outcome["result"]]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -5,9 +5,11 @@ from __future__ import annotations
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
+import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import re
+import stat
 from typing import Literal
 
 from . import core, initiative_authority as authority, initiative_controller as controller, initiative_forgejo as forgejo_fixture
@@ -176,6 +178,23 @@ def parse_recipe(document: object) -> RuntimeRecipe:
                          telemetry, repair_policy, workers)
 
 
+def installed_writer_digest(package: Path) -> str:
+    """One installed identity for both managed launch and read-only attribution."""
+    def digest_file(path: Path) -> str:
+        if path.resolve(strict=True) != path or not stat.S_ISREG(path.lstat().st_mode):
+            raise core.Unavailable("initiative_writer_source_unavailable")
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    return l.digest({"writer": digest_file(package / "initiative_opencode.py"),
+                     "credential_reader": digest_file(package.parent / "continuous_validation" / "feedback.py")})
+
+
+def recipe_writer_digest(recipe: RuntimeRecipe, writer: str) -> str:
+    if recipe.workers is None:
+        return writer
+    return l.digest({"writer": writer, "worker_recipe": recipe.digest})
+
+
 def bind_recipe(recipe: RuntimeRecipe, native_binding: dict) -> dict:
     """Bind the approved launch recipe without copying private paths into the grant."""
     binding = l.initiative_binding(native_binding)
@@ -231,6 +250,19 @@ def open_execution(custody: l.Custody, *, create: bool = False) -> controller.Ex
 
 
 CIReader = Callable[[controller.Activation, controller.Admission, int], ci.Observation | None]
+Handoffs = Callable[[controller.ExecutionStore, controller.Activation], None]
+
+
+def collect_handoffs(handoffs: Handoffs | None, store: controller.ExecutionStore,
+                     grant: str, selected: tuple[str, ...], visited: set[str]) -> None:
+    if handoffs is None:
+        return
+    for key in selected:
+        execution = store.execution(grant, key)
+        if (execution is not None and execution.activation.managed and key not in visited
+                and execution.state in {"dispatched", "admitted", "delivered"}):
+            visited.add(key)
+            handoffs(store, execution.activation)
 
 
 def read_status(custody: l.Custody, grant_digest: str, *, clock: Callable[[], str]) -> dict:
@@ -255,7 +287,8 @@ class InitiativeService:
                  ci_reader: CIReader | None = None, repair_route: repair.Route | None = None,
                  review_selection: Callable[[RuntimeRecipe, tuple[str, ...]], None] | None = None,
                  reconcile_publication: Callable[[controller.Activation], None] | None = None,
-                 terminal_draft: Callable[[controller.Activation, dict], bool] | None = None) -> None:
+                 terminal_draft: Callable[[controller.Activation, dict], bool] | None = None,
+                 handoffs: Handoffs | None = None) -> None:
         if protected_tick is not None and registration is None:
             raise core.Invalid("initiative_protected_registration_required")
         self.custody = custody
@@ -267,6 +300,7 @@ class InitiativeService:
         self.review_selection = review_selection
         self.reconcile_publication = reconcile_publication
         self.terminal_draft = terminal_draft
+        self.handoffs = handoffs
 
     def _reviewed_repair(self, recipe: RuntimeRecipe, snapshot: dict, requested: tuple[str, ...]) -> l.InitiativeRepairPolicy | None:
         if requested == ("none",) or not requested and recipe.ci_policy is None:
@@ -368,8 +402,11 @@ class InitiativeService:
                 yield
 
     def resume(self, grant_digest: str, *, wakeup: bool = False) -> controller.Report:
-        proposal, _ = authority.read_grant(self.custody, grant_digest)
+        proposal, snapshot = authority.read_grant(self.custody, grant_digest)
         store = open_execution(self.custody)
+        visited: set[str] = set()
+        selected = tuple(snapshot["selected"])
+        collect_handoffs(self.handoffs, store, grant_digest, selected, visited)
         evidence = Evidence(store)
         evidence.initialize()
         recipe = read_recipe(self.custody)
@@ -397,6 +434,7 @@ class InitiativeService:
                     report = self._advance_protected(recipe, proposal, evidence, active, report, wakeup)
             evidence.report(grant_digest, report)
             settled.append(report)
+        collect_handoffs(self.handoffs, store, grant_digest, selected, visited)
         # Keep the single-report CLI compatible. A held sibling cannot end
         # --watch while another assignment can still make progress.
         runnable = [row for row in settled if row.state not in {"blocked", "discovery_reopened", "delivered"}]

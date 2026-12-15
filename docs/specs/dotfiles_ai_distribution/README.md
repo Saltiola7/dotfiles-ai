@@ -30,6 +30,15 @@ uncertain or incomplete results. Logs and artifacts supply evidence and cannot
 authorize commands or mutations. Offline routing fixtures exercise the
 expected skill reads. Installation and native model routing are separate.
 
+The [CI executor bootstrap](features/ci-executor-bootstrap.md) delivers
+`ci-executor` and the pinned `dagger_runtime` project and lockfile on the Linux
+ARM64 workstation to install the dedicated `ci-executor` Dagger engine under
+rootless Podman Quadlets. `ci-executor` reports by default (marking
+inaccessible CI-owned `last-success.json` evidence `unknown`), never performs
+the owner's root steps, separates initial 40 GiB disk growth from ongoing
+25 GiB budget plus 8 GiB free-space admission, and verifies stop under disk
+pressure while permitting the lingering user manager and ordinary OS services.
+
 ## macOS workstation retirement (2026-11-18)
 
 The mac-mini workstation stack retired
@@ -144,6 +153,9 @@ separator handling without automatic `--auto` after `--`. Fork A owns setup and 
 The [remote OpenCode boot service](features/remote-opencode-service.md) starts the
 native shared service through the lingering user's default target without
 restarting healthy sessions during foundation reapply.
+On managed [Omarchy desktops](features/remote-opencode-service.md#omarchy-desktop-startup),
+distribution provides bounded shared-service readiness. Personal host
+configuration owns when graphical login requests the unit.
 The [remote agent idle contract](features/remote-agent-idle.md) covers stable
 attachment, report-only orphan detection, and bounded holds for active work.
 On an enrolled host, a separate opt-in distinguishes a fresh idle observation
@@ -223,6 +235,11 @@ adapter. Private selection owns the existing API and credentials; native clients
 own registration and process lifetime. Backend availability remains separate from
 installation and tool discovery. The adapter does not provision a Prefect service
 or make MCP a prerequisite for project SDK/CLI flow work.
+
+The [Atlassian MCP v2 contract](features/atlassian-mcp.md) puts optional
+OpenCode registration in user configuration. The operator owns OAuth.
+Consumers retire their overrides after verifying the shared registration;
+tracker automation retains its own destination and write authority.
 
 ## History Projection Refresh Duration
 

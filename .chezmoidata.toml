@@ -27,6 +27,9 @@ enabled = false
 enabled = false
 install_acli = false
 
+[dotfiles_ai.atlassian_mcp]
+enabled = false
+
 [dotfiles_ai.prefect_mcp]
 enabled = false
 profiles_path = ""

@@ -1,5 +1,78 @@
 # dotfiles-ai Distribution Changelog
 
+## DAGGER-CI-CUTOVER-001 — Bootstrap the workstation's Dagger CI executor
+
+Dagger-only CI needs an executor isolated from the developer account.
+`ci-executor` and the frozen `dagger_runtime/{pyproject.toml,uv.lock}` inputs
+are delivered on the Linux ARM64 workstation only. `ci-executor` reports
+read-only by default (treating inaccessible CI-owned evidence as `unknown`),
+never performs the owner's root steps, applies as `ci-executor` through
+`sudo -n`, and verifies `--stop` independently of disk capacity while
+permitting lingering OS services. Apply verifies the pinned Dagger CLI 0.21.10
+(archive and binary SHA-256), frozen `dagger-io` 0.21.10 SDK, engine index and
+`linux/arm64` manifest digests, generated Quadlet units and `default.target`
+dependency (never `systemctl enable`), running container isolation, private
+`AF_UNIX` socket and SDK probe, then atomically writes `last-success.json`
+only under `ci-executor`. Initial provisioning verifies at least 40 GiB guest
+disk growth (150 to >= 190 GiB), last-partition/filesystem extension and
+40 GiB initial free space once; reapply budgets total CI usage within 25 GiB
+plus an 8 GiB free floor and leaves unchanged state and receipt bytes untouched.
+
+Source `42904c02`, amended authority `f3c99a89`, hardened implementation
+`748f5e18`. Red tests failed before each fix; 49 bootstrap tests (isolated
+chezmoi render without checkout access, Quadlet generator dry-run, `bash -n`
+on printed commands, Podman's recorded digests and accepted state filters)
+and the affected distribution, publication and instruction suites pass (`ty`
+zero diagnostics).
+
+The owner provisioned the workstation: a 200 GiB guest disk, the
+`ci-executor` account with subordinate ranges and lingering. Live
+qualification then exposed four installer defects that the fake host could
+not show. Each was fixed with a failing test first (`4675ac88`, `d2de0dcc`,
+`485ddcdc`, `858b09b3`):
+
+- The CI phase inherited the owner's working directory, which the CI user
+  could not read; it now starts from `/`.
+- Podman records the pull reference's index digest as the image digest and
+  lists the index and the `linux/arm64` manifest as repo digests.
+- `podman ps` rejects the `restarting` state filter.
+- Rootless Podman and the engine own parts of the CI home through subordinate
+  IDs, so CI usage is measured inside the Podman user namespace.
+
+On 2026-12-15 the real executor passed dedicated-user apply (`applied`,
+832 MiB used), unchanged reapply (`already_current`, receipt untouched),
+verified stop and restart (`applied`). Podman's generated unit waits out its
+90-second network-online timeout on this host, where Omarchy masks the
+wait-online services. Operational evidence stays private in the Cycle Record.
+The owner's reboot on 2026-12-15 started the engine through the lingering
+user manager about 90 seconds after boot, and a reapply then reported
+`already_current` with the receipt's original verification time. Account
+removal was rehearsed only up to the verified stop; it needs explicit owner
+authorization. Amendment `500b813a` then rebound the slice's approved closure
+to the Engineering Profile after #483 and #484 changed it; every required
+gate was evidenced again under that authority. Target: draft PR to `main`.
+## OMARCHY-OPENCODE-SERVICE-001 — Qualify desktop service startup
+
+Project the existing OpenCode service on managed Omarchy desktops and verify
+authenticated PID and version before releasing dependent start jobs. Preserve
+an already compatible backend and retain remote enablement and idle policy.
+Focused tests cover projection, saved-state routing, delayed readiness and
+failure. A disposable systemd transaction exercised the installed native
+binary. Intended delivery: draft PR to `main`; supervised live apply and cold
+login follow the personal Herdr ordering change.
+
+## ATLMCP-001 — Opt into Atlassian MCP v2 in OpenCode
+
+Select the per-user remote in private TOML or during RHEL setup. Upgrade
+plain v1 entries, hold conflicts and preserve private settings on opt-out.
+See [migration and withdrawal](../../UPDATES.md#atlassian-mcp-for-opencode).
+
+Discovery `2a96e7af`, implementation `67612bd9`, guidance `8d6dcf7f`.
+Verified isolated apply, repeat and withdrawal, installer choices, native
+v2.5.1 project selection, affected typing and publication checks. Source-only
+draft PR to `main`; user setup and OAuth follow draft verification. No Gate
+Exceptions.
+
 ## TICKET-DISTRIBUTION-001 — Opt Linux hosts into engineering ticket upkeep
 
 Install the offline package and receipt reader together. A second opt-in

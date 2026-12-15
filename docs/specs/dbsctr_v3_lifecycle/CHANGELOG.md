@@ -1,5 +1,27 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## SHARED-LANDING-003 — Hold an unreadable remote and require owner-only claimed records
+
+Follow-up to the merged offline frozen batch claim, on `main` (`9b860275`).
+Two hardening corrections, each confirmed failing before the change:
+
+- A failed fetch no longer reads as a changed member. Only `git ls-remote`
+  confirming a deleted or moved source invalidates the claim. An unreadable
+  remote, a failed `main` fetch or a local fetch fault returns `unavailable`
+  with reason `fetch_failed` and holds the same member: nothing is closed,
+  stored, moved or released, before or after the evidence call.
+- A schema-3 batch record must pass the claim store's strict owner-only
+  reader. A record with group or other permission bits, or one linked
+  elsewhere, is refused as `batch metadata is unsafe` without touching
+  custody. Unclaimed schema-1 and schema-2 records keep their previous reader.
+
+Validation: 10 batch tests, 62 performance tests with the refreshed benchmark
+fingerprint, 103 publication and instruction checks (one existing skip),
+compilation and scoped typing with no new diagnostics, all on the committed
+tree. No gate exceptions,
+installation, provider call, live landing or publication. The hold persists
+nothing new; rollback restores the previous commit and no record is migrated.
+Intended delivery is a draft PR into `main`, with completion at verified merge.
 ## BASE-REFRESH-CHAIN-001 — Verify consecutive clean target updates
 
 `2243a6f4` defines the [history proof](features/draft-merge-completion.md#consecutive-clean-base-updates).
@@ -45,6 +67,10 @@ observation carries the
 [segment list](features/draft-merge-completion.md#refresh-and-follow-up-segments)
 and is validated offline. The four earlier proofs are unchanged.
 
+Reconciled with `main` (`0ef38004`) after #481, #482, #483, #484 and #485: both
+sides' entries are kept, and the benchmark helper fingerprint is regenerated
+from the merged CLI.
+
 ## Service qualification after restart
 
 A completed Deploy or Operate record identifies one service activation.
@@ -59,6 +85,43 @@ On RHEL, the installed controller matched the reviewed checksum and mode
 `EPERM` on Unix socket creation. Both completion observations matched the same
 live service activation (superseding `#443` after host restart and controller
 update).
+
+## SESSION-RELAY-001 — Recover handoffs without waking a peer twice
+
+`0c42323b` imports the approved scope. `7d2c644d` defines the
+[handoff proofs](features/session-relay.md); `38ef8139` adds the private
+journal and read-only `session-relay` commands. `6c1e4a63` reconciles
+#445. `65b9d92c` checks the Begin receipt, keeps search gaps across pages
+and verifies replies oldest first so a later result cannot replace the first.
+
+`467c495e` records recovery checks and `f14af697` clarifies the integrated
+contract. After independent review, `b32db977` keeps open questions visible,
+rejects older results and rechecks the journal before sending a summary.
+`d33c2494` reconciles #478. `faab4432` prevents a competing scan from
+stranding the summary. Status now rejects a cursor if the answers change.
+Restart without `--offset` to see the current decisions.
+`5cbcfd7e` checkpoints long histories, holds malformed replies for recheck
+and uses the launcher's writer identity to find assigned sessions.
+`6131ae63` waits for unfinished replies and checks for newer answers after
+an interruption. Restart a paged assignment search if its writer changes.
+`ce1aa211` prevents an older read from clearing or restoring a newer hold.
+`3d0c60fc` reconciles #479. `5735b5c5` checks every recipient for a hold
+before reserving or sending the return, including peers still in the queue.
+`8ebd61b4` keeps a late busy check from blocking a newer send and requires
+proof that each request reached its queue or session before the return.
+`693cc471` rechecks the service and session after reading delivery evidence
+so a restart or checkout move cannot confirm the wrong handoff.
+`8eca75ed` verifies both ends after checking availability. A change
+detected before reservation leaves the wake available for recovery.
+
+Controlled tests covered lost replies, competing resumes, changed roles,
+unavailable workers and disconnected callers. A return grants no authority.
+On rollback, stop sends and retain claims and evidence for readback. Native
+permission and live two-host qualification belong to the later slices.
+
+Reconciled with `main` (`c07d5935`) after #480, #481 and #484 in
+`SESSION-RELAY-001-R1`: one merge, one conflict resolved by hand in the
+benchmark helper fingerprint, regenerated from the merged CLI.
 
 ## Recover runtime gates after an interrupted feature publication
 

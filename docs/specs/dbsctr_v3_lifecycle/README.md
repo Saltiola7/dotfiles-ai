@@ -38,6 +38,13 @@ protected delivery releases a dependency. A native merge observation alone
 leaves a pending ledger reservation in place. On rollback, stop new effects
 and keep the journal, claims and receipts for a compatible reader.
 
+Use [`dbsctrctl session-relay`](features/session-relay.md) to search
+authorized session metadata, inspect a task, preview an exchange or read
+its private status. Search and status never wake a peer. One verified
+request can receive progress, blockers and one terminal result. A native
+message is data; only the owning authority can resolve a decision. The
+OpenCode permission and paired Linux rollout slices own activation.
+
 [Completion at verified merge](features/draft-merge-completion.md) specifies
 the plan-bound `draft_pr` contract, implemented in source: publication freezes
 the source and frees the checkout; a verified native merge can be recorded
