@@ -1218,13 +1218,14 @@ def test_refresh_follow_up_refresh_segments_in_disposable_store(cycle, monkeypat
         heads.append(ws.head)
     if case == "unrecorded-edit":
         ws.head = post.commit_tree(ws, post.tree_with(ws, tree, additions=[("extra.txt", "Unrecorded\n")]), ws.head)
-    record = {**json.loads(ws.path.read_bytes()), "commits": [{"id": tip}], "completion_contract": CONTRACT,
+    stored = json.loads(ws.path.read_bytes())
+    record = {**stored, "commits": [{"id": tip}], "completion_contract": CONTRACT,
               "publication": {"head": tip, "digest": "a" * 64,
                               "pull_request": {"number": NUMBER, "url": post.URL, "draft": True}}}
     # The stored-record readers are covered above; here one validated follower is supplied directly.
     follower = {"cycle_id": "cycle-3", "commits": [{"id": tip if case == "foreign-source" else followed}],
                 "git": {"head": first},
-                "delivery": {"branch": record["delivery"]["branch"], "github": record["delivery"]["github"],
+                "delivery": {"branch": stored["delivery"]["branch"], "github": stored["delivery"]["github"],
                              "follow_up": {"number": NUMBER, "published_head": first},
                              "pull_request": {"number": NUMBER}},
                 "publication": {} if case == "unpublished-follow-up" else {"digest": "b" * 64}}
