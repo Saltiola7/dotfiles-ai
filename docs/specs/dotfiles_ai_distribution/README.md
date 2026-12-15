@@ -144,6 +144,9 @@ separator handling without automatic `--auto` after `--`. Fork A owns setup and 
 The [remote OpenCode boot service](features/remote-opencode-service.md) starts the
 native shared service through the lingering user's default target without
 restarting healthy sessions during foundation reapply.
+On managed [Omarchy desktops](features/remote-opencode-service.md#omarchy-desktop-startup),
+distribution provides bounded shared-service readiness. Personal host
+configuration owns when graphical login requests the unit.
 The [remote agent idle contract](features/remote-agent-idle.md) covers stable
 attachment, report-only orphan detection, and bounded holds for active work.
 On an enrolled host, a separate opt-in distinguishes a fresh idle observation
