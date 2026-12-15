@@ -1,5 +1,28 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## SHARED-LANDING-003 — Hold an unreadable remote and require owner-only claimed records
+
+Follow-up to the merged offline frozen batch claim, on `main` (`9b860275`).
+Two hardening corrections, each confirmed failing before the change:
+
+- A failed fetch no longer reads as a changed member. Only `git ls-remote`
+  confirming a deleted or moved source invalidates the claim. An unreadable
+  remote, a failed `main` fetch or a local fetch fault returns `unavailable`
+  with reason `fetch_failed` and holds the same member: nothing is closed,
+  stored, moved or released, before or after the evidence call.
+- A schema-3 batch record must pass the claim store's strict owner-only
+  reader. A record with group or other permission bits, or one linked
+  elsewhere, is refused as `batch metadata is unsafe` without touching
+  custody. Unclaimed schema-1 and schema-2 records keep their previous reader.
+
+Validation: 10 batch tests, 62 performance tests with the refreshed benchmark
+fingerprint, 103 publication and instruction checks (one existing skip),
+compilation and scoped typing with no new diagnostics, all on the committed
+tree. No gate exceptions,
+installation, provider call, live landing or publication. The hold persists
+nothing new; rollback restores the previous commit and no record is migrated.
+Intended delivery is a draft PR into `main`, with completion at verified merge.
+
 ## Service qualification after restart
 
 A completed Deploy or Operate record identifies one service activation.
@@ -128,6 +151,20 @@ No gate exceptions or deployment; no installation, provider call, live landing
 or publication. No record is migrated; rollback restores the previous Gate
 Commit. Intended delivery is the same draft PR into `main`, with completion at
 verified merge.
+
+## TICKET-JIRA-READBACK-001 — Compare one mapped Jira Story offline
+
+`7af9ec64` imports the approved contract. `13bb985f` lets the planner detect
+title, body and status drift from synthetic Jira v3 responses. Ambiguous
+workflow IDs and inconsistent closure refuse the read. One observation
+cannot prove coverage or delivery.
+
+All 607 affected tests passed locally, including 59 new cases. Isolated
+capture covered 604; the three tests that start their own sandbox passed
+on the host. Compilation and scoped typing passed for the changed files.
+No exceptions or deployment. Rollback removes the reader without changing
+pending work. Intended delivery: draft PR into `main`, completed at verified
+merge.
 
 ## TICKET-JIRA-CONTENT-001 — Preserve Story progress in Jira
 

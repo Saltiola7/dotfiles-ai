@@ -51,6 +51,11 @@ channel = "stable"
 # No login, platform setup, plugin, Agent Guard or MCP registration is performed.
 enabled = false
 
+[data.dotfiles_ai.atlassian_mcp]
+# OpenCode only. After applying, sign in with `opencode mcp auth atlassian`.
+# False stops management; see docs/UPDATES.md before removing an existing entry.
+enabled = false
+
 # Optional local inspection adapter for an existing self-hosted Prefect API.
 # Select exactly one target mode: an explicit profile file/name, or api_url.
 # Credentials stay in the private profile or a named caller environment variable.

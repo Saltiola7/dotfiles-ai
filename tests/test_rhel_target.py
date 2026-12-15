@@ -226,6 +226,7 @@ def test_live_opencode_config_drops_the_old_vertex_entry_only_on_rhel(remote):
 @pytest.fixture
 def installer(monkeypatch):
     spec = importlib.util.spec_from_file_location("rhel_install", ROOT / "install/rhel.py")
+    assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -302,12 +303,17 @@ def test_changed_chezmoi_download_installs_nothing(installer, home, monkeypatch)
     assert not (home / ".local/bin/chezmoi").exists()
 
 
-def test_fresh_install_clones_main_writes_answers_and_applies(installer, home, public, tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("atlassian", [False, True])
+def test_fresh_install_clones_main_writes_answers_and_applies(installer, home, public, tmp_path, monkeypatch, capsys,
+                                                            atlassian):
     calls = tmp_path / "calls"
     monkeypatch.setattr(installer, "PUBLIC_SOURCE", str(public))
     monkeypatch.setattr(installer, "missing_prerequisites", lambda features: [])
     monkeypatch.setattr(installer, "install_chezmoi", lambda base: fake_chezmoi(base, calls))
-    assert installer.main(["--feature", "personal-ai", "--feature", "pm-kernel"]) == 0
+    choices = ["--feature", "personal-ai", "--feature", "pm-kernel"]
+    if atlassian:
+        choices.extend(["--feature", "atlassian-mcp"])
+    assert installer.main(choices) == 0
     source = home / ".local/share/chezmoi-dotfiles-ai"
     assert git(source, "symbolic-ref", "--short", "HEAD") == "main"
     config_path = home / ".config/dotfiles-ai/chezmoi.toml"
@@ -318,13 +324,16 @@ def test_fresh_install_clones_main_writes_answers_and_applies(installer, home, p
     assert data["remote_user_environment"]["enabled"] is True
     assert data["personal_ai"]["enabled"] is True and data["pm_kernel"] == {"enabled": True, "postgres_enabled": True}
     assert data["onepassword"]["enabled"] is False and data["jfrog_cli"]["enabled"] is False
+    assert data["atlassian_mcp"] == {"enabled": atlassian}
+    servers = opencode_config(rhel_data(atlassian_mcp=data["atlassian_mcp"]))["mcp"]["servers"]
+    assert ("atlassian" in servers) is atlassian
     for directory in (".local/state/worktrees", ".cache/dotfiles-ai/dvc"):
         assert oct((home / directory).stat().st_mode & 0o777) == "0o700"
     assert calls.read_text().splitlines() == [f"--config {config_path} apply"]
     out = capsys.readouterr().out
     assert "source: cloned, tracking main" in out and "shell: no ~/.bashrc" in out
     before = config_path.read_bytes()
-    assert installer.main([]) == 0
+    assert installer.main([] if atlassian else ["--feature", "atlassian-mcp"]) == 0
     assert config_path.read_bytes() == before
     assert "config: existing answers kept" in capsys.readouterr().out
 

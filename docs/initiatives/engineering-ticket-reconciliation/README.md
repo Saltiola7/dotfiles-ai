@@ -1,16 +1,17 @@
 # Engineering ticket reconciliation
 
-DBSCTR verified four of eleven slices: `offline-reconciliation` in #469
+DBSCTR verified five of twelve slices: `offline-reconciliation` in #469
 (`55864921`), `enrollment-and-events` in #471 (`73e77baf`) including the
-benchmark repair, [guarded upkeep](GUARDED-UPKEEP.md) in #474 (`09255100`)
-and [tracker distribution](../../specs/dotfiles_ai_distribution/features/tracker-distribution.md)
-in #476 (`e87b4564`). Both parts of the five-point managed-upkeep outcome
-have landed. The supervised draft-to-merge path in #476 verified source
-delivery. [Offline Jira Story content](#offline-jira-story-content) is ready
-for Build preflight. The live pilot waits for that fix and separate ready PR
-qualification.
+benchmark repair, [guarded upkeep](GUARDED-UPKEEP.md) in #474 (`09255100`),
+[tracker distribution](../../specs/dotfiles_ai_distribution/features/tracker-distribution.md)
+in #476 (`e87b4564`) and [offline Jira Story content](#offline-jira-story-content)
+in #478 (`ac418325`). Both parts of the five-point managed-upkeep outcome
+have landed. [Offline Jira Story readback](#offline-jira-story-readback) is
+ready for Build preflight. The live pilot waits for this slice and independent
+`ready-merge-delivery` qualification. The supervised draft merges in #476
+and #478 verified source delivery only.
 
-[Manifest and dependencies](MANIFEST.json) · [Outcome contract](../../specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md) · [Jira content plan](JIRA-STORY-CONTENT.plan.json)
+[Manifest and dependencies](MANIFEST.json) · [Outcome contract](../../specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md) · [Jira readback plan](JIRA-STORY-READBACK.plan.json)
 
 The operator currently reconstructs sprint outcomes from Git history and
 manually aligns the backlog. Instead, propose Stories during planning, keep
@@ -54,7 +55,7 @@ Re-estimate after provider qualification; unknown external effort stays visible.
 | Preview the backlog from approved work | `offline-reconciliation`, `enrollment-and-events` | 3 | An operator can see what would change and why, including conflicts and missing work. |
 | Keep an enrolled backlog current | `guarded-upkeep`, `tracker-distribution` | 5 | Replays, restarts and partial results preserve ownership and pending work; the host can opt out. |
 | Report accepted delivery | `ready-merge-delivery` | Pending delivery-owner assessment | A published PR alone never closes work; review and repair retain ordinary protections. |
-| Keep Jira Stories accurate through delivery | `jira-story-content`, `jira-pilot` | Estimate after workflow review | Generated progress survives native readback. Verify coverage, writes, lineage and recovery in the approved consumer. |
+| Keep Jira Stories accurate through delivery | `jira-story-content`, `jira-story-readback`, `jira-pilot` | Estimate after workflow review | Detect changes to a mapped Story, including literal progress. Verify coverage, writes, lineage and recovery in the approved consumer. |
 | Qualify each remaining destination | `github-issues`, `forgejo-issues` | Estimate separately per consumer | Each consumer accepts its own read, write, lineage and recovery proofs. No shared cross-consumer ticket. |
 
 Allocation and production Jira fallback are later decisions. The table is
@@ -116,13 +117,12 @@ approval.
 [DBSCTR Lifecycle](../../specs/dbsctr_v3_lifecycle/PROFILE.md) · Elevated risk ·
 Python and Security
 
-Reviewers need to distinguish delivered members from work awaiting evidence.
-The Jira codec accepts the Story template alone but rejects the checklist
-added by the preview, including on first approval. Keep the fix in the Jira
-outcome, with no additional Story or point allocation. Start red with an
-actual preview and use the [literal checklist contract](../../specs/dbsctr_v3_lifecycle/features/engineering-ticket-upkeep.md#literal-story-progress)
-for acceptance. Exercise the guarded writer's generated content with synthetic
-issue JSON. The codec must not turn an edited checklist into proof.
+The Jira codec now preserves the preview's [literal checklist](../../specs/dbsctr_v3_lifecycle/features/engineering-ticket-upkeep.md#literal-story-progress)
+as unmarked bullet text. Synthetic issue responses recovered the exact Story
+body for approval, standalone launch, partial delivery and verified delivery.
+After a lost create reply, edited, missing, repeated or reordered rows left
+the attempt pending until exact readback. Only saved evidence establishes
+delivery. This work shares the pilot's outcome without another Story or points.
 
 One writer owns `private_dot_config/dotfiles-ai/engineering_ticket_upkeep/jira_readback.py`,
 the affected `tests/test_engineering_ticket_*.py` and the Lifecycle changelog.
@@ -137,12 +137,52 @@ the root frozen Python 3.14 test group, changed Python compilation and scoped
 `--extra-search-path tests`. Run `pytest tests/test_engineering_ticket_*.py
 tests/test_synthetic_jira_reported_shape.py -q`, including generated round trips
 and malformed native responses. Keep native CI and ordinary protected review.
-The [plan](JIRA-STORY-CONTENT.plan.json) requires the six kernel gates,
+All eight required [gates](JIRA-STORY-CONTENT.plan.json) passed without
+exceptions. Release, Deploy and Operate were inapplicable for this offline
+source change. The slice-specific draft fallback ended with the verified
+merge of #478 into `main`. Live Jira readback still requires pilot evidence.
+
+## Offline Jira Story readback
+
+`jira-story-readback` · `TICKET-JIRA-READBACK-001` · Method Revision 3.30 ·
+[DBSCTR Lifecycle](../../specs/dbsctr_v3_lifecycle/PROFILE.md) · Elevated risk ·
+Python and Security
+
+An unchanged description can hide a change to the title, issue type,
+status or revision. Give the read-only planner an exact observation of
+one approved mapping under the [mapped Story contract](../../specs/dbsctr_v3_lifecycle/features/engineering-ticket-upkeep.md#offline-mapped-jira-story).
+Keep this work in the Jira outcome without another Story or point allocation.
+
+Start with a failing synthetic example: change only the native summary and
+show that the planner needs a title correction despite the identical body.
+Exercise all five statuses, both terminal outcomes, mismatched identity,
+ambiguous workflows, invalid input and revision drift. Generate equivalent
+ADF splits and reordered inputs. Use `reconciliation.plan` with independent
+coverage facts to verify narrow changes, holds, pending work and closed history.
+
+One writer owns `private_dot_config/dotfiles-ai/engineering_ticket_upkeep/jira_readback.py`,
+the affected `tests/test_engineering_ticket_*.py` and the Lifecycle changelog.
+The two readers share the same raw response and ADF checks. Exercise the
+existing planner with synthetic fixtures only. Live transport, search,
+credentials, enrollment, writer and journal changes, tracker and board
+operations, installation and delivery automation belong to other work.
+
+Run the [early publication checks](../../specs/dbsctr_v3_lifecycle/features/early-delivery-checks.md),
+compile changed Python and run the frozen root Python 3.14 test group:
+`pytest tests/test_engineering_ticket_*.py tests/test_synthetic_jira_reported_shape.py -q`.
+Check changed sources and tests with pinned `ty check` for 3.12 and 3.14,
+using `--extra-search-path private_dot_config/dotfiles-ai` and
+`--extra-search-path tests`. Recheck on changes to the response shape, codec,
+workflow or planner. Rollback removes the unused projection without migrating
+bindings or touching pending work.
+
+The [plan](JIRA-STORY-READBACK.plan.json) requires all six kernel gates,
 Review/Integrate and Maintain/Retire, initially pending without exceptions.
-Release, Deploy and Operate are inapplicable for this offline source change.
-Prefer enrolled ready publication. If inactive, the operator allows
+Release, Deploy and Operate are inapplicable for this source slice. Prefer
+qualified ready publication. If unavailable, the operator permits a supervised
 `--delivery-intent draft_pr --integration-mode draft_pr` for this slice only.
-Require exact launch approval and verified merge into `main`.
+Require exact launch approval, current candidate CI and ordinary protected
+merge into `main`. Merge and verified completion require separate approvals.
 
 ## Subsequent work and open proofs
 
@@ -172,9 +212,10 @@ Require exact launch approval and verified merge into `main`.
   mismatched authority refuses the exception. Critical risk; no grant here.
 * **Jira pilot.** Check the pinned CLI against the actual consumer before
   trusting structured output. Verify full visibility and fresh pagination,
-  raw ADF and identity, the Story type, all five workflow mappings, available
-  transitions and required fields. Prove the requested initial state on create;
-  a separate transition needs its own durable intent. A successful link command
+  raw ADF and identity, the Story type, five distinct approved status IDs,
+  resolution consistency, available transitions and required fields. Return
+  shared terminal statuses to Discovery. Prove the requested initial state on
+  create; a separate transition needs its own durable intent. A successful link command
   alone cannot establish the successor's lineage. Reconcile native direction,
   identity and competing or duplicate links without editing closed history.
   Verify attribution of lost replies, including completion comments. Hold
@@ -202,13 +243,15 @@ Require exact launch approval and verified merge into `main`.
 ```mermaid
 flowchart LR
     accTitle: Ticket delivery dependencies
-    accDescr: Enrollment enables the writer and distribution. The writer enables offline Jira content. That content, the writer, distribution and ready delivery must all precede the live Jira pilot. GitHub and Forgejo follow in order.
+    accDescr: Enrollment enables the writer and distribution. The writer enables offline Jira content, then mapped Story readback. The pilot needs all four and ready delivery. GitHub and Forgejo follow in order.
     P[Offline planner] --> E[Enrollment and events]
     E --> W[Guarded upkeep]
     E --> D[Distribution]
     W --> C[Offline Jira Story content]
+    C --> R[Mapped Story readback]
     W --> J[Live Jira pilot]
     C --> J
+    R --> J
     D --> J
     M[Ready PR delivery qualification] --> J
     J --> G[GitHub Issues]
@@ -217,8 +260,8 @@ flowchart LR
 
 **Text Equivalent:** Lifecycle owns the shared planner and event interface.
 After that interface, writer and distribution work may proceed independently.
-The offline Jira content fix needs the writer and can proceed while the delivery
-owner qualifies ready PRs. The live Jira pilot requires the writer, distribution,
-lossless content and ready delivery. GitHub and Forgejo follow in order. Consumer
-data stays with its owner. The coordinator updates this view when dependencies
-in the manifest change.
+The writer enables offline Jira content, then mapped Story readback. The
+delivery owner can qualify ready PRs independently. The live pilot requires
+the writer, distribution, both offline Jira slices and ready delivery.
+GitHub and Forgejo follow in order. Consumer data stays with its owner.
+The coordinator updates this view when dependencies in the manifest change.
