@@ -16,6 +16,10 @@ idle_hold = false
 [data.dotfiles_ai.workspaces]
 schema_version = 1
 root = "/home/you/.local/state/worktrees"
+# Independent opt-outs for new Initiatives (defaults: true, true, "auto").
+# reuse_discovery_approval = false
+# yolo = false
+# delivery_preference = "draft_pr"
 
 # Optional features are off unless chosen; change one, then run dotfiles-ai-update.
 [data.dotfiles_ai.personal_ai]
@@ -23,6 +27,11 @@ root = "/home/you/.local/state/worktrees"
 enabled = false
 
 [data.dotfiles_ai.onepassword]
+enabled = false
+
+[data.dotfiles_ai.atlassian_mcp]
+# OpenCode only. After applying, sign in with `opencode mcp auth atlassian`.
+# False stops management; see docs/UPDATES.md before removing an existing entry.
 enabled = false
 
 [data.dotfiles_ai.prefect_mcp]
@@ -33,6 +42,11 @@ enabled = false
 
 [data.dotfiles_ai.jfrog_cli]
 enabled = false
+
+# Install the offline package. The private Jira CLI also needs enabled = true.
+[data.dotfiles_ai.engineering_ticket_upkeep]
+enabled = false
+install_acli = false
 
 [data.dotfiles_ai.history_projection]
 enabled = false

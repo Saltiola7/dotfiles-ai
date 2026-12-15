@@ -1,0 +1,17 @@
+{
+  "profile": "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
+  "completion": {"schema_version": 1, "contract": "verified_merge"},
+  "gates": {
+    "domain": {"applicability":"required"},
+    "behavior": {"applicability":"required"},
+    "spec": {"applicability":"required"},
+    "contract": {"applicability":"required"},
+    "test_driven_implementation": {"applicability":"required"},
+    "refactor": {"applicability":"required"},
+    "review_integrate": {"applicability":"required"},
+    "release": {"applicability":"not_applicable","reason":"The managed lifecycle helper and controller have no separate package release."},
+    "deploy": {"applicability":"not_applicable","reason":"The paired Linux rollout installs the merged controller with the dependent relay, permissions and integration code."},
+    "operate": {"applicability":"not_applicable","reason":"Controlled transports exercise dispatch, recovery, publication and authority stops. The rollout owns installed continuation and operator evidence."},
+    "maintain_retire": {"applicability":"required"}
+  }
+}

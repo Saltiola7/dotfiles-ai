@@ -15,6 +15,15 @@ enabled = true
 [data.dotfiles_ai.workspaces]
 schema_version = 1
 root = "~/.local/state/worktrees"
+# Independent opt-outs for new Initiatives (defaults: true, true, "auto").
+# reuse_discovery_approval = false
+# yolo = false
+# delivery_preference = "draft_pr"
+
+# Install the offline package. The private Jira CLI also needs enabled = true.
+[data.dotfiles_ai.engineering_ticket_upkeep]
+enabled = false
+install_acli = false
 
 # Optional security toolchain: pinned BlackArch strap + curated packages.
 # Keep disabled until you want pacman to own the attack-surface toolchain.

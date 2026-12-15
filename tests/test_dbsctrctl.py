@@ -986,6 +986,84 @@ def isolated_env():
     return {key: value for key, value in os.environ.items() if key not in STATE_ENVIRONMENT}
 
 
+# In-process fixture for the offline frozen batch claim (#452). It supplies the
+# ordered members, policy, check plan and evidence gate, plus crash points, that
+# no CLI flag, environment variable or ordinary batch-integrate invocation can reach.
+BATCH_CLAIM_DRIVER = """
+import json, os, runpy, signal, sys, time
+
+core = runpy.run_path(sys.argv[1], run_name="batch_claim_fixture")
+space = core["main"].__globals__
+spec = json.loads(open(sys.argv[2]).read())
+
+
+def crash(name, nth):
+    original, seen = space[name], []
+
+    def wrapped(*args, **kwargs):
+        result = original(*args, **kwargs)
+        seen.append(1)
+        if len(seen) == nth:
+            os.kill(os.getpid(), signal.SIGKILL)
+        return result
+
+    space[name] = wrapped
+
+
+for name, nth in spec.get("crash_after", []):
+    crash(name, nth)
+
+
+def decision(rule, request, plan):
+    if not rule.get("echo"):
+        return rule["reply"]
+    reply = {"binding": {name: request[name] for name in core["CLAIM_BINDING"]},
+             "plan_digest": request["plan_digest"], "checks": [
+                 {**obligation, "run_id": index + 10, "job_id": index + 100, "attempt": 1,
+                  "current_run_id": index + 10, "current_attempt": 1, "conclusion": "success"}
+                 for index, obligation in enumerate(plan)]}
+    reply["binding"].update(rule.get("binding", {}))
+    reply["plan_digest"] = rule.get("plan_digest", reply["plan_digest"])
+    for check_id, fields in rule.get("check", {}).items():
+        for row in reply["checks"]:
+            if row["check_id"] == check_id:
+                row.update(fields)
+    reply["checks"] = [row for row in reply["checks"] if row["check_id"] not in rule.get("drop", [])]
+    for check_id in rule.get("duplicate", []):
+        reply["checks"].append(dict(next(row for row in reply["checks"] if row["check_id"] == check_id)))
+    return reply
+
+
+def gate(request, plan):
+    with open(spec["gate_log"], "a") as handle:
+        handle.write(json.dumps([request["position"], request["base"], request["head"]]) + "\\n")
+    while spec.get("gate_release") and not os.path.exists(spec["gate_release"]):
+        time.sleep(0.02)
+    rule = spec["gate"].get(str(request["position"]))
+    return None if rule is None else decision(json.loads(json.dumps(rule)), request, plan)
+
+
+try:
+    root = core["root_dir"]()
+    if spec["op"] == "view":
+        result = core["batch_claim_view"](root)
+    elif spec["op"] == "status":
+        result = core["batch_claim_status"](root, spec["batch_id"])
+    elif spec["op"] == "freeze":
+        result = core["batch_claim_freeze"](root, spec["batch_id"], spec["members"],
+                                            spec["policy"], spec["plan"])
+    elif spec["op"] == "land":
+        result = core["batch_claim_land"](root, spec["batch_id"], spec["policy"], spec["plan"],
+                                          None if spec["gate"] is None else gate)
+    else:
+        raise RuntimeError("unknown fixture operation")
+except (RuntimeError, OSError, ValueError) as error:
+    print(f"dbsctrctl: {error}", file=sys.stderr)
+    sys.exit(1)
+print(json.dumps(result, sort_keys=True))
+"""
+
+
 def discovery_report(digest="d" * 64):
     return json.dumps({"schema_version": 1, "interview": [
         {"question": "What changes?", "answer": "The bounded improvement workflow."}],
@@ -4915,7 +4993,7 @@ class DbsctrctlTest(unittest.TestCase):
             "  'auth token') printf 'test-token\\n' ;;\n"
             "  'pr list') printf '[]\\n' ;;\n"
             "  'pr create') printf 'https://github.com/example-org/dotfiles-ai/pull/1\\n' ;;\n"
-            "  'pr view') printf '%s\\n' '{\"number\":1,\"url\":\"https://github.com/example-org/dotfiles-ai/pull/1\",\"isDraft\":true,\"state\":\"OPEN\",\"baseRefName\":\"main\",\"headRefName\":\"dbsctr/test/cycle-1\",\"headRepositoryOwner\":{\"login\":\"example-org\"}}' ;;\n"
+            "  'pr view') printf '%s\\n' '{\"number\":1,\"url\":\"https://github.com/example-org/dotfiles-ai/pull/1\",\"isDraft\":true,\"state\":\"OPEN\",\"baseRefName\":\"main\",\"headRefName\":\"dbsctr/test/cycle-1\",\"headRepositoryOwner\":{\"login\":\"example-org\"},\"headRepository\":{\"name\":\"dotfiles-ai\"},\"headRefOid\":\"'\"$(git rev-parse HEAD)\"'\"}' ;;\n"
             "esac\n"
         )
         gh.chmod(0o755)
@@ -8707,6 +8785,221 @@ class DbsctrctlTest(unittest.TestCase):
         )
         self.assertIn("batch confirmation does not match", missing.stderr)
 
+    def interrupting_git(self, sandbox, phase, lock, calls=None):
+        """Route Git through a wrapper that can kill its CLI around one batch ref write."""
+        wrapper_dir = sandbox / "git-wrapper"
+        wrapper_dir.mkdir()
+        wrapper = wrapper_dir / "git"
+        real_git = shutil.which("git")
+        wrapper.write_text(f"""#!{sys.executable}
+import os, signal, subprocess, sys
+from pathlib import Path
+args = sys.argv[1:]
+target = Path({str(phase)!r})
+# A remote fault for one named ref ("fetch-fault:REF", or "origin-down:REF" when listing fails too).
+fault = target.read_text() if target.is_file() else ""
+mode, _, named = fault.partition(":")
+if named and any(arg in (named, "refs/heads/" + named) for arg in args[1:]) and (
+        args[:2] == ["fetch", "origin"] and mode in ("fetch-fault", "origin-down")
+        or args[0] == "ls-remote" and mode == "origin-down"):
+    sys.stderr.write("fatal: unable to access: simulated remote fault\\n")
+    sys.exit(128)
+if args[:3] == ["merge", "--no-ff", "--no-edit"] and target.is_file() and target.read_text() == "conflict":
+    args = args[:3] + [os.environ["CLAIM_CLASH"]]
+if args[:3] == ["merge", "--ff-only", "--no-overwrite-ignore"]:
+    if {calls is not None!r}:
+        with open({str(calls)!r}, "a") as handle:
+            handle.write("writer\\n")
+    if target.is_file():
+        state = target.read_text()
+        custody = os.getppid()
+        cli = int(subprocess.check_output(["ps", "-o", "ppid=", "-p", str(custody)]))
+        if state == "failure":
+            sys.exit(97)
+        if state == "after":
+            subprocess.run([{real_git!r}, *args], check=True)
+        if state == "during":
+            if Path("/proc/self/fd").is_dir():
+                for entry in Path("/proc/self/fd").iterdir():
+                    try:
+                        assert {lock!r} not in os.readlink(entry)
+                    except FileNotFoundError:
+                        pass
+            os.kill(cli, signal.SIGKILL)
+            for _ in range(250):
+                if target.with_suffix(".release").exists():
+                    subprocess.run([{real_git!r}, *args], check=True)
+                    sys.exit(0)
+                __import__("time").sleep(.02)
+            sys.exit(98)
+        os.kill(cli, signal.SIGKILL)
+        sys.exit(97)
+os.execv({real_git!r}, [{real_git!r}, *args])
+""")
+        wrapper.chmod(0o700)
+
+    def batch_claim_fixture(self, *names):
+        """Disposable origin, completed draft deliveries and the in-process claim driver."""
+        sandbox = Path(self.temp.name)
+        bare = sandbox / "origin.git"
+        subprocess.run(["git", "init", "--bare", str(bare)], check=True, capture_output=True)
+        subprocess.run(["git", "branch", "-M", "main"], cwd=self.repo, check=True)
+        subprocess.run(["git", "remote", "add", "origin", str(bare)], cwd=self.repo, check=True)
+        subprocess.run(["git", "push", "-u", "origin", "main"], cwd=self.repo, check=True, capture_output=True)
+        records = self.repo / ".git/dbsctr/cycles"
+        records.mkdir(parents=True)
+        fixture = SimpleNamespace(
+            sandbox=sandbox, bare=bare, records=records, heads={}, gates=0,
+            phase=sandbox / "kill-phase", calls=sandbox / "writer-calls",
+            claims=records.parent / "batches/claims",
+            env={**isolated_env(), "HOME": str(sandbox / "home")},
+            plan=[{"check_id": "linux/test", "definition_digest": "1" * 64, "producer": "dagger-local"},
+                  {"check_id": "code-scanning", "definition_digest": "2" * 64, "producer": "code-scanning"}],
+            policy={"landing": "local-ref-only", "publication": "operator-confirmed"})
+        for name in names:
+            self.batch_claim_delivery(fixture, name)
+        self.interrupting_git(sandbox, fixture.phase, "/locks/batch-", calls=fixture.calls)
+        fixture.env["PATH"] = str(sandbox / "git-wrapper") + os.pathsep + fixture.env["PATH"]
+        driver = sandbox / "claim-driver"
+        driver.write_text(BATCH_CLAIM_DRIVER)
+        fixture.driver = driver
+        return fixture
+
+    def batch_claim_delivery(self, fixture, name, record=True, file=None, content=None):
+        """Push one more source branch; its cycle record is what makes it a completed delivery."""
+        branch = f"dbsctr/test/{name}"
+        subprocess.run(["git", "switch", "-c", branch, "main"], cwd=self.repo, check=True, capture_output=True)
+        (self.repo / (file or f"source-{name}.txt")).write_text(content or f"source {name}\n")
+        subprocess.run(["git", "add", "."], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-m", f"source {name}"], cwd=self.repo, check=True, capture_output=True)
+        fixture.heads[name] = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True,
+                                             check=True, capture_output=True).stdout.strip()
+        subprocess.run(["git", "push", "origin", branch], cwd=self.repo, check=True, capture_output=True)
+        subprocess.run(["git", "switch", "main"], cwd=self.repo, check=True, capture_output=True)
+        if record:
+            self.batch_claim_record(fixture, name)
+        return f"refs/heads/{branch}"
+
+    def batch_claim_record(self, fixture, name, head=None, delivery=None):
+        (fixture.records / f"{name}.json").write_text(json.dumps({
+            "state": "completed", "delivery_intent": "draft_pr",
+            "delivery": {"branch": f"dbsctr/test/{delivery or name}",
+                         "published_feature_head": head or fixture.heads[delivery or name]},
+        }))
+
+    def batch_claim_advance(self, fixture, name):
+        """Push a new head to an existing source, as its own task would after a repair."""
+        branch = f"dbsctr/test/{name}"
+        subprocess.run(["git", "switch", branch], cwd=self.repo, check=True, capture_output=True)
+        (self.repo / f"source-{name}.txt").write_text(f"source {name} advanced\n")
+        subprocess.run(["git", "commit", "-am", f"advance {name}"], cwd=self.repo, check=True, capture_output=True)
+        fixture.heads[name] = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True,
+                                             check=True, capture_output=True).stdout.strip()
+        subprocess.run(["git", "push", "origin", branch], cwd=self.repo, check=True, capture_output=True)
+        subprocess.run(["git", "switch", "main"], cwd=self.repo, check=True, capture_output=True)
+        # The refreshed draft is a new completed delivery; the old head inherits nothing.
+        self.batch_claim_record(fixture, name)
+
+    def batch_claim(self, fixture, spec, ok=True, phase=None):
+        """Run one fixture operation in its own process, as every restart would."""
+        fixture.gates += 1
+        path = fixture.sandbox / f"claim-spec-{fixture.gates}.json"
+        path.write_text(json.dumps({"gate_log": str(fixture.sandbox / f"gate-{fixture.gates}.log"), **spec}))
+        if phase is not None:
+            fixture.phase.write_text(phase)
+        try:
+            result = run(self.repo, str(SCRIPT), str(path), script=fixture.driver, ok=ok, env=fixture.env)
+        finally:
+            fixture.phase.unlink(missing_ok=True)
+        return json.loads(result.stdout) if ok else result
+
+    def batch_claim_spawn(self, fixture, spec):
+        """Start one fixture operation without waiting, for a race against a held lock."""
+        fixture.gates += 1
+        path = fixture.sandbox / f"claim-spec-{fixture.gates}.json"
+        path.write_text(json.dumps({"gate_log": str(fixture.sandbox / f"gate-{fixture.gates}.log"), **spec}))
+        return subprocess.Popen([sys.executable, str(fixture.driver), str(SCRIPT), str(path)], cwd=self.repo,
+                                env=fixture.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def batch_claim_counts(self, fixture):
+        """Independent counts of evidence-gate calls and real ref-writer invocations."""
+        lines = lambda path: len(path.read_text().splitlines()) if path.exists() else 0
+        return (sum(lines(path) for path in fixture.sandbox.glob("gate-*.log")), lines(fixture.calls))
+
+    def batch_claim_tools(self, fixture):
+        """Per-batch readers and drivers shared by the frozen batch claim cases."""
+        batches = {}
+
+        def create(batch):
+            batches[batch] = json.loads(run(self.repo, "batch-create", "--batch-id", batch, "--github-account",
+                                            "owner", "--github-repository", "owner/repo", env=fixture.env).stdout)
+            return batches[batch]
+
+        def file(batch, suffix=""):
+            return fixture.records.parent / "batches" / f"{batch}{suffix}"
+
+        def selection(*members):
+            """Exact ref/head members: a source name, or its (name, head) when the head differs."""
+            return [{"ref": f"refs/heads/dbsctr/test/{member if isinstance(member, str) else member[0]}",
+                     "head": fixture.heads[member] if isinstance(member, str) else member[1]}
+                    for member in members]
+
+        def git(batch, *args):
+            return subprocess.check_output(["git", *args], cwd=batches[batch]["worktree"], text=True).strip()
+
+        def sealed(batch):
+            """Wait for the custodian to publish its drain seal after the CLI was lost."""
+            path = file(batch, ".drained")
+            deadline = time.time() + 15
+            while not path.is_file() and time.time() < deadline:
+                time.sleep(0.02)
+            return path
+
+        def keep(path, payload):
+            """Rewrite one record exactly as it was, with its owner-only mode."""
+            path.write_bytes(payload)
+            path.chmod(0o600)
+
+        def arguments(operation, batch, **spec):
+            return {"op": operation, "batch_id": batch, "policy": fixture.policy, "plan": fixture.plan, **spec}
+
+        def freeze(batch, members, ok=True, **spec):
+            return self.batch_claim(fixture, arguments("freeze", batch, members=members, **spec), ok=ok)
+
+        def land(batch, gate, ok=True, phase=None, **spec):
+            return self.batch_claim(fixture, arguments("land", batch, gate=gate, **spec), ok=ok, phase=phase)
+
+        def spawn(batch, gate, phase=None, **spec):
+            fixture.phase.unlink(missing_ok=True)
+            if phase is not None:
+                fixture.phase.write_text(phase)
+            return self.batch_claim_spawn(fixture, arguments("land", batch, gate=gate, **spec))
+
+        def records(batch, kind):
+            return sorted((json.loads(path.read_text())
+                           for path in (fixture.claims / batch / kind).glob("*.json")),
+                          key=lambda item: (item.get("position"), item.get("outcome")))
+
+        return SimpleNamespace(
+            create=create, file=file, selection=selection, git=git, sealed=sealed, keep=keep, freeze=freeze,
+            land=land, spawn=spawn,
+            view=lambda: self.batch_claim(fixture, {"op": "view"})["ready"],
+            status=lambda batch: self.batch_claim(fixture, {"op": "status", "batch_id": batch}),
+            record=lambda batch: json.loads(file(batch, ".json").read_text()),
+            records=records,
+            # Reflog order is newest first; the cases read landings chronologically.
+            moves=lambda batch: [
+                line for line in git(batch, "reflog", "--format=%gs", batches[batch]["branch"]).splitlines()
+                if "Fast-forward" in line][::-1],
+            custody=lambda batch: (
+                file(batch, ".json").read_bytes(),
+                sorted((str(path.relative_to(fixture.claims)), path.read_bytes())
+                       for path in fixture.claims.rglob("*.json")),
+                git(batch, "show-ref"), self.batch_claim_counts(fixture)),
+            markers=lambda: sorted(
+                (path.name, path.read_bytes()) for path in (fixture.claims / "markers").glob("*.json")),
+        )
+
     def test_batch_local_recovery_after_killed_cli(self):
         bare = Path(self.temp.name) / "origin.git"
         subprocess.run(["git", "init", "--bare", str(bare)], check=True, capture_output=True)
@@ -8735,47 +9028,13 @@ class DbsctrctlTest(unittest.TestCase):
         subprocess.run(["git", "switch", "main"], cwd=self.repo, check=True, capture_output=True)
         env = {**isolated_env(), "HOME": str(Path(self.temp.name) / "home")}
         sandbox = Path(self.temp.name)
-        wrapper_dir = sandbox / "git-wrapper"
-        wrapper_dir.mkdir()
         phase = sandbox / "kill-phase"
-        wrapper = wrapper_dir / "git"
-        real_git = shutil.which("git")
-        wrapper.write_text(f"""#!{sys.executable}
-import os, signal, subprocess, sys
-from pathlib import Path
-args = sys.argv[1:]
-target = Path({str(phase)!r})
-if args[:3] == ["merge", "--ff-only", "--no-overwrite-ignore"] and target.is_file():
-    state = target.read_text()
-    custody = os.getppid()
-    cli = int(subprocess.check_output(["ps", "-o", "ppid=", "-p", str(custody)]))
-    if state == "failure":
-        sys.exit(97)
-    if state == "after":
-        subprocess.run([{real_git!r}, *args], check=True)
-    if state == "during":
-        if Path("/proc/self/fd").is_dir():
-            for entry in Path("/proc/self/fd").iterdir():
-                try:
-                    assert not os.readlink(entry).endswith("/batch-crash.lock")
-                except FileNotFoundError:
-                    pass
-        os.kill(cli, signal.SIGKILL)
-        for _ in range(250):
-            if target.with_suffix(".release").exists():
-                subprocess.run([{real_git!r}, *args], check=True)
-                sys.exit(0)
-            __import__("time").sleep(.02)
-        sys.exit(98)
-    os.kill(cli, signal.SIGKILL)
-    sys.exit(97)
-os.execv({real_git!r}, [{real_git!r}, *args])
-""")
-        wrapper.chmod(0o700)
-        env["PATH"] = str(wrapper_dir) + os.pathsep + env["PATH"]
+        self.interrupting_git(sandbox, phase, "/batch-crash.lock")
+        env["PATH"] = str(sandbox / "git-wrapper") + os.pathsep + env["PATH"]
         a, b = "dbsctr/test/cycle-1", "dbsctr/test/cycle-2"
         cmd = ("batch-integrate", "--batch-id", "crash")
         ordered = ("--source", a, "--source", b)
+        real_git = shutil.which("git")
         value = json.loads(run(self.repo, "batch-create", "--batch-id", "crash",
                                "--github-account", "owner", "--github-repository", "owner/repo",
                                env=env).stdout)
@@ -8884,6 +9143,842 @@ os.execv({real_git!r}, [{real_git!r}, *args])
         self.assertEqual(read_git("rev-parse", "HEAD"), final["sources"][-1]["merge"])
         self.assertFalse(pending.exists())
         recovers_as("no_pending")
+
+    def test_batch_frozen_claim_lands_each_tested_member_once(self):
+        fixture = self.batch_claim_fixture("a", "b")
+        tools = self.batch_claim_tools(fixture)
+        b, head = "refs/heads/dbsctr/test/b", fixture.heads
+
+        # Admission starts red: a duplicate, missing, ineligible, replaced or conflicting
+        # selection leaves the batch, its tip and every source untouched.
+        admitted = tools.create("admit")
+        self.batch_claim_delivery(fixture, "unrecorded", record=False)
+        for number in (1, 2):
+            self.batch_claim_delivery(fixture, f"clash-{number}", file="clashing.txt", content=f"{number}\n")
+        # One delivery may be recorded more than once. Those records describe it only while
+        # they agree on what admission reads; otherwise the source is ambiguous and not ready.
+        self.batch_claim_delivery(fixture, "ambiguous")
+        (fixture.records / "ambiguous-again.json").write_text(json.dumps({
+            "state": "completed", "delivery_intent": "draft_pr",
+            "delivery": {"branch": "dbsctr/test/ambiguous", "published_feature_head": fixture.heads["ambiguous"]},
+            "applicability_plan": {"graphify": {"another": "selection"}},
+        }))
+        for members, message in (
+                (tools.selection("a", "a"), "claim members must be 1-32 distinct"),
+                ([{"ref": "refs/heads/dbsctr/test/missing", "head": head["a"]}], "dbsctrctl: fatal"),
+                (tools.selection("unrecorded"), "not one completed DBSCTR draft-PR delivery"),
+                (tools.selection("ambiguous"), "not one completed DBSCTR draft-PR delivery"),
+                ([{"ref": b, "head": head["a"]}], "batch source drifted"),
+                (tools.selection("clash-1", "clash-2"), "batch trial merge conflict"),
+        ):
+            self.assertIn(message, tools.freeze("admit", members, ok=False).stderr)
+            self.assertFalse(fixture.claims.exists())
+            self.assertEqual(tools.git("admit", "rev-parse", "HEAD"), admitted["base"])
+
+        created = tools.create("claim")
+        origin_tip = created["base"]
+
+        def by_ref(item):
+            return item["ref"]
+
+        def digest(value):
+            return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+        self.assertEqual(sorted(tools.view(), key=by_ref),
+                         sorted(tools.selection("a", "b", "clash-1", "clash-2"), key=by_ref))
+        self.assertNotIn("refs/heads/dbsctr/test/ambiguous", [item["ref"] for item in tools.view()])
+        frozen = tools.freeze("claim", tools.selection("a", "b"))
+        self.assertEqual((frozen["generation"], frozen["initial_tip"]), (1, origin_tip))
+        record = tools.record("claim")
+        checkpoint = json.loads((fixture.claims / "claim/checkpoints/1.json").read_text())
+        self.assertEqual((record["schema_version"], record["generation"], record["sources"]), (3, 1, []))
+        self.assertEqual(record["claim_digest"], digest(checkpoint))
+        self.assertEqual((checkpoint["members"], checkpoint["policy_digest"], checkpoint["plan_digest"]),
+                         (tools.selection("a", "b"), digest(fixture.policy), digest(fixture.plan)))
+        self.assertEqual(len(tools.markers()), 2)
+        self.assertEqual({(json.loads(data)["ref"], json.loads(data)["head"]) for _, data in tools.markers()},
+                         {(item["ref"], item["head"]) for item in tools.selection("a", "b")})
+        self.assertEqual({(json.loads(data)["batch_id"], json.loads(data)["generation"], json.loads(data)["claim_digest"])
+                          for _, data in tools.markers()}, {("claim", 1, record["claim_digest"])})
+        self.assertEqual({path.stat().st_mode & 0o777 for path in (fixture.claims / "markers").glob("*.json")},
+                         {0o600})
+
+        def preview(tip, sources):
+            """The unclaimed batch_preview_digest shape, recomputed without the helper."""
+            return digest({
+                "schema_version": 1, "kind": "dbsctr-batch-preview", "repository": "owner/repo",
+                "origin": str(fixture.bare), "batch_id": "claim", "batch_branch": created["branch"],
+                "base": origin_tip, "integration_tip": tip, "sources": sources})
+
+        # The whole-list digest pins the order. It never stands in for a one-member apply.
+        self.assertEqual(checkpoint["preview_digest"], preview(
+            origin_tip, [["dbsctr/test/a", head["a"]], ["dbsctr/test/b", head["b"]]]))
+
+        # C arrives and its notification repeats: only the next-selection view shows it.
+        self.batch_claim_delivery(fixture, "c")
+        self.batch_claim_record(fixture, "c-repeated", delivery="c")
+        deferred = sorted(tools.selection("c", "clash-1", "clash-2"), key=by_ref)
+        self.assertEqual(tools.view(), deferred)
+        self.assertEqual(tools.view(), deferred)
+        for members in (tools.selection("b", "a"), tools.selection("a", "c"), tools.selection("a")):
+            self.assertIn("open frozen claim", tools.freeze("claim", members, ok=False).stderr)
+        self.assertEqual(tools.record("claim"), record)
+
+        # A lands once. Git moves the ref, then the caller loses the response.
+        lost = tools.land("claim", {"0": {"echo": True}}, ok=False, phase="after")
+        self.assertEqual(lost.returncode, -9)
+        first = tools.git("claim", "rev-parse", "HEAD")
+        self.assertEqual(tools.git("claim", "show", "-s", "--format=%P", first).split(), [origin_tip, head["a"]])
+        self.assertEqual(tools.moves("claim"), [f"merge {first}: Fast-forward"])
+        self.assertEqual(tools.record("claim"), record)
+        unresolved = tools.custody("claim")
+        self.assertEqual(tools.status("claim")["status"], "unsettled")
+        for arguments, message in (
+                (("batch-integrate", "--batch-id", "claim", "--source", "dbsctr/test/b", "--manual"),
+                 "claimed batch custody refuses ordinary integration"),
+                (("batch-integrate", "--batch-id", "claim", "--source", "dbsctr/test/b",
+                  "--expected-preview-digest", "0" * 64), "claimed batch custody refuses ordinary integration"),
+                (("batch-integrate", "--batch-id", "claim", "--recover-local"),
+                 "claimed batch custody refuses ordinary integration"),
+                (("batch-finalize", "--batch-id", "claim"), "batch recovery required before another operation"),
+                (("batch-publish", "--batch-id", "claim", "--confirm", "claim"),
+                 "batch recovery required before another operation"),
+        ):
+            self.assertIn(message, run(self.repo, *arguments, env=fixture.env, ok=False).stderr)
+            self.assertEqual(tools.custody("claim"), unresolved)
+
+        # Recover twice: one invocation, one move, one proven prefix, no duplicate result.
+        recovered = tools.land("claim", None)
+        self.assertEqual((recovered["status"], recovered["recovery"]), ("recovered", "reconciled"))
+        self.assertEqual(tools.moves("claim"), [f"merge {first}: Fast-forward"])
+        self.assertEqual(tools.record("claim")["sources"],
+                         [{"branch": "dbsctr/test/a", "sha": head["a"], "merge": first}])
+        self.assertEqual([item["outcome"] for item in tools.records("claim", "resolutions")], ["landed"])
+        self.assertEqual((len(tools.records("claim", "qualifications")),
+                          len(tools.records("claim", "authorizations"))), (1, 1))
+        self.assertEqual(self.batch_claim_counts(fixture), (1, 1))
+        waiting = tools.land("claim", {"1": {"echo": True, "binding": {"base": origin_tip}}})
+        self.assertEqual((waiting["status"], waiting["position"]), ("waiting", 1))
+        settled = tools.custody("claim")
+        self.assertEqual([item["outcome"] for item in tools.records("claim", "resolutions")], ["landed"])
+        qualification, authorization = (tools.records("claim", kind)[0]
+                                        for kind in ("qualifications", "authorizations"))
+        self.assertEqual(authorization["member_preview_digest"],
+                         preview(origin_tip, [["dbsctr/test/a", head["a"]]]))
+        self.assertNotEqual(authorization["member_preview_digest"], checkpoint["preview_digest"])
+        self.assertEqual({name: qualification[name] for name in (
+            "position", "base", "head", "tested_oid", "tested_parents", "plan_digest")}, {
+            "position": 0, "base": origin_tip, "head": head["a"], "tested_oid": first,
+            "tested_parents": [origin_tip, head["a"]], "plan_digest": checkpoint["plan_digest"]})
+        self.assertEqual(qualification["checks"], [
+            {"check_id": "code-scanning", "definition_digest": "2" * 64, "producer": "code-scanning",
+             "run_id": 11, "job_id": 101, "attempt": 1, "conclusion": "success"},
+            {"check_id": "linux/test", "definition_digest": "1" * 64, "producer": "dagger-local",
+             "run_id": 10, "job_id": 100, "attempt": 1, "conclusion": "success"}])
+        self.assertEqual((authorization["qualification_digest"], authorization["candidate"]),
+                         (digest(qualification), first))
+
+        # B's green at O is refused without failing B. Each dimension varies alone.
+        for variation in (
+                {"binding": {"landing_ref": "refs/heads/rnd/batch/other"}},             # ref
+                {"binding": {"head": head["c"]}},                                       # head
+                {"binding": {"tested_oid": origin_tip}},                                # object
+                {"binding": {"tested_parents": [head["b"], first]}},                    # parent order
+                {"drop": ["code-scanning"]},                                            # check coverage
+                {"check": {"linux/test": {"definition_digest": "3" * 64}}},             # definition
+                {"check": {"code-scanning": {"producer": "untrusted"}}},                # producer
+                {"plan_digest": "4" * 64},                                              # plan
+                {"binding": {"generation": 2}},                                        # generation
+                {"check": {"linux/test": {"run_id": 99}}},                              # run
+                {"check": {"linux/test": {"attempt": 0}}},                              # attempt
+                {"check": {"linux/test": {"conclusion": "cancelled"}}},                 # conclusion
+        ):
+            self.assertEqual(tools.land("claim", {"1": {"echo": True, **variation}})["status"], "waiting")
+            after = tools.custody("claim")
+            self.assertEqual((after[:3], after[3][1]), (settled[:3], settled[3][1]))
+        landed = tools.land("claim", {"1": {"echo": True}})
+        self.assertEqual((landed["status"], landed["claim"]), ("landed", "closed"))
+        second = tools.git("claim", "rev-parse", "HEAD")
+        self.assertEqual(tools.git("claim", "show", "-s", "--format=%P", second).split(), [first, head["b"]])
+        self.assertEqual(tools.git("claim", "rev-parse", "refs/remotes/origin/dbsctr/test/b"), head["b"])
+        self.assertEqual((len(tools.moves("claim")), self.batch_claim_counts(fixture)[1]), (2, 2))
+        self.assertEqual([item["branch"] for item in tools.record("claim")["sources"]],
+                         ["dbsctr/test/a", "dbsctr/test/b"])
+        self.assertEqual(tools.markers(), [])
+        authorizations = tools.records("claim", "authorizations")
+        self.assertEqual(authorizations[-1]["member_preview_digest"],
+                         preview(first, [["dbsctr/test/b", head["b"]]]))
+        landed = [item for item in tools.records("claim", "resolutions") if item["outcome"] == "landed"]
+        self.assertEqual([(item["position"], item["tip"], item["reason"]) for item in landed],
+                         [(0, first, "verified"), (1, second, "verified")])
+        self.assertEqual([item["authorization_digest"] for item in landed],
+                         [digest(item) for item in authorizations])
+        self.assertEqual(tools.status("claim"), {
+            "batch_id": "claim", "claim_digest": record["claim_digest"], "generation": 1,
+            "outcome": "landed", "position": 2, "reason": None, "status": "closed"})
+
+        # After settlement only the ordinary operator route remains; nothing is published.
+        tree = Path(created["worktree"])
+        (tree / "unrecorded.txt").write_text("kept\n")
+        self.assertIn("batch is not ready for publication", run(
+            self.repo, "batch-publish", "--batch-id", "claim", "--confirm", "claim",
+            env=fixture.env, ok=False).stderr)
+        (tree / "unrecorded.txt").unlink()
+        self.assertNotIn("rnd/batch/claim", subprocess.check_output(
+            ["git", "show-ref"], cwd=fixture.bare, text=True))
+
+        # A fresh generation on the same owned ref selects C at T2.
+        self.assertEqual(tools.view(), deferred)
+        again = tools.freeze("claim", tools.selection("c"))
+        self.assertEqual((again["generation"], again["initial_tip"]), (2, second))
+        landed = tools.land("claim", {"0": {"echo": True}})
+        third = tools.git("claim", "rev-parse", "HEAD")
+        self.assertEqual((landed["status"], landed["claim"]), ("landed", "closed"))
+        self.assertEqual(tools.git("claim", "show", "-s", "--format=%P", third).split(), [second, head["c"]])
+        self.assertEqual(tools.git("claim", "symbolic-ref", "--short", "HEAD"), created["branch"])
+        self.assertEqual(tools.git("claim", "rev-parse", "refs/remotes/origin/dbsctr/test/a"), head["a"])
+        self.assertEqual((len(tools.moves("claim")), self.batch_claim_counts(fixture)), (3, (16, 3)))
+
+    def test_batch_frozen_claim_holds_uncertain_custody(self):
+        fixture = self.batch_claim_fixture("a", "b", "c", "d", "e", "f", "g", "h", "early", "shared")
+        tools = self.batch_claim_tools(fixture)
+        head, echo = fixture.heads, {"echo": True}
+
+        def digest(value):
+            return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+        # Interrupted after authorization but before the intent: proven unissued and resolved once.
+        tools.create("claim")
+        tools.freeze("claim", tools.selection("a", "b"))
+        killed = tools.land("claim", {"0": echo}, ok=False, crash_after=[["batch_claim_store", 2]])
+        self.assertEqual(killed.returncode, -9)
+        self.assertEqual((len(tools.records("claim", "qualifications")),
+                          len(tools.records("claim", "authorizations"))), (1, 1))
+        self.assertFalse(tools.file("claim", ".pending").exists())
+        self.assertEqual(tools.moves("claim"), [])
+        self.assertEqual(tools.land("claim", None), {
+            "batch_id": "claim", "claim": "open", "generation": 1, "recovery": "not_issued",
+            "status": "recovered"})
+        self.assertEqual(tools.land("claim", None), {"batch_id": "claim", "status": "unavailable"})
+        issued = tools.records("claim", "resolutions")
+        self.assertEqual([(item["outcome"], item["position"], item["authorization_digest"] is not None)
+                          for item in issued], [("not_issued", 0, True)])
+        self.assertEqual(self.batch_claim_counts(fixture)[1], 0)
+        # A fresh attempt needs a fresh authorization.
+        self.assertEqual(tools.land("claim", {"0": echo})["status"], "landed")
+        self.assertEqual([item["outcome"] for item in tools.records("claim", "resolutions")],
+                         ["landed", "not_issued"])
+        self.assertEqual(len(tools.records("claim", "authorizations")), 2)
+        for arguments in (("batch-finalize", "--batch-id", "claim"),
+                          ("batch-publish", "--batch-id", "claim", "--confirm", "claim")):
+            self.assertIn("open generation or unsettled effect", run(
+                self.repo, *arguments, env=fixture.env, ok=False).stderr)
+
+        # Interrupted after the record was replaced but before the cursor was acknowledged.
+        first = tools.git("claim", "rev-parse", "HEAD")
+        killed = tools.land("claim", {"1": echo}, ok=False, crash_after=[["private_json", 2]])
+        self.assertEqual(killed.returncode, -9)
+        second = tools.git("claim", "rev-parse", "HEAD")
+        self.assertEqual(tools.record("claim")["sources"][-1]["merge"], second)
+        self.assertTrue(tools.file("claim", ".pending").exists())
+        self.assertEqual(tools.land("claim", None), {
+            "batch_id": "claim", "claim": "closed", "generation": 1, "recovery": "already_committed",
+            "status": "recovered"})
+        self.assertEqual(tools.land("claim", None)["status"], "closed")
+        self.assertEqual(tools.moves("claim"), [f"merge {first}: Fast-forward", f"merge {second}: Fast-forward"])
+        self.assertEqual([item["outcome"] for item in tools.records("claim", "resolutions")],
+                         ["landed", "not_issued", "landed"])
+        self.assertFalse(tools.file("claim", ".pending").exists())
+
+        # A drained no-op is recorded once and never replayed; a retry needs fresh evidence.
+        tools.create("noop")
+        tools.freeze("noop", tools.selection("c"))
+        base = tools.record("noop")["base"]
+        refused = tools.land("noop", {"0": echo}, ok=False, phase="failure")
+        self.assertIn("batch ref writer failed", refused.stderr)
+        self.assertEqual((tools.git("noop", "rev-parse", "HEAD"), tools.moves("noop")), (base, []))
+        self.assertEqual([item["outcome"] for item in tools.records("noop", "resolutions")], ["not_applied"])
+        self.assertFalse(tools.file("noop", ".pending").exists())
+        killed = tools.land("noop", {"0": echo}, ok=False, phase="before")
+        self.assertEqual(killed.returncode, -9)
+        self.assertEqual(tools.git("noop", "rev-parse", "HEAD"), base)
+        self.assertEqual(tools.land("noop", None)["recovery"], "not_applied")
+        self.assertEqual([item["outcome"] for item in tools.records("noop", "resolutions")],
+                         ["not_applied", "not_applied"])
+        self.assertEqual(len(tools.records("noop", "authorizations")), 2)
+        self.assertEqual(tools.land("noop", {"0": echo})["status"], "landed")
+        self.assertEqual(len(tools.moves("noop")), 1)
+
+        # An intent without a seal holds: no replay, next member, takeover or ordinary writer.
+        tools.create("hold")
+        tools.freeze("hold", tools.selection("e"))
+        killed = tools.land("hold", {"0": echo}, ok=False, crash_after=[["private_json", 1]])
+        self.assertEqual((killed.returncode, tools.file("hold", ".drained").exists()), (-9, False))
+        held = tools.custody("hold")
+        for arguments in (("batch-integrate", "--batch-id", "hold", "--recover-local"),
+                          ("batch-finalize", "--batch-id", "hold"),
+                          ("batch-publish", "--batch-id", "hold", "--confirm", "hold")):
+            run(self.repo, *arguments, env=fixture.env, ok=False)
+            self.assertIn("drainage is unconfirmed", tools.land("hold", {"0": echo}, ok=False).stderr)
+            self.assertEqual(tools.custody("hold"), held)
+            self.assertEqual(tools.status("hold")["status"], "unsettled")
+
+        # Writer custody survives its CLI: a concurrent recovery waits for the lock, then settles once.
+        tools.create("during")
+        tools.freeze("during", tools.selection("d"))
+        base = tools.record("during")["base"]
+        writer = tools.spawn("during", {"0": echo}, phase="during")
+        processes = []
+        try:
+            self.assertEqual(writer.wait(timeout=15), -9)
+            self.assertTrue(tools.file("during", ".pending").is_file())
+            processes.append(tools.spawn("during", None))
+            with self.assertRaises(subprocess.TimeoutExpired):
+                processes[0].communicate(timeout=0.35)
+            self.assertEqual(tools.git("during", "rev-parse", "HEAD"), base)
+            with (fixture.records.parent / "locks/batch-during.lock").open("rb") as lock:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            fixture.phase.with_suffix(".release").touch()
+            fixture.phase.unlink(missing_ok=True)
+            outputs = [process.communicate(timeout=15) for process in processes]
+        self.assertEqual([process.returncode for process in processes], [0])
+        self.assertEqual([json.loads(out)["recovery"] for out, _err in outputs], ["reconciled"])
+        self.assertEqual(len(tools.moves("during")), 1)
+        self.assertFalse(tools.file("during", ".pending").exists())
+
+        # Unresolved custody: every contradiction holds with zero further calls and nothing replaced.
+        tools.create("unresolved")
+        tools.freeze("unresolved", tools.selection("f"))
+        self.assertEqual(tools.land("unresolved", {"0": echo}, ok=False, phase="after").returncode, -9)
+        landed = tools.git("unresolved", "rev-parse", "HEAD")
+        pending, drained = tools.file("unresolved", ".pending"), tools.sealed("unresolved")
+        directory = fixture.claims / "unresolved/authorizations"
+        authorization = tools.records("unresolved", "authorizations")[0]
+        original = directory / f"{digest(authorization)}.json"
+        forged = directory / f"{digest({**authorization, 'candidate': head['f']})}.json"
+        aside = pending.with_suffix(".aside")
+        kept, proof, sealed = original.read_bytes(), drained.read_bytes(), pending.read_bytes()
+        altered = json.loads(sealed)
+        altered["body"]["nonce"] = "0" * 64
+
+        def denies(message, tamper, restore):
+            """Tamper with one custody record: recovery holds and nothing else moves."""
+            tamper()
+            before = tools.custody("unresolved")
+            self.assertIn(message, tools.land("unresolved", None, ok=False).stderr)
+            self.assertEqual(tools.custody("unresolved"), before)
+            restore()
+
+        def forge():
+            original.unlink()
+            tools.keep(forged, (json.dumps({**authorization, "candidate": head["f"]},
+                                           sort_keys=True, separators=(",", ":")) + "\n").encode())
+
+        denies("no single matching authorization", original.unlink, lambda: tools.keep(original, kept))
+        denies("do not match", forge, lambda: (forged.unlink(), tools.keep(original, kept)))
+        denies("drainage is unconfirmed", lambda: tools.keep(drained, b"0" * 64 + b"\n"),
+               lambda: tools.keep(drained, proof))
+        denies("drainage is unconfirmed", drained.unlink, lambda: tools.keep(drained, proof))
+        denies("intent identity", lambda: tools.keep(pending, json.dumps(altered).encode()),
+               lambda: tools.keep(pending, sealed))
+        denies("unexplained", lambda: tools.git("unresolved", "reset", "--hard", head["f"]),
+               lambda: tools.git("unresolved", "reset", "--hard", landed))
+        denies("drain seal has no intent", lambda: pending.rename(aside), lambda: aside.rename(pending))
+        self.assertEqual(tools.land("unresolved", None)["recovery"], "reconciled")
+        self.assertEqual(tools.moves("unresolved"), [f"merge {landed}: Fast-forward"])
+
+        # After settlement only the ordinary operator route can be considered; nothing is published.
+        tree = Path(tools.record("unresolved")["worktree"])
+        (tree / "unrecorded.txt").write_text("kept\n")
+        for arguments, message in (
+                (("batch-finalize", "--batch-id", "unresolved"), "no selected Graphify version"),
+                (("batch-record-dvc-push", "--batch-id", "unresolved", "--head", landed, "--evidence", "none"),
+                 "does not require DVC push evidence"),
+                (("batch-publish", "--batch-id", "unresolved", "--confirm", "unresolved"),
+                 "batch is not ready for publication"),
+                (("batch-integrate", "--batch-id", "unresolved", "--source", "dbsctr/test/g", "--manual"),
+                 "claimed batch custody refuses ordinary integration"),
+        ):
+            self.assertIn(message, run(self.repo, *arguments, env=fixture.env, ok=False).stderr)
+        self.assertEqual(tools.record("unresolved")["schema_version"], 3)
+        self.assertNotIn("rnd/batch/", subprocess.check_output(["git", "show-ref"], cwd=fixture.bare, text=True))
+
+        # Two processes on one batch: the lock serializes them and a member is never written twice.
+        tools.create("race")
+        tools.freeze("race", tools.selection("g", "h"))
+        release = fixture.sandbox / "gate-release"
+        calls = self.batch_claim_counts(fixture)[0]
+        blocked = tools.spawn("race", {"0": echo}, gate_release=str(release))
+        deadline = time.time() + 15
+        while self.batch_claim_counts(fixture)[0] == calls and time.time() < deadline:
+            time.sleep(0.02)
+        # The first owner is inside its evidence call, holding the batch lock.
+        self.assertEqual(self.batch_claim_counts(fixture)[0], calls + 1)
+        rival = tools.spawn("race", {"0": echo})
+        try:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                rival.communicate(timeout=0.35)
+        finally:
+            release.touch()
+            outputs = [process.communicate(timeout=15) for process in (blocked, rival)]
+        self.assertEqual([process.returncode for process in (blocked, rival)], [0, 0])
+        self.assertEqual([json.loads(out)["status"] for out, _err in outputs], ["landed", "unavailable"])
+        self.assertEqual(len(tools.moves("race")), 1)
+        logs = sorted(fixture.sandbox.glob("claim-spec-*.json"), key=lambda path: int(path.stem.split("-")[-1]))
+        self.assertEqual([[json.loads(line)[0] for line in Path(
+            json.loads(path.read_text())["gate_log"]).read_text().splitlines()] for path in logs[-2:]], [[0], [1]])
+
+        # Two recoveries of one lost response: exactly one reconciles and neither writes.
+        self.assertEqual(tools.land("race", {"1": echo}, ok=False, phase="after").returncode, -9)
+        recoveries = [tools.spawn("race", None), tools.spawn("race", None)]
+        outputs = [process.communicate(timeout=15) for process in recoveries]
+        self.assertEqual([process.returncode for process in recoveries], [0, 0])
+        self.assertEqual(sorted(json.loads(out)["status"] for out, _err in outputs), ["closed", "recovered"])
+        self.assertEqual(len(tools.moves("race")), 2)
+
+        # Different batch IDs exclude each other on a shared source, even across an
+        # interrupted acquisition. A changed head never transfers a marker.
+        held = len(tools.markers())
+        tools.create("holder")
+        tools.freeze("holder", tools.selection("shared"))
+        for batch in ("taker", "rival", "thief"):
+            tools.create(batch)
+        killed = tools.freeze("taker", tools.selection("early", "shared"), ok=False,
+                              crash_after=[["batch_claim_acquire", 1]])
+        self.assertEqual((killed.returncode, tools.record("taker")["schema_version"]), (-9, 2))
+        self.assertEqual(len(tools.markers()), held + 2)
+        self.assertIn("frozen by another claim", tools.freeze("rival", tools.selection("early"), ok=False).stderr)
+        self.assertIn("frozen by another claim",
+                      tools.freeze("taker", tools.selection("early", "shared"), ok=False).stderr)
+        self.assertEqual(len(tools.markers()), held + 1)
+        # Each refused admission already spent its checkpoint, so admission takes a fresh generation.
+        self.assertEqual(tools.freeze("rival", tools.selection("early"))["generation"], 2)
+        self.assertIn("frozen by another claim", tools.freeze("taker", tools.selection("early"), ok=False).stderr)
+        self.assertEqual(len(tools.markers()), held + 2)
+        self.batch_claim_advance(fixture, "shared")
+        shared = ("shared", fixture.heads["shared"])
+        self.assertIn("frozen by another claim", tools.freeze("thief", tools.selection(shared), ok=False).stderr)
+        invalidated = tools.land("holder", {"0": echo})
+        self.assertEqual((invalidated["status"], invalidated["outcome"], invalidated["reason"]),
+                         ("closed", "invalidated", "member_changed"))
+        self.assertEqual((tools.moves("holder"), tools.record("holder")["sources"]), ([], []))
+        resolution = tools.records("holder", "resolutions")[0]
+        self.assertEqual((resolution["position"], resolution["authorization_digest"]), (0, None))
+        self.assertEqual(len(tools.markers()), held + 1)
+        self.assertEqual(tools.freeze("thief", tools.selection(shared))["generation"], 2)
+        self.assertEqual(len(tools.markers()), held + 2)
+
+    def test_batch_frozen_claim_refusals_retain_custody(self):
+        fixture = self.batch_claim_fixture(*(f"s{number}" for number in range(1, 18)))
+        tools = self.batch_claim_tools(fixture)
+        echo = {"echo": True}
+
+        # The check plan and policy are closed, bounded inputs; none is read from a batch or environment.
+        obligation = fixture.plan[0]
+        for plan, policy in (([], fixture.policy), ([obligation, obligation], fixture.policy),
+                             ([{**obligation, "producer": "x" * 513}], fixture.policy),
+                             ([{**obligation, "extra": 1}], fixture.policy), (fixture.plan, [])):
+            refused = tools.freeze("unchecked", tools.selection("s1"), ok=False, plan=plan, policy=policy)
+            self.assertIn("claim policy or check plan is invalid", refused.stderr)
+        self.assertFalse(tools.file("unchecked").exists())
+
+        # A confirmed current failure of B closes the claim, retains A and returns B to its task.
+        tools.create("failure")
+        tools.freeze("failure", tools.selection("s1", "s2"))
+        tools.land("failure", {"0": echo})
+        first = tools.git("failure", "rev-parse", "HEAD")
+        writers = self.batch_claim_counts(fixture)[1]
+        failed = tools.land("failure", {"1": {"echo": True, "check": {"linux/test": {"conclusion": "failure"}}}})
+        self.assertEqual((failed["status"], failed["outcome"], failed["reason"]),
+                         ("closed", "failed", "check_failed"))
+        resolution = [item for item in tools.records("failure", "resolutions") if item["outcome"] == "failed"]
+        self.assertEqual([(item["position"], item["authorization_digest"], item["tip"]) for item in resolution],
+                         [(1, None, first)])
+        self.assertEqual([item["branch"] for item in tools.record("failure")["sources"]], ["dbsctr/test/s1"])
+        self.assertEqual((tools.moves("failure"), self.batch_claim_counts(fixture)[1]),
+                         ([f"merge {first}: Fast-forward"], writers))
+        self.assertEqual(len(tools.markers()), 0)
+        self.assertIn({"ref": "refs/heads/dbsctr/test/s2", "head": fixture.heads["s2"]}, tools.view())
+
+        # A member-time conflict closes the same way; the proven prefix stays.
+        self.batch_claim_delivery(fixture, "clash-s3", file="source-s3.txt", content="clashes with s3\n")
+        tools.create("conflict")
+        tools.freeze("conflict", tools.selection("s3", "s4"))
+        tools.land("conflict", {"0": echo})
+        fixture.env["CLAIM_CLASH"] = fixture.heads["clash-s3"]
+        try:
+            conflicted = tools.land("conflict", {"1": echo}, phase="conflict")
+        finally:
+            del fixture.env["CLAIM_CLASH"]
+        self.assertEqual((conflicted["status"], conflicted["outcome"], conflicted["reason"]),
+                         ("closed", "failed", "conflict"))
+        self.assertEqual([item["branch"] for item in tools.record("conflict")["sources"]], ["dbsctr/test/s3"])
+        self.assertEqual(len(tools.moves("conflict")), 1)
+
+        # Drift after A invalidates the claim before B is tested. A stays; nothing compensates.
+        tools.create("drift")
+        tools.freeze("drift", tools.selection("s5", "s6"))
+        tools.land("drift", {"0": echo})
+        (self.repo / "tracked.txt").write_text("base moved\n")
+        subprocess.run(["git", "commit", "-am", "outside base advance"], cwd=self.repo, check=True, capture_output=True)
+        subprocess.run(["git", "push", "origin", "main"], cwd=self.repo, check=True, capture_output=True)
+        before = self.batch_claim_counts(fixture)
+        drifted = tools.land("drift", {"1": echo})
+        self.assertEqual((drifted["status"], drifted["outcome"], drifted["reason"]),
+                         ("closed", "invalidated", "base_drift"))
+        self.assertEqual([item["branch"] for item in tools.record("drift")["sources"]], ["dbsctr/test/s5"])
+        self.assertEqual(self.batch_claim_counts(fixture), before)
+
+        # An outsider advancing the landing ref is never reinterpreted as an owned result.
+        tools.create("outside")
+        tools.freeze("outside", tools.selection("s7", "s8"))
+        tools.land("outside", {"0": echo})
+        owned = tools.git("outside", "rev-parse", "HEAD")
+        tools.git("outside", "commit", "--allow-empty", "-m", "outside writer")
+        advanced = tools.git("outside", "rev-parse", "HEAD")
+        outside = tools.land("outside", {"1": echo})
+        self.assertEqual((outside["status"], outside["outcome"], outside["reason"]),
+                         ("closed", "invalidated", "tip_advanced"))
+        self.assertEqual((tools.git("outside", "rev-parse", "HEAD"),
+                          [item["merge"] for item in tools.record("outside")["sources"]]), (advanced, [owned]))
+
+        # Schema 3 is outside the previous reader's schemas 1 and 2. Ordinary writers refuse it too.
+        self.assertEqual(tools.record("outside")["schema_version"], 3)
+        for arguments in (("batch-integrate", "--batch-id", "outside", "--source", "dbsctr/test/s7", "--manual"),
+                          ("batch-integrate", "--batch-id", "outside", "--source", "dbsctr/test/s8", "--preview"),
+                          ("batch-integrate", "--batch-id", "outside", "--recover-local")):
+            self.assertIn("claimed batch custody refuses ordinary integration", run(
+                self.repo, *arguments, env=fixture.env, ok=False).stderr)
+
+        # Malformed, oversized or unsupported custody is refused without being replaced.
+        tools.create("malformed")
+        tools.freeze("malformed", tools.selection("s9", "s10"))
+        checkpoint = fixture.claims / "malformed/checkpoints/1.json"
+        valid = checkpoint.read_bytes()
+        for payload, message in (
+                (b'{"schema_version": 1', "claim checkpoint is malformed"),
+                (b'{"schema_version": 1, "schema_version": 1}', "claim checkpoint is malformed"),
+                (json.dumps({**json.loads(valid), "extra": 1}).encode(), "claim checkpoint is invalid"),
+                (json.dumps({**json.loads(valid), "schema_version": 2}).encode(), "claim checkpoint is invalid"),
+                (b" " * (1024 * 1024 + 1), "claim checkpoint is too large"),
+        ):
+            checkpoint.write_bytes(payload)
+            before = tools.custody("malformed")
+            self.assertIn(message, tools.land("malformed", {"0": echo}, ok=False).stderr)
+            self.assertIn(message, self.batch_claim(
+                fixture, {"op": "status", "batch_id": "malformed"}, ok=False).stderr)
+            self.assertEqual(tools.custody("malformed"), before)
+        checkpoint.unlink()
+        self.assertIn("claim checkpoint is missing", tools.land("malformed", {"0": echo}, ok=False).stderr)
+        tools.keep(checkpoint, valid)
+        marker = [path for path in (fixture.claims / "markers").glob("*.json")
+                  if json.loads(path.read_text())["batch_id"] == "malformed"][0]
+        kept = marker.read_bytes()
+        marker.write_bytes(b"[]")
+        self.assertIn("claim marker is invalid", self.batch_claim(fixture, {"op": "view"}, ok=False).stderr)
+        self.assertEqual(marker.read_bytes(), b"[]")
+        tools.keep(marker, kept)
+        marker.chmod(0o644)
+        self.assertIn("claim marker is unsafe", self.batch_claim(fixture, {"op": "view"}, ok=False).stderr)
+        marker.unlink()
+        marker.symlink_to(checkpoint)
+        self.assertIn("claim marker is unsafe",
+                      self.batch_claim(fixture, {"op": "view"}, ok=False).stderr)
+        self.assertTrue(marker.is_symlink())
+        marker.unlink()
+        tools.keep(marker, kept)
+        self.assertEqual(tools.status("malformed")["status"], "open")
+        self.assertEqual(tools.moves("malformed"), [])
+        tools.land("malformed", {"0": echo})
+        held = tools.custody("malformed")
+
+        def untouched():
+            """Only the tampered marker differs: no record, ref, evidence call or writer call."""
+            after = tools.custody("malformed")
+            records = lambda custody: [item for item in custody[1] if not item[0].startswith("markers/")]
+            self.assertEqual((after[0], records(after), after[2], after[3]),
+                             (held[0], records(held), held[2], held[3]))
+
+        # Exclusive ownership is rechecked before an effect. A corrupt, lost or foreign marker
+        # holds the next member without asking for evidence or moving the ref.
+        foreign = json.dumps({**json.loads(kept), "generation": 2}, sort_keys=True).encode() + b"\n"
+        for payload, message in ((b"[]", "claim marker is invalid"), (None, "claim marker is missing"),
+                                 (foreign, "claim marker is held by another owner")):
+            if payload is None:
+                marker.unlink()
+            else:
+                tools.keep(marker, payload)
+            self.assertIn(message, tools.land("malformed", {"1": echo}, ok=False).stderr)
+            self.assertEqual(marker.read_bytes() if marker.exists() else None, payload)
+            untouched()
+        self.assertEqual([item["branch"] for item in tools.record("malformed")["sources"]],
+                         ["dbsctr/test/s9"])
+        tools.keep(marker, kept)
+        landed = tools.land("malformed", {"1": echo})
+        self.assertEqual((landed["status"], landed["claim"]), ("landed", "closed"))
+        self.assertEqual([item["branch"] for item in tools.record("malformed")["sources"]],
+                         ["dbsctr/test/s9", "dbsctr/test/s10"])
+        self.assertEqual(len(tools.moves("malformed")), 2)
+        self.assertEqual(tools.markers(), [])
+
+        # A slow producer returns to a changed world. Nothing tested against the old surroundings
+        # is authorized: the claim closes, or holds, before any record, evidence retry or ref move.
+        release = fixture.sandbox / "gate-release"
+
+        def marker_of(batch):
+            """The first exclusive marker of one claim."""
+            return [path for path in (fixture.claims / "markers").glob("*.json")
+                    if json.loads(path.read_text())["batch_id"] == batch][0]
+
+        def advance_base(_batch):
+            (self.repo / "tracked.txt").write_text("base moved during evidence\n")
+            subprocess.run(["git", "commit", "-am", "outside base advance"], cwd=self.repo, check=True,
+                           capture_output=True)
+            subprocess.run(["git", "push", "origin", "main"], cwd=self.repo, check=True, capture_output=True)
+
+        def during_gate(batch, members, change):
+            """Start one landing, change the world while the producer waits, then let it qualify."""
+            tools.create(batch)
+            tools.freeze(batch, tools.selection(*members))
+            calls = self.batch_claim_counts(fixture)[0]
+            release.unlink(missing_ok=True)
+            process = tools.spawn(batch, {"0": echo}, gate_release=str(release))
+            deadline = time.time() + 15
+            while self.batch_claim_counts(fixture)[0] == calls and time.time() < deadline:
+                time.sleep(0.02)
+            change(batch)
+            release.touch()
+            output, error = process.communicate(timeout=15)
+            return process.returncode, json.loads(output) if output else None, error, calls
+
+        for batch, members, change, reason in (
+                ("later", ("s13", "s14"), lambda _batch: self.batch_claim_advance(fixture, "s14"),
+                 "member_changed"),
+                ("current", ("s15", "s16"), lambda _batch: self.batch_claim_advance(fixture, "s15"),
+                 "member_changed"),
+                ("ineligible", ("s17",), lambda _batch: (fixture.records / "s17.json").unlink(),
+                 "member_ineligible"),
+                ("tip", ("s13",), lambda name: tools.git(
+                    name, "commit", "--allow-empty", "-m", "outside writer"), "tip_advanced"),
+                ("base", ("s13",), advance_base, "base_drift"),
+        ):
+            code, result, _error, calls = during_gate(batch, members, change)
+            self.assertEqual((code, result["status"], result["outcome"], result["reason"]),
+                             (0, "closed", "invalidated", reason))
+            self.assertEqual((tools.moves(batch), tools.records(batch, "qualifications"),
+                              tools.records(batch, "authorizations"), tools.record(batch)["sources"],
+                              self.batch_claim_counts(fixture)[0]), ([], [], [], [], calls + 1))
+            self.assertEqual([item["outcome"] for item in tools.records(batch, "resolutions")],
+                             ["invalidated"])
+        self.assertEqual(tools.git("tip", "show", "-s", "--format=%s", "HEAD"), "outside writer")
+
+        # Lost ownership during the same wait holds instead: nothing closes, lands or is asked again.
+        saved = {}
+
+        def lose(batch):
+            saved["path"], saved["bytes"] = marker_of(batch), marker_of(batch).read_bytes()
+            saved["path"].unlink()
+
+        code, result, error, calls = during_gate("marker", ("s13",), lose)
+        self.assertEqual((code, result), (1, None))
+        self.assertIn("claim marker is missing", error)
+        self.assertEqual((tools.status("marker")["status"], tools.moves("marker"),
+                          tools.records("marker", "qualifications"), self.batch_claim_counts(fixture)[0]),
+                         ("open", [], [], calls + 1))
+        tools.keep(saved["path"], saved["bytes"])
+        self.assertEqual(tools.land("marker", {"0": echo})["status"], "landed")
+
+        # An absent or unreadable gate is unavailable or waits before any admission or provider access.
+        tools.create("absent")
+        tools.freeze("absent", tools.selection("s11"))
+        before = tools.custody("absent")
+        self.assertEqual(tools.land("absent", None), {"batch_id": "absent", "status": "unavailable"})
+        self.assertEqual(tools.custody("absent"), before)
+
+        def retained():
+            """Batch bytes, records, refs and writer calls are unchanged; only the gate was asked."""
+            after = tools.custody("absent")
+            self.assertEqual((after[:3], after[3][1]), (before[:3], before[3][1]))
+
+        for rule in (None, {"reply": {"binding": {}}}, {"reply": "unreadable"},
+                     {"echo": True, "duplicate": ["linux/test"]}):
+            self.assertIn(tools.land("absent", {"0": rule})["status"], ("unavailable", "waiting"))
+            retained()
+        self.assertIn("claim policy or check plan changed", self.batch_claim(
+            fixture, {"op": "land", "batch_id": "absent", "policy": {"landing": "elsewhere"},
+                      "plan": fixture.plan, "gate": {"0": echo}}, ok=False).stderr)
+        retained()
+        self.assertEqual(tools.land("absent", {"0": echo})["status"], "landed")
+        self.assertNotIn("rnd/batch/", subprocess.check_output(["git", "show-ref"], cwd=fixture.bare, text=True))
+
+        # Unclaimed preview, recovery and composition are unchanged in the same repository.
+        tools.create("plain")
+        preview = json.loads(run(self.repo, "batch-integrate", "--batch-id", "plain", "--source",
+                                 "dbsctr/test/s12", "--preview", env=fixture.env).stdout)
+        applied = json.loads(run(self.repo, "batch-integrate", "--batch-id", "plain", "--source", "dbsctr/test/s12",
+                                 "--expected-preview-digest", preview["preview_digest"], env=fixture.env).stdout)
+        self.assertEqual([item["branch"] for item in applied["sources"]], ["dbsctr/test/s12"])
+        recovered = run(self.repo, "batch-integrate", "--batch-id", "plain", "--recover-local", env=fixture.env)
+        self.assertEqual((json.loads(recovered.stdout)["recovery"], tools.status("plain")["status"],
+                          tools.record("plain")["schema_version"]), ("no_pending", "unclaimed", 2))
+
+    def test_batch_frozen_claim_post_merge_guards(self):
+        fixture = self.batch_claim_fixture("p1", "p2", "p3", "p4", "p5", "p6")
+        tools = self.batch_claim_tools(fixture)
+        echo = {"echo": True}
+        failed = {"echo": True, "check": {"linux/test": {"conclusion": "failure"}}}
+        release = fixture.sandbox / "gate-release"
+
+        def marker_of(batch):
+            return [path for path in (fixture.claims / "markers").glob("*.json")
+                    if json.loads(path.read_text())["batch_id"] == batch][0]
+
+        # 1. Pending recovery must hold if a source marker is missing or tampered.
+        tools.create("rec")
+        tools.freeze("rec", tools.selection("p1", "p2"))
+        killed = tools.land("rec", {"0": echo}, ok=False, phase="after")
+        self.assertEqual(killed.returncode, -9)
+        marker = marker_of("rec")
+        kept = marker.read_bytes()
+        marker.unlink()
+        self.assertIn("claim marker is missing", tools.land("rec", None, ok=False).stderr)
+        self.assertTrue(tools.file("rec", ".pending").exists())
+        self.assertEqual(tools.record("rec")["sources"], [])
+        tools.keep(marker, kept)
+        self.assertEqual(tools.land("rec", None)["recovery"], "reconciled")
+
+        # 2. Failed evidence after drift must invalidate (not blame member), and lost marker must hold.
+        def during_failed(batch, members, change):
+            tools.create(batch)
+            tools.freeze(batch, tools.selection(*members))
+            calls = self.batch_claim_counts(fixture)[0]
+            release.unlink(missing_ok=True)
+            process = tools.spawn(batch, {"0": failed}, gate_release=str(release))
+            deadline = time.time() + 15
+            while self.batch_claim_counts(fixture)[0] == calls and time.time() < deadline:
+                time.sleep(0.02)
+            change(batch)
+            release.touch()
+            output, error = process.communicate(timeout=15)
+            return process.returncode, json.loads(output) if output else None, error
+
+        code, result, _error = during_failed("fdrift", ("p3",), lambda _b: self.batch_claim_advance(fixture, "p3"))
+        self.assertEqual((code, result["status"], result["outcome"], result["reason"]),
+                         (0, "closed", "invalidated", "member_changed"))
+
+        saved = {}
+        def lose(batch):
+            saved["path"], saved["bytes"] = marker_of(batch), marker_of(batch).read_bytes()
+            saved["path"].unlink()
+
+        code, result, error = during_failed("fmarker", ("p4",), lose)
+        self.assertEqual((code, result), (1, None))
+        self.assertIn("claim marker is missing", error)
+        self.assertEqual(tools.status("fmarker")["status"], "open")
+        self.assertEqual(tools.records("fmarker", "resolutions"), [])
+        tools.keep(saved["path"], saved["bytes"])
+        self.assertEqual(tools.land("fmarker", {"0": failed})["outcome"], "failed")
+
+        # 3. Deleted frozen branch on origin invalidates cleanly instead of crashing.
+        tools.create("gone")
+        tools.freeze("gone", tools.selection("p5"))
+        subprocess.run(["git", "push", "origin", ":dbsctr/test/p5"], cwd=self.repo, check=True, capture_output=True)
+        closed = tools.land("gone", {"0": echo})
+        self.assertEqual((closed["status"], closed["outcome"], closed["reason"]),
+                         ("closed", "invalidated", "member_changed"))
+
+        # 4. Schema-3 batch record rejects extra fields and duplicate keys.
+        tools.create("strict")
+        tools.freeze("strict", tools.selection("p6"))
+        record_path = tools.file("strict", ".json")
+        original = record_path.read_bytes()
+        extra = json.dumps({**json.loads(original), "unexpected": True}, sort_keys=True).encode() + b"\n"
+        tools.keep(record_path, extra)
+        self.assertIn("batch metadata is invalid", tools.land("strict", None, ok=False).stderr)
+        dup = original.rstrip(b"\n")[:-1] + b',"batch_id":"strict"}\n'
+        tools.keep(record_path, dup)
+        self.assertIn("batch metadata is invalid", tools.land("strict", None, ok=False).stderr)
+        tools.keep(record_path, original)
+
+        # 5. Unresolved authorization reports unsettled in status.
+        killed = tools.land("strict", {"0": echo}, ok=False, crash_after=[["batch_claim_store", 2]])
+        self.assertEqual(killed.returncode, -9)
+        self.assertEqual(tools.status("strict")["status"], "unsettled")
+        self.assertEqual(tools.land("strict", None)["recovery"], "not_issued")
+
+    def test_batch_frozen_claim_holds_unverifiable_state(self):
+        """An unreadable remote is not a change, and a claimed record must stay owner-only."""
+        fixture = self.batch_claim_fixture(*(f"u{number}" for number in range(1, 9)))
+        tools = self.batch_claim_tools(fixture)
+        echo = {"echo": True}
+        release = fixture.sandbox / "gate-release"
+
+        # 1. A remote fault before any evidence holds: no gate call, record, move or release.
+        tools.create("flaky")
+        tools.freeze("flaky", tools.selection("u1", "u2"))
+        before = tools.custody("flaky")
+        held = {"batch_id": "flaky", "status": "unavailable", "position": 0, "reason": "fetch_failed"}
+        for fault in ("fetch-fault:dbsctr/test/u1", "origin-down:dbsctr/test/u2", "fetch-fault:main"):
+            self.assertEqual(tools.land("flaky", {"0": echo}, phase=fault), held)
+        self.assertEqual((tools.custody("flaky"), tools.status("flaky")["status"]), (before, "open"))
+        self.assertEqual(tools.land("flaky", {"0": echo})["status"], "landed")
+
+        # 2. The fault after a qualifying reply holds too: nothing is stored that a retry could reuse.
+        tools.create("slow")
+        tools.freeze("slow", tools.selection("u3", "u4"))
+        calls = self.batch_claim_counts(fixture)[0]
+        release.unlink(missing_ok=True)
+        process = tools.spawn("slow", {"0": echo}, gate_release=str(release))
+        deadline = time.time() + 15
+        while self.batch_claim_counts(fixture)[0] == calls and time.time() < deadline:
+            time.sleep(0.02)
+        fixture.phase.write_text("fetch-fault:dbsctr/test/u3")
+        release.touch()
+        output, _error = process.communicate(timeout=15)
+        fixture.phase.unlink()
+        self.assertEqual((process.returncode, json.loads(output)), (
+            0, {"batch_id": "slow", "status": "unavailable", "position": 0, "reason": "fetch_failed"}))
+        self.assertEqual((tools.records("slow", "qualifications"), tools.records("slow", "authorizations"),
+                          tools.moves("slow"), tools.status("slow")["status"]), ([], [], [], "open"))
+        self.assertEqual(tools.land("slow", {"0": echo})["status"], "landed")
+
+        # 3. Only a confirmed change invalidates: a moved source stays member_changed when its fetch fails.
+        tools.create("moved")
+        tools.freeze("moved", tools.selection("u5", "u6"))
+        self.batch_claim_advance(fixture, "u6")
+        moved = tools.land("moved", {"0": echo}, phase="fetch-fault:dbsctr/test/u6")
+        self.assertEqual((moved["status"], moved["outcome"], moved["reason"]),
+                         ("closed", "invalidated", "member_changed"))
+
+        # 4. A claimed record that is not owner-only is refused without touching custody.
+        tools.create("exposed")
+        tools.freeze("exposed", tools.selection("u7"))
+        record_path = tools.file("exposed", ".json")
+        original = record_path.read_bytes()
+        before = tools.custody("exposed")
+
+        def refused(message):
+            self.assertIn(message, tools.land("exposed", {"0": echo}, ok=False).stderr)
+            self.assertIn(message, self.batch_claim(
+                fixture, {"op": "status", "batch_id": "exposed"}, ok=False).stderr)
+
+        for mode in (0o640, 0o660, 0o604):
+            record_path.chmod(mode)
+            refused("batch metadata is unsafe")
+        tools.keep(record_path, original)
+        os.link(record_path, fixture.sandbox / "linked-record")
+        refused("batch metadata is unsafe")
+        (fixture.sandbox / "linked-record").unlink()
+        self.assertEqual(tools.custody("exposed"), before)
+        self.assertEqual(tools.status("exposed")["status"], "open")
+        self.assertEqual(tools.land("exposed", {"0": echo})["status"], "landed")
+
+        # 5. The stricter reader binds claimed custody only; an unclaimed record is read as before.
+        tools.create("plain")
+        tools.file("plain", ".json").chmod(0o644)
+        self.assertEqual(tools.status("plain")["status"], "unclaimed")
 
     def test_batch_integration_creates_no_ff_merge_and_preview_is_ephemeral(self):
         bare = Path(self.temp.name) / "origin.git"

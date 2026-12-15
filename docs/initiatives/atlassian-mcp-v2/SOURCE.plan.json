@@ -1,0 +1,16 @@
+{
+  "profile": "docs/specs/dotfiles_ai_distribution/PROFILE.md",
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {"applicability": "not_applicable", "reason": "This chezmoi source is distributed through Git without a separately versioned package."},
+    "deploy": {"applicability": "not_applicable", "reason": "The source draft uses disposable destinations. The user-local apply follows verification of the published candidate as a distinct operator action."},
+    "operate": {"applicability": "not_applicable", "reason": "The source draft qualifies native resolution with fixtures. Live OAuth and tool discovery are required in the subsequent operator and consumer handoff."},
+    "maintain_retire": {"applicability": "required"}
+  }
+}

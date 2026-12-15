@@ -1,0 +1,26 @@
+{
+  "profile": "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
+  "completion": {"schema_version": 1, "contract": "verified_merge"},
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {
+      "applicability": "not_applicable",
+      "reason": "The shared lifecycle source draft publishes no separate package, image or versioned release."
+    },
+    "deploy": {
+      "applicability": "not_applicable",
+      "reason": "Only a disposable Git fixture uses the claim protocol. No installed generation, provider, protection, policy or enrollment changes."
+    },
+    "operate": {
+      "applicability": "not_applicable",
+      "reason": "No live writer or service is activated. Real local CI production and native landing enforcement require separate qualification."
+    },
+    "maintain_retire": {"applicability": "required"}
+  }
+}

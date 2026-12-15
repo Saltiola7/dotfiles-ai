@@ -10,8 +10,11 @@ does not bind that provider's Google Auth client. A missing-credential error
 alone cannot distinguish missing input from a failed refresh or identify the
 store used. A new conversation may reuse the same server.
 
-The distribution owns the Linux workstation rendering (`linux_workstation.enabled`,
-excluding remote users and headless servers). Keep the existing local
+The first delivery covers the Linux workstation (`linux_workstation.enabled`,
+excluding remote users and headless servers). The separate
+[RHEL source delivery](rhel-target.md#opencode-int-086-int-094-int-107)
+shares the request contract below, with its own input and migration rules.
+Keep the existing local
 `opencode.vertex_project`, `vertex_location`, `vertex_credentials` and optional
 `vertex_account` inputs and empty public defaults. Use the same isolated ADC
 as [`vertex-reauth`](../README.md#isolated-vertex-reauthentication).
@@ -19,8 +22,7 @@ Login, identity verification, credential replacement and quota repair stay
 with their existing owners. This adapter only obtains a short-lived access
 token on demand. No login prompts, scheduler, global exports, ADC writes,
 fallback provider, new package manager, model change or service restart.
-Other platforms, Cline and the [RHEL contract](rhel-target.md) retain their
-existing behavior and separate qualification.
+Other platforms and Cline retain their existing behavior.
 
 ## Request contract
 
@@ -69,7 +71,7 @@ existing behavior and separate qualification.
 
 ## Migration and recovery
 
-Use the existing chezmoi modifier. Recognize the old managed
+Use the existing chezmoi modifier. On the workstation recognize the old managed
 `provider.google-vertex-anthropic` entry and the new owned declaration.
 Replace only managed values, keep unrelated provider and plugin settings,
 order, exclusions, permissions, local fields and history. Refuse ambiguous
@@ -99,7 +101,7 @@ synthetic token replies. Never add a production endpoint override for tests.
 
 | Given | When | Required evidence |
 |---|---|---|
-| A new or legacy workstation home | Render, apply twice, change the binding, disable and reverse | One managed route when enabled; no duplicate plugin, unrelated loss, changed permissions or secret in output. Conflicts preserve the target. Other profiles retain their rendering. |
+| A new or legacy home for each selected target | Render, apply twice, change the binding, disable and reverse | One managed route when enabled; no duplicate plugin, unrelated loss, changed permissions or secret in output. Conflicts preserve the target. Other profiles retain their rendering. |
 | Distinct usable default and isolated stores | Submit a synthetic Gemini request | Only the isolated exchange occurs. Verify exact destination, scope, optional proof, bearer, quota and redirect policy. Confirm existing managed Vertex Claude routing offline. |
 | The server and session remain open | Replace the isolated file and submit the next request in retained and fresh sessions | Both see the new credential immediately. Replacement during exchange prevents stale dispatch. |
 | Valid default ADC, missing or malformed isolated ADC, wrong quota, rejection, timeout, cancellation or unsafe destination | Attempt the controlled request | No default lookup, stale reuse, credential disclosure, interactive effect or replay. Invalid destinations cause no exchange. An absent adapter cannot use default ADC. |

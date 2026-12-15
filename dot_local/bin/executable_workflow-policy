@@ -23,7 +23,7 @@ from typing import NoReturn
 LAYOUT = "/{{ repo }}-{{ repo_path | hash }}/{{ branch | sanitize }}"
 PREFIXES = dict(task="dbsctr", discovery="discovery", integration="integration")
 DELIVERY_PREFERENCES = ("draft_pr", "auto")
-PREFERENCES = ("delivery_preference", "reuse_discovery_approval")
+PREFERENCES = ("delivery_preference", "reuse_discovery_approval", "yolo")
 ENV = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "WORKTRUNK_"))}
 ENV.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_REPLACE_OBJECTS="1",
            WORKTRUNK_CONFIG_PATH="/dev/null", WORKTRUNK_SYSTEM_CONFIG_PATH="/dev/null")
@@ -79,9 +79,21 @@ def semantic_digest(value):
     return digest(semantic(value))
 
 
-def preference_binding(preference, policy_digest):
+def validate_preference(key: str, value: object) -> None:
+    if key == "delivery_preference":
+        if value not in DELIVERY_PREFERENCES:
+            refuse()
+    elif type(value) is not bool:
+        refuse()
+
+
+def preference_binding(key: str, preference: bool | str, policy_digest: str) -> dict:
     fields = {"schema_version": 1, "value": preference}
-    return {**fields, "digest": canonical_digest({**fields, "policy_digest": policy_digest})}
+    payload = {**fields, "policy_digest": policy_digest}
+    # Preserve existing digests but never let one boolean stand in for the other.
+    if key == "yolo":
+        payload["preference"] = key
+    return {**fields, "digest": canonical_digest(payload)}
 
 
 def sha256(value):
@@ -280,10 +292,9 @@ def resolve(options, home):
     fields(options, {"schema_version", "root", "cache_root", "repositories", "naming", *PREFERENCES})
     if type(options.get("schema_version")) is not int or options["schema_version"] != 1:
         refuse()
-    if "delivery_preference" in options and options["delivery_preference"] not in DELIVERY_PREFERENCES:
-        refuse()
-    if "reuse_discovery_approval" in options and type(options["reuse_discovery_approval"]) is not bool:
-        refuse()
+    for key in PREFERENCES:
+        if key in options:
+            validate_preference(key, options[key])
     value = {"schema_version": 1,
              "root": str(path_value(options.get("root", "~/Worktrees"), home, missing="root" not in options)),
              "cache_root": str(path_value(options.get("cache_root", "~/.cache/dotfiles-ai/dvc"), home,
@@ -451,17 +462,14 @@ def validate_document(value, home):
         refuse()
     if value.get("policy_digest") != digest(value):
         refuse()
-    if "delivery_preference" in value:
-        preference = value["delivery_preference"]
+    for key in PREFERENCES:
+        if key not in value:
+            continue
+        preference = value[key]
         fields(preference, {"schema_version", "value", "digest"})
-        if (type(preference.get("schema_version")) is not int or preference.get("value") not in DELIVERY_PREFERENCES
-                or preference != preference_binding(preference["value"], value["policy_digest"])):
-            refuse()
-    if "reuse_discovery_approval" in value:
-        preference = value["reuse_discovery_approval"]
-        fields(preference, {"schema_version", "value", "digest"})
-        if (type(preference.get("schema_version")) is not int or type(preference.get("value")) is not bool
-                or preference != preference_binding(preference["value"], value["policy_digest"])):
+        validate_preference(key, preference.get("value"))
+        if (type(preference.get("schema_version")) is not int
+                or preference != preference_binding(key, preference["value"], value["policy_digest"])):
             refuse()
     normalized = resolve(semantic(value), home)
     if any(normalized[k] != value.get(k) for k in normalized):
@@ -654,7 +662,7 @@ def render(source, home, options, previous, *, previous_policy=None):
     value["policy_digest"] = digest(value)
     for key in PREFERENCES:
         if options is not None and key in options:
-            value[key] = preference_binding(options[key], value["policy_digest"])
+            value[key] = preference_binding(key, options[key], value["policy_digest"])
     return {"policy": value, "worktrunk": native_config(value, home, previous)}
 
 

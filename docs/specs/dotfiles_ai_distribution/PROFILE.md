@@ -4,7 +4,7 @@
 |---|---|
 | Deliverable | Public standalone chezmoi source for DBSCTR, OpenCode, Codex CLI, Herdr, and opt-in Hermes R&D orchestration |
 | Owner | Project maintainers |
-| Languages/frameworks | Go templates, TOML, JSON, Markdown, Python, Bash, and launchd plist |
+| Languages/frameworks | Go templates, TOML, JSON, Markdown, Python, Bash, launchd plist, and TypeScript/Bun for OpenCode server plugins |
 | Modules | Python, Security, Cloud |
 | Runtime/platform support | Try Omarchy VM (Arch Linux aarch64 workstation, the sole workstation target since the 2026-11-18 retirement); the generic RHEL target for any RHEL 10 x86_64 machine ([features/rhel-target.md](features/rhel-target.md), RRW-007L; qualification pending); optional default-off Omarchy security-toolchain profile. Apple macOS remains an apply target but is neither a development host nor tested in CI (owner decision 2026-11-24); Fedora Lima guests retired 2026-11-18; chezmoi; OpenCode; Codex CLI; Herdr; launchd/systemd user services; Python `>=3.12` tests |
 | Compatibility | Stable local TOML keys and managed state boundaries; OpenCode-default automation; sanitized defaults; qualified native platform-local installer ownership with compatibility and recovery checks |
@@ -24,6 +24,19 @@ cycle overrides. New cycles use this file as their Engineering Profile.
 `features/native-platform-updates.md` defines approved successor update ownership.
 Existing lock-gated deployments remain until qualified transition; this profile
 revision does not change recorded authority of an already registered cycle.
+
+## OpenCode Vertex routing
+
+The [request contract](features/opencode-vertex-isolation.md) governs
+per-user credential isolation. The [RHEL target](features/rhel-target.md)
+owns remote-user selection and machine settings. Use the existing Bun and
+native OpenCode V2 fixture authorities in addition to rendering and `pytest`.
+Qualify the selected binary offline; a render or container smoke cannot prove
+the behavior of an installed shared service. Keep credential files, private
+answers, endpoints from live sessions and service state outside public evidence.
+Requalify on runtime or provider API changes. Withdraw the owned registration
+before retiring its package. See the [source handoff](../../initiatives/opencode-vertex-isolation/README.md#rhel-source-handoff)
+for scope, gate applicability and downstream acceptance.
 
 ## Python runtime review and qualification
 

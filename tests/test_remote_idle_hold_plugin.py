@@ -57,17 +57,8 @@ def test_plugin_location_eviction_keeps_process_coordination_alive(tmp_path):
         'sys.stderr.write("observation=idle reason=none elapsed_ms=12 locations=0\\n")\n'
     )
     script = f"""
-import {{ plugin }} from "bun";
-plugin({{
-  name: "opencode-plugin-stub",
-  setup(build) {{
-    build.onResolve({{ filter: /^@opencode\\/plugin$/ }}, () => ({{ path: "stub", namespace: "stub" }}));
-    build.onLoad({{ filter: /.*/, namespace: "stub" }}, () => ({{
-      contents: "export const Plugin = {{ define: (x) => x }};",
-      loader: "js",
-    }}));
-  }},
-}});
+import {{ mock }} from "bun:test";
+mock.module("@opencode/plugin", () => ({{ Plugin: {{ define: x => x }} }}));
 const mod = await import({json.dumps(str(entry))});
 const signals = [];
 function makeCtx() {{
@@ -104,7 +95,7 @@ console.log(JSON.stringify({{ retainedAfterEviction, abortedAllLocations }}));
         'DOTFILES_AI_IDLE_HOLD_REQUESTS': str(tmp_path / 'requests'),
         'DOTFILES_AI_IDLE_HOLD_REGISTRATION': str(tmp_path / 'service.json'),
     }
-    result = subprocess.run([bun, '-e', script], env=env, text=True, capture_output=True, check=True)
+    result = subprocess.run([bun, '--no-install', '-e', script], env=env, text=True, capture_output=True, check=True)
     parsed = json.loads(result.stdout.strip())
     assert parsed == {'retainedAfterEviction': True, 'abortedAllLocations': True}
     assert len(log.read_text()) >= 2

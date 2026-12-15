@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "id": "atlassian-mcp-v2",
+  "title": "User-managed Atlassian MCP v2 for OpenCode",
+  "state": "ready",
+  "coordinator_repository": "Saltiola7/dotfiles-ai",
+  "statements": [
+    {"id":"INT-001","kind":"decision","text":"Distribution owns one per-user Atlassian registration using the existing OpenCode Control Plane contract. The private consumer owns its override and records its own repository binding.","disposition":"ready","artifacts":["docs/initiatives/atlassian-mcp-v2/README.md"]},
+    {"id":"INT-002","kind":"requirement","text":"Move from the deprecated v1 routes to the standard v2 OAuth endpoint before 1 March 2027. Render a single enabled remote atlassian server without extra URL options.","disposition":"ready","artifacts":["docs/specs/dotfiles_ai_distribution/features/atlassian-mcp.md"]},
+    {"id":"INT-003","kind":"requirement","text":"Default off; accept only a private boolean. Offer the atlassian-mcp RHEL installer feature, preserve existing answers and document private opt-in for other supported installs.","disposition":"ready","artifacts":["docs/specs/dotfiles_ai_distribution/features/atlassian-mcp.md"]},
+    {"id":"INT-004","kind":"requirement","text":"On opt-in add a missing registration, adopt exact plain v2 or upgrade only a plain recognized v1 entry. Preserve unrelated client state and normal legacy compatibility. Reject conflicting private settings without overwriting them.","disposition":"ready","artifacts":["docs/specs/dotfiles_ai_distribution/features/atlassian-mcp.md"]},
+    {"id":"INT-005","kind":"constraint","text":"Opt-out stops management. Explicit removal or restoration requires matching private evidence and preserves other edits. Only the user manages native authentication.","disposition":"ready","artifacts":["docs/specs/dotfiles_ai_distribution/features/atlassian-mcp.md"]},
+    {"id":"INT-006","kind":"risk","text":"The installed source and reviewed draft can differ. Enable the requesting user before merge using only the verified registration delta and private toggle. Stop if the change cannot be isolated or needs a service restart.","disposition":"ready","artifacts":["docs/specs/dotfiles_ai_distribution/features/atlassian-mcp.md"]},
+    {"id":"INT-007","kind":"requirement","text":"Verify user OAuth and effective v2 tool discovery in a clean consumer candidate before publishing its removal draft. Keep business operations and private content out of verification.","disposition":"ready","artifacts":["docs/initiatives/atlassian-mcp-v2/README.md","docs/specs/dotfiles_ai_distribution/features/atlassian-mcp.md"]},
+    {"id":"INT-008","kind":"risk","text":"Old project declarations can mask the user registration. Retire only the consumer override in its own repository. Existing branches inherit removal through normal refresh, never bulk edits.","disposition":"ready","artifacts":["docs/initiatives/atlassian-mcp-v2/README.md"]},
+    {"id":"INT-009","kind":"non-goal","text":"No other client, unattended tracker transport, permission, provider, enrollment, project destination, ticket or board changes. Preserve the separate Jira CLI contract.","disposition":"ready","artifacts":["docs/initiatives/atlassian-mcp-v2/README.md"]},
+    {"id":"INT-010","kind":"decision","text":"Publish the checked source draft first, then perform scoped local verification and hand off to the private consumer draft. No merge, auto-merge, separate documentation PR or cross-repository publication of private identifiers.","disposition":"ready","artifacts":["docs/initiatives/atlassian-mcp-v2/README.md"]},
+    {"id":"INT-011","kind":"requirement","text":"Qualify native resolution, installer behavior, reversible targeted projection, idempotence and preservation in isolated fixtures. Run project publication checks over the complete staged closure and retain live proof separately.","disposition":"ready","artifacts":["docs/specs/dotfiles_ai_distribution/features/atlassian-mcp.md","docs/initiatives/atlassian-mcp-v2/SOURCE.plan.json"]}
+  ],
+  "contexts": [
+    {"id":"opencode_control_plane","repository":"Saltiola7/dotfiles-ai","status":"ready","depends_on":[]},
+    {"id":"dotfiles_ai_distribution","repository":"Saltiola7/dotfiles-ai","status":"ready","depends_on":["opencode_control_plane"]}
+  ],
+  "slices": [
+    {
+      "id": "managed-registration",
+      "context": "dotfiles_ai_distribution",
+      "state": "ready",
+      "execution_owner": "build",
+      "requirements": ["INT-001","INT-002","INT-003","INT-004","INT-005","INT-006","INT-007","INT-008","INT-009","INT-010","INT-011"],
+      "depends_on": [],
+      "artifacts": [
+        "docs/initiatives/atlassian-mcp-v2/README.md",
+        "docs/initiatives/atlassian-mcp-v2/SOURCE.plan.json",
+        "docs/specs/dotfiles_ai_distribution/PROFILE.md",
+        "docs/specs/dotfiles_ai_distribution/PRODUCT.md",
+        "docs/specs/dotfiles_ai_distribution/README.md",
+        "docs/specs/dotfiles_ai_distribution/features/atlassian-mcp.md",
+        "docs/specs/opencode_control_plane/PROFILE.md"
+      ],
+      "release_group": "atlassian-mcp-v2"
+    }
+  ],
+  "release_groups": [
+    {"id":"atlassian-mcp-v2","members":["managed-registration"],"state":"ready"}
+  ]
+}

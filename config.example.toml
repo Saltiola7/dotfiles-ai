@@ -16,9 +16,12 @@ persistentState = "/Users/you/.config/dotfiles-ai/chezmoi.boltdb"
 # activate the coherent policy/native-config generation separately before use.
 # [data.dotfiles_ai.workspaces]
 # schema_version = 1
-# New Initiative launches default to Draft PR. Auto requires qualified delivery and approval.
+# Omarchy and RHEL defaults for new Initiatives. These settings do not grant permission.
+# Use "draft_pr" to stop at publication. Auto requires an enrolled protected target.
 # delivery_preference = "auto"
-# Reuse an exact approved Discovery scope for covered ordinary Initiative launches. Default false.
+# Set false to request permission for each additional worker launch.
+# yolo = true
+# Set false to require fresh registration approval instead of reusing an exact approved scope.
 # reuse_discovery_approval = true
 # root = "~/Worktrees"
 # cache_root = "~/.cache/dotfiles-ai/dvc"
@@ -46,6 +49,11 @@ channel = "stable"
 [data.dotfiles_ai.jfrog_cli]
 # Optional missing-only CLI 2.129.0; preserves compatible existing installer owners.
 # No login, platform setup, plugin, Agent Guard or MCP registration is performed.
+enabled = false
+
+[data.dotfiles_ai.atlassian_mcp]
+# OpenCode only. After applying, sign in with `opencode mcp auth atlassian`.
+# False stops management; see docs/UPDATES.md before removing an existing entry.
 enabled = false
 
 # Optional local inspection adapter for an existing self-hosted Prefect API.

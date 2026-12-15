@@ -217,6 +217,7 @@ edit its `enabled` key and run `dotfiles-ai-update`.
 |---|---|---|
 | `personal-ai` | `data.dotfiles_ai.personal_ai.enabled` | boolean / `false` |
 | `onepassword` | `data.dotfiles_ai.onepassword.enabled` | boolean / `false` |
+| `atlassian-mcp` | `data.dotfiles_ai.atlassian_mcp.enabled` | boolean / `false` |
 | `prefect-mcp` | `data.dotfiles_ai.prefect_mcp.enabled` | boolean / `false` |
 | `pm-kernel` | `data.dotfiles_ai.pm_kernel.enabled` | boolean / `false` |
 | `jfrog-cli` | `data.dotfiles_ai.jfrog_cli.enabled` | boolean / `false` |
@@ -408,7 +409,64 @@ Worktrunk need the reviewed pin/qualification procedure below, not a generic
 | Dagger CI executor | The [installer](../dot_local/bin/executable_ci-executor) on the Linux ARM64 workstation owns the executor's pins together with the managed [SDK project](../private_dot_config/dotfiles-ai/continuous_validation/dagger_runtime/pyproject.toml) and [runtime lockfile](../private_dot_config/dotfiles-ai/continuous_validation/dagger_runtime/uv.lock): Dagger CLI 0.21.10 (release archive SHA-256 `d1b20d4b8815badc5a8478e7c8fc1031c355c02a7c1beb05509aff32965dc58e`, binary SHA-256 `67e1568cb0908ab99e279984a455dc6cacd2e98f8e06d10f2d634fea82c6b47f`), `dagger-io` 0.21.10 from the frozen lock, and the engine image index `registry.dagger.io/engine@sha256:2a7c054e0864e297671c24a0726ebf1c9747d70291b8843b1726daaff200a334` (`linux/arm64` manifest `sha256:ed032251c9adb0b1ecf2836d8187bae024f4600c55dcb6142a9f3f15e7b2d9b3`). Podman, systemd, uv and the system Python stay host prerequisites with their existing owners. A pin changes only together with the [bootstrap contract](specs/dotfiles_ai_distribution/features/ci-executor-bootstrap.md), the requalification the continuous validation Profile requires and a repeated real apply. The installer never performs the owner's root steps. |
 | Optional Omarchy security toolchain | Default-off `blackarch.enabled` gate. The [installer](../run_onchange_after_install-blackarch-toolchain.sh.tmpl) jointly owns the pinned BlackArch `strap.sh` SHA-256 and the curated pacman package list; a strap refresh reviews the new upstream script and re-pins its SHA-256 in the same change, and package-list edits re-trigger the `run_onchange` installer. pacman (official `extra` plus BlackArch repository) owns installed tools on the opting-in host; the pinned security-toolkit runtime stays the exclusive owner of Semgrep CE/Gitleaks/OSV-Scanner and is never installed through this path. AUR-only additions are host operator choices, not source-owned. The [contract](specs/dotfiles_ai_distribution/features/omarchy-security-toolchain.md) owns authorization and evidence boundaries. |
 | Reranker Python closure | [Requirements input](specs/dbsctr_knowledge_store/DKS-003.reranker-requirements.in), [macOS ARM64 hash lock](specs/dbsctr_knowledge_store/DKS-003.reranker-macos-arm64-py312.lock) and [runtime/model manifest](../private_dot_config/dotfiles-ai/knowledge/reranker-space.json.tmpl) jointly own Python 3.12.11, torch 2.9.1, transformers 5.5.0, tokenizers 0.22.2 and safetensors 0.7.0. Preserve artifact/model revisions and activation benchmark boundaries; a different global Python or package set is not equivalent. |
-| Jira and native platform utilities | Jira `acli`, Git/gh, lsof, xz, native mount tools and Apple Swift/SDK are prerequisites with their existing platform owners. [Jira adapter](../dot_local/bin/executable_pm-jira.tmpl) and [Host build hook](../run_onchange_before_build-herdr-host.sh.tmpl) define consumers. Updating the CLI/compiler does not grant authentication, publication, signing, app registration or process-control authority. |
+| Jira and native platform utilities | Jira `acli` on PATH, Git/gh, lsof, xz, native mount tools and Apple Swift/SDK are prerequisites with their existing platform owners. [Jira adapter](../dot_local/bin/executable_pm-jira.tmpl) and [Host build hook](../run_onchange_before_build-herdr-host.sh.tmpl) define consumers. Updating the CLI/compiler does not grant authentication, publication, signing, app registration or process-control authority. |
+| Engineering ticket upkeep | Distribution owns the default-off [Linux package and private setting](../README.md#offline-engineering-ticket-upkeep). The separately selected [ACLI installer](../run_after_install-tracker-acli.sh.tmpl) and [offline reader](../private_dot_config/dotfiles-ai/engineering_ticket_upkeep/host.py) share a versioned pin. Follow the procedure below. |
+
+### Atlassian MCP for OpenCode
+
+Before **1 March 2027**, move v1 users to the standard
+`https://mcp.atlassian.com/v2/mcp` endpoint. Distribution maintainers should
+recheck [Atlassian's upgrade guide](https://support.atlassian.com/atlassian-ai-gateway/docs/how-to-upgrade-from-atlassian-rovo-mcp-v1-to-atlassian-rovo-mcp-v2/)
+and native OAuth support when updating OpenCode.
+
+1. Keep a private copy of the previous settings. [Opt in](../README.md#atlassian-mcp-v2-for-opencode)
+   and preview the OpenCode target. A plain `atlassian` remote on `/v1/mcp`
+   or `/v1/mcp/authv2` upgrades; an exact v2 entry is adopted. If the name
+   has custom settings or another name uses the endpoint, reconcile ownership
+   before retrying. Keep credentials out of the TOML.
+2. After apply, sign in to v2 yourself with `opencode mcp auth atlassian`.
+   Check `opencode mcp list` in a fresh directory and the intended checkout.
+   Before publishing a project removal, verify one connected v2 server and
+   its nonempty tool catalog in the clean candidate. Existing worktrees
+   pick up project changes on normal refresh.
+3. To withdraw, set `enabled = false` first. This stops management without
+   deleting anything. Remove only an entry you added and verified still
+   matches the installed version. For an adopted or changed entry, review
+   the saved prior setting with its owner. Preserve newer edits; v1 is not
+   a working fallback. Reapply and verify in a fresh directory. OAuth logout
+   is a separate user choice.
+
+See the [registration and recovery contract](specs/dotfiles_ai_distribution/features/atlassian-mcp.md)
+for scoped rollout and conflict handling.
+
+### Managed ACLI for engineering tickets
+
+Distribution maintainers review the [Atlassian Linux guide](https://developer.atlassian.com/cloud/acli/guides/install-linux/)
+monthly and on security or deprecation notices. Reassess `1.3.42-stable`
+before June 2027 given the six-month support window and planned deprecation.
+Qualify a successor separately. No login or Jira execution is part of this check.
+
+1. Verify the stable `InRelease` signature and each architecture's `Packages.gz`
+   hash against the [reviewed key and provenance](specs/dotfiles_ai_distribution/features/tracker-distribution.md#how-does-managed-acli-arrive-and-roll-back).
+   Verify the indexed versioned `.deb` files before extracting `./usr/bin/acli`.
+   Update the version, both package and binary sizes and SHA-256 pins, and the
+   test fixtures together. Run `tests/test_tracker_distribution.py` in the
+   frozen root test environment.
+2. Preview the [two Linux choices](../README.md#offline-engineering-ticket-upkeep).
+   The installer requires both, Python 3.12+, HTTPS access to `acli.atlassian.com`
+   for a missing generation, `/proc` and a filesystem supporting `O_TMPFILE`
+   and hard links. Each apply checks the selected
+   `~/.local/share/dotfiles-ai/acli/<version>-linux-<arch>/acli` without
+   running it. Keep the previous generation. Verify with `host.py --check`.
+3. On failure, inspect the private setting, ownership, permissions and hashes.
+   Resolve conflicts individually. Reapply after fixing an outage; there is
+   no replacement of conflicting bytes or automatic fallback to another pin.
+   To roll back, disable both switches, apply on the current profile and
+   verify `enabled: false` before changing roles or restoring reviewed source.
+   Re-enable only the intended choices and check again.
+4. The host owner separately reviews any removal of retained code or binaries.
+   Preserve private receipts, journals and unresolved work. Consumer access
+   and credential revocation remain with their owners.
 
 ### Python runtime review and qualification policy
 

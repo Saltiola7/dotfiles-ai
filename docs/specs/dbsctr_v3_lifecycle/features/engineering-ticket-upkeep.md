@@ -71,8 +71,8 @@ ticket/planning skills retain their independent, explicit invocation contracts.
 
 | Concern | Decision |
 |---|---|
-| Boundary and data/trust | Required flow diagram for the approved source, fake adapter, and journal boundaries. |
-| Interaction and state | Required transition table for offline create recovery. |
+| Boundary and data/trust | Required flow diagram for the approved source, fake adapter and journal; [mapped Story inputs and output](#offline-mapped-jira-story) for the read-only planner. |
+| Interaction and state | Required tables for offline create recovery, [literal progress round trips](#literal-story-progress) and [mapped Story decisions](#offline-mapped-jira-story). |
 | Schema | Not applicable. The journal retains a single claim keyed by destination and work identity. |
 | Dependency/deployment | Not applicable. The source slice installs no runtime. |
 | Quantitative | Not applicable. Eight points is a policy threshold with boundary tests. |
@@ -296,6 +296,98 @@ backtick run and pads the span only where needed to preserve its exact
 contents. Adjacent code runs can be joined without changing the description.
 Unsupported controls, multiline code, combined marks, and lossy Markdown
 round-trips hold the operation. Link labels and destinations remain separate.
+
+#### Literal Story progress
+
+Preserve the [preview](../../../initiatives/engineering-ticket-reconciliation/ENROLLMENT-AND-EVENTS.md)
+checklist in the bullet list immediately following `## Progress`. Each item is
+one paragraph of unmarked ADF text, not an interactive task. The marker, space,
+member ID, colon, space and state are literal. Use the preview's member IDs:
+1–128 ASCII letters, digits, dots, underscores or hyphens, starting with a
+letter or digit. Use `[ ]` for `awaiting evidence`, `planned`, `active`,
+`review` or `retired` and `[x]` only for `delivered`. For example:
+
+```markdown
+## Progress
+
+- [x] first_slice: delivered
+- [ ] next-slice: review
+```
+
+| Given | When | Then |
+|---|---|---|
+| An approved Initiative or standalone Story with supported body content | Encode its full preview, including unreported, partial or verified progress, and project the bound raw v3 issue | Recover the exact Markdown, including member order, case, spacing and final newline. Adjacent unmarked text runs may split anywhere. |
+| Edited, reordered, missing or repeated rows | Compare against the approved body | Preserve the difference or refuse. Never infer delivery from a checkmark, sort the response, fill gaps or discard duplicates. |
+| A malformed checklist, extra attributes, marked checklist text, task node or unsupported content | Encode or read the document | Refuse unsupported input. Keep the existing restriction on arbitrary bracketed text outside this format, and preserve existing link and code handling. |
+| A changed binding or unrepresentable native result | Reconcile a pending write | Existing identity, size, JSON and ADF checks still apply. Never verify a mismatched body or release a pending claim from it. |
+
+**Text Equivalent:** The preview owns progress. The offline codec preserves
+supported rows as text and reports differences without assigning status.
+Only saved delivery evidence can establish completion. Lifecycle owns this
+table and revises it with changes to the preview or readback contract.
+
+### Offline mapped Jira Story
+
+**What can the planner learn from one already-mapped Story?** A matching
+description alone says nothing about its title, type, status or revision.
+Keep `project_raw_issue` compatible with description-only fixtures. Add a
+pure entry point in `jira_readback` for synthetic Jira Cloud v3 issue JSON:
+
+```python
+def project_mapped_story(
+    payload: bytes, *, response_site: str, expected: NativeIssue,
+    key: StoryKey, story_type_id: str, workflow: Workflow,
+) -> Issue: ...
+```
+
+| Source | Evidence crossing the boundary | Destination |
+|---|---|---|
+| Trusted caller | One approved `reconciliation.StoryKey`, its pinned `NativeIssue` (site, project ID, immutable issue ID and key), Story type ID and `story_effects.Workflow` | Reader checks the canonical Jira issue destination for that site and project. Consumer and work ID come from the mapping, never from issue text. |
+| Independently established response site and untrusted bytes | One successful raw issue response, bound to every native pin | Reader applies the existing 256 KiB, UTF-8, duplicate-key, identity and ADF v1 checks before returning any field. |
+| Reader | One `reconciliation.Issue` with the supplied work key, pinned issue key as reference, `exact=True`, observed revision, closed flag and exactly `title`, `description`, `status` | Caller supplies independent coverage, freshness, approval and pending facts to the [planner](ticket-reconciliation.md#which-ticket-should-change). |
+
+**Text Equivalent:** The caller owns the mapping and response provenance.
+The reader verifies the native identity and projects one observation. It
+cannot establish an inventory, adopt a match, verify a write or decide
+delivery. Lifecycle owns this flow and updates it when either interface changes.
+
+Use a deliberately narrow fixture shape. Require a nonblank consumer and
+work ID, the approved HTTPS origin and an exact issue key. Native IDs are
+canonical ASCII decimal strings of 1–128 digits, compared without coercion
+or leading zeros. Require
+`fields.issuetype.id` to match the approved Story type and its name to be
+`Story`. Refuse a subtask. Preserve the exact nonblank, printable single-line
+`fields.summary` and canonical Markdown from `fields.description`, including
+[literal progress](#literal-story-progress). Ignore unrelated fields and
+display labels when comparing status.
+
+Require each of the [five lifecycle states](ticket-reconciliation.md#what-counts-as-done)
+exactly once with five distinct IDs. Only `fields.status.id` selects the
+observed state. Require `fields.resolution` explicitly: null for open states,
+an object with an ID for Done or Won't Do. Resolution checks consistency;
+it never chooses between outcomes. If supplied, `status.statusCategory.key`
+must agree with closure (`done` for closed, `new` or `indeterminate` for open).
+This subset is a fixture assumption pending actual workflow review.
+
+Require a valid timestamp in `fields.updated` with milliseconds and a numeric
+offset as in `2026-01-02T03:04:05.000+0000`. Use a deterministic SHA-256 observation
+revision over the bound native identity, type, status and resolution IDs,
+exact update stamp, title and canonical body. Compare the projected values,
+not JSON ordering or ADF run boundaries. This fingerprint is neither an
+ordering guarantee nor a server-side write precondition.
+
+| Given | When | Then |
+|---|---|---|
+| An approved open Story and independent, complete, fresh coverage | Only the summary, body or mapped status differs | The planner proposes just the owned difference. Equivalent content yields no change. An updated stamp alone changes the revision without proposing a field edit. |
+| Either terminal ID and a consistent resolution | Earlier work replays | Preserve closed history regardless of body drift. Native closure supplies no acceptance or rejection evidence. |
+| A missing, repeated or shared mapping, unknown status, conflicting closure, wrong type or identity, missing field or malformed response | Project the issue | Refuse with a bounded `ValueError` reason, without payload text or partial facts. Treat the read as unverified, never as a gap. |
+| One valid read | Coverage is incomplete, stale or conflicting, or an earlier effect is uncertain | The planner holds incomplete evidence and keeps uncertain work pending. One read never clears an intent or permits creation. |
+
+**Text Equivalent:** Only a coherent observation with separate coverage can
+support a field comparison. Preserve closed Stories and retain uncertainty
+until independent evidence resolves it. Lifecycle maintains these cases with
+the projection and planner. No I/O, transport, journal, comment or link proof
+is part of this reader.
 
 ### Offline GitHub issue readback
 
