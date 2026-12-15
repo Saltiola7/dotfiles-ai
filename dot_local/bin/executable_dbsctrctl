@@ -24419,6 +24419,14 @@ def load_batch(root, identifier):
                 and claim_positive(value.get("generation"))
                 and claim_digest(value.get("claim_digest"))))):
         fail("batch metadata is invalid")
+    if value["schema_version"] == 3:
+        # A claimed record binds custody, so it needs the claim store's strict owner-only persistence.
+        try:
+            unsafe = amendment_read(root, path) != raw
+        except (ContinuationError, OSError, RuntimeError):
+            unsafe = True
+        if unsafe:
+            fail("batch metadata is unsafe")
     return path, value
 
 
@@ -25655,8 +25663,9 @@ def batch_claim_guard(root, worktree, value, checkpoint):
 
 
 def batch_claim_drift(root, worktree, value, checkpoint, position):
-    """The first reason the frozen world changed, and the next member's one completed delivery."""
-    git(root, "fetch", "origin", "main")
+    """The first reason the frozen world changed or cannot be verified, and the next member's one completed delivery."""
+    if git(root, "fetch", "origin", "main", check=False).returncode:
+        return "fetch_failed", None
     if git(root, "rev-parse", "refs/remotes/origin/main").stdout.strip() != value["base"]:
         return "base_drift", None
     if git(worktree, "rev-parse", "HEAD").stdout.strip() != batch_source_tip(value):
@@ -25664,8 +25673,15 @@ def batch_claim_drift(root, worktree, value, checkpoint, position):
     member, record = checkpoint["members"][position], None
     for item in checkpoint["members"]:
         name = item["ref"].removeprefix("refs/heads/")
-        if (git(root, "fetch", "origin", name, check=False).returncode
-                or git(root, "rev-parse", f"refs/remotes/origin/{name}", check=False).stdout.strip() != item["head"]):
+        if git(root, "fetch", "origin", name, check=False).returncode:
+            # Invalidate only a confirmed change: a deleted or moved source. An unreadable
+            # remote or a local fetch fault leaves the same member for a later recheck.
+            remote = git(root, "ls-remote", "--exit-code", "origin", item["ref"], check=False)
+            unchanged = (remote.returncode == 0
+                         and f"{item['head']}\t{item['ref']}" in remote.stdout.splitlines())
+            return ("fetch_failed" if unchanged or remote.returncode not in (0, 2)
+                    else "member_changed"), None
+        if git(root, "rev-parse", f"refs/remotes/origin/{name}", check=False).stdout.strip() != item["head"]:
             return "member_changed", None
         try:
             eligible = batch_claim_eligible(root, name, item["head"])
@@ -25674,6 +25690,11 @@ def batch_claim_drift(root, worktree, value, checkpoint, position):
         if item["ref"] == member["ref"]:
             record = eligible
     return None, record
+
+
+def batch_claim_hold(identifier, position):
+    """An unreadable remote is not a change: the same member waits for a later recheck."""
+    return {"batch_id": identifier, "status": "unavailable", "position": position, "reason": "fetch_failed"}
 
 
 def batch_claim_land(root, identifier, policy, plan, gate):
@@ -25712,6 +25733,8 @@ def batch_claim_land(root, identifier, policy, plan, gate):
         batch_claim_guard(root, worktree, value, checkpoint)
         reason, record = batch_claim_drift(root, worktree, value, checkpoint, position)
         tip = batch_source_tip(value)
+        if reason == "fetch_failed":
+            return batch_claim_hold(identifier, position)
         if reason is not None:
             # Reconcile first, then close: an outside advance is never an owned result.
             return batch_claim_close(root, checkpoint, position, "invalidated", reason, tip)
@@ -25739,6 +25762,8 @@ def batch_claim_land(root, identifier, policy, plan, gate):
         # A slow producer returns to a changed world: act only on what was just rechecked.
         batch_claim_guard(root, worktree, value, checkpoint)
         reason, _record = batch_claim_drift(root, worktree, value, checkpoint, position)
+        if reason == "fetch_failed":
+            return batch_claim_hold(identifier, position)
         if reason is not None:
             return batch_claim_close(root, checkpoint, position, "invalidated", reason, tip)
         if decision == "failed":
