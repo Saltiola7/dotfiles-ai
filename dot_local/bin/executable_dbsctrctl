@@ -30328,8 +30328,10 @@ POST_DELIVERY_FIELDS = {"schema_version", "kind", "sequence", "digest", "approva
                         *POST_DELIVERY_CORE}
 POST_DELIVERY_APPROVAL = {"method": "agent_confirmed", "attribution": "caller_assertion"}
 OBSERVATION_CORE = ("cycle_id", "previous", "binding", "native", "delivery", "gates", "conditions", "completion")
-OBSERVATION_PROOFS = ("unchanged_head", "base_refresh", "base_refresh_chain", "follow_up_extension")
+OBSERVATION_PROOFS = ("unchanged_head", "base_refresh", "base_refresh_chain", "follow_up_extension",
+                      "base_refresh_segments")
 MAX_BASE_REFRESHES = 32
+MAX_FOLLOW_UP_COMMITS = 1024
 # One custody owner and one sequence per cycle: v1 verified landings and v2 merge observations.
 RECEIPT_KINDS = {"post_delivery_receipt": (POST_DELIVERY_CORE, 1), "merge_observation": (OBSERVATION_CORE, 2)}
 RECEIPT_FIELDS = {kind: {"schema_version", "kind", "sequence", "digest", "approval", "observed_at", "recorded_at", *core}
@@ -30677,6 +30679,77 @@ def valid_refresh_observation(item):
                  or (item["completion"] == {"status": "ready"} and all(g["disposed"] is True for g in item["gates"].values()))))
 
 
+def valid_segments_observation(item):
+    """Validate the stored v2 segment shape without requiring Git objects or provider access."""
+    binding, native, delivery = item["binding"], item["native"], item["delivery"]
+    source, accounted = binding["recorded_commits"], delivery["recorded_commits"]
+    segments = delivery.get("segments")
+    if not (binding["kind"] == "publication" and native["status"] == "merged" and native["merged"] is True
+            and native["state"] == "closed" and external_timestamp(native["merged_at"])
+            and isinstance(native["pull_request"], dict) and native["target_branch"] == binding["base_branch"]
+            and delivery["status"] == "verified" and delivery["reason"] is None
+            and isinstance(source, list) and bool(source) and isinstance(accounted, list) and bool(accounted)
+            and isinstance(segments, list) and len(segments) >= 2):
+        return False
+    width = len(native["head"]) if external_oid(native["head"]) else 0
+    oid = lambda value: bool(width) and external_oid(value, width)
+    listed, kinds, refreshes, followers = [], [], 0, 0
+    for segment in segments:
+        # Refresh runs and linked follow-up chains alternate; neither kind repeats beside itself.
+        if (not isinstance(segment, dict) or segment.get("kind") not in ("refresh", "follow_up")
+                or kinds[-1:] == [segment.get("kind")]):
+            return False
+        kind, commits = segment["kind"], segment.get("commits")
+        if (not isinstance(commits, list) or not commits
+                or set(segment) != {"kind", "commits", "bases" if kind == "refresh" else "followers"}):
+            return False
+        for entry in commits:
+            if (not isinstance(entry, dict) or set(entry) != {"id", "parents", "tree"}
+                    or not isinstance(entry["parents"], list) or not 1 <= len(entry["parents"]) <= 2
+                    or not all(oid(parent) for parent in entry["parents"])
+                    or not oid(entry["id"]) or not oid(entry["tree"])):
+                return False
+        ids = [entry["id"] for entry in commits]
+        if kind == "refresh":
+            bases = segment["bases"]
+            if (not isinstance(bases, list) or len(bases) != len(ids) or not all(oid(base) for base in bases)
+                    or any(len(entry["parents"]) != 2 or entry["parents"][1] != base
+                           for entry, base in zip(commits, bases))):
+                return False
+            refreshes += len(ids)
+        else:
+            group = segment["followers"]
+            if not isinstance(group, list) or not group:
+                return False
+            owned = []
+            for follower in group:
+                recorded = follower.get("commits") if isinstance(follower, dict) else None
+                if (not isinstance(follower, dict) or set(follower) != {"cycle", "publication", "commits"}
+                        or not isinstance(follower["cycle"], str) or not OPAQUE_ID.fullmatch(follower["cycle"])
+                        or not isinstance(follower["publication"], str)
+                        or not re.fullmatch(r"[0-9a-f]{64}", follower["publication"])
+                        or not isinstance(recorded, list) or not recorded or not all(oid(value) for value in recorded)):
+                    return False
+                owned.extend(recorded)
+                followers += 1
+            if owned != ids:
+                return False
+        kinds.append(kind)
+        listed.extend(commits)
+    return ({"refresh", "follow_up"} <= set(kinds) and 1 <= refreshes <= MAX_BASE_REFRESHES
+            and followers <= MAX_FOLLOW_UP_COMMITS
+            and accounted[:len(source)] == source and len(accounted) > len(source)
+            and accounted[len(source):] == [entry["id"] for entry in listed]
+            and len(set(accounted)) == len(accounted)
+            # The line is contiguous: each commit continues the previous one, starting at the published tip.
+            and listed[0]["parents"][0] == source[-1]
+            and all(later["parents"][0] == earlier["id"] for earlier, later in zip(listed, listed[1:]))
+            and accounted[-1] == delivery["head"] == native["head"]
+            and all(oid(value) for value in (*accounted, native["merge"], native["merge_parent"], native["target_head"]))
+            and (item["completion"]["status"] in ("pending", "already_completed")
+                 or (item["completion"] == {"status": "ready"} and all(g["disposed"] is True for g in item["gates"].values()))))
+
+
 def valid_publication_observation_time(receipt, record):
     """Clocks sit outside the approved digest: a stored observation lies between its publication and recording."""
     publication = record.get("publication")
@@ -30713,7 +30786,7 @@ def ready_publication_observation(chain, record):
     source = binding.get("recorded_commits")
     commits = [entry["id"] for entry in record["commits"]]
     if "follow_up" in record["delivery"]:
-        if (delivered["proof"] == "base_refresh_chain" or not isinstance(source, list)
+        if (delivered["proof"] in ("base_refresh_chain", "base_refresh_segments") or not isinstance(source, list)
                 or source[-len(commits):] != commits):
             fail("invalid follow-up observation binding")
     elif binding != merge_observation_binding(record, None):
@@ -30721,8 +30794,10 @@ def ready_publication_observation(chain, record):
     listed = delivered["recorded_commits"]
     if not isinstance(source, list) or not source or listed[:len(source)] != source:
         fail("merge observation source prefix changed")
-    fewest, most = {"unchanged_head": (0, 0), "base_refresh": (1, 1), "follow_up_extension": (1, 1024),
-                    "base_refresh_chain": (2, MAX_BASE_REFRESHES)}[delivered["proof"]]
+    fewest, most = {"unchanged_head": (0, 0), "base_refresh": (1, 1),
+                    "follow_up_extension": (1, MAX_FOLLOW_UP_COMMITS),
+                    "base_refresh_chain": (2, MAX_BASE_REFRESHES),
+                    "base_refresh_segments": (2, MAX_BASE_REFRESHES + MAX_FOLLOW_UP_COMMITS)}[delivered["proof"]]
     if (not fewest <= len(listed) - len(source) <= most
             or listed[-1] != native["head"] or delivered.get("head") != native["head"]
             or not all(external_oid(oid) for oid in listed) or len(set(listed)) != len(listed)):
@@ -30762,8 +30837,11 @@ def post_delivery_chain(root, cycle_id):
                        or value["previous"] != (chain[-1]["digest"] if chain else None)
                        or value["approval"] != POST_DELIVERY_APPROVAL
                        or not shapes[kind]()
-                       or (kind == "merge_observation" and value["delivery"].get("proof") == "base_refresh_chain"
-                           and not valid_refresh_observation(value))
+                       or (kind == "merge_observation"
+                           and value["delivery"].get("proof") in ("base_refresh_chain", "base_refresh_segments")
+                           and not (valid_refresh_observation(value)
+                                    if value["delivery"]["proof"] == "base_refresh_chain"
+                                    else valid_segments_observation(value)))
                        or not all(isinstance(stated, dict) for stated in value["conditions"])
                        or value["digest"] != continuation_digest({key: value[key] for key in RECEIPT_KINDS[kind][0]})
                        or not external_timestamp(value["observed_at"]) or not external_timestamp(value["recorded_at"])
@@ -30944,8 +31022,8 @@ def merge_observation_binding(record, raw):
             "completed_at": record["completed_at"], **source}
 
 
-def follow_up_extension(root, store, record, args):
-    """Commits between a published tip and the merged head, when each is a linked follow-up's recorded source."""
+def linked_followers(root, record, args):
+    """Follow-up cycles linked to this pull request; each was already validated by its own readers."""
     delivery = record["delivery"]
     followers = []
     for path in sorted((cycle_dir(root) / "cycles").glob("*.json")):
@@ -30959,22 +31037,131 @@ def follow_up_extension(root, store, record, args):
         except (RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
             # An unreadable neighbour is no follow-up authority; it is simply not part of the chain.
             continue
+    return followers
+
+
+def claimed_followers(followers, head):
+    """Linked follow-ups whose publication says it continues exactly this head."""
+    return [item for item in followers
+            if item["delivery"]["follow_up"].get("published_head") == head and item.get("commits")]
+
+
+def unique_follower(followers, head, number):
+    """The one claimed follow-up that is published on the same pull request; anything else is no authority."""
+    successors = claimed_followers(followers, head)
+    if (len(successors) != 1
+            or (successors[0]["delivery"].get("pull_request") or {}).get("number") != number):
+        return None
+    return successors[0]
+
+
+def follow_up_source(follower):
+    """A follower's recorded source: its approved import, then its Gate Commits."""
+    return [*([follower["git"]["head"]] if follower.get("discovery_import") else []),
+            *(entry["id"] for entry in follower["commits"])]
+
+
+def follow_up_extension(root, store, record, args, followers=None):
+    """Commits between a published tip and the merged head, when each is a linked follow-up's recorded source."""
+    if followers is None:
+        followers = linked_followers(root, record, args)
     extension, head = [], record["commits"][-1]["id"]
-    while head != args.expected_head and len(extension) < 1024:
+    while head != args.expected_head and len(extension) < MAX_FOLLOW_UP_COMMITS:
         # Each link is a validated record whose own readers proved its baseline; Git proves the interval.
-        successors = [item for item in followers
-                      if item["delivery"]["follow_up"].get("published_head") == head and item.get("commits")]
-        if (len(successors) != 1
-                or (successors[0]["delivery"].get("pull_request") or {}).get("number") != args.pr_number):
+        follower = unique_follower(followers, head, args.pr_number)
+        if follower is None:
             return None
-        follower = successors[0]
-        expected = [*([follower["git"]["head"]] if follower.get("discovery_import") else []),
-                    *(entry["id"] for entry in follower["commits"])]
+        expected = follow_up_source(follower)
         if git(store, "rev-list", "--first-parent", "--reverse", f"{head}..{expected[-1]}").stdout.split() != expected:
             return None
         extension.extend(expected)
         head = expected[-1]
     return extension or None
+
+
+def object_links(store, commits):
+    """Each commit with its parents and tree, read from the retained objects."""
+    links = []
+    for oid in commits:
+        fields = lineage_git(store, "show", "-s", "--format=%H %T %P", oid).split()
+        if len(fields) < 3:
+            raise RuntimeError("retained commit has no parent")
+        links.append({"id": fields[0], "tree": fields[1], "parents": fields[2:]})
+    return links
+
+
+def base_refresh_segments(store, binding, native, followers):
+    """Prove the line from a published tip to the merged head as clean target imports and linked follow-up source.
+
+    Git alone proves each refresh: two parents, the preceding head first, a base that advances along the
+    protected first-parent line and never already contains the source, and the tree Git recomputes for
+    that merge. A head that a linked follow-up claims is never read as a refresh; its commits must be
+    that follow-up's recorded source.
+    """
+    commits = binding["recorded_commits"]
+    tip, head = commits[-1], native["head"]
+    base, merge, number = native["merge_parent"], native["merge"], native["pull_request"]["number"]
+    try:
+        if (lineage_git(store, "show", "-s", "--format=%P", merge).split() != [base, head]
+                or not on_first_parent_line(store, merge, native["target_head"])
+                or lineage_git(store, "rev-parse", "--verify", f"{commits[0]}^1").strip() != binding["cycle_base"]):
+            return None
+        limit = MAX_BASE_REFRESHES + MAX_FOLLOW_UP_COMMITS + 1
+        span = f"{tip}..{head}"
+        if int(lineage_git(store, "rev-list", "--first-parent", "--count", span).strip()) > limit:
+            return None
+        line = lineage_git(store, "rev-list", "--first-parent", "--reverse", f"--max-count={limit}", span).split()
+        segments, kinds, listed, refreshes = [], [], [], 0
+        cursor, prior_base, position = tip, binding["cycle_base"], 0
+        while position < len(line):
+            if claimed_followers(followers, cursor):
+                follower = unique_follower(followers, cursor, number)
+                if follower is None:
+                    return None
+                group, owned = [], []
+                while follower is not None:
+                    expected = follow_up_source(follower)
+                    publication = follower.get("publication")
+                    if (line[position + len(owned):position + len(owned) + len(expected)] != expected
+                            or git(store, "rev-list", "--first-parent", "--reverse",
+                                   f"{cursor}..{expected[-1]}").stdout.split() != expected
+                            or not isinstance(publication, dict)
+                            or not re.fullmatch(r"[0-9a-f]{64}", str(publication.get("digest")))):
+                        return None
+                    group.append({"cycle": follower["cycle_id"], "publication": publication["digest"],
+                                  "commits": expected})
+                    owned.extend(expected)
+                    cursor = expected[-1]
+                    follower = unique_follower(followers, cursor, number)
+                segments.append({"kind": "follow_up", "commits": object_links(store, owned), "followers": group})
+                kinds.append("follow_up")
+                listed.extend(owned)
+                position += len(owned)
+                continue
+            entry, = object_links(store, [line[position]])
+            if len(entry["parents"]) != 2 or entry["parents"][0] != cursor:
+                return None
+            imported = entry["parents"][1]
+            if (not on_first_parent_line(store, prior_base, imported) or lineage_ancestor(store, imported, cursor)
+                    or lineage_ancestor(store, tip, imported)
+                    or lineage_merge_tree(store, cursor, imported) != entry["tree"]):
+                return None
+            if kinds[-1:] != ["refresh"]:
+                segments.append({"kind": "refresh", "commits": [], "bases": []})
+                kinds.append("refresh")
+            segments[-1]["commits"].append(entry)
+            segments[-1]["bases"].append(imported)
+            refreshes, prior_base, cursor = refreshes + 1, imported, entry["id"]
+            listed.append(entry["id"])
+            position += 1
+    except RuntimeError:
+        # Incomplete history or a conflicting merge cannot establish delivery.
+        return None
+    # Refreshes alone are the chain proof and follow-ups alone the extension; a longer run is out of bounds.
+    if (cursor != head or len(set(kinds)) != 2 or refreshes > MAX_BASE_REFRESHES
+            or len(listed) - refreshes > MAX_FOLLOW_UP_COMMITS):
+        return None
+    return {"segments": segments, "commits": listed}
 
 
 def on_first_parent_line(store, older, newer):
@@ -31034,22 +31221,31 @@ def merge_delivery_correspondence(root, store, record, args, binding, native):
     if not post_delivery_source(store, binding):
         return {**unverified, "status": "unavailable", "reason": "retained_source_unavailable"}
     commits = list(binding["recorded_commits"])
+    segments = None
     proof, reason, refresh = post_delivery_correspondence(store, args, commits[-1])
     if refresh is not None:
         commits.append(args.expected_head)
     elif proof is None and reason not in {"pull_head_not_retained", "delivered_tip_outside_pull_head"}:
+        followers = linked_followers(root, record, args)
         if (reason == "head_changed_beyond_base_refresh" and binding["kind"] == "publication"
                 and "follow_up" not in record["delivery"] and (updates := base_refresh_chain(store, binding, native))):
             proof, reason = "base_refresh_chain", None
             commits.extend(updates)
-        elif (extension := follow_up_extension(root, store, record, args)) is not None:
+        elif (extension := follow_up_extension(root, store, record, args, followers)) is not None:
             proof, reason = "follow_up_extension", None
             commits.extend(extension)
+        elif (reason == "head_changed_beyond_base_refresh" and binding["kind"] == "publication"
+                and "follow_up" not in record["delivery"]
+                and (segments := base_refresh_segments(store, binding, native, followers)) is not None):
+            # Last resort: the line mixes clean refreshes with linked follow-up source.
+            proof, reason = "base_refresh_segments", None
+            commits.extend(segments["commits"])
     if proof is None:
         return {**unverified, "reason": reason}
     head = commits[-1]
     return {"status": "verified", "proof": proof, "reason": None, "head": head,
-            "tree": git(store, "rev-parse", f"{head}^{{tree}}").stdout.strip(), "recorded_commits": commits}
+            "tree": git(store, "rev-parse", f"{head}^{{tree}}").stdout.strip(), "recorded_commits": commits,
+            **({"segments": segments["segments"]} if segments is not None else {})}
 
 
 def post_delivery_target(store, binding, url, env, branch):
