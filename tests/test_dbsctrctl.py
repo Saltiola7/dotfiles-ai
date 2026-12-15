@@ -8796,6 +8796,14 @@ import os, signal, subprocess, sys
 from pathlib import Path
 args = sys.argv[1:]
 target = Path({str(phase)!r})
+# A remote fault for one named ref ("fetch-fault:REF", or "origin-down:REF" when listing fails too).
+fault = target.read_text() if target.is_file() else ""
+mode, _, named = fault.partition(":")
+if named and any(arg in (named, "refs/heads/" + named) for arg in args[1:]) and (
+        args[:2] == ["fetch", "origin"] and mode in ("fetch-fault", "origin-down")
+        or args[0] == "ls-remote" and mode == "origin-down"):
+    sys.stderr.write("fatal: unable to access: simulated remote fault\\n")
+    sys.exit(128)
 if args[:3] == ["merge", "--no-ff", "--no-edit"] and target.is_file() and target.read_text() == "conflict":
     args = args[:3] + [os.environ["CLAIM_CLASH"]]
 if args[:3] == ["merge", "--ff-only", "--no-overwrite-ignore"]:
@@ -9899,6 +9907,78 @@ os.execv({real_git!r}, [{real_git!r}, *args])
         self.assertEqual(killed.returncode, -9)
         self.assertEqual(tools.status("strict")["status"], "unsettled")
         self.assertEqual(tools.land("strict", None)["recovery"], "not_issued")
+
+    def test_batch_frozen_claim_holds_unverifiable_state(self):
+        """An unreadable remote is not a change, and a claimed record must stay owner-only."""
+        fixture = self.batch_claim_fixture(*(f"u{number}" for number in range(1, 9)))
+        tools = self.batch_claim_tools(fixture)
+        echo = {"echo": True}
+        release = fixture.sandbox / "gate-release"
+
+        # 1. A remote fault before any evidence holds: no gate call, record, move or release.
+        tools.create("flaky")
+        tools.freeze("flaky", tools.selection("u1", "u2"))
+        before = tools.custody("flaky")
+        held = {"batch_id": "flaky", "status": "unavailable", "position": 0, "reason": "fetch_failed"}
+        for fault in ("fetch-fault:dbsctr/test/u1", "origin-down:dbsctr/test/u2", "fetch-fault:main"):
+            self.assertEqual(tools.land("flaky", {"0": echo}, phase=fault), held)
+        self.assertEqual((tools.custody("flaky"), tools.status("flaky")["status"]), (before, "open"))
+        self.assertEqual(tools.land("flaky", {"0": echo})["status"], "landed")
+
+        # 2. The fault after a qualifying reply holds too: nothing is stored that a retry could reuse.
+        tools.create("slow")
+        tools.freeze("slow", tools.selection("u3", "u4"))
+        calls = self.batch_claim_counts(fixture)[0]
+        release.unlink(missing_ok=True)
+        process = tools.spawn("slow", {"0": echo}, gate_release=str(release))
+        deadline = time.time() + 15
+        while self.batch_claim_counts(fixture)[0] == calls and time.time() < deadline:
+            time.sleep(0.02)
+        fixture.phase.write_text("fetch-fault:dbsctr/test/u3")
+        release.touch()
+        output, _error = process.communicate(timeout=15)
+        fixture.phase.unlink()
+        self.assertEqual((process.returncode, json.loads(output)), (
+            0, {"batch_id": "slow", "status": "unavailable", "position": 0, "reason": "fetch_failed"}))
+        self.assertEqual((tools.records("slow", "qualifications"), tools.records("slow", "authorizations"),
+                          tools.moves("slow"), tools.status("slow")["status"]), ([], [], [], "open"))
+        self.assertEqual(tools.land("slow", {"0": echo})["status"], "landed")
+
+        # 3. Only a confirmed change invalidates: a moved source stays member_changed when its fetch fails.
+        tools.create("moved")
+        tools.freeze("moved", tools.selection("u5", "u6"))
+        self.batch_claim_advance(fixture, "u6")
+        moved = tools.land("moved", {"0": echo}, phase="fetch-fault:dbsctr/test/u6")
+        self.assertEqual((moved["status"], moved["outcome"], moved["reason"]),
+                         ("closed", "invalidated", "member_changed"))
+
+        # 4. A claimed record that is not owner-only is refused without touching custody.
+        tools.create("exposed")
+        tools.freeze("exposed", tools.selection("u7"))
+        record_path = tools.file("exposed", ".json")
+        original = record_path.read_bytes()
+        before = tools.custody("exposed")
+
+        def refused(message):
+            self.assertIn(message, tools.land("exposed", {"0": echo}, ok=False).stderr)
+            self.assertIn(message, self.batch_claim(
+                fixture, {"op": "status", "batch_id": "exposed"}, ok=False).stderr)
+
+        for mode in (0o640, 0o660, 0o604):
+            record_path.chmod(mode)
+            refused("batch metadata is unsafe")
+        tools.keep(record_path, original)
+        os.link(record_path, fixture.sandbox / "linked-record")
+        refused("batch metadata is unsafe")
+        (fixture.sandbox / "linked-record").unlink()
+        self.assertEqual(tools.custody("exposed"), before)
+        self.assertEqual(tools.status("exposed")["status"], "open")
+        self.assertEqual(tools.land("exposed", {"0": echo})["status"], "landed")
+
+        # 5. The stricter reader binds claimed custody only; an unclaimed record is read as before.
+        tools.create("plain")
+        tools.file("plain", ".json").chmod(0o644)
+        self.assertEqual(tools.status("plain")["status"], "unclaimed")
 
     def test_batch_integration_creates_no_ff_merge_and_preview_is_ephemeral(self):
         bare = Path(self.temp.name) / "origin.git"
