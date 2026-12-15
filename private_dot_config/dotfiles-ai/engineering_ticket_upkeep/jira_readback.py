@@ -1,10 +1,15 @@
-"""Offline Jira v3 description projection for a deliberately bounded ADF subset."""
+"""Offline Jira v3 description and mapped Story projections."""
 
 from dataclasses import dataclass
+from datetime import datetime
 import json
 import re
+from typing import Never, get_args
 
+from .declaration import Destination, _origin
+from .reconciliation import Issue, Status, StoryKey
 from .render import _unique_object
+from .story_effects import TERMINAL, Workflow, digest, identifier
 
 
 PLAIN = r"[^\[\]()*_~`<>#&!\\\n\r]+"
@@ -195,22 +200,20 @@ class NativeIssue:
     key: str
 
 
-def project_raw_issue(
-    payload: bytes, *, response_site: str, expected: NativeIssue,
-) -> str:
-    """Return canonical Markdown for one raw response or refuse with a bounded reason.
+def _invalid_constant(_: str) -> Never:
+    raise ValueError("nonstandard JSON number")
 
-    The caller establishes response provenance. This function performs no I/O
-    and grants no edit capability.
-    """
-    if response_site != expected.site or not all(vars(expected).values()):
+
+def _read_issue(payload: bytes, response_site: str, expected: NativeIssue) -> tuple[dict[str, object], str]:
+    if not isinstance(expected, NativeIssue) or response_site != expected.site or not all(vars(expected).values()):
         raise ValueError("jira_issue_identity_mismatch")
     if not isinstance(payload, bytes) or not 0 < len(payload) <= 256 * 1024:
         raise ValueError("jira_raw_json_required")
     try:
-        issue = json.loads(payload.decode("utf-8"), object_pairs_hook=_unique_object)
-    except (ValueError, RecursionError) as error:
-        raise ValueError("jira_invalid_raw_json") from error
+        issue = json.loads(payload.decode("utf-8"), object_pairs_hook=_unique_object,
+                           parse_constant=_invalid_constant)
+    except (ValueError, RecursionError):
+        raise ValueError("jira_invalid_raw_json") from None
     if not isinstance(issue, dict):
         raise ValueError("jira_invalid_issue_shape")
     fields = issue.get("fields")
@@ -224,6 +227,103 @@ def project_raw_issue(
     if not isinstance(description, dict):
         raise ValueError("jira_raw_adf_required")
     try:
-        return readback(description)
-    except ValueError as error:
-        raise ValueError("jira_unsupported_adf") from error
+        body = readback(description)
+        body.encode("utf-8")
+    except ValueError:
+        raise ValueError("jira_unsupported_adf") from None
+    return fields, body
+
+
+def project_raw_issue(
+    payload: bytes, *, response_site: str, expected: NativeIssue,
+) -> str:
+    """Return canonical Markdown only. The caller establishes response provenance."""
+    return _read_issue(payload, response_site, expected)[1]
+
+
+def _decimal_id(value: object) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"0|[1-9][0-9]{0,127}", value):
+        raise ValueError("jira_invalid_native_id")
+    return value
+
+
+def _observed_status(workflow: Workflow, status: object) -> tuple[str, Status]:
+    states = get_args(Status)
+    if not isinstance(workflow, tuple) or len(workflow) != len(states):
+        raise ValueError("jira_invalid_workflow")
+    by_id: dict[str, Status] = {}
+    for entry in workflow:
+        if not isinstance(entry, tuple) or len(entry) != 2 or entry[0] not in states:
+            raise ValueError("jira_invalid_workflow")
+        by_id[_decimal_id(entry[1])] = entry[0]
+    # A repeated ID or state would leave at least one lifecycle state unmapped.
+    if set(by_id.values()) != set(states):
+        raise ValueError("jira_invalid_workflow")
+    if not isinstance(status, dict):
+        raise ValueError("jira_invalid_status")
+    native_id = _decimal_id(status.get("id"))
+    state = by_id.get(native_id)
+    if state is None:
+        raise ValueError("jira_unmapped_status")
+    if "statusCategory" in status:
+        category = status["statusCategory"]
+        allowed = ("done",) if state in TERMINAL else ("new", "indeterminate")
+        if not isinstance(category, dict) or category.get("key") not in allowed:
+            raise ValueError("jira_inconsistent_status")
+    return native_id, state
+
+
+def _resolution_id(resolution: object, closed: bool) -> str | None:
+    if closed and isinstance(resolution, dict):
+        return _decimal_id(resolution.get("id"))
+    if not closed and resolution is None:
+        return None
+    raise ValueError("jira_inconsistent_resolution")
+
+
+def _updated(value: object) -> str:
+    if not isinstance(value, str) or not re.fullmatch(
+        r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}[+-]\d{4}", value, re.ASCII,
+    ):
+        raise ValueError("jira_invalid_updated")
+    try:
+        datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%f%z")
+    except ValueError:
+        raise ValueError("jira_invalid_updated") from None
+    return value
+
+
+def project_mapped_story(
+    payload: bytes, *, response_site: str, expected: NativeIssue,
+    key: StoryKey, story_type_id: str, workflow: Workflow,
+) -> Issue:
+    """Observe one caller-approved mapping. Neither coverage nor write proof."""
+    if not isinstance(key, StoryKey) or not isinstance(expected, NativeIssue):
+        raise ValueError("jira_missing_mapping")
+    try:
+        site = _origin(expected.site)
+    except ValueError:
+        raise ValueError("jira_invalid_site") from None
+    destination = Destination("jira", site, project_id=_decimal_id(expected.project_id))
+    if (key.destination != destination.issue_identity() or not identifier(expected.key)
+            or not all(isinstance(part, str) and part.strip() for part in (key.consumer, key.work_id))):
+        raise ValueError("jira_issue_identity_mismatch")
+    _decimal_id(expected.issue_id)
+    fields, body = _read_issue(payload, response_site, expected)
+    kind = fields.get("issuetype")
+    if (not isinstance(kind, dict) or kind.get("id") != _decimal_id(story_type_id)
+            or kind.get("name") != "Story" or kind.get("subtask", False) is not False):
+        raise ValueError("jira_story_type_mismatch")
+    title = fields.get("summary")
+    if not isinstance(title, str) or not title.strip() or not title.isprintable():
+        raise ValueError("jira_invalid_summary")
+    native_status, state = _observed_status(workflow, fields.get("status"))
+    closed = state in TERMINAL
+    resolution_id = _resolution_id(fields.get("resolution", ...), closed)
+
+    # Fingerprint observed facts, not the wire encoding or a server precondition.
+    revision = digest((vars(expected), story_type_id, native_status, resolution_id,
+                       _updated(fields.get("updated")), title, body))
+    return Issue(key, expected.key, revision, closed, exact=True, fields=frozenset({
+        ("title", title), ("description", body), ("status", state),
+    }))

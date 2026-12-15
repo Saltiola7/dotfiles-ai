@@ -1,5 +1,20 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## Service qualification after restart
+
+A completed Deploy or Operate record identifies one service activation.
+After a restart, keep that record and use the
+[consumer plan](../../initiatives/lifecycle-tooling-reconciliation/CONSUMER-OPERATE.plan.json)
+in a new approved online cycle. Record both gates against the new activation.
+Completion must recheck it within five minutes; if a binding expires, capture
+fresh evidence before completing. Keep the host observations private.
+
+On RHEL, the installed controller matched the reviewed checksum and mode
+(`0755`) after scoped managed rollout, and the sandboxed validator received
+`EPERM` on Unix socket creation. Both completion observations matched the same
+live service activation (superseding `#443` after host restart and controller
+update).
+
 ## Recover runtime gates after an interrupted feature publication
 
 `final-push --recover-published-runtime HEAD` can close an already-published
@@ -80,6 +95,20 @@ No gate exceptions or deployment; no installation, provider call, live landing
 or publication. No record is migrated; rollback restores the previous Gate
 Commit. Intended delivery is the same draft PR into `main`, with completion at
 verified merge.
+
+## TICKET-JIRA-READBACK-001 — Compare one mapped Jira Story offline
+
+`7af9ec64` imports the approved contract. `13bb985f` lets the planner detect
+title, body and status drift from synthetic Jira v3 responses. Ambiguous
+workflow IDs and inconsistent closure refuse the read. One observation
+cannot prove coverage or delivery.
+
+All 607 affected tests passed locally, including 59 new cases. Isolated
+capture covered 604; the three tests that start their own sandbox passed
+on the host. Compilation and scoped typing passed for the changed files.
+No exceptions or deployment. Rollback removes the reader without changing
+pending work. Intended delivery: draft PR into `main`, completed at verified
+merge.
 
 ## TICKET-JIRA-CONTENT-001 — Preserve Story progress in Jira
 
