@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 import json
 import re
-from typing import Never, get_args
+from typing import Literal, Never, get_args
 
 from .declaration import Destination, _origin
 from .reconciliation import Issue, Status, StoryKey
@@ -247,30 +247,83 @@ def _decimal_id(value: object) -> str:
     return value
 
 
-def _observed_status(workflow: Workflow, status: object) -> tuple[str, Status]:
+# The native resolution a consumer approved for each terminal lifecycle state.
+TerminalResolutions = tuple[tuple[Literal["Done"], str], tuple[Literal["Won't Do"], str]]
+
+
+def _terminal_state(value: object) -> Status | None:
+    """The terminal lifecycle state a binding entry names, if any."""
+    for state in get_args(Status):
+        if state in TERMINAL and state == value:
+            return state
+    return None
+
+
+def _approved_resolutions(binding: object) -> dict[Status, str] | None:
+    """Approved resolution IDs per terminal state, or None when none are bound."""
+    if binding is None:
+        return None
+    approved: dict[Status, str] = {}
+    for entry in binding if isinstance(binding, tuple) else ():
+        pair = entry if isinstance(entry, tuple) and len(entry) == 2 else (None, None)
+        state, native = _terminal_state(pair[0]), pair[1]
+        # Each terminal state is named once, with its own canonical native ID.
+        if (state is None or state in approved or not isinstance(native, str)
+                or not re.fullmatch(r"0|[1-9][0-9]{0,127}", native)):
+            raise ValueError("jira_invalid_terminal_resolutions")
+        approved[state] = native
+    if len(approved) != len(TERMINAL) or len(set(approved.values())) != len(TERMINAL):
+        raise ValueError("jira_invalid_terminal_resolutions")
+    return approved
+
+
+def _observed_status(
+    workflow: Workflow, status: object, approved: dict[Status, str] | None,
+) -> tuple[str, tuple[Status, ...]]:
+    """The native status ID and the lifecycle states it can mean, in lifecycle order."""
     states = get_args(Status)
     if not isinstance(workflow, tuple) or len(workflow) != len(states):
         raise ValueError("jira_invalid_workflow")
-    by_id: dict[str, Status] = {}
+    bound: dict[Status, str] = {}
     for entry in workflow:
         if not isinstance(entry, tuple) or len(entry) != 2 or entry[0] not in states:
             raise ValueError("jira_invalid_workflow")
-        by_id[_decimal_id(entry[1])] = entry[0]
-    # A repeated ID or state would leave at least one lifecycle state unmapped.
-    if set(by_id.values()) != set(states):
+        bound[entry[0]] = _decimal_id(entry[1])
+    # A repeated state would leave at least one lifecycle state unmapped.
+    if set(bound) != set(states):
+        raise ValueError("jira_invalid_workflow")
+    shared = {bound[state] for state in states if state in TERMINAL}
+    # Only the two terminal states may share one native status, and only when
+    # each carries its own approved resolution, because that resolution then
+    # selects between the outcomes.
+    if len(set(bound.values())) < len(states) and not (
+            len(shared) == 1 and approved is not None
+            and all(bound[state] not in shared for state in states if state not in TERMINAL)):
         raise ValueError("jira_invalid_workflow")
     if not isinstance(status, dict):
         raise ValueError("jira_invalid_status")
     native_id = _decimal_id(status.get("id"))
-    state = by_id.get(native_id)
-    if state is None:
+    matches = tuple(state for state in states if bound[state] == native_id)
+    if not matches:
         raise ValueError("jira_unmapped_status")
     if "statusCategory" in status:
         category = status["statusCategory"]
-        allowed = ("done",) if state in TERMINAL else ("new", "indeterminate")
+        # A shared status can only mean a terminal state.
+        allowed = ("done",) if matches[0] in TERMINAL else ("new", "indeterminate")
         if not isinstance(category, dict) or category.get("key") not in allowed:
             raise ValueError("jira_inconsistent_status")
-    return native_id, state
+    return native_id, matches
+
+
+def _terminal_outcome(
+    matches: tuple[Status, ...], resolution: object, approved: dict[Status, str],
+) -> tuple[Status, str]:
+    """On one shared terminal status, the approved resolution selects the outcome."""
+    if isinstance(resolution, dict):
+        for state in matches:
+            if resolution.get("id") == approved.get(state):
+                return state, approved[state]
+    raise ValueError("jira_unapproved_terminal_resolution")
 
 
 def _resolution_id(resolution: object, closed: bool) -> str | None:
@@ -296,6 +349,7 @@ def _updated(value: object) -> str:
 def project_mapped_story(
     payload: bytes, *, response_site: str, expected: NativeIssue,
     key: StoryKey, story_type_id: str, workflow: Workflow,
+    terminal_resolutions: TerminalResolutions | None = None,
 ) -> Issue:
     """Observe one caller-approved mapping. Neither coverage nor write proof."""
     if not isinstance(key, StoryKey) or not isinstance(expected, NativeIssue):
@@ -317,9 +371,16 @@ def project_mapped_story(
     title = fields.get("summary")
     if not isinstance(title, str) or not title.strip() or not title.isprintable():
         raise ValueError("jira_invalid_summary")
-    native_status, state = _observed_status(workflow, fields.get("status"))
+    approved = _approved_resolutions(terminal_resolutions)
+    native_status, matches = _observed_status(workflow, fields.get("status"), approved)
+    resolution = fields.get("resolution", ...)
+    if len(matches) == 1:
+        state = matches[0]
+        # With separate terminal statuses the resolution only checks consistency.
+        resolution_id = _resolution_id(resolution, state in TERMINAL)
+    else:
+        state, resolution_id = _terminal_outcome(matches, resolution, approved or {})
     closed = state in TERMINAL
-    resolution_id = _resolution_id(fields.get("resolution", ...), closed)
 
     # Fingerprint observed facts, not the wire encoding or a server precondition.
     revision = digest((vars(expected), story_type_id, native_status, resolution_id,

@@ -37,9 +37,11 @@ def response(**changes: object) -> dict:
 
 
 def project(payload: bytes, *, key: StoryKey = KEY, expected: jira.NativeIssue = NATIVE,
-            workflow: Workflow = WORKFLOW, site: str = NATIVE.site) -> Issue:
+            workflow: Workflow = WORKFLOW, site: str = NATIVE.site,
+            terminal_resolutions: jira.TerminalResolutions | None = None) -> Issue:
     return jira.project_mapped_story(payload, response_site=site, expected=expected, key=key,
-                                     story_type_id="10", workflow=workflow)
+                                     story_type_id="10", workflow=workflow,
+                                     terminal_resolutions=terminal_resolutions)
 
 
 def read(**changes: object) -> Issue:
@@ -186,3 +188,89 @@ def test_bounded_unambiguous_raw_response_required():
     ):
         with pytest.raises(ValueError, match=r"^jira_[a-z_]+$"):
             project(bad)
+
+
+SHARED: Workflow = (
+    ("To Do", "11"), ("In Progress", "12"), ("In Review", "13"), ("Done", "14"), ("Won't Do", "14"),
+)
+RESOLUTIONS: jira.TerminalResolutions = (("Done", "7"), ("Won't Do", "8"))
+
+
+def shared(**changes: object) -> Issue:
+    return project(json.dumps(response(**changes)).encode(),
+                   workflow=SHARED, terminal_resolutions=RESOLUTIONS)
+
+
+@pytest.mark.parametrize(("resolution", "state"), [("7", "Done"), ("8", "Won't Do")])
+def test_shared_terminal_status_selects_the_outcome_by_approved_resolution(resolution, state):
+    issue = shared(status={"id": "14", "statusCategory": {"key": "done"}}, resolution={"id": resolution})
+    assert issue.closed and issue.fields == {("title", TITLE), ("description", BODY), ("status", state)}
+    result = decide(issue)
+    assert result.action == "noop" and result.reason == "preserve_closed_story"
+    assert not result.changes and not result.evidence
+
+
+def test_shared_terminal_status_changes_only_how_the_outcome_is_selected():
+    current = read()
+    open_issue = shared()
+    assert not open_issue.closed and open_issue == current
+    assert decide(open_issue).reason == "already_current"
+    for state, separate, resolution in (("Done", "14", "7"), ("Won't Do", "15", "8")):
+        # The shared and the separate bindings differ only in the native status ID.
+        changes = {"status": {"id": "14"}, "resolution": {"id": resolution}}
+        assert dict(shared(**changes).fields)["status"] == state
+        assert dict(read(status={"id": separate}, resolution=changes["resolution"]).fields)["status"] == state
+    assert shared(status={"id": "14"}, resolution={"id": "7"}).revision != shared(
+        status={"id": "14"}, resolution={"id": "8"}).revision
+
+
+@pytest.mark.parametrize("resolution", [None, {}, {"id": "9"}, {"id": "07"}, {"id": "７"}, {"id": 7}, "7"])
+def test_shared_terminal_status_refuses_any_resolution_the_consumer_did_not_approve(resolution):
+    with pytest.raises(ValueError, match="^jira_unapproved_terminal_resolution$"):
+        shared(status={"id": "14"}, resolution=resolution)
+
+
+@pytest.mark.parametrize("binding", [
+    (("Done", "7"),), (("Done", "7"), ("Done", "8")), (("Done", "7"), ("Won't Do", "7")),
+    (("Done", "7"), ("To Do", "8")), (("Done", 7), ("Won't Do", "8")), (("Done", "7"), ("Won't Do", " 8")),
+    [("Done", "7"), ("Won't Do", "8")], "78",
+])
+def test_terminal_resolution_binding_must_name_each_terminal_state_once(binding):
+    with pytest.raises(ValueError, match="^jira_invalid_terminal_resolutions$"):
+        project(json.dumps(response()).encode(), terminal_resolutions=binding)
+
+
+@pytest.mark.parametrize("workflow", [
+    (("To Do", "11"), ("In Progress", "11"), ("In Review", "13"), ("Done", "14"), ("Won't Do", "15")),
+    (("To Do", "14"), ("In Progress", "12"), ("In Review", "13"), ("Done", "14"), ("Won't Do", "14")),
+])
+def test_states_outside_the_terminal_pair_never_share_a_status(workflow):
+    with pytest.raises(ValueError, match="^jira_invalid_workflow$"):
+        project(json.dumps(response()).encode(), workflow=workflow, terminal_resolutions=RESOLUTIONS)
+
+
+def test_shared_terminal_status_without_approved_resolutions_is_an_ambiguous_workflow():
+    with pytest.raises(ValueError, match="^jira_invalid_workflow$"):
+        project(json.dumps(response()).encode(), workflow=SHARED)
+
+
+@pytest.mark.parametrize(("state", "native_id", "resolution"), [
+    ("Done", "14", "9"), ("Done", "14", "7"), ("Won't Do", "15", "8"), ("Won't Do", "15", "7"),
+])
+def test_separate_terminal_statuses_keep_the_resolution_as_consistency_only(state, native_id, resolution):
+    changes = {"status": {"id": native_id, "statusCategory": {"key": "done"}}, "resolution": {"id": resolution}}
+    assert project(json.dumps(response(**changes)).encode(), terminal_resolutions=RESOLUTIONS) == read(**changes)
+
+
+def test_shared_terminal_status_still_requires_a_consistent_category_and_resolution():
+    with pytest.raises(ValueError, match="^jira_inconsistent_status$"):
+        shared(status={"id": "14", "statusCategory": {"key": "new"}}, resolution={"id": "7"})
+    with pytest.raises(ValueError, match="^jira_inconsistent_resolution$"):
+        shared(resolution={"id": "7"})
+
+
+@given(order=st.permutations(SHARED))
+def test_equivalent_shared_terminal_workflow_preserves_the_observation(order):
+    changes = {"status": {"id": "14"}, "resolution": {"id": "8"}}
+    assert project(json.dumps(response(**changes)).encode(), workflow=tuple(order),
+                   terminal_resolutions=RESOLUTIONS) == shared(**changes)
