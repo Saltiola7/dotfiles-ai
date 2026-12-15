@@ -48,7 +48,9 @@ The owner's reboot on 2026-12-15 started the engine through the lingering
 user manager about 90 seconds after boot, and a reapply then reported
 `already_current` with the receipt's original verification time. Account
 removal was rehearsed only up to the verified stop; it needs explicit owner
-authorization. Target: draft PR to `main`.
+authorization. Amendment `500b813a` then rebound the slice's approved closure
+to the Engineering Profile after #483 and #484 changed it; every required
+gate was evidenced again under that authority. Target: draft PR to `main`.
 ## OMARCHY-OPENCODE-SERVICE-001 — Qualify desktop service startup
 
 Project the existing OpenCode service on managed Omarchy desktops and verify
