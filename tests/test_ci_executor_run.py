@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import signal
 import stat
 import subprocess
@@ -101,7 +102,17 @@ def stage_for(tool, tmp_path, committed, *, attempt="1", run_id="987654"):
     return stage, composed, archive, tool.write_stage(stage, archive)
 
 
-def fake_runner(tool, *, check_exit=0, listing="Name\ncontracts\nshard-0\nshard-1\nshard-2\nshard-3\naggregate\nfull\n",
+LISTING = ("Name        Description\n"
+           "contracts   Publication and instruction contracts on the committed tree\n"
+           "shard-0     Partition 0 of the full suite on the committed tree\n"
+           "shard-1     Partition 1 of the full suite on the committed tree\n"
+           "shard-2     Partition 2 of the full suite on the committed tree\n"
+           "shard-3     Partition 3 of the full suite on the committed tree\n"
+           "aggregate   The four partition receipts cover the whole collection exactly once\n"
+           "full        Every check, for the nightly run\n")
+
+
+def fake_runner(tool, *, check_exit=0, listing=LISTING,
                 log="#1 CACHED\n#2 DONE 12.3s\n"):
     calls = []
 
@@ -434,7 +445,8 @@ def test_ci_run_reports_a_failed_check_without_exporting_evidence(tool, tmp_path
     tool.read_stage(evidence, hashlib.sha256(evidence).hexdigest(), tmp_path / "evidence")
     assert tool.tree_files(tmp_path / "evidence") == ["logs/check.log", "logs/list.log"]
     assert not any("call" in command for command, _ in calls)
-    run, _ = fake_runner(tool, listing="Name\ncontracts\n")
+    run, _ = fake_runner(tool, listing="Name        Description\ncontracts   Publication and instruction contracts\n"
+                                  "aggregate   runs shard-0 first, then the rest\n")
     with pytest.raises(tool.Refused, match="check_not_discovered"):
         tool.ci_run(options_for(tool, digest), archive.read_bytes(), probe=probe_pinned, run=run,
                     user=tool.CI_USER, home=tmp_path / "home")
@@ -494,6 +506,83 @@ def test_engine_probe_requires_the_pinned_cli_sdk_engine_and_a_private_socket(to
         with pytest.raises(tool.Refused, match=reason):
             tool.probe_engine(home, run=run, lstat=view)
     assert tool.verify_socket(home, lstat=private) is None
+
+
+class HandoffStdout:
+    """What the CI side writes: one line of text, then raw bytes."""
+
+    def __init__(self):
+        self.buffer = io.BytesIO()
+
+    def write(self, text):
+        self.buffer.write(text.encode())
+        return len(text)
+
+    def flush(self):
+        pass
+
+
+def test_owner_and_ci_sides_agree_on_the_handoff_argument_vector(tool, tmp_path, committed, monkeypatch):
+    """Join both sides in one process: the argv the owner builds is the argv the CI side parses."""
+    real_ci_run, real_stdin, real_stdout = tool.ci_run, sys.stdin, sys.stdout
+    handlers = {number: signal.getsignal(number) for number in tool.SIGNAL_NAMES}
+    seen = {}
+
+    class Handoff:
+        """Stands in for `sudo -n -H -u ci-executor -- python3 -I -c <source> ...`."""
+
+        def __init__(self, command, *, stdin, **options):
+            assert command[:9] == ["sudo", "-n", "-H", "-u", tool.CI_USER, "--", tool.SYSTEM_PYTHON, "-I", "-c"], command[:9]
+            source, ci_argv = command[9], command[10:]
+            seen["source_is_this_file"] = source == SOURCE.read_text()
+            seen["argv"] = ci_argv
+            run, _ = fake_runner(tool)
+            home = tmp_path / "ci-home"
+            monkeypatch.setattr(tool, "ci_run", lambda options, data: real_ci_run(
+                options, data, probe=probe_pinned, run=run, user=tool.CI_USER, home=home))
+            monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(stdin.read())))
+            out = HandoffStdout()
+            monkeypatch.setattr(sys, "stdout", out)
+            seen["exit"] = tool.main(ci_argv)
+            self.stdout, self.stderr = io.BytesIO(out.buffer.getvalue()), io.BytesIO(b"")
+            seen["home"] = home
+
+        def wait(self):
+            return seen["exit"]
+
+    def owner_run(command, **options):
+        if command[0] == "uv":  # the fixture repository has no lockfile: export with the interpreter directly
+            command = [sys.executable, str(ROOT / "tests/ci_shard.py"), *command[command.index("snapshot"):]]
+        return subprocess.run(command, **options)
+
+    try:
+        args = SimpleNamespace(checkout=str(committed.path), commit="HEAD", output=str(tmp_path / "out"), check="shard-0",
+                               run_id="987654", attempt="1", base=None, keep=False)
+        result = tool.owner(args, run=owner_run, popen=Handoff)
+    finally:
+        monkeypatch.setattr(sys, "stdin", real_stdin)
+        monkeypatch.setattr(sys, "stdout", real_stdout)
+        for number, handler in handlers.items():
+            signal.signal(number, handler)
+
+    argv = seen["argv"]
+    assert seen["source_is_this_file"] and seen["exit"] == 0
+    assert argv[:2] == ["--as-ci", "run"] and argv[2] == "--stage" and argv[4] == "--stage-sha256"
+    assert re.fullmatch(r"[0-9]+-[0-9]+", argv[3]) and re.fullmatch(r"[0-9a-f]{64}", argv[5])
+    assert argv[6:] == ["--check", "shard-0"]
+    assert result["status"] == "completed" and result["check_result"]["exit_code"] == 0
+    assert result["engine"]["platform"] == "linux/arm64" and result["run"]["run_id"] == "987654"
+    assert result["composed"]["commit"] == committed.head
+    assert json.loads((tmp_path / "out/result.json").read_bytes()) == result
+    assert tool.tree_files(tmp_path / "out/evidence") == [
+        "ci-results/pytest-3.14-0.83.0-0/junit.xml", "ci-results/pytest-3.14-0.83.0-0/manifest.json",
+        "logs/check.log", "logs/export.log", "logs/list.log"]
+    assert not (seen["home"] / tool.RUNS / argv[3]).exists(), "the CI side left nothing behind"
+    # The CI side refuses its own missing arguments before touching anything.
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(b"")))
+    with pytest.raises(SystemExit) as stopped:
+        tool.main(["--as-ci", "run", "--check", "shard-0"])
+    assert stopped.value.code == 2
 
 
 def test_owner_checkout_must_be_the_requested_clean_commit_with_a_github_origin(tool, committed):

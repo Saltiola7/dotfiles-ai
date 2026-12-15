@@ -193,7 +193,7 @@ def toolchain_script(arch: str = "arm64") -> str:
     script += [
         f'BUN_INSTALL={TOOLS}/bun {TOOLS}/bun/bin/bun install --global opencode-ai@{OPENCODE}',
         f'test "$({OPENCODE_EXECUTABLE} --version)" = "{OPENCODE}"',
-        f'UV_PYTHON_INSTALL_DIR={PYTHON_INSTALL_DIR} uv python install {PYTHON}',
+        f'UV_PYTHON_DOWNLOADS=manual UV_PYTHON_INSTALL_DIR={PYTHON_INSTALL_DIR} uv python install {PYTHON}',
         f'test "$(UV_PYTHON_INSTALL_DIR={PYTHON_INSTALL_DIR} uv python find {PYTHON})" != ""',
         # The same isolation probe the hosted runner performs. Its result is
         # recorded for the capability census; the tests decide what it means.

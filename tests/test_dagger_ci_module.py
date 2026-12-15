@@ -236,6 +236,9 @@ def test_toolchain_script_verifies_every_download_before_using_it(toolchain):
                            (toolchain.OPENCODE, "bin/opencode --version"), (toolchain.PYTHON, "uv python find")):
         assert probe in script and version in script
     assert "bubblewrap-unprivileged" in script, "The isolation probe is recorded for the census"
+    # The container forbids downloads by default; only the explicit install may fetch the interpreter.
+    assert script.index("UV_PYTHON_DOWNLOADS=manual UV_PYTHON_INSTALL_DIR=") < script.index("uv python find")
+    assert script.count("UV_PYTHON_DOWNLOADS=manual") == 1 and "UV_PYTHON_DOWNLOADS=never" not in script
     assert "apparmor" not in script and "sleep" not in script
     syntax = subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True, timeout=30)
     assert syntax.returncode == 0, syntax.stderr

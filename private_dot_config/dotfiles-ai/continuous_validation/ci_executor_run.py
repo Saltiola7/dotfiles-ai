@@ -487,7 +487,7 @@ def ci_run(options: dict, archive: bytes, *, probe=probe_engine, run=spawn,
                 started = time.monotonic()
                 try:
                     listing = run([*dagger, "check", "--list"], cwd=workspace, env=environment, timeout=600)
-                    if listing.returncode or not re.search(rf"(?m)^\s*{re.escape(check)}\s*$", listing.stdout):
+                    if listing.returncode or not re.search(rf"(?m)^{re.escape(check)}\s+\S", listing.stdout):
                         raise Refused("check_not_discovered", _tail(listing.stdout + listing.stderr, 2000))
                     (logs / "list.log").write_text(listing.stdout + listing.stderr)
                     outcome = run([*dagger, "check", check], cwd=workspace, env=environment, timeout=CHECK_TIMEOUT)
@@ -566,7 +566,7 @@ def owner_checkout(checkout: Path, commit: str, *, run=subprocess.run) -> tuple[
     return head, repository
 
 
-def owner(args, *, run=subprocess.run) -> dict:
+def owner(args, *, run=subprocess.run, popen=subprocess.Popen) -> dict:
     checkout = Path(args.checkout).resolve(strict=True)
     output = Path(args.output).absolute()
     if output.exists() and (not output.is_dir() or any(output.iterdir())):
@@ -598,8 +598,8 @@ def owner(args, *, run=subprocess.run) -> dict:
         environment = {"PATH": SYSTEM_PATH, "HOME": str(Path.home()), "LANG": "C.UTF-8"}
         errors: list[str] = []
         with open(archive, "rb") as stream:
-            process = subprocess.Popen(command, stdin=stream, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                       cwd="/", env=environment)
+            process = popen(command, stdin=stream, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            cwd="/", env=environment)
             stdout, stderr = process.stdout, process.stderr
             assert stdout is not None and stderr is not None, "pipes were requested"
             reader = threading.Thread(target=lambda: errors.append(stderr.read(MAX_LOG).decode(errors="replace")))
@@ -621,11 +621,46 @@ def owner(args, *, run=subprocess.run) -> dict:
     return result
 
 
+def ci_main(argv: list[str]) -> int:
+    """The CI side: its own small contract, reached only through the owner's sudo call.
+
+    It reads the staged archive on standard input and answers with one JSON line,
+    followed by the evidence archive when the run completed.
+    """
+    parser = argparse.ArgumentParser(prog="ci_executor_run.py --as-ci")
+    parser.add_argument("mode", choices=("run",))
+    parser.add_argument("--stage", required=True)
+    parser.add_argument("--stage-sha256", required=True)
+    parser.add_argument("--check", choices=CHECKS, required=True)
+    parser.add_argument("--keep", action="store_true")
+    args = parser.parse_args(argv)
+    for number in SIGNAL_NAMES:
+        signal.signal(number, request_stop)
+    data = sys.stdin.buffer.read(MAX_STAGE + 1)
+    evidence = b""
+    try:
+        result, evidence = ci_run({"stage": args.stage, "stage_sha256": args.stage_sha256,
+                                   "check": args.check, "keep": args.keep}, data)
+    except Refused as error:
+        result = {"schema_version": 1, "status": "refused", "reason": error.reason, "detail": error.detail}
+    except Exception as error:  # a typed failure, never a traceback with private paths
+        result = {"schema_version": 1, "status": "failed", "reason": type(error).__name__}
+    sys.stdout.write(json.dumps(result, sort_keys=True) + "\n")
+    sys.stdout.flush()
+    if result["status"] == "completed":
+        sys.stdout.buffer.write(evidence)
+        sys.stdout.buffer.flush()
+        return 0
+    return 1
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv and argv[0] == "--as-ci":
+        return ci_main(argv[1:])
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    modes = parser.add_mutually_exclusive_group(required=True)
-    modes.add_argument("--run", action="store_true", help="stage the checkout and run one check on the executor")
-    modes.add_argument("--as-ci", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--run", action="store_true",
+                        help="stage the checkout and run one check on the executor (the default and only action)")
     parser.add_argument("--checkout", default=".")
     parser.add_argument("--commit", default="HEAD")
     parser.add_argument("--base")
@@ -634,28 +669,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--attempt", default="1")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--keep", action="store_true")
-    parser.add_argument("--stage")
-    parser.add_argument("--stage-sha256")
     args = parser.parse_args(argv)
-    if args.as_ci:
-        for number in SIGNAL_NAMES:
-            signal.signal(number, request_stop)
-        data = sys.stdin.buffer.read(MAX_STAGE + 1)
-        evidence = b""
-        try:
-            result, evidence = ci_run({"stage": args.stage, "stage_sha256": args.stage_sha256,
-                                       "check": args.check, "keep": args.keep}, data)
-        except Refused as error:
-            result = {"schema_version": 1, "status": "refused", "reason": error.reason, "detail": error.detail}
-        except Exception as error:  # a typed failure, never a traceback with private paths
-            result = {"schema_version": 1, "status": "failed", "reason": type(error).__name__}
-        sys.stdout.write(json.dumps(result, sort_keys=True) + "\n")
-        sys.stdout.flush()
-        if result["status"] == "completed":
-            sys.stdout.buffer.write(evidence)
-            sys.stdout.buffer.flush()
-            return 0
-        return 1
     try:
         result = owner(args)
     except Refused as error:
