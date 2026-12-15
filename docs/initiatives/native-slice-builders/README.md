@@ -62,8 +62,8 @@ pins the local owner's committed contract and the consumer checks.
 | When | Build handoff | What must be true |
 | --- | --- | --- |
 | Delivered | `worker-policy` · [plan](WORKER-POLICY.plan.json) | #470 merged at `8c0b7b93`. All four source cycles verified delivery. The paired rollout owns activation. |
-| Ready | `worker-continuation` · [plan](WORKER-CONTINUATION.plan.json) | Import this amendment and reproduce the [recovery cases](WORKER-EXECUTION.md#regression-obligations-for-continuation) on the merged base. Serialize CLI, benchmark fingerprint, shared tests and Lifecycle changelog edits with the #452 owner (#473). |
-| After recovery | `session-relay` · [plan](SESSION-RELAY.plan.json) | Use the recovered identities and journal for assignments, scoped returns and read-only task context. |
+| Delivered | `worker-continuation` · [plan](WORKER-CONTINUATION.plan.json) | #475 merged at `e9aac895`. Verified all 13 source commits. The [recovery cases](WORKER-EXECUTION.md#regression-obligations-for-continuation) cover controlled transports; the paired rollout verifies installed behavior. |
+| Ready | `session-relay` · [plan](SESSION-RELAY.plan.json) | Use the recovered identities and journal for assignments, scoped returns and read-only task context. Coordinate the shared CLI, benchmark fingerprint, tests and Lifecycle changelog with the shared-landing owner (#477). |
 | After relay | `worker-permission` · [plan](WORKER-PERMISSION.plan.json) | Wire ordinary commands, the optional primary and permissions without requiring live landing. |
 | After relay | `protected-ci` · [plan](PROTECTED-CI.plan.json) | Recheck the INT-037 pin against the target. Test exclusion at the existing mutation boundary. Independent of the agent profile. |
 | After all five source merges | `linux-worker-rollout` · [plan](LINUX-WORKER-ROLLOUT.plan.json) | One reviewed revision for both hosts. Verify activation and operator work separately on each. |

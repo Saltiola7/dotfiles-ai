@@ -38,6 +38,43 @@ On RHEL, the installed controller matched the reviewed checksum and mode
 live service activation (superseding `#443` after host restart and controller
 update).
 
+## SESSION-RELAY-001 — Recover handoffs without waking a peer twice
+
+`0c42323b` imports the approved scope. `7d2c644d` defines the
+[handoff proofs](features/session-relay.md); `38ef8139` adds the private
+journal and read-only `session-relay` commands. `6c1e4a63` reconciles
+#445. `65b9d92c` checks the Begin receipt, keeps search gaps across pages
+and verifies replies oldest first so a later result cannot replace the first.
+
+`467c495e` records recovery checks and `f14af697` clarifies the integrated
+contract. After independent review, `b32db977` keeps open questions visible,
+rejects older results and rechecks the journal before sending a summary.
+`d33c2494` reconciles #478. `faab4432` prevents a competing scan from
+stranding the summary. Status now rejects a cursor if the answers change.
+Restart without `--offset` to see the current decisions.
+`5cbcfd7e` checkpoints long histories, holds malformed replies for recheck
+and uses the launcher's writer identity to find assigned sessions.
+`6131ae63` waits for unfinished replies and checks for newer answers after
+an interruption. Restart a paged assignment search if its writer changes.
+`ce1aa211` prevents an older read from clearing or restoring a newer hold.
+`3d0c60fc` reconciles #479. `5735b5c5` checks every recipient for a hold
+before reserving or sending the return, including peers still in the queue.
+`8ebd61b4` keeps a late busy check from blocking a newer send and requires
+proof that each request reached its queue or session before the return.
+`693cc471` rechecks the service and session after reading delivery evidence
+so a restart or checkout move cannot confirm the wrong handoff.
+`8eca75ed` verifies both ends after checking availability. A change
+detected before reservation leaves the wake available for recovery.
+
+Controlled tests covered lost replies, competing resumes, changed roles,
+unavailable workers and disconnected callers. A return grants no authority.
+On rollback, stop sends and retain claims and evidence for readback. Native
+permission and live two-host qualification belong to the later slices.
+
+Reconciled with `main` (`c07d5935`) after #480, #481 and #484 in
+`SESSION-RELAY-001-R1`: one merge, one conflict resolved by hand in the
+benchmark helper fingerprint, regenerated from the merged CLI.
+
 ## Recover runtime gates after an interrupted feature publication
 
 `final-push --recover-published-runtime HEAD` can close an already-published

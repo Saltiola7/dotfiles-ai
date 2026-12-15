@@ -27090,14 +27090,16 @@ class ManagedInitiativeRuntime:
                                     version=value["version"], writer_digest=value["writer_digest"])
 
     def running_identities(self):
+        from integration_coordinator.initiative_service import installed_writer_digest
+
         package = Path(self.owner.__file__).resolve().parent
         names = ("initiative_service.py", "initiative_authority.py", "initiative_controller.py", "lifecycle.py",
                  "operator.py", "controller.py", "client.py", "github.py", "core.py", "runtime.py", "gitproof.py",
                  "initiative_forgejo.py", "initiative_forgejo_bridge.py", "forgejo.py", "forgejo_ci.py",
                  "forgejo_status.py", "forgejo_merge.py", "draft_worker_batch.py", "draft_slice_projection.py",
+                 "session_relay.py", "relay_native.py", "relay_view.py", "relay_cli.py",
                  "initiative_ci.py", "initiative_evidence.py", "initiative_repair.py", "initiative_status.py",
                  "initiative_forgejo_repair.py")
-        credential_reader = package.parent / "continuous_validation" / "feedback.py"
 
         def digest_file(path):
             if path.resolve(strict=True) != path or not stat.S_ISREG(path.lstat().st_mode):
@@ -27106,9 +27108,7 @@ class ManagedInitiativeRuntime:
 
         controller = {name: digest_file(package / name) for name in names}
         controller["dbsctrctl"] = digest_file(Path(__file__).absolute())
-        writer = {"writer": digest_file(package / "initiative_opencode.py"),
-                  "credential_reader": digest_file(credential_reader)}
-        return self.owner.digest(controller), self.owner.digest(writer)
+        return self.owner.digest(controller), installed_writer_digest(package)
 
     def _transport(self, qualified):
         from integration_coordinator.initiative_opencode import LoopbackTransport
@@ -27130,12 +27130,13 @@ class ManagedInitiativeRuntime:
 
     def writer_qualification(self, recipe, qualified):
         """A retained session cannot be reinterpreted under another route or a serial recipe."""
+        from integration_coordinator.initiative_service import recipe_writer_digest
+
         if recipe.workers is None:
             return qualified
         from dataclasses import replace
 
-        return replace(qualified, writer_digest=self.owner.digest({
-            "writer": qualified.writer_digest, "worker_recipe": recipe.digest}))
+        return replace(qualified, writer_digest=recipe_writer_digest(recipe, qualified.writer_digest))
 
     def require_routes(self, workers):
         """Prove a unique model and exact variant on the currently qualified service."""
@@ -28334,6 +28335,67 @@ def command_github_recipe(args):
     else:
         review = github_recipe_review(runtime, read_recipe(runtime.custody))
     print(json.dumps(review, sort_keys=True))
+
+
+def relay_checkout(root, record):
+    from integration_coordinator.relay_view import Checkout
+
+    head = git(root, "rev-parse", "HEAD").stdout.strip()
+    current = branch(root)
+    matches = [entry for entry in git_worktrees(root) if Path(entry["worktree"]).resolve() == root]
+    if (len(matches) != 1 or matches[0].get("HEAD") != head
+            or matches[0].get("branch") != ("refs/heads/" + current if current else None)):
+        fail("registered checkout unavailable")
+    url = git(root, "remote", "get-url", "origin", check=False).stdout.strip()
+    identity = {}
+    if url:
+        for provider in ("github", "forgejo"):
+            try:
+                identity = repository_identity_from_url(url, provider)
+                break
+            except RuntimeError:
+                continue
+    target = ((record or {}).get("delivery") or {}).get("base_branch")
+    base = None
+    if target:
+        ref = "refs/remotes/origin/" + target
+        result = git(root, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}", check=False)
+        if not result.returncode:
+            base = result.stdout.strip()
+    directory = git_dir(root)
+    operation = next((name for name in ("MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD",
+                                       "REVERT_HEAD", "BISECT_START") if (directory / name).exists()), None)
+    return Checkout(str(root), identity.get("repository"), target, current, head, upstream(root), base,
+                    operation, identity.get("origin"))
+
+
+def command_session_relay(args):
+    try:
+        owner = integration_lifecycle_owner()
+        from integration_coordinator import relay_cli
+
+        if args.relay_action == "preview":
+            report = relay_cli.preview(args.offset)
+        elif args.relay_action == "search" and not (args.grant or args.draft_grant):
+            report = relay_cli.search(args)
+        else:
+            with local_completion_git_context():
+                root = root_dir().resolve()
+                custody = owner.Custody(common_git_dir(root).resolve())
+                if args.relay_action == "status":
+                    report = relay_cli.existing(args, custody)
+                else:
+                    record = load(root, bindings=False)[1] if resolved_active_path(root, bindings=False).exists() else None
+                    if record:
+                        record = {**record, "initiative": effective_initiative(record),
+                                  "gates": {k: record["gates"][k] for k in GATES}}
+                    report, activation = relay_cli.project(relay_checkout(root, record), record, custody,
+                                                           args.grant or args.draft_grant, now, draft=bool(args.draft_grant))
+            if args.relay_action == "search":
+                report = relay_cli.search(args, assignment=(activation, report) if activation else None, custody=custody)
+        relay_cli.emit(report)
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, ImportError, sqlite3.Error, subprocess.SubprocessError):
+        fail("session relay: invalid selection or unavailable evidence")
 
 
 def command_initiative_auto(args):
@@ -32856,6 +32918,28 @@ def parser():
     batch_publish.add_argument("--batch-id", required=True)
     batch_publish.add_argument("--confirm", required=True)
     batch_publish.set_defaults(func=command_batch_publish)
+    relay = commands.add_parser("session-relay", help="find sessions and inspect scoped handoffs")
+    relay.set_defaults(func=command_session_relay)
+    relay_actions = relay.add_subparsers(dest="relay_action", required=True)
+    search = relay_actions.add_parser("search", help="quiet, bounded session metadata lookup")
+    search.add_argument("text", nargs="?", default="")
+    search.add_argument("--host", choices=("omarchy", "rhel"))
+    for field in ("session", "role", "state", "project", "owner", "branch"):
+        search.add_argument("--" + field)
+    search.add_argument("--pr", type=int)
+    search.add_argument("--archived", action="store_true")
+    search.add_argument("--cursor", help="continuation object from the last page")
+    task = relay_actions.add_parser("task", help="current Git, cycle and assignment facts")
+    for selection in (task, search):
+        binding = selection.add_mutually_exclusive_group()
+        binding.add_argument("--grant", help="known Initiative grant for this checkout")
+        binding.add_argument("--draft-grant", help="known draft worker grant for this checkout")
+    relay_status = relay_actions.add_parser("status", help="read a private exchange offline")
+    relay_status.add_argument("exchange")
+    relay_status.add_argument("--offset", default="0", metavar="CURSOR", help="cursor from this status snapshot")
+    relay_status.add_argument("--draft", nargs=2, metavar=("GRANT", "SLICE"))
+    relay_preview = relay_actions.add_parser("preview", help="inspect an exchange plan from stdin; grants no authority")
+    relay_preview.add_argument("--offset", type=int, default=0)
     draft = commands.add_parser("draft-worker-batch", help="review and launch disjoint draft-only workers")
     draft_actions = draft.add_subparsers(dest="action", required=True)
     for action in ("preview", "accept"):
@@ -33180,7 +33264,7 @@ def main(*, tracker_checkpoint=None):
             # Advisory queue mutation owns private locks, not formal gate locks.
             args.func(args)
             return 0
-        if args.command in {"initiative-amend", "lineage-recover", "initiative-auto", "draft-worker-batch",
+        if args.command in {"initiative-amend", "lineage-recover", "initiative-auto", "draft-worker-batch", "session-relay",
                              "discovery-approval"}:
             # This command owns offline admission, locks and bounded error output.
             # No generic telemetry, continuation transport or credential discovery.
