@@ -247,8 +247,10 @@ class Executor(Host):
         self.used_bytes = used_bytes
         self.image_present = False
         self.image_id = IMAGE_ID
-        self.image_digest = module.ENGINE_MANIFEST_DIGEST
-        self.image_repo_digests = [module.ENGINE_IMAGE, f"registry.dagger.io/engine@{module.ENGINE_MANIFEST_DIGEST}"]
+        # Podman records the pull reference's digest (the pinned index) as Digest
+        # and both the index and the selected arm64 manifest as repo digests.
+        self.image_digest = module.ENGINE_INDEX_DIGEST
+        self.image_repo_digests = [module.ENGINE_IMAGE, module.ENGINE_MANIFEST_IMAGE]
         self.image_os = "linux"
         self.image_arch = "arm64"
         self.container_image_id: str | None = None
@@ -956,24 +958,56 @@ def test_apply_rejects_stale_or_unlinked_generated_unit(tmp_path, monkeypatch):
         executor.close()
 
 
+def test_engine_image_check_matches_how_podman_records_a_pinned_index_pull(tmp_path, monkeypatch):
+    module = load()
+    executor = Executor(module, monkeypatch, tmp_path)
+    try:
+        executor.image_present = True
+        # Observed on Podman 6.2.1 (graphroot store): Digest is the pull
+        # reference's digest, the index, and RepoDigests lists the index and the
+        # selected linux/arm64 manifest. The first live apply was refused here.
+        assert (executor.image_digest, executor.image_repo_digests) == (
+            module.ENGINE_INDEX_DIGEST, [module.ENGINE_IMAGE, module.ENGINE_MANIFEST_IMAGE]
+        )
+        assert module.inspect_engine_image({}) == {"id": IMAGE_ID}
+        executor.image_digest = module.ENGINE_MANIFEST_DIGEST
+        assert module.inspect_engine_image({}) == {"id": IMAGE_ID}
+
+        original = {"image_repo_digests": executor.image_repo_digests, "image_arch": executor.image_arch,
+                    "image_os": executor.image_os}
+        for label, attribute, value in (
+            ("selected arm64 manifest digest missing", "image_repo_digests", [module.ENGINE_IMAGE]),
+            ("pinned index digest missing", "image_repo_digests", [module.ENGINE_MANIFEST_IMAGE]),
+            ("another manifest stands in for arm64", "image_repo_digests",
+             [module.ENGINE_IMAGE, "registry.dagger.io/engine@sha256:" + "f" * 64]),
+            ("amd64 image", "image_arch", "amd64"),
+            ("non-linux image", "image_os", "darwin"),
+        ):
+            setattr(executor, attribute, value)
+            assert module.inspect_engine_image({}) is None, label
+            setattr(executor, attribute, original[attribute])
+    finally:
+        executor.close()
+
+
 def test_apply_verifies_index_and_platform_manifest_digests_and_restarts_drifted_container(tmp_path, monkeypatch):
     module = load()
     executor = Executor(module, monkeypatch, tmp_path)
     try:
-        # Wrong platform manifest digest even if RepoDigests lists index -> refused!
-        executor.image_digest = "sha256:" + "0" * 64
-        with pytest.raises(module.Refused, match="^engine_image_mismatch$"):
-            module.ci_apply(executor.home, PAYLOAD)
-
-        # Missing index digest in RepoDigests -> refused!
-        executor.image_digest = module.ENGINE_MANIFEST_DIGEST
-        executor.image_repo_digests = [f"registry.dagger.io/engine@{module.ENGINE_MANIFEST_DIGEST}"]
+        # RepoDigests without the pinned index -> refused!
+        executor.image_repo_digests = [module.ENGINE_MANIFEST_IMAGE]
         with pytest.raises(module.Refused, match="^engine_image_mismatch$"):
             module.ci_apply(executor.home, PAYLOAD)
 
         # Valid image succeeds.
-        executor.image_repo_digests = [module.ENGINE_IMAGE, f"registry.dagger.io/engine@{module.ENGINE_MANIFEST_DIGEST}"]
+        executor.image_repo_digests = [module.ENGINE_IMAGE, module.ENGINE_MANIFEST_IMAGE]
         assert module.ci_apply(executor.home, PAYLOAD)["result"] == "applied"
+
+        # The same image ID reported with a `sha256:` prefix is still the same image.
+        executor.mutating.clear()
+        executor.container_image_id = "sha256:" + IMAGE_ID
+        assert module.ci_apply(executor.home, PAYLOAD)["result"] == "already_current"
+        assert executor.mutating == []
 
         # Already-active container running a different image ID triggers restart to reconcile!
         executor.mutating.clear()

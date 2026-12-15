@@ -42,6 +42,7 @@ CLI_URL = f"https://github.com/dagger/dagger/releases/download/v{DAGGER_VERSION}
 ENGINE_IMAGE = "registry.dagger.io/engine@sha256:2a7c054e0864e297671c24a0726ebf1c9747d70291b8843b1726daaff200a334"
 ENGINE_INDEX_DIGEST = ENGINE_IMAGE.split("@", 1)[1]
 ENGINE_MANIFEST_DIGEST = "sha256:ed032251c9adb0b1ecf2836d8187bae024f4600c55dcb6142a9f3f15e7b2d9b3"
+ENGINE_MANIFEST_IMAGE = "registry.dagger.io/engine@" + ENGINE_MANIFEST_DIGEST
 GIB = 2 ** 30
 MIB = 2 ** 20
 # Engine GC targets: 16 GiB max used, 1 GiB reserved, 8 GiB min free.
@@ -901,8 +902,21 @@ def _parse_kv(text: str) -> dict[str, str]:
     return values
 
 
+def _image_key(value: Any) -> str | None:
+    """Normalize an image ID or digest; stores differ on the `sha256:` prefix."""
+    if not isinstance(value, str) or not value:
+        return None
+    return value.removeprefix("sha256:").lower()
+
+
 def inspect_engine_image(env: dict[str, str]) -> dict[str, Any] | None:
-    """Verify the local image matches both the pinned index and linux/arm64 manifest."""
+    """Return the local image's ID when it is the pinned index's linux/arm64 image, else None.
+
+    Podman records the digest of the reference used to pull as `Digest` (the
+    index here, or the platform manifest) and lists both digests as repo
+    digests. Only both together tie this image to the pinned index and its
+    selected arm64 manifest.
+    """
     code, out = run(["podman", "image", "inspect", ENGINE_IMAGE], env=env, check=False)
     if code != 0:
         return None
@@ -914,14 +928,13 @@ def inspect_engine_image(env: dict[str, str]) -> dict[str, Any] | None:
     if not isinstance(image, dict):
         return None
     image_id = image.get("Id")
-    digest = image.get("Digest")
     repo_digests = image.get("RepoDigests") or []
     if (not isinstance(image_id, str) or not image_id
-            or digest != ENGINE_MANIFEST_DIGEST
             or ENGINE_IMAGE not in repo_digests
+            or ENGINE_MANIFEST_IMAGE not in repo_digests
             or image.get("Os") != "linux" or image.get("Architecture") != "arm64"):
         return None
-    return {"id": image_id, "digest": digest}
+    return {"id": image_id}
 
 
 def inspect_engine_container(env: dict[str, str]) -> dict[str, Any] | None:
@@ -948,8 +961,9 @@ def verify_container(container: dict[str, Any] | None, expected_image: dict[str,
         if strict:
             raise Refused("engine_image_mismatch", "container_not_running")
         return False
-    if (container.get("Image") != expected_image["id"]
-            or container.get("ImageDigest") not in (ENGINE_MANIFEST_DIGEST, ENGINE_INDEX_DIGEST)):
+    if (_image_key(container.get("Image")) != _image_key(expected_image["id"])
+            or _image_key(container.get("ImageDigest")) not in (
+                _image_key(ENGINE_MANIFEST_DIGEST), _image_key(ENGINE_INDEX_DIGEST))):
         if strict:
             raise Refused("engine_image_mismatch", "active_image_mismatch")
         return False
@@ -1116,7 +1130,8 @@ def verify_engine(home: Path, state: Path, expected_image: dict[str, Any], env: 
         "version": version,
         "platform": machine,
         "image": ENGINE_IMAGE,
-        "image_manifest_digest": expected_image["digest"],
+        "image_index_digest": ENGINE_INDEX_DIGEST,
+        "image_manifest_digest": ENGINE_MANIFEST_DIGEST,
         "image_id": expected_image["id"],
         "socket_mode": oct(stat.S_IMODE(details.st_mode)),
         "directory_mode": oct(stat.S_IMODE(directory.st_mode)),
