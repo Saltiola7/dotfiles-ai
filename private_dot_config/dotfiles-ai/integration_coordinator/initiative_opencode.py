@@ -26,6 +26,9 @@ _ACTIVE_ROUTE = "/api/session/active"
 _INBOX_ROUTE = _SESSION_ROUTE + "/inbox"
 _MODEL_ROUTE = "/api/model"
 _MESSAGE_ROUTE = _SESSION_ROUTE + "/message/" + _MESSAGE_ID
+_PAGE = r"\?limit=16(?:&cursor=[A-Za-z0-9_=-]{1,512})?"
+_INVENTORY_ROUTE = r"/api/session" + _PAGE + r"(?:&archived=true)?"
+_ANSWERS_ROUTE = _SESSION_ROUTE + "/message" + _PAGE
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,7 +111,8 @@ class LoopbackTransport:
         if method == "GET":
             core._require(payload is None and (path in {"/api/info", _MODEL_ROUTE, _ACTIVE_ROUTE}
                           or any(re.fullmatch(route, path) is not None
-                                 for route in (_SESSION_ROUTE, _INBOX_ROUTE, _MESSAGE_ROUTE))), "opencode_writer_route")
+                                 for route in (_SESSION_ROUTE, _INBOX_ROUTE, _MESSAGE_ROUTE,
+                                               _INVENTORY_ROUTE, _ANSWERS_ROUTE))), "opencode_writer_route")
         elif method == "PATCH":
             core._require(payload == {"delivery": "steer"}
                           and re.fullmatch(_INBOX_ROUTE + "/" + _MESSAGE_ID, path) is not None,
