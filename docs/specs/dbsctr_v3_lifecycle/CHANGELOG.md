@@ -1,5 +1,26 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## SHARED-LANDING-004 — Keep the tested merge across polls and restarts
+
+For #452, new offline claims use checkpoint v2. Before the first check,
+the local Git owner records the current member's exact merge and pins it
+with a private ref. Each call observes that commit at most once. Pending
+or unreadable evidence leaves it available for a later poll. A different
+commit with the same tree and parents cannot qualify it.
+
+Recovery verifies the authorized position even after the batch record
+advanced. Incomplete retention holds custody. Keep both records and refs
+through fixture retirement, including on rollback: v1 readers reject v2,
+and historical v1 claims still recover without pins.
+
+Discovery import `4f83eaef` on `c07d5935`; one Build Gate Commit for
+the helper, tests, fingerprint and this entry. Validation covers disposable
+Git pruning, interrupted and concurrent polls, sealed recovery, compatibility,
+compilation, scoped typing against baseline, performance and publication
+contracts. No exceptions or deployment. Intended delivery: supervised
+draft PR to `main`, complete at verified merge. Live producer, cross-clone
+exclusion and native merge-boundary qualification remain separate.
+
 ## SHARED-LANDING-003 — Hold an unreadable remote and require owner-only claimed records
 
 Follow-up to the merged offline frozen batch claim, on `main` (`9b860275`).
