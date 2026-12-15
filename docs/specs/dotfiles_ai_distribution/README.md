@@ -227,6 +227,11 @@ own registration and process lifetime. Backend availability remains separate fro
 installation and tool discovery. The adapter does not provision a Prefect service
 or make MCP a prerequisite for project SDK/CLI flow work.
 
+The [Atlassian MCP v2 contract](features/atlassian-mcp.md) puts optional
+OpenCode registration in user configuration. The operator owns OAuth.
+Consumers retire their overrides after verifying the shared registration;
+tracker automation retains its own destination and write authority.
+
 ## History Projection Refresh Duration
 
 The distribution-owned scheduler reports completed refresh duration as whole

@@ -10,6 +10,18 @@ failure. A disposable systemd transaction exercised the installed native
 binary. Intended delivery: draft PR to `main`; supervised live apply and cold
 login follow the personal Herdr ordering change.
 
+## ATLMCP-001 — Opt into Atlassian MCP v2 in OpenCode
+
+Select the per-user remote in private TOML or during RHEL setup. Upgrade
+plain v1 entries, hold conflicts and preserve private settings on opt-out.
+See [migration and withdrawal](../../UPDATES.md#atlassian-mcp-for-opencode).
+
+Discovery `2a96e7af`, implementation `67612bd9`, guidance `8d6dcf7f`.
+Verified isolated apply, repeat and withdrawal, installer choices, native
+v2.5.1 project selection, affected typing and publication checks. Source-only
+draft PR to `main`; user setup and OAuth follow draft verification. No Gate
+Exceptions.
+
 ## TICKET-DISTRIBUTION-001 — Opt Linux hosts into engineering ticket upkeep
 
 Install the offline package and receipt reader together. A second opt-in

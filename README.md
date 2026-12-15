@@ -314,7 +314,7 @@ is normative. No step uses `sudo` or asks for a credential.
 - **Update and roll back:** `dotfiles-ai-update` follows `main`;
   `dotfiles-ai-update --rollback <full sha>` applies an earlier commit.
 - **Features:** `personal-ai` (Codex CLI and personal sign-in), `onepassword`,
-  `pm-kernel`, `prefect-mcp`, `jfrog-cli` and `history-projection` are off unless
+  `pm-kernel`, `atlassian-mcp`, `prefect-mcp`, `jfrog-cli` and `history-projection` are off unless
   chosen with `--feature`. DKS is retired; Hermes and R&D are refused until a
   systemd port.
 - **Herdr:** stock Herdr 0.9.5 runs under the user unit `herdr.service`, enabled
@@ -327,6 +327,26 @@ is normative. No step uses `sudo` or asks for a credential.
 - **Migration:** move from the retired `remote-herdr` runtime with
   `dotfiles-ai-herdr-cutover` (`--rollback` to undo, `--retire` after a verified
   restart). `remote-user-bootstrap` and `remote-user-foundation` are retired.
+
+## Atlassian MCP v2 for OpenCode
+
+To use Atlassian across projects, choose `--feature atlassian-mcp` on a
+fresh RHEL install or set this in your private `~/.config/dotfiles-ai/chezmoi.toml`:
+
+```toml
+[data.dotfiles_ai.atlassian_mcp]
+enabled = true
+```
+
+Preview and apply with your usual dotfiles-ai configuration. This registers
+`atlassian` at `https://mcp.atlassian.com/v2/mcp` in your OpenCode settings.
+From outside a project, run `opencode mcp auth atlassian` yourself, then
+`opencode mcp list`. Check again in the project: an older project entry can
+override your choice. Verify authenticated tool discovery before retiring it.
+
+The default is off. Switching back to `false` leaves the entry in place.
+See [migration and removal](docs/UPDATES.md#atlassian-mcp-for-opencode).
+Jira CLI automation, project enrollment and write approvals are separate.
 
 ## Offline engineering ticket upkeep
 

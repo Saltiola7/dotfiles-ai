@@ -1,6 +1,12 @@
 {{- $references := dict -}}
 {{- $vertex := includeTemplate "vertex-project.tmpl" . | fromJson -}}
 {{- $prefectMCP := index .dotfiles_ai "prefect_mcp" | default dict -}}
+{{- $atlassian := dig "atlassian_mcp" (dict) .dotfiles_ai -}}
+{{- if or (not (kindIs "map" $atlassian)) (omit $atlassian "enabled") -}}
+  {{- fail "atlassian_mcp accepts only an enabled boolean" -}}
+{{- end -}}
+{{- $atlassianEnabled := dig "enabled" false $atlassian -}}
+{{- if not (kindIs "bool" $atlassianEnabled) }}{{ fail "atlassian_mcp.enabled must be boolean" }}{{ end -}}
 {{- $worktrees := printf "%s/.local/state/dbsctr/worktrees" .chezmoi.homeDir -}}
 {{- if .dotfiles_ai.state.root }}{{ $worktrees = printf "%s/dbsctr/worktrees" .dotfiles_ai.state.root }}{{ end -}}
 {{- $_ := set $references "legacy-worktrees" (dict "path" $worktrees "description" "Retained pre-transition worktrees for explicit in-place adoption. Use native Git/Worktrunk inventory; this directory does not allocate or redirect tasks.") -}}
@@ -147,7 +153,12 @@
       "type": "local",
       "command": ["npx", "-y", "@playwright/mcp@0.0.83"],
       "disabled": true
-    }{{ if get $prefectMCP "enabled" }},
+    }{{ if $atlassianEnabled }},
+    "atlassian": {
+      "type": "remote",
+      "url": "https://mcp.atlassian.com/v2/mcp",
+      "disabled": false
+    }{{ end }}{{ if get $prefectMCP "enabled" }},
     "prefect_local": {
       "type": "local",
       "command": [{{ joinPath .chezmoi.homeDir ".local/bin/prefect-mcp" | toJson }}, "serve"],
