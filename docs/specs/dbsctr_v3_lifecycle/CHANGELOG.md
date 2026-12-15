@@ -71,6 +71,10 @@ unavailable workers and disconnected callers. A return grants no authority.
 On rollback, stop sends and retain claims and evidence for readback. Native
 permission and live two-host qualification belong to the later slices.
 
+Reconciled with `main` (`c07d5935`) after #480, #481 and #484 in
+`SESSION-RELAY-001-R1`: one merge, one conflict resolved by hand in the
+benchmark helper fingerprint, regenerated from the merged CLI.
+
 ## Recover runtime gates after an interrupted feature publication
 
 `final-push --recover-published-runtime HEAD` can close an already-published
