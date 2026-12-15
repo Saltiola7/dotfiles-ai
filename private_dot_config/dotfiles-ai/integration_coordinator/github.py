@@ -198,6 +198,44 @@ class HttpTransport:
         return self._request("GET", path, None, MAX_ARCHIVE, artifact=True)
 
 
+class ReaderTransport:
+    """The verifier's GET-only view: this repository's policy reads and nothing else.
+
+    Host pinning and redirect refusal belong to the inner transport. This wrapper
+    refuses every other method, body and route before that credential is used, so
+    a writer operation can never be retried with the verifier.
+    """
+
+    __slots__ = ("_inner", "_routes")
+
+    def __init__(self, inner: Transport, repository: str, branches: tuple[str, str]) -> None:
+        c._repository(repository)
+        if any(part in {".", ".."} for part in repository.split("/")):
+            raise c.Invalid("native_repository_invalid")
+        quoted = sorted({urllib.parse.quote(branch, safe="") for branch in branches})
+        if len(quoted) != 2:
+            raise c.Invalid("native_reader_branches")
+        base = re.escape("repos/" + repository)
+        page = r"(?:[?&]per_page=100&page=[1-9][0-9]{0,2})?"
+        self._inner = inner
+        self._routes = re.compile(
+            "user|" + base + "(?:|/rulesets(?:/[1-9][0-9]{0,15})?|/code-scanning/default-setup"
+            "|/rules/branches/(?:" + "|".join(re.escape(item) for item in quoted) + ")" + page
+            + "|/branches/(?:" + "|".join(re.escape(item) for item in quoted) + ")/protection"
+            + "|/collaborators\\?affiliation=all" + page + ")")
+
+    def __repr__(self) -> str:
+        return "ReaderTransport(<credential>)"
+
+    def request(self, method: str, path: str, body: dict[str, object] | None = None) -> object:
+        if method != "GET" or body is not None or self._routes.fullmatch(path) is None:
+            raise c.Invalid("native_reader_route")
+        return self._inner.request(method, path)
+
+    def archive(self, path: str) -> bytes:
+        raise c.Invalid("native_reader_route")
+
+
 @dataclass(frozen=True, slots=True)
 class CheckRequirement:
     context: str
@@ -761,7 +799,7 @@ class GitHub:
 
     def __init__(self, transport: Transport, enrollment: Enrollment, proof: ProofPort | None = None,
                  plan: CheckPlan | None = None, *, policy_path: str | None = None,
-                 initiative_guard: InitiativeGuard | None = None) -> None:
+                 initiative_guard: InitiativeGuard | None = None, verifier: Transport | None = None) -> None:
         if policy_path is not None:
             if (not isinstance(policy_path, str) or not policy_path.endswith(".json")
                     or any(part in {".git", ".dbsctr"} for part in PurePosixPath(policy_path).parts)):
@@ -769,6 +807,9 @@ class GitHub:
             _member(policy_path)
         self.policy_path = policy_path
         self.transport = transport
+        self.verifier = verifier
+        # Policy reads use the verifier when the lifecycle owner supplies one. Mutations never do.
+        self._reader = transport if verifier is None else verifier
         self.enrollment = enrollment
         self.proof = proof
         self.plan = plan
@@ -792,13 +833,21 @@ class GitHub:
                 raise NativeRejection(_hash({"method": method, "path": path, "status": error.status, "body_digest": _hash(body)})) from None
             raise c.Ambiguous("native_mutation_uncertain") from None
 
-    def pages(self, path: str, key: str | None = None, *, limit: int = 4096) -> list[object]:
+    def _policy_get(self, path: str) -> object:
+        try:
+            return self._reader.request("GET", self._path(path))
+        except ApiFailure as error:
+            raise c.Unavailable("native_read_unavailable") from error
+
+    def pages(self, path: str, key: str | None = None, *, limit: int = 4096,
+              policy: bool = False) -> list[object]:
         result: list[object] = []
         total: int | None = None
         seen: set[int] = set()
+        read = self._policy_get if policy else self.get
         for page in range(1, (limit + 99) // 100 + 1):
             separator = "&" if "?" in path else "?"
-            raw = self.get(f"{path}{separator}per_page=100&page={page}")
+            raw = read(f"{path}{separator}per_page=100&page={page}")
             if key is not None:
                 value = _object(raw)
                 count = value.get("total_count")
@@ -823,7 +872,7 @@ class GitHub:
         raise c.Unavailable("native_population_unavailable")
 
     def _repository(self) -> dict[str, object]:
-        value = _object(self.get(""))
+        value = _object(self._policy_get(""))
         if (value.get("id") != self.enrollment.repository_id or value.get("full_name") != self.enrollment.repository
                 or value.get("default_branch") != self.enrollment.default_branch):
             raise c.Unavailable("native_repository_changed")
@@ -972,11 +1021,11 @@ class GitHub:
         return head, self.file_at(head, "integration/v2/obligations/" + handle + ".json")
 
     def _rules(self, branch: str) -> list[object]:
-        raw = self.pages("rules/branches/" + urllib.parse.quote(branch, safe=""), limit=512)
+        raw = self.pages("rules/branches/" + urllib.parse.quote(branch, safe=""), limit=512, policy=True)
         identifiers = {_integer(_object(rule).get("ruleset_id")) for rule in raw}
         result: list[object] = []
         for identifier in sorted(identifiers):
-            value = _object(self.get(f"rulesets/{identifier}"))
+            value = _object(self._policy_get(f"rulesets/{identifier}"))
             if value.get("id") != identifier or value.get("enforcement") != "active":
                 raise c.Unavailable("native_ruleset_changed")
             result.append(value)
@@ -984,7 +1033,7 @@ class GitHub:
 
     def _classic(self, branch: str) -> object:
         try:
-            return self.transport.request("GET", self._path("branches/" + urllib.parse.quote(branch, safe="") + "/protection"))
+            return self._reader.request("GET", self._path("branches/" + urllib.parse.quote(branch, safe="") + "/protection"))
         except ApiFailure as error:
             if error.status == 404: return None
             raise c.Unavailable("native_policy_unavailable") from error
@@ -996,7 +1045,7 @@ class GitHub:
             for raw in rules for actor in _array(_object(raw).get("bypass_actors"), 128))
         admin_ids: tuple[int, ...] | None = None
         if requires_admins:
-            collaborators = self.pages("collaborators?affiliation=all", limit=4096)
+            collaborators = self.pages("collaborators?affiliation=all", limit=4096, policy=True)
             admins: list[int] = []
             for raw in collaborators:
                 user = _object(raw); permissions = _object(user.get("permissions"))
@@ -1009,22 +1058,57 @@ class GitHub:
 
     def codeql_setup(self) -> object:
         try:
-            return self.transport.request("GET", self._path("code-scanning/default-setup"))
+            return self._reader.request("GET", self._path("code-scanning/default-setup"))
         except ApiFailure as error:
             if error.status == 404: return None
             raise c.Unavailable("codeql_configuration_unavailable") from error
 
     def observe_policy(self) -> TargetGuards:
         self._repository(); control = self.observe_control()
-        target = verify_target_policy(self._classic(self.enrollment.default_branch),
-            self._rules(self.enrollment.default_branch), review_exception=self.enrollment.review_exception)
+        classic = self._classic(self.enrollment.default_branch)
+        target = verify_target_policy(classic, self._rules(self.enrollment.default_branch),
+                                      review_exception=self.enrollment.review_exception)
         setup = self.codeql_setup()
         if target.code_scanning and (setup is None or _object(setup).get("state") != "configured"):
             raise c.Unavailable("codeql_configuration_unavailable")
+        if self.verifier is not None:
+            self._bind_reader(classic)
         fingerprint = native_guard_digest(_hash({"guards": target.digest, "codeql_setup": setup}), control)
         if self.enrollment.native_guard_digest is not None and fingerprint != self.enrollment.native_guard_digest:
             raise c.Unavailable("native_guard_drift")
         return TargetGuards(target.checks, target.code_scanning, fingerprint)
+
+    def _status(self, transport: Transport, path: str) -> tuple[int, object]:
+        try:
+            return 200, transport.request("GET", path)
+        except ApiFailure as error:
+            return error.status, None
+
+    def _bind_reader(self, target_classic: object) -> None:
+        """Bind two independently read identities, effective verifier scope and a refused writer.
+
+        Both credentials must resolve to the enrolled human actor. The writer is then
+        refused on a route the verifier has just read, which a missing Administration
+        grant cannot fake: only 403 and 404 prove refusal, and every other status holds.
+        """
+        identities = []
+        for transport in (self.transport, self._reader):
+            status, user = self._status(transport, "user")
+            if status != 200 or _object(user).get("type") != "User":
+                raise c.Unavailable("native_identity_unavailable")
+            identities.append(_integer(_object(user).get("id")))
+        if len(set(identities)) != 1 or identities[0] not in self.enrollment.mutator_user_ids:
+            raise c.Unavailable("native_reader_identity_mismatch")
+        probe = self._path("branches/" + urllib.parse.quote(self.enrollment.default_branch, safe="") + "/protection")
+        if target_classic is None:
+            # Without classic protection the verifier proves its scope on the ruleset listing.
+            probe = self._path("rulesets")
+            if self._status(self._reader, probe)[0] != 200:
+                raise c.Unavailable("native_verifier_scope_unavailable")
+        status, _value = self._status(self.transport, probe)
+        if status not in {403, 404}:
+            raise c.Unavailable({200: "native_writer_overprivileged", 401: "native_identity_unavailable",
+                                 429: "native_rate_limited"}.get(status, "native_writer_scope_unavailable"))
 
     def _current_enrollment(self) -> bool:
         # Import the existing policy owner lazily, never a callback or module

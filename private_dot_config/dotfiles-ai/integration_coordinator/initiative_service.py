@@ -27,6 +27,19 @@ class SliceRecipe:
     plan_digest: str
 
 
+# The two credential IDs of the personal GitHub pilot's transient user service: the
+# non-administrative PR/merge writer and the GET-only protection verifier.
+GITHUB_CREDENTIAL_ROLES = ("github-writer", "github-verifier")
+
+
+@dataclass(frozen=True, slots=True)
+class GitHubCredentials:
+    """Paths of the pilot's two operator-created encrypted files. A recipe never reads their bytes."""
+
+    writer: str
+    verifier: str
+
+
 @dataclass(frozen=True, slots=True)
 class RuntimeRecipe:
     authority_checkout: Path
@@ -39,6 +52,7 @@ class RuntimeRecipe:
     ci_policy: ci.Policy | None = None
     repair_policy: l.InitiativeRepairPolicy | None = None
     workers: dict[str, dict] | None = None
+    credentials: GitHubCredentials | None = None
 
     def slice(self, identifier: str) -> SliceRecipe:
         for item in self.slices:
@@ -66,6 +80,8 @@ class RuntimeRecipe:
             provider = {**provider, "schema_version": 5}
         if self.workers is not None:
             provider = {**provider, "schema_version": 6, "workers": self.workers}
+        if self.credentials is not None:
+            provider = {**provider, "schema_version": 7, "credentials": asdict(self.credentials)}
         return l.digest({**provider, "authority_checkout": str(self.authority_checkout),
                          "manifest_path": self.manifest_path, "writer_agent": self.writer_agent,
                          "slices": [asdict(item) for item in self.slices]})
@@ -103,6 +119,7 @@ def parse_recipe(document: object) -> RuntimeRecipe:
     repair_policy = None
     consumer = False
     workers = None
+    credentials = None
     if type(version) is int and version == 6:
         from .draft_worker_batch import claims
 
@@ -111,6 +128,11 @@ def parse_recipe(document: object) -> RuntimeRecipe:
         workers = claims(value["workers"])
         if any("cycle_id" in item or item["agent"] != value["writer_agent"] for item in workers.values()):
             raise ValueError("initiative_recipe_worker_invalid")
+        version = 1
+    elif type(version) is int and version == 7:
+        if set(value) != common | {"github_account", "credentials"}:
+            raise ValueError("initiative_recipe_invalid")
+        credentials = _github_credentials(value["credentials"])
         version = 1
     elif type(version) is int and version in (4, 5):
         recovery_fields = {"ci_policy", "repair_policy"}
@@ -173,7 +195,23 @@ def parse_recipe(document: object) -> RuntimeRecipe:
     if len({item.branch for item in slices}) != len(slices) or len({item.cycle_id for item in slices}) != len(slices):
         raise ValueError("initiative_recipe_slice_duplicate")
     return RuntimeRecipe(checkout, manifest, account, agent, tuple(slices), fixture, credential_source,
-                         telemetry, repair_policy, workers)
+                         telemetry, repair_policy, workers, credentials)
+
+
+def _github_credentials(value: object) -> GitHubCredentials:
+    """The schema 7 block: two role references to distinct operator-created encrypted files."""
+    try:
+        fields = l.object_value(value)
+        if set(fields) != {"schema_version", "writer", "verifier"} or type(fields["schema_version"]) is not int \
+                or fields["schema_version"] != 1:
+            raise ValueError("initiative_recipe_credentials_invalid")
+        credentials = GitHubCredentials(forgejo_fixture._credential(fields["writer"]),
+                                        forgejo_fixture._credential(fields["verifier"]))
+    except (TypeError, ValueError, OSError):
+        raise ValueError("initiative_recipe_credentials_invalid") from None
+    if credentials.writer == credentials.verifier:
+        raise ValueError("initiative_recipe_credentials_invalid")
+    return credentials
 
 
 def bind_recipe(recipe: RuntimeRecipe, native_binding: dict) -> dict:
@@ -205,6 +243,7 @@ class StartPreview:
                 **({"github_account": self.recipe.github_account} if self.recipe.forgejo is None else
                    {"forgejo_fixture_digest": self.recipe.forgejo.digest}),
                 **({"credential_source": self.recipe.credential_source} if self.recipe.credential_source == "systemd" else {}),
+                **({"credential_roles": list(GITHUB_CREDENTIAL_ROLES)} if self.recipe.credentials is not None else {}),
                 "writer_agent": self.recipe.writer_agent,
                 **({"workers": {key: self.recipe.workers[key] for key in self.snapshot["selected"]}}
                    if self.recipe.workers is not None else {}),

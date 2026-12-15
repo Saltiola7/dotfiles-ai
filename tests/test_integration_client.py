@@ -77,6 +77,16 @@ def test_dispatch_acceptance_is_unadmitted_until_durable_ledger_acknowledges() -
     assert writes[0][2] is not None and writes[0][2]["ref"] == "main"
 
 
+def test_the_local_client_hands_the_verifier_only_to_the_native_adapter() -> None:
+    remote = Remote()
+    verifier = g.ReaderTransport(remote, "example/repo", ("main", "control"))
+    client = LocalClient(remote, remote.local_policy(), verifier=verifier)
+    _config, native = client.configuration()
+    assert native.verifier is verifier and native.transport is remote and client.verifier is verifier
+    assert all(method == "GET" for method, _, _ in remote.calls)
+    assert LocalClient(remote, remote.local_policy()).configuration()[1].verifier is None
+
+
 @pytest.mark.parametrize("defect", ["remote_pin", "request_pin", "actor", "symlink", "foreign_target", "refresh_permission"])
 def test_unqualified_submission_never_dispatches(defect: str) -> None:
     remote = Remote()
