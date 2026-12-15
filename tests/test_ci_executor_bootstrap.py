@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import stat
 import subprocess
@@ -49,6 +50,10 @@ BINARY = b"#!/bin/sh\necho dagger\n"
 FS_UUID = "d7006720-1788-4bcd-9ff2-142419c8b1f3"
 PART_UUID = "b86b2a78-947d-4e8c-8db7-946ed3591516"
 IMAGE_ID = "a" * 64
+# States `podman ps --filter status=` accepts on Podman 6.2.1; "restarting" and "dead" are rejected.
+PODMAN_CONTAINER_STATES = frozenset({
+    "created", "running", "paused", "stopping", "removing", "exited", "unknown",
+})
 
 
 def load():
@@ -188,6 +193,7 @@ class Host:
         monkeypatch.setattr(module, "account_of", lambda name: self.account)
         monkeypatch.setattr(module, "system", lambda name: "/usr/bin/" + name)
         monkeypatch.setattr(module, "as_ci", self.as_ci)
+        monkeypatch.setattr(module, "run_with_stderr", self.no_probe)
         monkeypatch.setattr(module.platform, "machine", lambda: "aarch64")
         monkeypatch.setenv("HOME", str(tmp_path))
 
@@ -202,6 +208,10 @@ class Host:
     def as_ci(self, phase, payload):
         self.ci_phases.append((phase, payload))
         return {"schema_version": 1, "result": "applied" if phase == "apply" else "stopped", "components": {}}
+
+    @staticmethod
+    def no_probe(*_, **__):
+        raise AssertionError("the owner's side never probes CI containers")
 
     def run(self, argv, *, check=True, **_):
         self.calls.append(list(argv))
@@ -269,6 +279,7 @@ class Executor(Host):
         self.pause_scope_present = False
         self.running_containers: list[str] = []
         self.podman_ps_rc = 0
+        self.podman_ps_stderr = ""
         self.list_units_rc = 0
         self.ci_processes: list[str] | None = []
         self.archive = archive_with(BINARY)
@@ -288,6 +299,7 @@ class Executor(Host):
         monkeypatch.setattr(module, "CLI_BINARY_SHA256", hashlib.sha256(BINARY).hexdigest())
         monkeypatch.setattr(module, "SOCKET_WAIT_SECONDS", 0)
         monkeypatch.setattr(module, "ci_usage_bytes", lambda path: self.used_bytes)
+        monkeypatch.setattr(module, "run_with_stderr", self.run_with_stderr)
         monkeypatch.setattr(module, "unexpected_ci_processes", lambda uid: self.ci_processes)
         environment = module.ci_environment
         monkeypatch.setattr(module, "ci_environment",
@@ -301,6 +313,12 @@ class Executor(Host):
     def _download(self, url):
         self.download_count += 1
         return self.archive
+
+    def run_with_stderr(self, argv, **_):
+        self.calls.append(list(argv))
+        self.pause_scope_present = True
+        ids = list(self.running_containers) + (["cid-dagger-engine"] if self.active else [])
+        return self.podman_ps_rc, ("\n".join(ids) + "\n") if ids else "", self.podman_ps_stderr.strip()[-300:]
 
     def _start_engine(self):
         self.active = True
@@ -390,6 +408,10 @@ class Executor(Host):
                 return (0, self._container_json()) if self.active else (125, "")
             if arguments[:1] == ["ps"]:
                 self.pause_scope_present = True
+                # Podman 6.2.1 rejects other states, including "restarting" and "dead".
+                for argument in arguments:
+                    if argument.startswith("status=") and argument[7:] not in PODMAN_CONTAINER_STATES:
+                        raise AssertionError(f"unknown container state: {argument[7:]}")
                 if self.podman_ps_rc != 0:
                     return self.podman_ps_rc, ""
                 ids = list(self.running_containers)
@@ -1128,14 +1150,21 @@ def test_stop_permits_lingering_os_services_preserves_state_and_reapply_restarts
         executor.mutating.clear()
         executor.download_count = 0
 
-        # Low space does not block stop; lingering init.scope + dbus-broker.service + systemd-* are allowed.
+        # Low space does not block stop; lingering init.scope + dbus-broker.service + systemd-* are allowed,
+        # as is Podman's own network-wait unit, which is still activating during an engine start.
         executor.free = 0
-        executor.os_units = ["init.scope", "dbus-broker.service", "systemd-tmpfiles-clean.service"]
+        executor.os_units = ["init.scope", "dbus-broker.service", "systemd-tmpfiles-clean.service",
+                             "podman-user-wait-network-online.service"]
         stopped = module.ci_stop(executor.home, {})
         assert stopped == {"schema_version": 1, "result": "stopped", "components": {"engine": {"result": "stopped"}}}
         assert not executor.socket_path.exists()
         assert (executor.home / ".local/share/dagger-ci/engine.json").exists()
         assert receipt_path.read_bytes() == receipt_before
+        # Only states Podman accepts are queried; the first live stop was refused on "restarting".
+        query = [cmd for cmd in executor.calls if Path(cmd[0]).name == "podman" and cmd[1] == "ps"][-1]
+        assert [argument for argument in query if argument.startswith("status=")] == [
+            "status=running", "status=paused", "status=stopping", "status=removing"
+        ]
 
         # Reapply after stop restores service without redownloading, resyncing, pulling, or reloading.
         # With 2 GiB used, (25 - 2) + 8 = 31 GiB free is required; 30 GiB refuses cleanly.
@@ -1153,6 +1182,82 @@ def test_stop_permits_lingering_os_services_preserves_state_and_reapply_restarts
         assert executor.mutating == [["systemctl", "--user", "start", "dagger-engine.service"]]
     finally:
         executor.close()
+
+
+def test_stop_refusal_reports_why_the_container_probe_failed(tmp_path, monkeypatch):
+    module = load()
+    executor = Executor(module, monkeypatch, tmp_path)
+    try:
+        assert module.ci_apply(executor.home, PAYLOAD)["result"] == "applied"
+        executor.podman_ps_rc = 125
+        executor.podman_ps_stderr = "Error: unknown container state: restarting: invalid argument\n"
+        with pytest.raises(module.Refused, match="^executor_still_running$") as refused:
+            module.ci_stop(executor.home, {})
+        assert refused.value.detail == "podman_probe_failed: Error: unknown container state: restarting: invalid argument"
+    finally:
+        executor.close()
+
+
+def test_usage_matches_du_ignores_vanishing_entries_and_fails_closed_when_unreadable(tmp_path, monkeypatch):
+    module = load()
+    root = tmp_path / "usage"
+    (root / "a" / "b").mkdir(parents=True)
+    (root / "a" / "f1").write_bytes(b"x" * 4096)
+    (root / "a" / "b" / "f2").write_bytes(b"y" * 65536)
+    (root / "link").symlink_to(root / "a" / "f1")
+    (root / "loop").symlink_to(root / "loop")
+    os.link(root / "a" / "f1", root / "a" / "b" / "hard")
+
+    # Same allocated bytes as `du -s -B1 -x`: one filesystem, hard links once, symlinks not followed.
+    du = module.system("du")
+    expected = int(subprocess.run([du, "-s", "-B1", "-x", str(root)], capture_output=True, text=True, check=True).stdout.split()[0])
+    assert module.ci_usage_bytes(root) == expected
+
+    # A live engine creates and removes network namespaces and sockets during the
+    # walk; entries that vanish are skipped instead of making the measurement unknown.
+    class Vanishing:
+        name, path = "vanishing", str(root / "a" / "vanishing")
+
+        def stat(self, follow_symlinks=True):
+            raise FileNotFoundError
+
+    scandir = os.scandir
+
+    def churn(path="."):
+        entries = scandir(path)
+
+        class WithVanishing:
+            def __iter__(self):
+                yield from entries
+                if Path(path) == root / "a":
+                    yield Vanishing()
+
+            def __enter__(self):
+                entries.__enter__()
+                return self
+
+            def __exit__(self, *exc):
+                return entries.__exit__(*exc)
+
+        return WithVanishing()
+
+    monkeypatch.setattr(module.os, "scandir", churn)
+    assert module.ci_usage_bytes(root) == expected
+
+    # Anything else that cannot be read keeps usage unknown (fail closed), naming the cause.
+    locked = root / "locked"
+    locked.mkdir()
+    (locked / "secret").write_bytes(b"z" * 10)
+    if os.geteuid() != 0:
+        locked.chmod(0)
+        try:
+            with pytest.raises(module.CapacityUnknown, match="^PermissionError: locked$"):
+                module.ci_usage_bytes(root)
+            with pytest.raises(module.Refused, match="^disk_headroom_lost$") as refused:
+                module.check_reapply_budget(root)
+            assert refused.value.detail == "capacity_unavailable: PermissionError: locked"
+        finally:
+            locked.chmod(0o700)
 
 
 def test_stop_fails_closed_on_active_scope_container_process_live_socket_or_failed_probes(tmp_path, monkeypatch):

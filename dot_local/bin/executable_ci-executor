@@ -63,7 +63,11 @@ RUNTIME_FILES = "private_dot_config/dotfiles-ai/continuous_validation/dagger_run
 INSTALLED_RUNTIME_FILES = ".config/dotfiles-ai/continuous_validation/dagger_runtime"
 LAST_SUCCESS = ".local/state/dagger-ci/last-success.json"
 STATE, UNITS = ".local/share/dagger-ci", ".config/containers/systemd"
-ALLOWED_OS_UNITS = frozenset({"init.scope", "dbus.service", "dbus-broker.service", "dbus-daemon.service"})
+ALLOWED_OS_UNITS = frozenset({
+    "init.scope", "dbus.service", "dbus-broker.service", "dbus-daemon.service",
+    # Podman's generated dependency; it can still be waiting during an engine start.
+    "podman-user-wait-network-online.service",
+})
 SOCKET_WAIT_SECONDS = 120
 MAX_DOWNLOAD, MAX_OUTPUT = 128 * 2 ** 20, 65536
 EXIT_CODES = {
@@ -129,8 +133,23 @@ class Refused(Exception):
         self.components: dict[str, Any] | None = None
 
 
+class CapacityUnknown(Exception):
+    """Allocated bytes below a directory could not be established; the message names the cause."""
+
+
 def utc_now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def run_with_stderr(argv: list[str], *, env: dict[str, str] | None = None,
+                    timeout: int = 120) -> tuple[int, str, str]:
+    """Run one probe without a shell; return its exit code with bounded stdout and stderr tails."""
+    try:
+        process = subprocess.run(argv, capture_output=True, text=True, errors="replace",
+                                 env=env, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return 1, "", type(error).__name__
+    return process.returncode, process.stdout[:MAX_OUTPUT], process.stderr.strip()[-300:]
 
 
 def run(argv: list[str], *, env: dict[str, str] | None = None, check: bool = True,
@@ -800,20 +819,49 @@ def ci_environment(home: Path) -> dict[str, str]:
 
 
 def ci_usage_bytes(home: Path) -> int | None:
-    """Measure total allocated bytes under the CI home on its single filesystem."""
-    du = system("du")
-    if du is None:
+    """Sum allocated bytes below home on its own filesystem, like `du -s -B1 -x`.
+
+    A running engine creates and removes network namespaces and sockets while
+    this walks, so entries that vanish are skipped. Anything else that cannot
+    be read makes the measurement unknown instead of silently too small.
+    """
+    try:
+        base = home.lstat()
+    except OSError:
         return None
-    code, out = run([du, "-s", "-B1", "-x", str(home)], check=False, timeout=300)
-    if code != 0:
-        return None
-    first = out.strip().split(None, 1)
-    return int(first[0]) if first and first[0].isdigit() else None
+    pending = [str(home)]
+    seen = {(base.st_dev, base.st_ino)}
+    total = base.st_blocks * 512
+    while pending:
+        directory = pending.pop()
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
+                    except OSError as error:
+                        raise CapacityUnknown(f"{type(error).__name__}: {entry.name[-80:]}") from None
+                    if info.st_dev != base.st_dev or (info.st_dev, info.st_ino) in seen:
+                        continue
+                    seen.add((info.st_dev, info.st_ino))
+                    total += info.st_blocks * 512
+                    if stat.S_ISDIR(info.st_mode):
+                        pending.append(entry.path)
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            raise CapacityUnknown(f"{type(error).__name__}: {Path(directory).name[-80:]}") from None
+    return total
 
 
 def check_reapply_budget(home: Path) -> tuple[int, int]:
     """Verify CI usage within 25 GiB and free space >= (25 GiB - used) + 8 GiB."""
-    used = ci_usage_bytes(home)
+    try:
+        used = ci_usage_bytes(home)
+    except CapacityUnknown as error:
+        raise Refused("disk_headroom_lost", f"capacity_unavailable: {error}") from None
     usage = filesystem_usage(home)
     if used is None or usage is None:
         raise Refused("disk_headroom_lost", "capacity_unavailable")
@@ -1315,13 +1363,14 @@ def ci_stop(home: Path, payload: dict[str, Any]) -> dict[str, Any]:
     if svc.get("LoadState") != "not-found":
         run(["systemctl", "--user", "stop", "dagger-engine.service"], env=env, timeout=600)
 
-    ps_code, containers = run([
+    # Podman 6.2.1 rejects other status filters, including "restarting" and "dead".
+    ps_code, containers, ps_error = run_with_stderr([
         "podman", "ps", "-a",
         "--filter", "status=running", "--filter", "status=paused",
-        "--filter", "status=restarting", "--filter", "status=stopping", "-q",
-    ], env=env, check=False)
+        "--filter", "status=stopping", "--filter", "status=removing", "-q",
+    ], env=env)
     if ps_code != 0:
-        raise Refused("executor_still_running", "podman_probe_failed")
+        raise Refused("executor_still_running", "podman_probe_failed: " + (ps_error or "no diagnostic"))
     if containers.strip():
         raise Refused("executor_still_running", containers.strip().splitlines()[0][:160])
 

@@ -666,10 +666,14 @@ is normative. `ci-executor` reports by default and changes nothing.
    generate the Quadlet units (never `systemctl enable`), verifies the private
    Unix socket and SDK probe, and writes `~ci-executor/.local/state/dagger-ci/last-success.json`.
    Reapply checks total CI usage against the 25 GiB budget plus 8 GiB free floor.
+   An engine start prints nothing and can take about 90 seconds: Podman's
+   generated unit waits for the host's `network-online.target`, which Omarchy
+   leaves inactive by masking the wait-online services. The wait times out
+   harmlessly and the engine starts anyway.
 4. Read the result on stdout: `applied` once, then `already_current` on an
    unchanged reapply (no writes or receipt updates). A `refused` result names
-   its reason in the contract's failure table without overwriting prior
-   last-success evidence.
+   its reason in the contract's failure table and the bounded tool error
+   behind a failed probe, without overwriting prior last-success evidence.
 5. Stop the executor with `ci-executor --stop` (works even under disk pressure
    and permits the lingering user manager and ordinary OS services). Reapply
    restores and verifies service without reinstalling current components.
