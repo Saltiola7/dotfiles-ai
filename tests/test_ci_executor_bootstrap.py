@@ -745,6 +745,24 @@ def test_the_ci_phase_never_prompts_for_a_password(monkeypatch, stderr, reason):
     assert options["input"] == json.dumps(PAYLOAD) and options["env"]["PATH"] == "/usr/bin:/bin"
 
 
+def test_the_ci_phase_starts_from_a_neutral_directory_not_the_owner_cwd(monkeypatch, tmp_path):
+    module = load()
+    # The first live apply ran from a project directory the CI user cannot read:
+    # sudo keeps the caller's directory and `podman pull` failed with "cannot chdir".
+    owner_cwd = tmp_path / "owner-project"
+    owner_cwd.mkdir(mode=0o700)
+    monkeypatch.chdir(owner_cwd)
+    seen = []
+
+    def sudo(argv, **options):
+        seen.append(options)
+        return SimpleNamespace(returncode=0, stdout=json.dumps({"schema_version": 1, "result": "applied"}), stderr="")
+
+    monkeypatch.setattr(module.subprocess, "run", sudo)
+    assert module.as_ci("apply", PAYLOAD)["result"] == "applied"
+    assert seen[0]["cwd"] == "/" and set(seen[0]["env"]) == {"PATH", "HOME", "LANG"}
+
+
 @pytest.mark.parametrize("returncode, payload_out, phase", [
     (1, {"schema_version": 1, "result": "applied"}, "apply"),
     (0, {"schema_version": 1, "result": "applied"}, "stop"),

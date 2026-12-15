@@ -686,14 +686,16 @@ def as_ci(phase: str, payload: dict[str, Any]) -> dict[str, Any]:
     """Run one CI-user phase. `sudo -n` never prompts, so no password is requested here.
 
     Both homes are private, so the installer hands over its own source and the
-    lockfile instead of sharing a path with the CI user.
+    lockfile instead of sharing a path with the CI user. The phase starts from
+    `/`: sudo keeps the caller's directory, which the CI user may be unable to
+    read and which no executor process should inherit.
     """
     try:
         process = subprocess.run(
             ["sudo", "-n", "-H", "-u", CI_USER, "--", SYSTEM_PYTHON, "-I", "-c",
              Path(__file__).read_text(), "--as-ci", phase],
             input=json.dumps(payload), capture_output=True, text=True, errors="replace", timeout=3600,
-            env={"PATH": SYSTEM_PATH, "HOME": str(Path.home()), "LANG": "C.UTF-8"})
+            cwd="/", env={"PATH": SYSTEM_PATH, "HOME": str(Path.home()), "LANG": "C.UTF-8"})
     except subprocess.TimeoutExpired:
         raise Refused("ci_phase_timeout") from None
     except OSError as error:
