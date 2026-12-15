@@ -7,7 +7,14 @@ defines how to land an ordered set of completed sources once, even across
 interruption. The [Build handoff](INTEGRATION-COORDINATOR.md#offline-shared-landing)
 maps the work to existing local custody, the evidence interface and the
 separate protected target owner. [Applicability plan](SHARED-LANDING.plan.json)
-· [Readiness ledger](MANIFEST.json) · INT-117–INT-125.
+· [Readiness ledger](MANIFEST.json) · INT-117–INT-130.
+
+**What if checks finish after the caller exits?** INT-126–INT-130 extend
+`shared-landing-offline` with [candidate retention across polls](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#candidate-retention-across-polls).
+Git keeps one exact merge for the current member. A later call can use the
+result for that commit even after restart, without depending on cross-commit
+receipt reuse. The [acceptance cases](INTEGRATION-COORDINATOR.md#candidate-persistence-follow-up)
+use injected results and real local Git objects.
 
 Only `shared-landing-offline` is in this amendment. Its acceptance target is
 a disposable repository. Existing Worktrunk development and local recovery
@@ -113,7 +120,7 @@ The user approved this complete context map and automatic-after-CI policy on
 | `checkout-independent-continuation-core` | `build` | Delivered core source in PR #178; independent review deferred until before rollout/live v2 activation | `canonical-continuation-core` |
 | `checkout-independent-continuation-opencode` | `build` | Typed release/diagnostics and qualified same-session routing | `checkout-independent-continuation-core` |
 | `checkout-independent-continuation-rollout` | `build` | Compatible targeted host deployment and live release/reattach recovery | `checkout-independent-continuation-opencode` |
-| `shared-landing-offline` | `build` | Frozen local selection, per-member evidence and restart without duplicate effects | Existing #455 custody; independent of hosted adapters and CI cutover |
+| `shared-landing-offline` | `build` | Frozen local selection, one retained candidate per member, polling and restart without duplicate effects | Existing #455 custody; independent of hosted adapters and CI cutover |
 
 ## Safety Boundary
 
