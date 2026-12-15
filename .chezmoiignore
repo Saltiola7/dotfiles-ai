@@ -250,6 +250,12 @@ install-dbsctr-quality-services.sh
 !.config/dotfiles-ai/continuous_validation
 .config/dotfiles-ai/continuous_validation/*
 !.config/dotfiles-ai/continuous_validation/feedback.py
+{{ if and $workstation (eq .chezmoi.arch "arm64") (not .dotfiles_ai.remote_user_environment.enabled) (not .dotfiles_ai.headless_server.enabled) }}
+!.config/dotfiles-ai/continuous_validation/dagger_runtime
+.config/dotfiles-ai/continuous_validation/dagger_runtime/*
+!.config/dotfiles-ai/continuous_validation/dagger_runtime/pyproject.toml
+!.config/dotfiles-ai/continuous_validation/dagger_runtime/uv.lock
+{{ end }}
 {{ if $vertex }}
 !.config/dotfiles-ai/opencode-vertex
 !.config/dotfiles-ai/opencode-vertex/**
@@ -325,6 +331,11 @@ install-guest-development-tools.sh
 
 {{ if not .dotfiles_ai.linux_workstation.enabled }}
 .local/bin/dotfiles-ai-omarchy-setup
+{{ end }}
+
+# The CI executor installer targets the Linux ARM64 workstation only.
+{{ if not (and $workstation (eq .chezmoi.arch "arm64") (not .dotfiles_ai.remote_user_environment.enabled) (not .dotfiles_ai.headless_server.enabled)) }}
+.local/bin/ci-executor
 {{ end }}
 
 {{ if not (and .dotfiles_ai.linux_workstation.enabled (not .dotfiles_ai.remote_user_environment.enabled) (eq .chezmoi.os "linux") (eq (dig "osRelease" "id" "" .chezmoi) "omarchy")) }}
