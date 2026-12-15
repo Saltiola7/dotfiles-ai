@@ -1,12 +1,10 @@
 # Dagger-only CI cutover
 
-Discovery revision 2026-12-12, reviewed against `main` at `55864921`.
-Only [ci-executor-bootstrap](../../specs/dotfiles_ai_distribution/features/ci-executor-bootstrap.md)
-is ready for Build. A source implementation and disposable engine probe exist;
-the managed executor still needs qualification. The registered cycle needs
-explicit amendment approval to adopt this revision. The other five slices
-remain in Discovery until their dependencies are delivered and their own
-contracts incorporate these decisions.
+Discovery revision 2026-12-15, reconciled with `main` at `0ef38004`.
+**1 of 6 delivered.** [Executor bootstrap](../../specs/dotfiles_ai_distribution/features/ci-executor-bootstrap.md)
+landed in #485. The managed ARM64 executor passed apply, no-op reapply,
+stop, restart and reboot qualification. Only [Foundation](../../specs/continuous_validation/features/dagger-ci-cutover.md#foundation)
+is ready for Build. Hosted CI still decides whether a PR may merge.
 
 ## Mandate
 
@@ -29,8 +27,8 @@ GitHub-hosted x86 runners run the full suite on every pull request, so a pull
 request waits for work that a commit on the workstation could already have done.
 The Dagger lane exists and is tested, but two contracts keep it advisory and
 default-off: the continuous validation README and the Integration Coordinator
-amendment. The Lima engine that provisioned it retired with the macOS
-workstation, and no Linux bootstrap replaced it.
+amendment. The managed Linux executor in #485 replaces the retired Lima
+engine. It has yet to run this repository's full hosted workload.
 
 ## Context map
 
@@ -90,35 +88,110 @@ Related Initiatives, deliberately not duplicated:
 | INT-030 | requirement | Qualify the exact candidate on its actual predecessor with current claim or ticket, check plan, producer and attempt evidence. |
 | INT-031 | decision | Use hosted Dagger for forks, other actors and owner PRs without usable local execution. Require settled ownership and trusted publication. |
 | INT-032 | requirement | Preserve or explicitly supersede every hosted trigger, coverage obligation and authority in the workflow inventory. |
+| INT-033 | decision | Deliver one slice at a time. Prepare independent inputs early, reconcile each join in one checkout and verify inclusion on `main` before the next Build. |
 
 ## Delivery slices and dependencies
 
 | Slice | Context | State | Requirements | Depends on | Outcome |
 |---|---|---|---|---|---|
-| `ci-executor-bootstrap` | `dotfiles_ai_distribution` | ready | INT-002, INT-015, INT-016, INT-026, INT-027 | none | Repeatable managed installation and recovery |
-| `dagger-ci-foundation` | `continuous_validation` | discovering | INT-001, INT-008, INT-019, INT-020, INT-022, INT-025, INT-032 | `ci-executor-bootstrap` | Inventory, module, toolchain and one partition end to end |
-| `dagger-ci-parity` | `continuous_validation` | discovering | INT-004, INT-006, INT-007, INT-013, INT-014, INT-022, INT-028, INT-029, INT-031, INT-032 | `dagger-ci-foundation` | All checks, selection, cadence, fallback and measured comparison |
-| `dagger-ci-publication` | `continuous_validation` | discovering | INT-005, INT-011, INT-012, INT-013, INT-021, INT-029, INT-030, INT-031 | `dagger-ci-parity` | Qualified receipts, CI identity and publisher |
-| `dagger-ci-status-consumption` | `dbsctr_v3_lifecycle` | discovering | INT-005, INT-006, INT-010, INT-011, INT-030, INT-031 | `dagger-ci-publication` | Coordinator verification and the lifecycle half of #453 |
-| `dagger-ci-cutover` | `dbsctr_v3_lifecycle` | discovering | INT-003, INT-009, INT-014, INT-017, INT-024, INT-031, INT-032 | `dagger-ci-status-consumption` | Owner protection transition and rollback rehearsal |
+| `ci-executor-bootstrap` | `dotfiles_ai_distribution` | delivered | INT-002, INT-015, INT-016, INT-026, INT-027 | none | Repeatable managed installation and recovery |
+| `dagger-ci-foundation` | `continuous_validation` | ready | INT-001, INT-008, INT-019, INT-020, INT-022, INT-025, INT-032, INT-033 | `ci-executor-bootstrap` | Inventory, module, toolchain and one partition end to end |
+| `dagger-ci-parity` | `continuous_validation` | discovering | INT-004, INT-006, INT-007, INT-013, INT-014, INT-022, INT-028, INT-029, INT-031, INT-032, INT-033 | `dagger-ci-foundation` | All checks, selection, cadence, fallback and measured comparison |
+| `dagger-ci-publication` | `continuous_validation` | discovering | INT-005, INT-011, INT-012, INT-013, INT-021, INT-029, INT-030, INT-031, INT-033 | `dagger-ci-parity` | Qualified receipts, CI identity and publisher |
+| `dagger-ci-status-consumption` | `dbsctr_v3_lifecycle` | discovering | INT-005, INT-006, INT-010, INT-011, INT-030, INT-031, INT-033 | `dagger-ci-publication` | Coordinator verification and the lifecycle half of #453 |
+| `dagger-ci-cutover` | `dbsctr_v3_lifecycle` | discovering | INT-003, INT-009, INT-014, INT-017, INT-024, INT-031, INT-032, INT-033 | `dagger-ci-status-consumption` | Owner protection transition and rollback rehearsal |
 
-Delegation handoff:
+### Delivery DAG
 
-- First: amend the existing `ci-executor-bootstrap` cycle after exact consent.
-  Its selected documents are this README, the manifest and the distribution
-  feature, with the existing distribution Profile. Keep downstream drafts
-  separate and reconcile each against the delivered predecessor before launch.
-- Waits: every other slice, each on the slice before it. `dagger-ci-publication`
-  and `dagger-ci-status-consumption` must agree on the #453 receipt and
-  verification contracts. `dagger-ci-cutover` requires the INT-009 hardening
-  plan and INT-024 owner review before launch. The protection edit follows
-  validation within that slice.
-- The work stays with one primary: the slices share one manifest and one
-  continuous validation contract, and their dependencies serialize them.
-  Serialize edits to coordinator code, tests and contracts with the protected
-  CI owner. Swarm projects verified status, scope, age and blockers only.
-  Reconcile the #452 frozen claim (`45ad97b8`) and the Swarm consumer's
-  INT-039 (`878afa11`) against their latest approved contracts before use.
+Which work can start early, and what evidence must meet before delivery?
+The [manifest](MANIFEST.json) controls slice dependencies. Each PR below
+is one Build, including its workstreams. A PR node used as a prerequisite
+means its result is verified on `main`. Dotted edges prepare downstream
+contracts; they grant no execution, publication or merge authority.
+
+```mermaid
+flowchart TD
+    accTitle: Dagger CI delivery after executor bootstrap
+    accDescr: Three workstreams qualify Foundation and five qualify Parity. Receipt and identity design join at Publication. Independent verification and hardening precede owner review, cutover, a protected merge, rollback and reapplication.
+    B["Bootstrap delivered: #485"] --> D["Reconcile Discovery with main"]
+    D --> F1["F1: module and UBI tools"]
+    D --> F2["F2: capability census"]
+    D --> F3["F3: snapshot and shard identity"]
+    F1 --> F["PR 2: Foundation"]
+    F2 --> F
+    F3 --> F
+    F --> P1["P1: full and privileged parity"]
+    F --> P2["P2: affected coverage"]
+    F --> P3["P3: cadence and shared execution"]
+    F --> P4["P4: hosted fallback and x86"]
+    F --> P5["P5: matched telemetry"]
+    P1 --> P["PR 3: Parity"]
+    P2 --> P
+    P3 --> P
+    P4 --> P
+    P5 --> P
+    D -.-> R["R: #453 receipt design"]
+    D -.-> I["I: CI identity design"]
+    F2 -.-> H["H: privilege-hardening plan"]
+    R --> U["PR 4: Publication"]
+    I --> U
+    P --> U
+    F -.-> A["A: coordinator acceptance and refusal cases"]
+    R -.-> A
+    I -.-> A
+    U --> S["PR 5: Status consumption"]
+    A --> S
+    U -.-> T["T: protection migration and reverse edit"]
+    T --> G["G: owner protection review"]
+    S --> G
+    H --> G
+    G --> C["PR 6: Cutover and owner switch"]
+    C --> M["M: protected merge on current base"]
+    M --> X["X: restore hosted requirements"]
+    X --> V["V: reapply and verify Dagger requirements"]
+```
+
+**Text Equivalent:** After #485, reconcile the drafts. F1, F2 and F3 must
+jointly demonstrate one real partition before Foundation lands. Only then
+can P1–P5 prove the same suite, selection, scheduling, fallback and costs on
+matched inputs. Start R and I during Foundation; both must agree with the
+delivered Parity evidence before Publication. Start H from F2 and prepare
+coordinator cases A during Parity and Publication. Publication must land
+before the coordinator qualifies its decisions. Prepare T during status
+consumption. H, T and the coordinator qualification are required for G
+before Cutover launches. After validation
+and the owner switch, prove M, rehearse X, then verify V. Only V completes
+the cutover. Retiring the hosted reference is a later owner decision.
+
+### Delegation handoff
+
+- **Now:** the validation owner reconciles F1–F3 under the
+  [Foundation plan](FOUNDATION.plan.json). The [producer contract](../../specs/continuous_validation/features/dagger-ci-cutover.md)
+  assigns inputs, paths and acceptance tests. Prepare R and I against the
+  candidate rules below. The census informs H; deployment of new privileges
+  always requires a separate decision.
+- **Next:** compare P2 selections with P1 full results, exercise P3 and P4
+  together for takeover, and use all four as P5 inputs. Prepare coordinator
+  refusal cases (A) during Parity and Publication, and the reverse edit (T)
+  during status consumption. Start collecting timings in Foundation.
+- **One writer:** the primary owns the manifest, shared contracts, gate
+  evidence and each draft PR. Independent analysis can overlap. Serialize
+  writes to the runner, shared fixtures, workflows and coordinator with their
+  owners. Use one integration window per landing; recheck head, base, bound
+  documents and evidence after any reconciliation. Respect the executor's
+  admission budget even for disjoint work.
+- **At each join:** return tested revision/tree, plan, toolchain, command,
+  results, gaps and the private evidence reference. Refresh Discovery,
+  readiness, receipt and exact launch approval against the delivered base.
+  Carry only the current import. On each refresh declare any still-pending
+  changed documents for deferral again. Status consumption owns the first
+  import of the Lifecycle feature and coordinator amendment. Cutover consumes
+  that contract through INT-003 and owns the two predecessor Initiative
+  pointers. Each later import needs its own approval.
+- **Interfaces:** reconcile the [#452 frozen claim](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#frozen-batch-claim)
+  and Swarm INT-039 against the delivered contracts before use. Only the Git
+  owner may pin or advance a local candidate. Swarm projects verified status,
+  scope, age and blockers only.
 
 ## What qualifies a candidate?
 
@@ -165,18 +238,18 @@ Delegation handoff:
 
 ## Workflow coverage and telemetry
 
-Inventory at `55864921`; refresh against the delivery base. Foundation maps
+Inventory at `0ef38004`; refresh against each delivery base. Foundation maps
 each obligation to a native check or named hosted role. Parity compares actual
 collection, execution and outcomes, including skips, on the same tested tree.
 
 | Existing source | Required coverage or role |
 |---|---|
 | `test.yml` | Python 3.14 PR/main baseline; retain weekly/manual 3.12–3.15 compatibility. Four shards, aggregate, publication, instruction, isolation and installed-tool checks. Keep the SDK interpreter separate from workload interpreters. |
-| `validation-shadow.yml` | Affected selection, bounded partial results and comparison. Incomplete work never counts as success. |
+| `validation-shadow.yml` | PR or manual affected selection; completed `test` run or manual comparison. Preserve bounded partial results. Incomplete work never counts as success. |
 | `rhel-remote-user.yml`, `remote-opencode-service.yml` | Path-triggered and manual UBI user/install coverage and real systemd boot, lingering and restart. Rendering alone cannot qualify boot. |
-| `dependency-lane-audit.yml` | Preserve advisory duplicate-pin reporting. |
-| Semgrep, CodeQL default setup | Retain hosted analyzer responsibilities and their independent verification. |
-| `dbsctr-integration.yml` | Coordinate with Lifecycle on triggers and reports. Enroll and qualify the single coordinator before transferring any writer role. |
+| `dependency-lane-audit.yml` | Preserve advisory duplicate-pin reporting on relevant `main` pushes and manual dispatch. |
+| Semgrep, CodeQL default setup | Retain hosted analyzers and independent verification. Preserve Semgrep PR, filtered push, daily and manual triggers; reconfirm live CodeQL configuration. |
+| `dbsctr-integration.yml` | Preserve manual, scheduled and completed `test`/CodeQL/Semgrep triggers. Enroll and qualify the single coordinator before transferring any writer role. |
 
 Reuse [runner telemetry](../../specs/continuous_validation/README.md#telemetry-and-validation)
 and hosted comparison inputs. Preserve the #466 Unix OTLP endpoint translation.
@@ -258,29 +331,28 @@ Facts verified in Discovery:
 - `dagger check` arrived in v0.19.7; the pinned version is 0.21.10.
 - Dagger 0.21 has a lockfile for image tags, Git refs and downloads, and since
   v0.21.5 the engine prunes its cache under disk pressure.
-- A disposable rootless Podman engine with `--privileged` ran a nested
-  container and reported `0.21.10 linux/arm64` through the frozen SDK.
-  Full nested-capability parity remains unverified.
+- The managed rootless Podman executor reports `0.21.10 linux/arm64` and
+  started automatically after two reboots. This qualifies bootstrap only;
+  nested test capabilities and VM concurrency remain unverified.
 - The hosted toolchain also carries Node, Bun, chezmoi, Worktrunk, OpenCode,
   bubblewrap and libseccomp; the workflow pins chezmoi for x86_64 only.
 - The Forgejo half of local status publication exists as modules; its feature
   document still marks automatic integration blocked.
 - GitHub reported `test (3.14)` and `Full suite (3.14, partition N)` for
   N = 0–3 on protected `main`, all bound to GitHub Actions app `15368`.
-  The full protection read was unavailable. Reconfirm strict base, admin
-  enforcement, bypass policy, producer and analyzer settings with the owner.
-  The repository coordinator configuration is disabled at the review base.
+  At #485 the owner read showed strict base, admin enforcement, conversation
+  resolution and a PR with zero approvals required. Reconfirm all live
+  settings, bypass policy, producers and analyzers at G. Repository coordinator
+  configuration is disabled at the review base.
 
 Separate accounts prevent accidental credential sharing. Isolation from
 privileged test code needs independent proof under INT-009 before cutover.
 
-Open items by slice: the toolchain image contents and the census
-(`dagger-ci-foundation`); cadence and admission numbers (`dagger-ci-parity`);
-the receipt schema and the CI identity (`dagger-ci-publication`); the status
-binding in the coordinator (`dagger-ci-status-consumption`); the context names
-and the comparison record (`dagger-ci-cutover`). The continuous validation
-Profile still describes the retired Lima topology; `dagger-ci-foundation`
-updates it.
+Foundation specifies the toolchain and census; their real results are Build
+obligations. Resolve measured admission limits and nightly window at Parity,
+the receipt schema and registered identity at Publication, producer binding
+and coordinator placement at status consumption, and exact context names,
+hardening and the comparison record before the owner transition.
 
 ## Visual Evidence
 
@@ -291,12 +363,8 @@ updates it.
 | State | not_applicable: the slice table and each context contract carry states | - | - | - |
 | Data/trust | required: flowchart below | Where does each credential live, and what code can reach it? | INT-010, INT-011, INT-021 | Initiative coordinator; trust changes |
 | Schema | not_applicable: the receipt schema is deferred to `dagger-ci-publication` | - | - | - |
-| Dependency/deployment | required: slice table above | Which slice may start before which? | Slice table | Initiative coordinator; dependency changes |
+| Dependency/deployment | required: delivery DAG and slice table above | Which tasks may overlap and what must join? | Manifest and INT-033 | Initiative coordinator; dependency, readiness or handoff changes |
 | Quantitative | required: hosted baseline table above; matched comparison at parity | What work might selection avoid? | GitHub Actions PR run metadata and sampled artifacts | Validation owner; refresh when workflow or sampling changes |
-
-**Text Equivalent (dependencies):** One Build owner proceeds from bootstrap
-through foundation, parity, publication and status consumption to cutover.
-Each successor waits for delivery of its predecessor and its own readiness.
 
 ```mermaid
 flowchart LR

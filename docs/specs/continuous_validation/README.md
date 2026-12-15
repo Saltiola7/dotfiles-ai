@@ -8,9 +8,16 @@ workers. Discovery readiness does not establish collected resource measurements.
 **Retired execution path (2026-11-18):** the lima-backed local execution
 environment (`local_engine.py`, `engine/lima.yaml`) retired with the macOS
 workstation ([macos-workstation-retirement](../../initiatives/macos-workstation-retirement/README.md)).
-Continuous validation is a new experimental feature; its VM-native development
-(dagger backend against the local podman socket on the Try Omarchy VM)
-proceeds as a separate effort and is not gated by this retirement.
+The managed [Linux executor](../dotfiles_ai_distribution/features/ci-executor-bootstrap.md)
+now runs under a dedicated user on the ARM64 workstation VM.
+
+**Dagger CI pilot:** the [cutover Initiative](../../initiatives/dagger-ci-cutover/README.md)
+and [producer contract](features/dagger-ci-cutover.md) define the follow-on
+for committed CI. Foundation qualifies one native partition, Parity covers
+the hosted obligations and Publication qualifies per-check reuse. Hosted
+checks remain required through independent coordinator verification and the
+owner's protection change. The following shadow contracts govern edit
+feedback; an advisory observation cannot satisfy CI.
 
 **Status:** implemented default-off local advisory shadow with explicit checkpoint
 hooks, complete test-identity receipts, typed Codex/OpenCode CLI feedback and
