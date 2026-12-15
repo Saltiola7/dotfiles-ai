@@ -818,48 +818,33 @@ def ci_environment(home: Path) -> dict[str, str]:
     }
 
 
-def ci_usage_bytes(home: Path) -> int | None:
-    """Sum allocated bytes below home on its own filesystem, like `du -s -B1 -x`.
+def ci_usage_bytes(home: Path, env: dict[str, str]) -> int | None:
+    """Measure total allocated bytes below home on its single filesystem.
 
-    A running engine creates and removes network namespaces and sockets while
-    this walks, so entries that vanish are skipped. Anything else that cannot
-    be read makes the measurement unknown instead of silently too small.
+    Rootless Podman and the engine own parts of that tree through subordinate
+    IDs the CI user cannot read, so `du` runs inside the CI user's Podman user
+    namespace. `du` still prints a total when part of the walk fails, so only
+    a clean walk counts; anything else is retried, then reported as unknown.
     """
-    try:
-        base = home.lstat()
-    except OSError:
-        return None
-    pending = [str(home)]
-    seen = {(base.st_dev, base.st_ino)}
-    total = base.st_blocks * 512
-    while pending:
-        directory = pending.pop()
-        try:
-            with os.scandir(directory) as entries:
-                for entry in entries:
-                    try:
-                        info = entry.stat(follow_symlinks=False)
-                    except FileNotFoundError:
-                        continue
-                    except OSError as error:
-                        raise CapacityUnknown(f"{type(error).__name__}: {entry.name[-80:]}") from None
-                    if info.st_dev != base.st_dev or (info.st_dev, info.st_ino) in seen:
-                        continue
-                    seen.add((info.st_dev, info.st_ino))
-                    total += info.st_blocks * 512
-                    if stat.S_ISDIR(info.st_mode):
-                        pending.append(entry.path)
-        except FileNotFoundError:
-            continue
-        except OSError as error:
-            raise CapacityUnknown(f"{type(error).__name__}: {Path(directory).name[-80:]}") from None
-    return total
+    du = system("du")
+    if du is None:
+        raise CapacityUnknown("du unavailable")
+    last = ""
+    for _ in range(3):
+        code, out, error = run_with_stderr(
+            ["podman", "unshare", du, "-s", "-B1", "-x", str(home)], env=env, timeout=600)
+        total = out.strip().split(None, 1)
+        if code == 0 and total and total[0].isdigit():
+            return int(total[0])
+        lines = (error.strip() or f"exit {code}").splitlines()
+        last = lines[-1][-200:]
+    raise CapacityUnknown(last)
 
 
-def check_reapply_budget(home: Path) -> tuple[int, int]:
+def check_reapply_budget(home: Path, env: dict[str, str]) -> tuple[int, int]:
     """Verify CI usage within 25 GiB and free space >= (25 GiB - used) + 8 GiB."""
     try:
-        used = ci_usage_bytes(home)
+        used = ci_usage_bytes(home, env)
     except CapacityUnknown as error:
         raise Refused("disk_headroom_lost", f"capacity_unavailable: {error}") from None
     usage = filesystem_usage(home)
@@ -1173,7 +1158,7 @@ def verify_engine(home: Path, state: Path, expected_image: dict[str, Any], env: 
         raise Refused("engine_version_mismatch", out.strip()[-200:] or None)
     if machine != ENGINE_PLATFORM:
         raise Refused("engine_platform_mismatch", machine)
-    used, free = check_reapply_budget(home)
+    used, free = check_reapply_budget(home, env)
     return {
         "version": version,
         "platform": machine,
@@ -1208,9 +1193,9 @@ def ci_apply(home: Path, payload: dict[str, str]) -> dict[str, Any]:
     )
     if reapply_proven:
         assert prior_receipt is not None
-        check_reapply_budget(home)
+        check_reapply_budget(home, env)
         provisioning = prior_receipt["provisioning"]
-        admit_growth = lambda: check_reapply_budget(home)
+        admit_growth = lambda: check_reapply_budget(home, env)
     else:
         disk_step = evaluate_initial_disk(facts)
         if not disk_step["done"]:
@@ -1226,7 +1211,7 @@ def ci_apply(home: Path, payload: dict[str, str]) -> dict[str, Any]:
             "initial_free_bytes": initial_free,
             "verified_at": utc_now(),
         }
-        admit_growth = lambda: check_reapply_budget(home)
+        admit_growth = lambda: check_reapply_budget(home, env)
 
     state = home / STATE
     for directory in (home / ".local", home / ".local/bin", home / ".local/state", home / ".local/state/dagger-ci",

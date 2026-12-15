@@ -8,7 +8,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import socket
 import stat
 import subprocess
@@ -298,7 +297,7 @@ class Executor(Host):
         monkeypatch.setattr(module, "CLI_ARCHIVE_SHA256", hashlib.sha256(self.archive).hexdigest())
         monkeypatch.setattr(module, "CLI_BINARY_SHA256", hashlib.sha256(BINARY).hexdigest())
         monkeypatch.setattr(module, "SOCKET_WAIT_SECONDS", 0)
-        monkeypatch.setattr(module, "ci_usage_bytes", lambda path: self.used_bytes)
+        monkeypatch.setattr(module, "ci_usage_bytes", self.usage)
         monkeypatch.setattr(module, "run_with_stderr", self.run_with_stderr)
         monkeypatch.setattr(module, "unexpected_ci_processes", lambda uid: self.ci_processes)
         environment = module.ci_environment
@@ -313,6 +312,10 @@ class Executor(Host):
     def _download(self, url):
         self.download_count += 1
         return self.archive
+
+    def usage(self, home, env):
+        self.calls.append(["podman", "unshare", "du", "-s", "-B1", "-x", str(home)])
+        return self.used_bytes
 
     def run_with_stderr(self, argv, **_):
         self.calls.append(list(argv))
@@ -837,6 +840,8 @@ def test_apply_installs_each_pinned_component_generates_quadlets_and_writes_ci_r
         assert [cmd[2] for cmd in executor.mutating if Path(cmd[0]).name == "systemctl"] == [
             "daemon-reload", "start"
         ]
+        # Usage is measured where Podman's subordinate-ID-owned storage is readable.
+        assert ["podman", "unshare", "du", "-s", "-B1", "-x", str(executor.home)] in executor.calls
         # CI-owned last-success receipt with private permissions and provisioning proof.
         receipt_path = executor.home / module.LAST_SUCCESS
         assert stat.S_IMODE(receipt_path.stat().st_mode) == 0o600
@@ -1198,66 +1203,36 @@ def test_stop_refusal_reports_why_the_container_probe_failed(tmp_path, monkeypat
         executor.close()
 
 
-def test_usage_matches_du_ignores_vanishing_entries_and_fails_closed_when_unreadable(tmp_path, monkeypatch):
+def test_usage_is_measured_inside_the_ci_users_podman_namespace_and_retried(monkeypatch):
     module = load()
-    root = tmp_path / "usage"
-    (root / "a" / "b").mkdir(parents=True)
-    (root / "a" / "f1").write_bytes(b"x" * 4096)
-    (root / "a" / "b" / "f2").write_bytes(b"y" * 65536)
-    (root / "link").symlink_to(root / "a" / "f1")
-    (root / "loop").symlink_to(root / "loop")
-    os.link(root / "a" / "f1", root / "a" / "b" / "hard")
+    calls = []
+    answers = iter([
+        (1, "", "du: cannot access '/home/ci-executor/.local/share/dagger-ci/run/x': No such file or directory"),
+        (0, "640479232\t/home/ci-executor\n", ""),
+    ])
 
-    # Same allocated bytes as `du -s -B1 -x`: one filesystem, hard links once, symlinks not followed.
-    du = module.system("du")
-    expected = int(subprocess.run([du, "-s", "-B1", "-x", str(root)], capture_output=True, text=True, check=True).stdout.split()[0])
-    assert module.ci_usage_bytes(root) == expected
+    def unshare(argv, **options):
+        calls.append(list(argv))
+        return next(answers)
 
-    # A live engine creates and removes network namespaces and sockets during the
-    # walk; entries that vanish are skipped instead of making the measurement unknown.
-    class Vanishing:
-        name, path = "vanishing", str(root / "a" / "vanishing")
+    monkeypatch.setattr(module, "run_with_stderr", unshare)
+    # Rootless Podman and the engine own parts of the home through subordinate IDs
+    # that the CI user itself cannot read; the first live applies refused on that.
+    home = Path("/home/ci-executor")
+    assert module.ci_usage_bytes(home, {}) == 640479232
+    assert [[Path(cmd[0]).name, *cmd[1:2], Path(cmd[2]).name, *cmd[3:]] for cmd in calls] == [
+        ["podman", "unshare", "du", "-s", "-B1", "-x", str(home)]
+    ] * 2
 
-        def stat(self, follow_symlinks=True):
-            raise FileNotFoundError
-
-    scandir = os.scandir
-
-    def churn(path="."):
-        entries = scandir(path)
-
-        class WithVanishing:
-            def __iter__(self):
-                yield from entries
-                if Path(path) == root / "a":
-                    yield Vanishing()
-
-            def __enter__(self):
-                entries.__enter__()
-                return self
-
-            def __exit__(self, *exc):
-                return entries.__exit__(*exc)
-
-        return WithVanishing()
-
-    monkeypatch.setattr(module.os, "scandir", churn)
-    assert module.ci_usage_bytes(root) == expected
-
-    # Anything else that cannot be read keeps usage unknown (fail closed), naming the cause.
-    locked = root / "locked"
-    locked.mkdir()
-    (locked / "secret").write_bytes(b"z" * 10)
-    if os.geteuid() != 0:
-        locked.chmod(0)
-        try:
-            with pytest.raises(module.CapacityUnknown, match="^PermissionError: locked$"):
-                module.ci_usage_bytes(root)
-            with pytest.raises(module.Refused, match="^disk_headroom_lost$") as refused:
-                module.check_reapply_budget(root)
-            assert refused.value.detail == "capacity_unavailable: PermissionError: locked"
-        finally:
-            locked.chmod(0o700)
+    # A partial total from a failed walk is never used; the cause is named.
+    failures = iter([
+        (1, "1\t/home/ci-executor\n", "du: cannot read directory '/home/ci-executor/work': Permission denied"),
+        (125, "", ""),
+        (1, "", "du: last"),
+    ])
+    monkeypatch.setattr(module, "run_with_stderr", lambda argv, **options: next(failures))
+    with pytest.raises(module.CapacityUnknown, match="^du: last$"):
+        module.ci_usage_bytes(home, {})
 
 
 def test_stop_fails_closed_on_active_scope_container_process_live_socket_or_failed_probes(tmp_path, monkeypatch):
