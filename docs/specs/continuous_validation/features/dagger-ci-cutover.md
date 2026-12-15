@@ -56,10 +56,16 @@ statuses.
   CPython 3.14.10 for both parent and `python3`, uv 0.13.15, the frozen root
   test group, Node 26.12.1, Bun 1.4.4, chezmoi 2.74.1, Worktrunk 0.83.0,
   OpenCode 1.19.4 with its native test opt-in, Git, shell, archive and
-  process tools, bubblewrap and libseccomp. Verify actual binaries. Each
-  release archive is checked against its project's published SHA-256 before
-  extraction; the chezmoi amd64 and both Worktrunk values equal the ones
-  `test.yml` pins. The module runtime's own uv is set to the same 0.13.15
+  process tools, and libseccomp. Verify actual binaries. No UBI 10
+  repository ships bubblewrap, which the hosted runner gets from Ubuntu
+  and this repository's evidence isolation needs at `/usr/bin/bwrap`, so
+  the toolchain builds upstream 0.9.0 from its release tarball, non-setuid.
+  Every archive is checked against a recorded SHA-256 before use: published
+  checksum files for Node, Bun, chezmoi and Worktrunk, whose chezmoi amd64
+  and both Worktrunk values equal the ones `test.yml` pins, and for
+  bubblewrap a digest recorded after its detached release signature
+  verified. Every `dnf` package name is checked against the repositories
+  the pinned image enables. The module runtime's own uv is set to the same 0.13.15
   through `[tool.dagger]`, because the SDK's bundled 0.10.3 predates the
   module lock's revision (operator decision, 2026-12-15). Its build backend
   is constrained to `uv_build` 0.8.24, so no module load resolves from an
@@ -97,8 +103,11 @@ python3 -I <checkout>/private_dot_config/dotfiles-ai/continuous_validation/ci_ex
   live holder makes it busy, a dead holder's lock is reclaimed. The free
   space must stay above the bootstrap floor. The CLI, SDK and engine must
   each report `0.21.10` on `linux/arm64` through the private socket. Every
-  Dagger call uses `--lock=frozen`: the check must appear in `check --list`
-  before it runs, and a run ends after six hours. The answer is one JSON
+  Dagger call uses `--lock=frozen`, because the CLI's default lock mode is
+  `disabled` and it consults the lock only under an explicit mode; this
+  command is therefore the only supported way to run these checks. The
+  check must appear in `check --list` before it runs, and a run ends after
+  six hours. The answer is one JSON
   line and, when the run completed, an evidence archive with the partition's
   files and the full logs. Nothing stays on the executor unless `--keep`
   is given.

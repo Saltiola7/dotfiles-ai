@@ -1,3 +1,3 @@
-["version","1"]
+[["version","1"]]
 ["","container.from",["ghcr.io/astral-sh/uv:0.13.15","linux/arm64"],"sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027","pin"]
 ["","container.from",["registry.access.redhat.com/ubi10/ubi:10.1-1779773234","linux/arm64"],"sha256:15f0a6e2b448ac7aa24425c9ab541e6402dc32b782844a285ccaeffb1c938fe1","pin"]

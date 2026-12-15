@@ -28,6 +28,10 @@ NODE = "26.12.1"
 BUN = "1.4.4"
 CHEZMOI = "2.74.1"
 OPENCODE = "1.19.4"
+# The hosted runner gets bubblewrap from Ubuntu (0.9.0) and this repository's
+# evidence isolation needs it at /usr/bin/bwrap. No UBI 10 repository ships it,
+# so the toolchain builds the same upstream release.
+BUBBLEWRAP = "0.9.0"
 
 # Only the platform this slice qualifies. Another platform fails closed until
 # its own lock entries and qualification are added.
@@ -80,14 +84,33 @@ DOWNLOADS: dict[str, Download] = {
     },
 }
 
-# The hosted workflow installs the first two itself; the rest is what its
-# runner and the RHEL smoke already provide for the same commands.
+# Every name below is published for aarch64 in the three repositories the
+# pinned image enables (baseos, appstream, codeready-builder). The image
+# already carries dnf, python3, curl, tar, gzip, find and which. The last three build
+# bubblewrap; the hosted workflow installs libseccomp's counterpart itself.
 DNF_PACKAGES = (
-    "bubblewrap", "libseccomp",
-    "ca-certificates", "curl", "git-core", "gzip", "python3.12", "tar", "unzip",
+    "libseccomp",
+    "ca-certificates", "git-core", "unzip",
     "diffutils", "findutils", "lsof", "xz", "util-linux", "procps-ng",
-    "gcc", "make", "openssh-clients", "shadow-utils", "sudo", "which", "hostname",
+    "gcc", "make", "openssh-clients", "shadow-utils", "sudo", "hostname",
+    "meson", "ninja-build", "libcap-devel",
 )
+
+class Source(TypedDict):
+    url: str
+    sha256: str
+
+
+# Built in the toolchain rather than unpacked. Upstream publishes a detached
+# signature and no checksum file; this digest was recorded on 2026-12-15 after
+# that signature verified against the signer's published key.
+SOURCES: dict[str, Source] = {
+    "bubblewrap": {
+        "url": "https://github.com/containers/bubblewrap/releases/download/"
+                "v{version}/bubblewrap-{version}.tar.xz",
+        "sha256": "c6347eaced49ac0141996f46bba3b089e5e6ea4408bc1c43bab9f2d05dd094e1",
+    },
+}
 
 TOOLS = "/opt/tools"
 PATH = ":".join((
@@ -139,8 +162,13 @@ def lock_entries(platform: str = QUALIFIED_PLATFORM) -> list[tuple]:
 
 
 def lock_lines(platform: str = QUALIFIED_PLATFORM) -> str:
-    """Exactly the bytes the Dagger CLI writes for ``lock_entries``."""
-    rows = [["version", "1"], *[list(entry) for entry in lock_entries(platform)]]
+    """Exactly the bytes the Dagger CLI writes for ``lock_entries``.
+
+    The first line is a one-element array holding the version pair. The reader
+    decodes that line as an array, requires exactly one element, and only then
+    reads that element as the ``["version", "1"]`` pair.
+    """
+    rows = [[["version", "1"]], *[list(entry) for entry in lock_entries(platform)]]
     return "\n".join(json.dumps(row, separators=(",", ":")) for row in rows)
 
 
@@ -169,6 +197,26 @@ def _download(name: str, version: str, arch: str) -> list[str]:
     return lines
 
 
+def _build_bubblewrap() -> list[str]:
+    """Fetch, verify and build bubblewrap into /usr/bin, non-setuid."""
+    source = SOURCES["bubblewrap"]
+    url = source["url"].format(version=BUBBLEWRAP)
+    archive = url.rsplit("/", 1)[1]
+    tree = f"bubblewrap-{BUBBLEWRAP}"
+    return [
+        f'curl --fail --location --silent --show-error --retry 3 --proto "=https" --tlsv1.2 "{url}" --output "{archive}"',
+        f'printf \'%s  %s\\n\' "{source["sha256"]}" "{archive}" | sha256sum --check --strict -',
+        f'tar -xJf "{archive}"',
+        f'meson setup "{tree}/build" --prefix=/usr --buildtype=release -Dman=disabled'
+        ' -Dtests=false -Dbash_completion=disabled -Dzsh_completion=disabled -Dselinux=disabled',
+        f'ninja -C "{tree}/build"',
+        f'ninja -C "{tree}/build" install',
+        f'test "$(/usr/bin/bwrap --version)" = "bubblewrap {BUBBLEWRAP}"',
+        # The evidence isolation contract requires a non-setuid, root-owned bwrap.
+        'test -z "$(find /usr/bin/bwrap -perm -4000)" && test -z "$(find /usr/bin/bwrap -perm -022)"',
+    ]
+
+
 def toolchain_script(arch: str = "arm64") -> str:
     """Install and verify every pinned tool in the UBI base image."""
     asset_arch(arch)
@@ -190,8 +238,11 @@ def toolchain_script(arch: str = "arm64") -> str:
     script += [f'test "$({TOOLS}/chezmoi/chezmoi --version)" = "chezmoi version v{CHEZMOI}"']
     script += _download("worktrunk", WORKTRUNK, arch)
     script += [f'test "$({TOOLS}/worktrunk/wt --version)" = "wt v{WORKTRUNK}"']
+    script += _build_bubblewrap()
     script += [
         f'BUN_INSTALL={TOOLS}/bun {TOOLS}/bun/bin/bun install --global opencode-ai@{OPENCODE}',
+        # OpenCode 1.19.4 prints a bare version, as tests/test_dbsctr_rnd.py expects
+        # from the same binary; the "opencode v" prefix belongs to the 2.x line.
         f'test "$({OPENCODE_EXECUTABLE} --version)" = "{OPENCODE}"',
         f'UV_PYTHON_DOWNLOADS=manual UV_PYTHON_INSTALL_DIR={PYTHON_INSTALL_DIR} uv python install {PYTHON}',
         f'test "$(UV_PYTHON_INSTALL_DIR={PYTHON_INSTALL_DIR} uv python find {PYTHON})" != ""',

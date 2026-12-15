@@ -18,7 +18,7 @@ stop and returns the partition's evidence. It installs nothing.
 - Build finding: the repository adapter and runner are unchanged, because the
   runner executes as the developer and cannot reach the CI user's private
   socket. Their handoff to the executor is Parity's scheduling work.
-- Validation: 53 new tests; the affected suites pass, including the
+- Validation: 66 new tests; the affected suites pass, including the
   publication and instruction contracts. The owner and CI sides are joined in
   one test through the exact `sudo` argument vector. `ty` is clean for every
   new Python file. The module type-checks and registers its seven checks under

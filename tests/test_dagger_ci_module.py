@@ -87,20 +87,96 @@ def test_workspace_lock_is_exactly_the_pinned_tags(toolchain):
     assert toolchain.UBI_INDEX_DIGEST in runbook and toolchain.UV_INDEX_DIGEST in runbook
     assert toolchain.UBI_IMAGE.rsplit(":", 1)[1] in runbook
     for pin in (toolchain.PYTHON, toolchain.NODE, toolchain.BUN, toolchain.CHEZMOI, toolchain.WORKTRUNK,
-                toolchain.OPENCODE, toolchain.UV_IMAGE.rsplit(":", 1)[1]):
+                toolchain.OPENCODE, toolchain.BUBBLEWRAP, toolchain.SOURCES["bubblewrap"]["sha256"],
+                toolchain.UV_IMAGE.rsplit(":", 1)[1]):
         assert pin in runbook, f"{pin} is missing from the pin inventory"
-    rows = [json.loads(line) for line in raw.decode().splitlines()]
-    assert rows[0] == ["version", "1"]
-    assert [row[0] for row in rows[1:]] == ["", ""]
-    assert {row[2][0] for row in rows[1:]} == {toolchain.UBI_IMAGE, toolchain.UV_IMAGE}
-    assert {row[2][1] for row in rows[1:]} == {toolchain.QUALIFIED_PLATFORM}
-    assert all(row[1] == "container.from" and row[4] == "pin" for row in rows[1:])
-    digests = {row[2][0]: row[3] for row in rows[1:]}
+    lines = raw.decode().splitlines()
+    assert lines[0] == '[["version","1"]]', "The header is a one-element array holding the version pair"
+    rows = [json.loads(line) for line in lines[1:]]
+    assert [row[0] for row in rows] == ["", ""]
+    assert {row[2][0] for row in rows} == {toolchain.UBI_IMAGE, toolchain.UV_IMAGE}
+    assert {row[2][1] for row in rows} == {toolchain.QUALIFIED_PLATFORM}
+    assert all(row[1] == "container.from" and row[4] == "pin" for row in rows)
+    digests = {row[2][0]: row[3] for row in rows}
     assert digests == {toolchain.UBI_IMAGE: toolchain.UBI_INDEX_DIGEST, toolchain.UV_IMAGE: toolchain.UV_INDEX_DIGEST}
     # A lock entry records the tag's index digest, never one platform's manifest.
     for digest in digests.values():
         assert re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
-    assert not (MODULE / ".dagger/lock").read_bytes().endswith(b"\n"), "The CLI writes no trailing newline"
+    assert not raw.endswith(b"\n"), "The CLI writes no trailing newline"
+
+
+def read_lock(data: bytes) -> dict:
+    """A model of the pinned CLI's lockfile reader, written from its rules, not from our writer.
+
+    Each non-empty line is decoded separately. The first must be an array with
+    exactly one element, which itself decodes to the two strings "version" and
+    "1". Every later line is a five-tuple: string namespace, string operation,
+    list of inputs, a non-empty string value and a policy of "pin" or "float".
+    A lookup is keyed by namespace, operation and the canonical JSON of inputs.
+    """
+    entries, header = {}, False
+    for number, raw_line in enumerate(data.decode().split("\n"), 1):
+        line = raw_line.strip()
+        if not line:
+            continue
+        if not header:
+            header_rows = json.loads(line)
+            assert isinstance(header_rows, list) and len(header_rows) == 1, f"line {number}: missing version header"
+            pair = header_rows[0]
+            assert isinstance(pair, list) and len(pair) == 2 and pair[0] == "version", "missing version header"
+            assert pair[1] == "1", f"unsupported lockfile version {pair[1]!r}"
+            header = True
+            continue
+        row = json.loads(line)
+        assert isinstance(row, list) and len(row) == 5, f"invalid tuple length {len(row)}: expected 5"
+        namespace, operation, inputs, value, policy = row
+        assert isinstance(namespace, str) and isinstance(operation, str) and isinstance(inputs, list)
+        for item in inputs:
+            assert not isinstance(item, dict), "unordered object/map/dict in lock inputs"
+        assert isinstance(value, str) and value, "value is required"
+        assert policy in {"pin", "float"}, f"invalid policy {policy!r}"
+        entries[(namespace, operation, json.dumps(inputs, separators=(",", ":")))] = (value, policy)
+    return entries
+
+
+def lookup(entries: dict, image: str, platform: str):
+    return entries.get(("", "container.from", json.dumps([image, platform], separators=(",", ":"))))
+
+
+def test_workspace_lock_answers_the_lookups_the_runtime_makes(toolchain):
+    """The two tag lookups a module load performs must resolve; nothing else may."""
+    entries = read_lock((MODULE / ".dagger/lock").read_bytes())
+    assert lookup(entries, toolchain.UV_IMAGE, "linux/arm64") == (toolchain.UV_INDEX_DIGEST, "pin")
+    assert lookup(entries, toolchain.UBI_IMAGE, "linux/arm64") == (toolchain.UBI_INDEX_DIGEST, "pin")
+    assert lookup(entries, toolchain.UBI_IMAGE, "linux/amd64") is None, "another platform has no entry"
+    assert lookup(entries, toolchain.UV_IMAGE.rsplit(":", 1)[0], "linux/arm64") is None, "a tagless ref is a miss"
+    assert len(entries) == 2
+
+
+HEADER = '[["version","1"]]'
+ENTRY = '["","container.from",["a:1","linux/arm64"],"sha256:x","pin"]'
+
+
+@pytest.mark.parametrize("data, message", [
+    ('["version","1"]\n', "missing version header"),  # the header the first real run rejected
+    ("[]\n", "missing version header"),
+    ('[["version","1"],["version","1"]]\n', "missing version header"),
+    ('[["version","2"]]\n', "unsupported lockfile version"),
+    ('[["pinned","1"]]\n', "missing version header"),
+    (HEADER[:-1] + "," + ENTRY + "]\n", "missing version header"),  # an entry may not share the header line
+    ("\n", None),  # nothing at all: no header, no entries, nothing to look up
+    (HEADER + '\n["","container.from",["a:1","linux/arm64"],"sha256:x"]\n', "invalid tuple length"),
+    (HEADER + '\n["","container.from",["a:1","linux/arm64"],"","pin"]\n', "value is required"),
+    (HEADER + '\n["","container.from",["a:1","linux/arm64"],"sha256:x","sometimes"]\n', "invalid policy"),
+    (HEADER + '\n["","container.from",[{"a": "b"},"linux/arm64"],"sha256:x","pin"]\n', "unordered object"),
+])
+def test_the_lock_reader_rejects_malformed_lines(toolchain, data, message):
+    if message is None:
+        assert read_lock(data.encode()) == {}, "an empty lock answers every lookup with a miss"
+        return
+    with pytest.raises(AssertionError, match=message):
+        read_lock(data.encode())
+    assert len(read_lock(toolchain.lock_lines().encode())) == 2, "the lock we ship is read without complaint"
 
 
 def test_module_manifest_pins_the_sdk_and_the_runtime_uv(toolchain):
@@ -216,6 +292,38 @@ def test_toolchain_versions_and_digests_match_the_hosted_workflow(toolchain):
         assert all(re.fullmatch(r"[0-9a-f]{64}", value) for value in spec["sha256"].values())
 
 
+# Verified on 2026-12-15 against the aarch64 metadata of the three repositories the
+# pinned image enables. UBI publishes no bubblewrap and no python3.12 package; the
+# image itself already carries python3.
+UBI_10_AARCH64_PACKAGES = frozenset({
+    "libseccomp", "ca-certificates", "git-core", "unzip", "diffutils", "findutils", "lsof", "xz",
+    "util-linux", "procps-ng", "gcc", "make", "openssh-clients", "shadow-utils", "sudo", "hostname",
+    "meson", "ninja-build", "libcap-devel",
+})
+
+
+def test_every_dnf_package_is_published_for_the_pinned_base(toolchain):
+    assert set(toolchain.DNF_PACKAGES) <= UBI_10_AARCH64_PACKAGES
+    assert len(set(toolchain.DNF_PACKAGES)) == len(toolchain.DNF_PACKAGES)
+    assert not {"bubblewrap", "python3.12"} & set(toolchain.DNF_PACKAGES)
+
+
+def test_bubblewrap_is_built_from_one_verified_release(toolchain):
+    source = toolchain.SOURCES["bubblewrap"]
+    assert toolchain.BUBBLEWRAP == "0.9.0" and "bubblewrap" in WORKFLOW
+    assert re.fullmatch(r"[0-9a-f]{64}", source["sha256"])
+    assert source["sha256"] not in {spec["sha256"][arch] for spec in toolchain.DOWNLOADS.values()
+                                    for arch in spec["sha256"]}
+    script = toolchain.toolchain_script("arm64")
+    archive = f"bubblewrap-{toolchain.BUBBLEWRAP}.tar.xz"
+    order = [script.index(token) for token in (
+        source["url"].format(version=toolchain.BUBBLEWRAP), source["sha256"], f'tar -xJf "{archive}"',
+        "meson setup", "ninja -C", "ninja install" if "ninja install" in script else "build\" install",
+        f'" = "bubblewrap {toolchain.BUBBLEWRAP}"', "/usr/bin/bwrap --unshare-user")]
+    assert order == sorted(order), "verify, then unpack, then build, then install, then probe"
+    assert "-perm -4000" in script, "bwrap must stay non-setuid for the evidence sandbox"
+
+
 def test_toolchain_script_verifies_every_download_before_using_it(toolchain):
     script = toolchain.toolchain_script("arm64")
     assert script.startswith("set -euo pipefail\n")
@@ -239,6 +347,11 @@ def test_toolchain_script_verifies_every_download_before_using_it(toolchain):
     # The container forbids downloads by default; only the explicit install may fetch the interpreter.
     assert script.index("UV_PYTHON_DOWNLOADS=manual UV_PYTHON_INSTALL_DIR=") < script.index("uv python find")
     assert script.count("UV_PYTHON_DOWNLOADS=manual") == 1 and "UV_PYTHON_DOWNLOADS=never" not in script
+    # The repository's own test states what the pinned OpenCode prints; the build asserts the same text.
+    consumer = (ROOT / "tests/test_dbsctr_rnd.py").read_text()
+    assert 'found == "1.19.4"' in consumer, "the native OpenCode consumer moved or changed version"
+    assert f'"$({toolchain.OPENCODE_EXECUTABLE} --version)" = "{toolchain.OPENCODE}"' in script
+    assert f"opencode v{toolchain.OPENCODE}" not in script, "that prefix is the 2.x line, not the pinned binary"
     assert "apparmor" not in script and "sleep" not in script
     syntax = subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True, timeout=30)
     assert syntax.returncode == 0, syntax.stderr
