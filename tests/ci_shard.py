@@ -32,6 +32,13 @@ RECEIPT_FIELDS = {
     "schema_version", "identity", "shard", "collected", "selected", "reports",
     "collection_complete", "collection_reports", "exit_code", "python_full", "subtests",
 }
+SNAPSHOT_MODES = {"100644": False, "100755": True}
+SNAPSHOT_FIELDS = {"schema_version", "repository", "commit", "tree", "parents", "base",
+                   "base_tree", "files"}
+ENTRY_FIELDS = {"path", "mode", "size", "sha256"}
+# Written by the test process itself; anything else that appears is a changed input.
+GENERATED_DIRECTORIES = {"__pycache__", ".pytest_cache"}
+MAX_FILES = 20_000
 
 
 class ExecutionCounts(NamedTuple):
@@ -386,7 +393,229 @@ def checkout_identity(args: argparse.Namespace) -> dict:
     return value
 
 
-def run(args: argparse.Namespace, identity: dict) -> int:
+def canonical(value: object) -> bytes:
+    """The one encoding a snapshot manifest is trusted in."""
+    return (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode()
+
+
+def snapshot_path(value: object) -> str:
+    if (not isinstance(value, str) or not 0 < len(value) <= 4096
+            or "\\" in value or "\0" in value or any(ord(c) < 32 for c in value)):
+        raise ValueError("invalid snapshot path")
+    path = PurePosixPath(value)
+    if path.is_absolute() or path.as_posix() != value or {"..", "."} & set(path.parts):
+        raise ValueError("invalid snapshot path")
+    return value
+
+
+def check_snapshot(value: object) -> None:
+    oid = r"[0-9a-f]{40}"
+    if (not isinstance(value, dict) or set(value) != SNAPSHOT_FIELDS
+            or type(value["schema_version"]) is not int or value["schema_version"] != 1
+            or not isinstance(value["repository"], str)
+            or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", value["repository"])
+            or any(not isinstance(value[key], str) or not re.fullmatch(oid, value[key])
+                   for key in ("commit", "tree"))
+            or not isinstance(value["parents"], list) or len(value["parents"]) > 64
+            or any(not isinstance(parent, str) or not re.fullmatch(oid, parent)
+                   or parent == value["commit"] for parent in value["parents"])
+            or len(set(value["parents"])) != len(value["parents"])):
+        raise ValueError("invalid snapshot manifest")
+    for key in ("base", "base_tree"):
+        if value[key] is not None and (not isinstance(value[key], str) or not re.fullmatch(oid, value[key])):
+            raise ValueError("invalid snapshot manifest")
+    if (value["base"] is None) != (value["base_tree"] is None):
+        raise ValueError("invalid snapshot manifest")
+    files = value["files"]
+    if not isinstance(files, list) or not 0 < len(files) <= MAX_FILES:
+        raise ValueError("invalid snapshot inventory")
+    for entry in files:
+        if (not isinstance(entry, dict) or set(entry) != ENTRY_FIELDS
+                or entry["mode"] not in SNAPSHOT_MODES
+                or type(entry["size"]) is not int or not 0 <= entry["size"] <= MAX_BYTES
+                or not isinstance(entry["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])):
+            raise ValueError("invalid snapshot inventory")
+        snapshot_path(entry["path"])
+    paths = [entry["path"] for entry in files]
+    if paths != sorted(set(paths)):
+        raise ValueError("snapshot inventory is not ordered and unique")
+
+
+def read_snapshot(path: Path, expected_sha256: object) -> dict:
+    """Load a manifest only in its canonical encoding and under the caller's digest."""
+    if not isinstance(expected_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
+        raise ValueError("a trusted snapshot digest is required")
+    raw = read_bounded(path)
+    value = json.loads(raw, object_pairs_hook=unique_object)
+    check_snapshot(value)
+    if canonical(value) != raw or hashlib.sha256(raw).hexdigest() != expected_sha256:
+        raise ValueError("snapshot is not the canonical manifest the caller digested")
+    return value
+
+
+def source_files(source: Path) -> set[str]:
+    """Every regular file below the source root; links and special files refuse."""
+    found: set[str] = set()
+    pending = [source]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                if entry.is_symlink():
+                    raise ValueError("source contains a link")
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(Path(entry.path))
+                elif entry.is_file(follow_symlinks=False):
+                    found.add(Path(entry.path).relative_to(source).as_posix())
+                else:
+                    raise ValueError("source contains a special file")
+    return found
+
+
+def verify_source(source: Path, snapshot: dict, *, final: bool) -> None:
+    """Prove the source tree is exactly the committed tree, before and after a run."""
+    present = source_files(source)
+    expected = {entry["path"]: entry for entry in snapshot["files"]}
+    if not expected.keys() <= present:
+        raise ValueError("source lacks a snapshot file")
+    if not final and present != expected.keys():
+        raise ValueError("source holds files outside the snapshot")
+    changed = "source identity changed during execution"
+    for name, entry in expected.items():
+        path = source / name
+        details = path.lstat()
+        if not stat.S_ISREG(details.st_mode) or details.st_size != entry["size"]:
+            raise ValueError(changed if final else "snapshot file differs")
+        if bool(details.st_mode & 0o111) is not SNAPSHOT_MODES[entry["mode"]]:
+            raise ValueError(changed if final else "snapshot file mode differs")
+        if hashlib.sha256(read_bounded(path)).hexdigest() != entry["sha256"]:
+            raise ValueError(changed if final else "snapshot file differs")
+    for name in present - expected.keys():
+        if not (set(PurePosixPath(name).parts[:-1]) & GENERATED_DIRECTORIES or name.endswith(".pyc")):
+            raise ValueError(changed)
+
+
+def snapshot_identity(args: argparse.Namespace, snapshot: dict) -> dict:
+    by_path = {entry["path"]: entry for entry in snapshot["files"]}
+    value = {name: getattr(args, name) for name in IDENTITY_FIELDS - {"tree", "authority"}}
+    value["tree"] = snapshot["tree"]
+    value["authority"] = {path: by_path[path]["sha256"] for path in AUTHORITIES if path in by_path}
+    check_identity(value)
+    if value["repository"] != snapshot["repository"] or value["commit"] != snapshot["commit"]:
+        raise ValueError("snapshot is not the requested source")
+    return value
+
+
+def snapshot_modules(snapshot: dict) -> set[str]:
+    return {entry["path"] for entry in snapshot["files"]
+            if entry["path"].startswith("tests/") and any(
+                fnmatch.fnmatchcase(PurePosixPath(entry["path"]).name, pattern)
+                for pattern in ("test_*.py", "*_test.py"))}
+
+
+def export_snapshot(repository: str, commit: str, base: str | None, output: Path) -> dict:
+    """Write the committed tree and its manifest from Git objects; never read the worktree."""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+        raise ValueError("invalid repository identity")
+
+    def git(*arguments: str) -> bytes:
+        result = subprocess.run(["git", *arguments], capture_output=True, timeout=120)
+        if result.returncode:
+            raise ValueError("Git object is unavailable")
+        return result.stdout
+
+    def resolve(revision: str | None, kind: str) -> str:
+        if revision is None:
+            return ""
+        value = git("rev-parse", "--verify", "--end-of-options", f"{revision}^{{{kind}}}").decode().strip()
+        if not re.fullmatch(r"[0-9a-f]{40}", value):
+            raise ValueError("Git object is unavailable")
+        return value
+
+    commit = resolve(commit, "commit")
+    tree = resolve(commit, "tree")
+    parents = git("rev-list", "--parents", "-n", "1", commit).decode().split()[1:]
+    base_commit = resolve(base, "commit")
+    base_tree = resolve(base_commit or None, "tree")
+    files, objects = [], []
+    for record in git("ls-tree", "-r", "-z", "--full-tree", commit).split(b"\0"):
+        if not record:
+            continue
+        meta, _, raw = record.partition(b"\t")
+        fields = meta.split(b" ")
+        try:
+            path = snapshot_path(raw.decode("utf-8"))
+        except UnicodeDecodeError:
+            raise ValueError("unsupported Git entry") from None
+        if len(fields) != 3 or fields[1] != b"blob" or os.fsdecode(fields[0]) not in SNAPSHOT_MODES:
+            raise ValueError("unsupported Git entry")
+        files.append({"path": path, "mode": os.fsdecode(fields[0]), "size": 0, "sha256": ""})
+        objects.append(os.fsdecode(fields[2]))
+    paths = [entry["path"] for entry in files]
+    if not 0 < len(files) <= MAX_FILES or paths != sorted(set(paths)):
+        raise ValueError("snapshot inventory is not ordered and unique")
+    if output.exists() and (not output.is_dir() or any(output.iterdir())):
+        raise ValueError("snapshot output already exists")
+    source = output / "source"
+    source.mkdir(parents=True)
+    process = subprocess.Popen(["git", "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    stdin, stdout = process.stdin, process.stdout
+    if stdin is None or stdout is None:
+        raise ValueError("Git object is unavailable")
+    try:
+        for entry, name in zip(files, objects):
+            stdin.write((name + "\n").encode("ascii"))
+            stdin.flush()
+            header = stdout.readline().split()
+            if len(header) != 3 or header[1] != b"blob":
+                raise ValueError("Git object is unavailable")
+            size = int(header[2])
+            if size > MAX_BYTES:
+                raise ValueError("snapshot file exceeds evidence budget")
+            data = stdout.read(size)
+            if len(data) != size or stdout.read(1) != b"\n":
+                raise ValueError("Git object is unavailable")
+            target = source / entry["path"]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with open(target, "xb") as stream:
+                stream.write(data)
+            target.chmod(0o755 if SNAPSHOT_MODES[entry["mode"]] else 0o644)
+            entry.update(size=size, sha256=hashlib.sha256(data).hexdigest())
+        stdin.close()
+        if process.wait(timeout=60):
+            raise ValueError("Git object is unavailable")
+    finally:
+        for stream in (process.stdin, process.stdout):
+            if stream is not None and not stream.closed:
+                stream.close()
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+    payload = canonical({"schema_version": 1, "repository": repository, "commit": commit, "tree": tree,
+                         "parents": parents, "base": base_commit or None, "base_tree": base_tree or None,
+                         "files": files})
+    (output / "snapshot.json").write_bytes(payload)
+    return {"snapshot": str((output / "snapshot.json").resolve()),
+            "snapshot_sha256": hashlib.sha256(payload).hexdigest(), "commit": commit, "tree": tree,
+            "parents": parents, "files": len(files)}
+
+
+def write_snapshot(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="ci_shard.py snapshot", description=__doc__)
+    parser.add_argument("--repository", required=True)
+    parser.add_argument("--commit", required=True)
+    parser.add_argument("--base")
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args(argv)
+    try:
+        report = export_snapshot(args.repository, args.commit, args.base, args.output)
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        print(f"CI snapshot rejected: {error}", file=sys.stderr)
+        return 1
+    print(json.dumps(report, sort_keys=True))
+    return 0
+
+
+def run(args: argparse.Namespace, identity: dict, snapshot: dict | None = None) -> int:
     if f"{sys.version_info.major}.{sys.version_info.minor}" != args.python_version:
         raise ValueError("actual Python runtime differs from selected lane")
     version = subprocess.check_output(["wt", "--version"], text=True, timeout=30).strip()
@@ -395,19 +624,25 @@ def run(args: argparse.Namespace, identity: dict) -> int:
     if os.environ.get("PYTEST_ADDOPTS") or os.environ.get("PYTEST_PLUGINS"):
         raise ValueError("ambient pytest selection/plugins are forbidden")
     args.output.mkdir(parents=True, exist_ok=False)
-    tracked = subprocess.check_output(["git", "ls-files", "-z", "--", "tests"], timeout=30)
-    modules = {os.fsdecode(p) for p in tracked.split(b"\0") if p and any(
-        fnmatch.fnmatchcase(Path(os.fsdecode(p)).name, pattern)
-        for pattern in ("test_*.py", "*_test.py")
-    )}
+    if snapshot is None:
+        tracked = subprocess.check_output(["git", "ls-files", "-z", "--", "tests"], timeout=30)
+        modules = {os.fsdecode(p) for p in tracked.split(b"\0") if p and any(
+            fnmatch.fnmatchcase(Path(os.fsdecode(p)).name, pattern)
+            for pattern in ("test_*.py", "*_test.py")
+        )}
+    else:
+        modules = snapshot_modules(snapshot)
     if not modules:
         raise ValueError("tracked full-suite module inventory is empty")
     plugin = PartitionPlugin(args.shard, modules)
     result = int(pytest.main([
         "--maxfail=1", "--durations=25", "-ra", f"--junitxml={args.output / 'junit.xml'}",
     ], plugins=[plugin]))
-    if checkout_identity(args) != identity:
-        raise ValueError("source identity changed during execution")
+    if snapshot is None:
+        if checkout_identity(args) != identity:
+            raise ValueError("source identity changed during execution")
+    else:
+        verify_source(args.source, snapshot, final=True)
     receipt = {
         "schema_version": 2, "identity": identity, "shard": args.shard,
         "collected": plugin.collected, "selected": plugin.selected, "reports": plugin.reports,
@@ -424,6 +659,9 @@ def run(args: argparse.Namespace, identity: dict) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv and argv[0] == "snapshot":
+        return write_snapshot(argv[1:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("run", "verify"))
     parser.add_argument("--python-version", required=True)
@@ -435,13 +673,32 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--shard", type=int, choices=range(PARTITIONS))
     parser.add_argument("--workers-result")
+    # A snapshot replaces every Git read: identity, tracked inventory and both rechecks.
+    parser.add_argument("--snapshot", type=Path, help="canonical manifest of the committed tree")
+    parser.add_argument("--snapshot-sha256", help="digest of that manifest from the trusted caller")
+    parser.add_argument("--source", type=Path, help="exported tree to test (default: working directory)")
     args = parser.parse_args(argv)
     try:
-        identity = checkout_identity(args)
+        snapshot = None
+        if args.snapshot is not None:
+            if args.snapshot_sha256 is None:
+                raise ValueError("--snapshot-sha256 is required with --snapshot")
+            snapshot = read_snapshot(args.snapshot, args.snapshot_sha256)
+            args.source = Path(args.source or ".").absolute()
+            if args.source.is_symlink() or not args.source.is_dir():
+                raise ValueError("snapshot source is not a directory")
+            args.source = args.source.resolve(strict=True)
+            if Path(args.output).absolute().is_relative_to(args.source):
+                raise ValueError("evidence output must be outside the snapshot source")
+            identity = snapshot_identity(args, snapshot)
+        elif args.source is not None or args.snapshot_sha256 is not None:
+            raise ValueError("--source and --snapshot-sha256 require --snapshot")
+        else:
+            identity = checkout_identity(args)
         if args.mode == "run":
             if args.shard is None or args.workers_result is not None:
                 raise ValueError("run requires one partition and no aggregate result")
-            return run(args, identity)
+            return run(args, identity, snapshot)
         if args.shard is not None:
             raise ValueError("verify does not select a partition")
         print(json.dumps(verify(args.output, identity, args.workers_result), sort_keys=True))

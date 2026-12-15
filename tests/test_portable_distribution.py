@@ -1212,15 +1212,37 @@ def test_onepassword_helper_supports_noclobber(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
 
 
+def _public_tree() -> list[Path]:
+    """Files the publication authority scans.
+
+    A Git checkout lists its tracked files. A container has no checkout, so an exported
+    tree supplies a snapshot manifest instead; it counts only when it is the canonical
+    manifest the caller digested and the tree still matches it. A bad or absent manifest
+    is an error, never a smaller inventory.
+    """
+    manifest = os.environ.get("CI_SNAPSHOT_MANIFEST")
+    if manifest is None:
+        tracked = subprocess.run(
+            ["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True
+        ).stdout.split(b"\0")
+        return [ROOT / name.decode() for name in tracked if name and (ROOT / name.decode()).is_file()]
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("ci_shard_publication", ROOT / "tests/ci_shard.py")
+    assert spec is not None and spec.loader is not None, "CI helper must have an executable module spec"
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    snapshot = module.read_snapshot(Path(manifest), os.environ.get("CI_SNAPSHOT_SHA256"))
+    module.verify_source(ROOT, snapshot, final=True)
+    return [ROOT / entry["path"] for entry in snapshot["files"]]
+
+
 def test_public_tree_has_no_maintainer_identifiers() -> None:
     import runpy
 
     helper = runpy.run_path(str(ROOT / "dot_local/bin/executable_dbsctrctl"))
     banned, legacy = helper["publication_identifier_patterns"]()
-    tracked = subprocess.run(
-        ["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True
-    ).stdout.split(b"\0")
-    files = [ROOT / name.decode() for name in tracked if name and (ROOT / name.decode()).is_file()]
+    files = _public_tree()
     for path in files:
         body = path.read_text(errors="ignore")
         for value in banned:

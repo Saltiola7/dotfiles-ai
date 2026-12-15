@@ -1,5 +1,32 @@
 # Continuous Validation Changelog
 
+## 2026-12-15 — DAGGER-CI-CUTOVER-002: native Dagger checks and a committed-tree snapshot
+
+Initiative `dagger-ci-cutover`, slice `dagger-ci-foundation`. The repository
+now owns one Dagger module, [`.github/ci/dagger`](../../.github/ci/dagger/dagger.json),
+with the checks `contracts`, `shard-0` to `shard-3`, `aggregate` and `full`.
+Its workspace lock pins UBI 10 and uv 0.13.15 by digest, and every Dagger call
+runs `--lock=frozen`. `tests/ci_shard.py` gained a `snapshot` mode: a committed
+tree exported from Git objects with a manifest that the shard runner and the
+publication check verify before and after the tests, with no Git checkout. The
+hosted invocation and the receipt schema are unchanged.
+`continuous_validation/ci_executor_run.py` stages that workspace and runs one
+check on the managed executor as the CI user: it proves the checkout, admits
+one run at a time, requires the pinned CLI, SDK and engine, settles an explicit
+stop and returns the partition's evidence. It installs nothing.
+
+- Build finding: the repository adapter and runner are unchanged, because the
+  runner executes as the developer and cannot reach the CI user's private
+  socket. Their handoff to the executor is Parity's scheduling work.
+- Validation: 52 new tests; the affected suites pass, including the
+  publication and instruction contracts. `ty` is clean for every new Python
+  file. The module type-checks and registers its seven checks under the real
+  `dagger-io` 0.21.10. The capability census has a lexical inventory of all
+  217 test modules; classification by real execution is not yet done.
+- Deployment: none on the owner's machine. The first real `shard-0` run on the
+  executor is the Deploy and Operate evidence and is performed by the owner.
+- Target: draft PR to `main`.
+
 ## 2026-12-11 — CV-OTLP-UNIX-001: translate client OTLP unix socket for otel-go gRPC
 
 - Fixed `_telemetry_environment()` in `continuous_validation/dagger_backend.py`

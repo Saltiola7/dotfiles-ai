@@ -8,6 +8,17 @@ All three are elevated risk under the [Engineering Profile](../PROFILE.md).
 Hosted requirements govern throughout. The runner owns execution, the
 publisher owns CI statuses and Lifecycle owns independent verification.
 
+Terms:
+
+- **Check**: one native Dagger check function that takes no argument and validates the committed tree.
+- **Shard**: one of the four suite partitions of the existing shard map.
+- **Receipt**: the stored result of one check for one exact source identity.
+- **Publisher**: the service that turns valid receipts into forge statuses.
+- **Registered CI identity**: the only identity whose statuses count.
+- **Selective suite**: the affected checks that gate a pull request.
+- **Snapshot**: a committed tree exported from Git objects, with the manifest that digests it.
+- **Staged workspace**: the module root plus one snapshot and its run record; the only input a check reads.
+
 ## Foundation
 
 `dagger-ci-foundation` (INT-001, 008, 019, 020, 022, 025, 032, 033).
@@ -15,17 +26,19 @@ The first demonstration is the existing Python 3.14 partition **0** on
 native ARM64. Use the [managed executor](../../dotfiles_ai_distribution/features/ci-executor-bootstrap.md)
 and one expensive admission. F1–F3 can be investigated independently.
 Start the census early: its results determine what F1 needs to run F3.
-Join them in the existing runner and repository adapter. Prepare the R and
-I contracts below without issuing credentials or publishing statuses.
+Join them in the staged workspace and the executor-run command below.
+Prepare the R and I contracts without issuing credentials or publishing
+statuses.
 
 ### F1 — native checks and toolchain
 
-- Put the Python module and its workspace inputs under `.github/ci/dagger/`,
-  alongside the repository CI helpers and outside the managed home. Include
-  `dagger.json`, Python sources, dependency lock and the Dagger workspace
-  `.dagger/lock`. Stage this workspace with the verified source from F3.
-  Keep test commands in the module. The adapter selects stable IDs and
-  the existing runner controls admission, evaluation and evidence capture.
+- The module lives in `.github/ci/dagger/`: `dagger.json`, the module's own
+  `pyproject.toml` and `uv.lock`, `src/dotfiles_ci/` and the workspace
+  `.dagger/lock`. Its checks are `contracts`, `shard-0` to `shard-3`,
+  `aggregate` and `full`; each takes no argument. `partition(shard)` is a
+  plain function returning that partition's `manifest.json` and `junit.xml`.
+  Test commands exist only in `src/dotfiles_ci/toolchain.py`, which imports
+  no SDK, so the repository's own tests compare them with `test.yml`.
 - Require managed CLI, Python SDK and engine `0.21.10`, verified platform
   and private socket before loading the module. Refuse a different ambient
   CLI. Use `dagger --lock=frozen check --list` to verify discovery and
@@ -40,13 +53,92 @@ I contracts below without issuing credentials or publishing statuses.
   Record the resolved inventory. Missing pins, unexpected architectures or
   lock misses fail before workload execution. Refresh pins only by review.
 - Match [`test.yml`](../../../../.github/workflows/test.yml): standard stable
-  CPython 3.14 for both parent and `python3`, uv and the frozen root test
-  group, Node 26.12.1, Bun 1.4.4, chezmoi 2.74.1, Worktrunk 0.83.0,
+  CPython 3.14.10 for both parent and `python3`, uv 0.13.15, the frozen root
+  test group, Node 26.12.1, Bun 1.4.4, chezmoi 2.74.1, Worktrunk 0.83.0,
   OpenCode 1.19.4 with its native test opt-in, Git, shell, archive and
-  process tools, bubblewrap and libseccomp. Verify actual binaries. The
-  hosted chezmoi checksum is amd64-only; verify the ARM64 release separately.
-  The SDK interpreter is independent of the selected test Python. Preserve
-  the hosted empty pytest option/plugin environment and isolation probe.
+  process tools, bubblewrap and libseccomp. Verify actual binaries. Each
+  release archive is checked against its project's published SHA-256 before
+  extraction; the chezmoi amd64 and both Worktrunk values equal the ones
+  `test.yml` pins. The module runtime's own uv is set to the same 0.13.15
+  through `[tool.dagger]`, because the SDK's bundled 0.10.3 predates the
+  module lock's revision (operator decision, 2026-12-15). Its build backend
+  is constrained to `uv_build` 0.8.24, so no module load resolves from an
+  open range. The SDK interpreter is independent of the selected test
+  Python. The hosted empty pytest option/plugin environment and isolation
+  probe are preserved; the probe's result is recorded for the census rather
+  than failing the build.
+
+### Interfaces delivered in Foundation
+
+**Staged workspace.** The owner side composes a directory without `.git`:
+the module files at its root, `source/` with the exported commit, and
+`snapshot/snapshot.json` plus `snapshot/run.json`. The run record holds
+`run_id`, `attempt` and the manifest digest. The module re-checks that digest
+with its own `hashlib` before building anything.
+
+**Executor-run command.**
+`private_dot_config/dotfiles-ai/continuous_validation/ci_executor_run.py`
+uses only the standard library.
+
+```text
+python3 -I <checkout>/private_dot_config/dotfiles-ai/continuous_validation/ci_executor_run.py \
+  --run --checkout <clean checkout> --commit <commit> [--base <commit>] \
+  --check <check> --run-id <digits> --attempt <digits> --output <new private directory>
+```
+
+- Owner side: the checkout must be exactly the requested commit, clean, with
+  a GitHub origin; otherwise nothing else runs. The commit is exported with
+  `ci_shard.py snapshot`. The module root is compared file by file with the
+  commit. The archive's digest travels in the `sudo` argument vector, the
+  archive on standard input.
+- CI side, through `sudo -n -H -u ci-executor` with the installer's pattern:
+  the user must be the CI user. The archive is verified and unpacked without
+  links, parent paths or special files. One run is admitted at a time; a
+  live holder makes it busy, a dead holder's lock is reclaimed. The free
+  space must stay above the bootstrap floor. The CLI, SDK and engine must
+  each report `0.21.10` on `linux/arm64` through the private socket. Every
+  Dagger call uses `--lock=frozen`: the check must appear in `check --list`
+  before it runs, and a run ends after six hours. The answer is one JSON
+  line and, when the run completed, an evidence archive with the partition's
+  files and the full logs. Nothing stays on the executor unless `--keep`
+  is given.
+- Exit status: `0` the check passed, `1` it failed and its evidence was
+  kept, `2` the owner side refused before any handoff.
+
+**Refusals.** Each names one condition and stops the run.
+
+| Stage | Reasons |
+|---|---|
+| Prove the checkout | `checkout_unreadable`, `commit_unresolved`, `checkout_head_differs`, `checkout_not_clean`, `origin_is_not_github`, `invalid_run_identity`, `output_exists` |
+| Export and compose | `snapshot_failed`, `module_missing_from_commit`, `module_files_differ_from_commit`, `ci_phase_refused` |
+| Accept the handoff | `not_ci_user`, `invalid_request`, `stage_id_reused`, `stage_digest_required`, `stage_digest_mismatch`, `stage_too_large`, `stage_destination_exists`, `unsafe_stage_path`, `unsafe_stage_member`, `stage_inventory_not_ordered`, `stage_layout_invalid`, `stage_contains_link`, `stage_contains_special_file` |
+| Admit and prove the executor | `executor_busy`, `admission_unavailable`, `insufficient_free_space`, `engine_socket_missing`, `engine_socket_exposed`, `cli_identity_mismatch`, `cli_platform_mismatch`, `engine_identity_mismatch` |
+| Run | `check_not_discovered`, `check_timed_out`, `evidence_too_large` |
+| Stop a run | `cancelled`, `cancellation_unsettled` |
+
+An explicit stop is `SIGTERM`, `SIGINT` or `SIGHUP` to the CI side. Each
+child runs in its own process group, so a stop terminates exactly that run,
+waits until the group is gone and kills a child that ignores the request
+after a twenty-second grace. The result records the signal, the cleanup
+still runs, and the engine is never signalled. Holding admission also means
+no other run is active, so stages left behind by killed runs are removed; a
+stage the owner kept is marked and never swept.
+
+`ci_shard.py snapshot` likewise refuses a non-GitHub-shaped repository name,
+an unavailable Git object, a link or submodule, a non-UTF-8 path, an
+unordered inventory and an existing output. `run` and `verify` with
+`--snapshot` refuse a missing or mismatched trusted digest, a non-canonical
+manifest, a malformed inventory, a source that lacks, adds or alters a file
+or its executable bit, evidence written inside the source, and any file the
+tests leave behind other than `__pycache__` and `.pytest_cache`.
+
+**Build finding for Parity.** The approved Foundation text had the existing
+runner control evaluation. That runner executes as the developer and cannot
+reach the CI user's private socket, so Foundation delivers the executor-run
+command with its own single admission instead. The repository adapter and
+runner are unchanged in this slice. Routing checks through the runner as the
+CI user, with interactive priority, is scheduling design and belongs to P3;
+reconcile it in Discovery before Parity launches.
 
 ### F2 — capability and privilege census
 
@@ -137,7 +229,7 @@ of the eventual protected context names.
 
 | Workstream | Deliverable and proof |
 |---|---|
-| P1 — complete coverage | Run `shard-0` through `shard-3`, `aggregate`, `contracts` and the full group. Preserve 3.14 PR/main and weekly/manual 3.12–3.15, RHEL install/render, real systemd boot/restart and advisory dependency audit. Reconcile exact trigger, test identity, outcomes and skips with hosted evidence on the same tested tree. |
+| P1 — complete coverage | Run `shard-0` through `shard-3`, `aggregate`, `contracts` and `full`. Preserve 3.14 PR/main and weekly/manual 3.12–3.15, RHEL install/render, real systemd boot/restart and advisory dependency audit. Reconcile exact trigger, test identity, outcomes and skips with hosted evidence on the same tested tree. |
 | P2 — affected selection | Extend [existing ownership](../../../../.github/validation-ownership.json) and [selector](shift-left-affected-validation.md) with demonstrated dependencies. A local commit immediately requests its affected set. Compare selections to P1; any unknown input, incomplete dependency coverage or miss broadens validation until corrected. |
 | P3 — scheduling | Equivalent commit, PR and session demand joins one owner per candidate/check/input/lane. Queue different work. Never cancel a running check on newer demand. Remove supersession cancellation from adapted `test` and `validation-shadow` workflows. Keep late results attached to the original attempt. |
 | P4 — hosted execution | Forks and other actors run the same Dagger checks hosted. Retry invalid owner evidence locally first. If local execution is unavailable, settle its ownership before hosted takeover. Real failures remain failures. Run the same module nightly on hosted x86 as a separate advisory lane. |

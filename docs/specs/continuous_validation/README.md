@@ -19,6 +19,23 @@ checks remain required through independent coordinator verification and the
 owner's protection change. The following shadow contracts govern edit
 feedback; an advisory observation cannot satisfy CI.
 
+### Native checks
+
+[`.github/ci/dagger`](../../../.github/ci/dagger/dagger.json) is the
+repository's Dagger module: `contracts`, `shard-0` to `shard-3`, `aggregate`
+and `full`, each argument-free and defined once. Its workspace lock pins the
+UBI 10 and uv image tags by digest; `dagger --lock=frozen` refuses anything
+else. A check never reads a working copy. It runs against a staged snapshot
+of one commit, produced by `tests/ci_shard.py snapshot`, whose manifest the
+shard runner and the publication check verify before and after the tests.
+
+`continuous_validation/ci_executor_run.py` stages that workspace and runs
+one check on the managed executor as the CI user. It proves the checkout,
+admits one run at a time, requires the pinned CLI, SDK and engine, and
+returns the result with the partition's evidence. It installs nothing.
+The repository adapter and runner are unchanged: the shadow still serves
+edit feedback, and its handoff to the executor is the Parity slice's work.
+
 **Status:** implemented default-off local advisory shadow with explicit checkpoint
 hooks, complete test-identity receipts, typed Codex/OpenCode CLI feedback and
 independently opted-in PR-Agent review. The closed protocol also carries an

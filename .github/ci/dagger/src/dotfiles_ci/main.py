@@ -1,0 +1,204 @@
+"""The Dagger object: one definition of every native check for this repository."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+
+from dagger import Container, Directory, ReturnType, check, dag, function, object_type
+
+from .toolchain import (
+    PARTITIONS,
+    PRIVILEGED_PARTITIONS,
+    QUALIFIED_PLATFORM,
+    RESULTS,
+    SNAPSHOT,
+    SOURCE,
+    UBI_IMAGE,
+    UV_IMAGE,
+    aggregate_command,
+    artifact_name,
+    base_environment,
+    contract_command,
+    dependency_check,
+    dependency_command,
+    lane_environment,
+    partition_command,
+    toolchain_script,
+)
+
+# A failing process keeps its tail; the whole log stays in the engine's trace.
+MAX_REPORT = 4000
+
+
+class CheckFailed(Exception):
+    """A check's own process exited non-zero; its output travels with the failure."""
+
+
+async def _stage() -> dict:
+    """Read the staged workspace and build the cached toolchain.
+
+    The workspace is composed by the executor's staging step: ``source/`` is the
+    committed tree and ``snapshot/`` holds its manifest and the run record. The
+    caller's digest is checked here with the runtime's own hashlib, then again
+    against every file inside the check's container.
+    """
+    platform = str(await dag.default_platform())
+    if platform != QUALIFIED_PLATFORM:
+        raise ValueError(f"this module is qualified only for {QUALIFIED_PLATFORM}, not {platform}")
+    source = dag.current_module().source()
+    raw = await source.file("snapshot/snapshot.json").contents()
+    run = json.loads(await source.file("snapshot/run.json").contents())
+    if (not isinstance(run, dict) or set(run) != {"run_id", "attempt", "snapshot_sha256"}
+            or any(not isinstance(value, str) or not value for value in run.values())):
+        raise ValueError("snapshot/run.json must hold run_id, attempt and snapshot_sha256")
+    if hashlib.sha256(raw.encode()).hexdigest() != run["snapshot_sha256"]:
+        raise ValueError("snapshot/snapshot.json is not the manifest the caller digested")
+    snapshot = json.loads(raw)
+    identity = {
+        "repository": snapshot["repository"],
+        "commit": snapshot["commit"],
+        "run_id": run["run_id"],
+        "attempt": run["attempt"],
+        "snapshot_sha256": run["snapshot_sha256"],
+    }
+    uv = dag.container().from_(UV_IMAGE)
+    base = (
+        dag.container()
+        .from_(UBI_IMAGE)
+        .with_file("/usr/local/bin/uv", uv.file("/uv"), permissions=0o755)
+        .with_file("/usr/local/bin/uvx", uv.file("/uvx"), permissions=0o755)
+    )
+    for name, value in base_environment().items():
+        base = base.with_env_variable(name, value)
+    base = base.with_exec(["bash", "-c", toolchain_script(platform.split("/", 1)[1])])
+    # Only the two dependency files feed this layer, so it stays cached while
+    # the source mount changes from commit to commit.
+    dependencies = (
+        base.with_workdir("/deps")
+        .with_file("/deps/pyproject.toml", source.file("pyproject.toml"))
+        .with_file("/deps/uv.lock", source.file("uv.lock"))
+        .with_mounted_cache("/root/.cache/uv", dag.cache_volume("dotfiles-ci-uv-" + platform.replace("/", "-")))
+        .with_exec(dependency_command())
+        .with_exec(dependency_check())
+    )
+    container = (
+        dependencies.with_mounted_directory(SNAPSHOT, source.directory("snapshot"))
+        .with_mounted_directory(SOURCE, source.directory("source"))
+        .with_workdir(SOURCE)
+    )
+    return {"identity": identity, "container": container}
+
+
+async def _lane(container: Container, command: list[str], environment: dict[str, str],
+                *, privileged: bool = False) -> tuple[Container, int]:
+    """Run one command to completion and report its real exit status."""
+    for name, value in environment.items():
+        container = container.with_env_variable(name, value)
+    container = container.with_exec(command, expect=ReturnType.ANY, insecure_root_capabilities=privileged)
+    return container, await container.exit_code()
+
+
+async def _require(name: str, container: Container, exit_code: int) -> None:
+    if exit_code:
+        stdout, stderr = await container.stdout(), await container.stderr()
+        raise CheckFailed(
+            f"{name} exited {exit_code}\n--- stdout ---\n{stdout[-MAX_REPORT:]}\n--- stderr ---\n{stderr[-MAX_REPORT:]}"
+        )
+
+
+async def _partition(shard: int, stage: dict) -> Container:
+    """Execute one partition to completion; refuse to continue when it failed."""
+    identity = stage["identity"]
+    command = partition_command(
+        identity["repository"], identity["commit"], identity["run_id"], identity["attempt"],
+        identity["snapshot_sha256"], shard,
+    )
+    container, exit_code = await _lane(
+        stage["container"], command, lane_environment(identity["snapshot_sha256"], shard),
+        privileged=shard in PRIVILEGED_PARTITIONS,
+    )
+    await _require(f"shard-{shard}", container, exit_code)
+    return container
+
+
+async def _contracts(stage: dict) -> None:
+    identity = stage["identity"]
+    container, exit_code = await _lane(
+        stage["container"], contract_command(), lane_environment(identity["snapshot_sha256"]),
+    )
+    await _require("contracts", container, exit_code)
+
+
+async def _aggregate(stage: dict) -> None:
+    receipts = []
+    for shard in range(PARTITIONS):
+        receipts.append((await _partition(shard, stage)).directory(f"{RESULTS}/{artifact_name(shard)}"))
+    container = stage["container"]
+    for shard, receipt in enumerate(receipts):
+        container = container.with_mounted_directory(f"{RESULTS}/{artifact_name(shard)}", receipt)
+    identity = stage["identity"]
+    container, exit_code = await _lane(
+        container,
+        aggregate_command(identity["repository"], identity["commit"], identity["run_id"],
+                          identity["attempt"], identity["snapshot_sha256"]),
+        lane_environment(identity["snapshot_sha256"]),
+    )
+    await _require("aggregate", container, exit_code)
+
+
+@object_type
+class DotfilesCi:
+    """Native CI checks for the Dotfiles AI repository."""
+
+    @check
+    @function
+    async def contracts(self) -> None:
+        """Publication and instruction contracts on the committed tree."""
+        await _contracts(await _stage())
+
+    @check
+    @function(name="shard-0")
+    async def shard_0(self) -> None:
+        """Partition 0 of the full suite on the committed tree."""
+        await _partition(0, await _stage())
+
+    @check
+    @function(name="shard-1")
+    async def shard_1(self) -> None:
+        """Partition 1 of the full suite on the committed tree."""
+        await _partition(1, await _stage())
+
+    @check
+    @function(name="shard-2")
+    async def shard_2(self) -> None:
+        """Partition 2 of the full suite on the committed tree."""
+        await _partition(2, await _stage())
+
+    @check
+    @function(name="shard-3")
+    async def shard_3(self) -> None:
+        """Partition 3 of the full suite on the committed tree."""
+        await _partition(3, await _stage())
+
+    @function
+    async def partition(self, shard: int) -> Directory:
+        """One partition's evidence (manifest.json and junit.xml); fails like the check."""
+        if shard not in range(PARTITIONS):
+            raise ValueError(f"shard must be 0..{PARTITIONS - 1}")
+        container = await _partition(shard, await _stage())
+        return container.directory(f"{RESULTS}/{artifact_name(shard)}")
+
+    @check
+    @function
+    async def aggregate(self) -> None:
+        """The four partition receipts cover the whole collection exactly once."""
+        await _aggregate(await _stage())
+
+    @check
+    @function
+    async def full(self) -> None:
+        """Every check, for the nightly run."""
+        stage = await _stage()
+        await _contracts(stage)
+        await _aggregate(stage)

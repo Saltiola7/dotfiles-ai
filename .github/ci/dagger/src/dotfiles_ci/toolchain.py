@@ -1,0 +1,284 @@
+"""Pinned toolchain and command lines for the native checks.
+
+Pure data and string builders: nothing here imports the Dagger SDK, so the
+repository's own tests can verify every pin, the workspace lock and each
+command without an engine. The module in ``main.py`` only wires these to Dagger.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import NotRequired, TypedDict
+
+# Images are tag references on purpose. The workspace lock in ``.dagger/lock``
+# is what pins each tag to a digest, and ``dagger --lock=frozen`` refuses a
+# missing entry, so a tag can never resolve to different bytes unnoticed.
+UBI_IMAGE = "registry.access.redhat.com/ubi10/ubi:10.1-1779773234"
+UBI_INDEX_DIGEST = "sha256:15f0a6e2b448ac7aa24425c9ab541e6402dc32b782844a285ccaeffb1c938fe1"
+# The module runtime's own uv. The SDK swaps its bundled 0.10.3 for this tag
+# through ``[tool.dagger] uv-version`` in pyproject.toml, which also makes it
+# flow through ``container.from`` and therefore through the lock.
+UV_IMAGE = "ghcr.io/astral-sh/uv:0.13.15"
+UV_INDEX_DIGEST = "sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027"
+
+PYTHON = "3.14.10"
+LANE_PYTHON = "3.14"
+WORKTRUNK = "0.83.0"
+NODE = "26.12.1"
+BUN = "1.4.4"
+CHEZMOI = "2.74.1"
+OPENCODE = "1.19.4"
+
+# Only the platform this slice qualifies. Another platform fails closed until
+# its own lock entries and qualification are added.
+QUALIFIED_PLATFORM = "linux/arm64"
+
+# Each release names its architectures its own way.
+ASSET_ARCH = {
+    "arm64": {"node": "arm64", "bun": "aarch64", "chezmoi": "arm64", "worktrunk": "aarch64"},
+    "amd64": {"node": "x64", "bun": "x64", "chezmoi": "amd64", "worktrunk": "x86_64"},
+}
+
+class Download(TypedDict):
+    url: str
+    sha256: dict[str, str]
+    strip: NotRequired[int]
+
+
+# Digests come from each project's published checksum file for the same release.
+# The chezmoi amd64 and both Worktrunk values equal the ones test.yml pins.
+DOWNLOADS: dict[str, Download] = {
+    "node": {
+        "url": "https://nodejs.org/dist/v{version}/node-v{version}-linux-{asset}.tar.xz",
+        "sha256": {
+            "arm64": "42aa04922591ee5d4dbc7740d452621acf28508239daa512f5ee8c47ee224fdb",
+            "amd64": "6170b2d474e1c626f43cff3adc118df9fe3b573258a4fc3d850c8dbc6b079bbd",
+        },
+        "strip": 1,
+    },
+    "bun": {
+        "url": "https://github.com/oven-sh/bun/releases/download/bun-v{version}/bun-linux-{asset}.zip",
+        "sha256": {
+            "arm64": "baa6bb36f51d6e58561e02bbea825038a9df454f673d6d776e8bbf86f8c7850e",
+            "amd64": "bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c",
+        },
+    },
+    "chezmoi": {
+        "url": "https://github.com/twpayne/chezmoi/releases/download/v{version}/chezmoi_{version}_linux_{asset}.tar.gz",
+        "sha256": {
+            "arm64": "8c62619c4303770342e7c7e75d168b6cc6efee4ad5e4b994980de7cf794d68e2",
+            "amd64": "ae01c66b1a6dbf563667c63fbbd9986b3cfa3c98dd266ddee732f63e8af2e9d1",
+        },
+    },
+    "worktrunk": {
+        "url": "https://github.com/max-sixty/worktrunk/releases/download/v{version}/worktrunk-{asset}-unknown-linux-musl.tar.xz",
+        "sha256": {
+            "arm64": "92c68827a18b037c608b7728bcf7ce1d594771ac814bec7412a35129f276d4ae",
+            "amd64": "e0dd5e5eb365890ddc7b255183c227e441fbb7da04cab5b72e54fa80fd21818b",
+        },
+        "strip": 1,
+    },
+}
+
+# The hosted workflow installs the first two itself; the rest is what its
+# runner and the RHEL smoke already provide for the same commands.
+DNF_PACKAGES = (
+    "bubblewrap", "libseccomp",
+    "ca-certificates", "curl", "git-core", "gzip", "python3.12", "tar", "unzip",
+    "diffutils", "findutils", "lsof", "xz", "util-linux", "procps-ng",
+    "gcc", "make", "openssh-clients", "shadow-utils", "sudo", "which", "hostname",
+)
+
+TOOLS = "/opt/tools"
+PATH = ":".join((
+    f"{TOOLS}/node/bin", f"{TOOLS}/bun/bin", f"{TOOLS}/chezmoi", f"{TOOLS}/worktrunk",
+    "/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin:/bin",
+))
+OPENCODE_EXECUTABLE = f"{TOOLS}/bun/bin/opencode"
+
+# The project's own environment lives outside the mounted source, so a run
+# leaves the committed tree as it found it.
+PROJECT_ENVIRONMENT = "/opt/venv"
+PYTHON_INSTALL_DIR = "/opt/uv/python"
+SOURCE = "/src"
+SNAPSHOT = "/snapshot"
+RESULTS = "/ci-results"
+PARTITIONS = 4
+
+# No partition runs with root capabilities until the capability census shows a
+# test needs it; adding one here is a reviewed data change, not new code.
+PRIVILEGED_PARTITIONS: frozenset[int] = frozenset()
+
+CONTRACT_TESTS = (
+    "tests/test_portable_distribution.py::test_public_tree_has_no_maintainer_identifiers",
+    "tests/test_opencode_control_plane.py",
+    "tests/test_dbsctr_lifecycle.py",
+    "tests/test_dbsctrctl.py::DbsctrctlTest::test_evidence_descendants_cannot_write_original_paths",
+    "tests/test_dbsctrctl.py::DbsctrctlTest::test_formatter_cannot_pass_by_rewriting_the_validation_candidate",
+)
+
+
+def asset_arch(arch: str) -> dict[str, str]:
+    if arch not in ASSET_ARCH:
+        raise ValueError(f"unsupported platform architecture: {arch}")
+    return ASSET_ARCH[arch]
+
+
+def artifact_name(shard: int, python: str = LANE_PYTHON, worktrunk: str = WORKTRUNK) -> str:
+    """The directory name ``tests/ci_shard.py verify`` expects for one partition."""
+    return f"pytest-{python}-{worktrunk}-{shard}"
+
+
+def lock_entries(platform: str = QUALIFIED_PLATFORM) -> list[tuple]:
+    """The workspace lock as data: one ``container.from`` entry per pinned tag."""
+    return sorted(
+        (("", "container.from", [image, platform], digest, "pin")
+         for image, digest in ((UBI_IMAGE, UBI_INDEX_DIGEST), (UV_IMAGE, UV_INDEX_DIGEST))),
+        key=lambda entry: entry[2],
+    )
+
+
+def lock_lines(platform: str = QUALIFIED_PLATFORM) -> str:
+    """Exactly the bytes the Dagger CLI writes for ``lock_entries``."""
+    rows = [["version", "1"], *[list(entry) for entry in lock_entries(platform)]]
+    return "\n".join(json.dumps(row, separators=(",", ":")) for row in rows)
+
+
+def _download(name: str, version: str, arch: str) -> list[str]:
+    spec = DOWNLOADS[name]
+    asset = asset_arch(arch)[name]
+    url = spec["url"].format(version=version, asset=asset)
+    archive = url.rsplit("/", 1)[1]
+    lines = [
+        f'curl --fail --location --silent --show-error --retry 3 --proto "=https" --tlsv1.2 "{url}" --output "{archive}"',
+        f'printf \'%s  %s\\n\' "{spec["sha256"][arch]}" "{archive}" | sha256sum --check --strict -',
+    ]
+    directory = f"{TOOLS}/{name}"
+    if name == "bun":
+        lines += [
+            f'unzip -q "{archive}" -d "{directory}/unpack"',
+            f'install -m 0755 "{directory}"/unpack/*/bun "{directory}/bin/bun"',
+            f'rm -rf "{directory}/unpack"',
+            f'ln -s bun "{directory}/bin/bunx"',
+        ]
+    elif name == "chezmoi":
+        lines += [f'tar -xzf "{archive}" -C "{directory}"', f'chmod 0755 "{directory}/chezmoi"']
+    else:
+        lines += [f'tar -xJf "{archive}" -C "{directory}" --strip-components={spec["strip"]}',
+                  f'chmod -R go+rX "{directory}"']
+    return lines
+
+
+def toolchain_script(arch: str = "arm64") -> str:
+    """Install and verify every pinned tool in the UBI base image."""
+    asset_arch(arch)
+    script = [
+        "set -euo pipefail",
+        f'dnf -y install {" ".join(DNF_PACKAGES)}',
+        "dnf -y clean all",
+        f'mkdir -p {TOOLS}/node {TOOLS}/bun/bin {TOOLS}/chezmoi {TOOLS}/worktrunk {PYTHON_INSTALL_DIR} /opt/census',
+        "cd /tmp",
+    ]
+    script += _download("node", NODE, arch)
+    script += [f'test "$({TOOLS}/node/bin/node --version)" = "v{NODE}"']
+    script += _download("bun", BUN, arch)
+    script += [
+        f'test "$({TOOLS}/bun/bin/bun --version)" = "{BUN}"',
+        f'test "$(BUN_INSTALL={TOOLS}/bun {TOOLS}/bun/bin/bun pm bin -g)" = "{TOOLS}/bun/bin"',
+    ]
+    script += _download("chezmoi", CHEZMOI, arch)
+    script += [f'test "$({TOOLS}/chezmoi/chezmoi --version)" = "chezmoi version v{CHEZMOI}"']
+    script += _download("worktrunk", WORKTRUNK, arch)
+    script += [f'test "$({TOOLS}/worktrunk/wt --version)" = "wt v{WORKTRUNK}"']
+    script += [
+        f'BUN_INSTALL={TOOLS}/bun {TOOLS}/bun/bin/bun install --global opencode-ai@{OPENCODE}',
+        f'test "$({OPENCODE_EXECUTABLE} --version)" = "{OPENCODE}"',
+        f'UV_PYTHON_INSTALL_DIR={PYTHON_INSTALL_DIR} uv python install {PYTHON}',
+        f'test "$(UV_PYTHON_INSTALL_DIR={PYTHON_INSTALL_DIR} uv python find {PYTHON})" != ""',
+        # The same isolation probe the hosted runner performs. Its result is
+        # recorded for the capability census; the tests decide what it means.
+        "probe() { /usr/bin/bwrap --unshare-user --disable-userns --unshare-pid --unshare-net"
+        " --unshare-ipc --die-with-parent --cap-drop ALL --ro-bind / / --proc /proc --dev /dev -- /bin/true; }",
+        "if probe; then echo ok > /opt/census/bubblewrap-unprivileged; else echo refused > /opt/census/bubblewrap-unprivileged; fi",
+        "rm -rf /tmp/*",
+    ]
+    return "\n".join(script) + "\n"
+
+
+def base_environment() -> dict[str, str]:
+    return {
+        "PATH": PATH,
+        "LANG": "C.UTF-8",
+        "BUN_INSTALL": f"{TOOLS}/bun",
+        "UV_PYTHON_INSTALL_DIR": PYTHON_INSTALL_DIR,
+        "UV_PYTHON_DOWNLOADS": "never",
+        "UV_PROJECT_ENVIRONMENT": PROJECT_ENVIRONMENT,
+        "UV_LINK_MODE": "copy",
+        "UV_NO_PROGRESS": "1",
+    }
+
+
+def dependency_command() -> list[str]:
+    """Install the repository's locked test group; the same command test.yml runs."""
+    return ["uv", "sync", "--frozen", "--group", "test", "--python", PYTHON]
+
+
+def dependency_check() -> list[str]:
+    """Prove the installed interpreter is the exact stable CPython the lane names."""
+    code = "import sys; print('.'.join(map(str, sys.version_info[:3])))"
+    return ["bash", "-ec", f'test "$({PROJECT_ENVIRONMENT}/bin/python -I -B -c "{code}")" = "{PYTHON}"']
+
+
+def lane_environment(snapshot_sha256: str, shard: int | None = None) -> dict[str, str]:
+    environment = {
+        "CI_SNAPSHOT_MANIFEST": f"{SNAPSHOT}/snapshot.json",
+        "CI_SNAPSHOT_SHA256": snapshot_sha256,
+        "PYTEST_ADDOPTS": "",
+        "PYTEST_PLUGINS": "",
+    }
+    if shard is not None:
+        environment.update({
+            "CI_PYTHON_VERSION": LANE_PYTHON,
+            "CI_WORKTRUNK_VERSION": WORKTRUNK,
+            "CI_SHARD": str(shard),
+            "DBSCTR_OPENCODE_NATIVE_TEST_EXECUTABLE": OPENCODE_EXECUTABLE,
+        })
+    return environment
+
+
+def uv_run(*arguments: str) -> list[str]:
+    return ["uv", "run", "--frozen", "--python", LANE_PYTHON, "--group", "test", *arguments]
+
+
+def contract_command() -> list[str]:
+    """The publication and instruction contracts, as the hosted workflow runs them."""
+    return uv_run("pytest", *CONTRACT_TESTS, "-q")
+
+
+def _shard_arguments(kind: str, repository: str, commit: str, run_id: str, attempt: str,
+                     snapshot_sha256: str, shard: int | None) -> list[str]:
+    arguments = [
+        "python", "tests/ci_shard.py", kind,
+        "--python-version", LANE_PYTHON, "--worktrunk-version", WORKTRUNK,
+        "--repository", repository, "--commit", commit, "--run-id", run_id, "--attempt", attempt,
+        "--snapshot", f"{SNAPSHOT}/snapshot.json", "--snapshot-sha256", snapshot_sha256,
+        "--source", SOURCE,
+    ]
+    if shard is None:
+        return arguments + ["--output", RESULTS, "--workers-result", "success"]
+    return arguments + ["--shard", str(shard), "--output", f"{RESULTS}/{artifact_name(shard)}"]
+
+
+def partition_command(repository: str, commit: str, run_id: str, attempt: str,
+                      snapshot_sha256: str, shard: int) -> list[str]:
+    return uv_run(*_shard_arguments("run", repository, commit, run_id, attempt, snapshot_sha256, shard))
+
+
+def aggregate_command(repository: str, commit: str, run_id: str, attempt: str,
+                      snapshot_sha256: str) -> list[str]:
+    return uv_run(*_shard_arguments("verify", repository, commit, run_id, attempt, snapshot_sha256, None))
+
+
+def check_names() -> list[str]:
+    """The module's check names in execution order."""
+    return ["contracts", *[f"shard-{shard}" for shard in range(PARTITIONS)], "aggregate", "full"]

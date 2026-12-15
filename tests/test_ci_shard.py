@@ -5,6 +5,7 @@ The hosted run remains the authority for actual test execution and timing.
 """
 
 import copy
+import hashlib
 import importlib.util
 import json
 import os
@@ -13,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+from types import SimpleNamespace
 import xml.etree.ElementTree as ET
 
 import pytest
@@ -426,27 +428,36 @@ def native_checkout(tmp_path):
     commit()
     output = tmp_path / "evidence"
 
-    def invoke(mode, *, shard=None, workers_result=None):
-        arguments = [
-            sys.executable, str(repository / "tests/ci_shard.py"), mode,
-            "--repository", "example/project", "--commit", git("rev-parse", "HEAD"),
-            "--python-version", f"{sys.version_info.major}.{sys.version_info.minor}",
-            "--worktrunk-version", version.removeprefix("wt v"),
-            "--run-id", "987654", "--attempt", "1",
-        ]
-        if shard is None:
-            target = output
-        else:
-            target = output / f"pytest-{sys.version_info.major}.{sys.version_info.minor}-{version.removeprefix('wt v')}-{shard}"
-            arguments += ["--shard", str(shard)]
-        arguments += ["--output", str(target)]
-        if workers_result is not None:
-            arguments += ["--workers-result", workers_result]
-        completed = subprocess.run(arguments, cwd=repository, env=environment,
-                                   capture_output=True, text=True, timeout=45)
-        return completed, target
+    class Invoke:
+        """Run the helper inside the fixture repository on the qualified lane."""
 
-    return repository, commit, invoke, output
+        def __init__(self):
+            # Snapshot tests reuse the fixture's Git, environment and Worktrunk lane.
+            self.git = git
+            self.environment = environment
+            self.worktrunk_version = version.removeprefix("wt v")
+
+        def __call__(self, mode, *, shard=None, workers_result=None):
+            arguments = [
+                sys.executable, str(repository / "tests/ci_shard.py"), mode,
+                "--repository", "example/project", "--commit", git("rev-parse", "HEAD"),
+                "--python-version", f"{sys.version_info.major}.{sys.version_info.minor}",
+                "--worktrunk-version", version.removeprefix("wt v"),
+                "--run-id", "987654", "--attempt", "1",
+            ]
+            if shard is None:
+                target = output
+            else:
+                target = output / f"pytest-{sys.version_info.major}.{sys.version_info.minor}-{version.removeprefix('wt v')}-{shard}"
+                arguments += ["--shard", str(shard)]
+            arguments += ["--output", str(target)]
+            if workers_result is not None:
+                arguments += ["--workers-result", workers_result]
+            completed = subprocess.run(arguments, cwd=repository, env=environment,
+                                       capture_output=True, text=True, timeout=45)
+            return completed, target
+
+    return repository, commit, Invoke(), output
 
 
 def test_native_execution_all_partitions_and_cli_verification(native_checkout):
@@ -850,3 +861,311 @@ def test_workflow_installs_the_pinned_worktrunk_lane_for_each_architecture(tmp_p
     ordered = [step.index(needle) for needle in
                ("| sha256sum --check", "tar -xJf", '= "wt v$WORKTRUNK_VERSION"')]
     assert ordered == sorted(ordered)
+
+
+# ---- Snapshot identity: a committed tree proven without a Git checkout ----
+
+UNSET = object()
+SNAPSHOT_FIELDS = {"schema_version", "repository", "commit", "tree", "parents", "base", "base_tree", "files"}
+
+
+def add_executable(native_checkout):
+    repository, _, invoke, _ = native_checkout
+    script = repository / "dot_local/bin/executable_sample"
+    script.parent.mkdir(parents=True)
+    script.write_text("#!/bin/sh\nexit 0\n")
+    script.chmod(0o755)
+    invoke.git("add", ".")
+    invoke.git("commit", "-m", "Add an executable file")
+
+
+def snapshot_tools(native_checkout, tmp_path, *, directory="snapshot"):
+    """Export the fixture commit, then address the tree exactly as a container would.
+
+    A failing `git` stub leads PATH: neither the snapshot runner nor `run`/`verify`
+    may consult Git once a manifest is supplied.
+    """
+    repository, _, invoke, _ = native_checkout
+    target = tmp_path / directory
+    shadow = tmp_path / f"{directory}-shadow"
+    shadow.mkdir(parents=True, exist_ok=True)
+    stub = shadow / "git"
+    stub.write_text("#!/bin/sh\necho 'git must not be consulted by a snapshot' >&2\nexit 90\n")
+    stub.chmod(0o755)
+    environment = {**invoke.environment, "PATH": f"{shadow}:{invoke.environment['PATH']}"}
+    summary = subprocess.run([
+        sys.executable, str(repository / "tests/ci_shard.py"), "snapshot",
+        "--repository", "example/project", "--commit", invoke.git("rev-parse", "HEAD"),
+        "--output", str(target),
+    ], cwd=repository, env=invoke.environment, capture_output=True, text=True, timeout=45)
+    report = json.loads(summary.stdout) if summary.returncode == 0 else {}
+    manifest = target / "snapshot.json"
+    source = target / "source"
+
+    def artifact(evidence, shard):
+        return evidence / f"pytest-{sys.version_info.major}.{sys.version_info.minor}-{invoke.worktrunk_version}-{shard}"
+
+    def lane(mode, output, *, shard=None, workers_result=None, digest=UNSET, commit=None,
+             snapshot=True, cwd=None):
+        arguments = [
+            sys.executable, str(source / "tests/ci_shard.py"), mode,
+            "--repository", "example/project", "--commit", commit or report.get("commit", "0" * 40),
+            "--python-version", f"{sys.version_info.major}.{sys.version_info.minor}",
+            "--worktrunk-version", invoke.worktrunk_version,
+            "--run-id", "987654", "--attempt", "1",
+        ]
+        if shard is not None:
+            arguments += ["--shard", str(shard)]
+        arguments += ["--output", str(output)]
+        if workers_result is not None:
+            arguments += ["--workers-result", workers_result]
+        if snapshot:
+            arguments += ["--snapshot", str(manifest), "--snapshot-sha256",
+                          report["snapshot_sha256"] if digest is UNSET else digest]
+        return subprocess.run(arguments, cwd=cwd or source, env=environment,
+                              capture_output=True, text=True, timeout=45)
+
+    return SimpleNamespace(summary=summary, report=report, manifest=manifest, source=source,
+                           lane=lane, artifact=artifact, environment=environment)
+
+
+def test_snapshot_exports_the_committed_tree_without_a_git_checkout(native_checkout, tmp_path):
+    repository, _, invoke, _ = native_checkout
+    add_executable(native_checkout)
+    tools = snapshot_tools(native_checkout, tmp_path)
+    assert tools.summary.returncode == 0, tools.summary.stdout + tools.summary.stderr
+    report, manifest = tools.report, json.loads(tools.manifest.read_bytes())
+    assert hashlib.sha256(tools.manifest.read_bytes()).hexdigest() == report["snapshot_sha256"]
+    assert set(manifest) == SNAPSHOT_FIELDS and manifest["schema_version"] == 1
+    head = invoke.git("rev-parse", "HEAD")
+    assert manifest["repository"] == "example/project"
+    assert manifest["commit"] == head == report["commit"]
+    assert manifest["tree"] == invoke.git("rev-parse", "HEAD^{tree}") == report["tree"]
+    assert manifest["parents"] == invoke.git("rev-list", "--parents", "-n", "1", "HEAD").split()[1:]
+    assert manifest["base"] is None and manifest["base_tree"] is None
+    assert not (tools.source / ".git").exists()
+    assert not (repository / "snapshot.json").exists(), "export stays outside the worktree"
+    paths = [entry["path"] for entry in manifest["files"]]
+    assert paths == sorted(paths) and len(paths) == len(set(paths))
+    assert {"tests/ci_shard.py", "dot_local/bin/executable_sample"} <= set(paths)
+    assert report["files"] == len(paths)
+    for entry in manifest["files"]:
+        data = (tools.source / entry["path"]).read_bytes()
+        assert set(entry) == {"path", "mode", "size", "sha256"}
+        assert entry["mode"] in {"100644", "100755"}
+        assert entry["size"] == len(data)
+        assert entry["sha256"] == hashlib.sha256(data).hexdigest()
+        assert ((tools.source / entry["path"]).stat().st_mode & 0o111 != 0) == (entry["mode"] == "100755")
+
+
+def test_snapshot_records_the_requested_base_and_reads_the_commit_not_the_worktree(native_checkout, tmp_path):
+    repository, _, invoke, _ = native_checkout
+    invoke.git("commit", "--allow-empty", "-m", "Base")
+    base = invoke.git("rev-parse", "HEAD")
+    (repository / "docs").mkdir()
+    (repository / "docs/note.md").write_text("committed\n")
+    invoke.git("add", ".")
+    invoke.git("commit", "-m", "Add a document")
+    target = tmp_path / "with-base"
+    summary = subprocess.run([
+        sys.executable, str(repository / "tests/ci_shard.py"), "snapshot",
+        "--repository", "example/project", "--commit", "HEAD", "--base", base,
+        "--output", str(target),
+    ], cwd=repository, env=invoke.environment, capture_output=True, text=True, timeout=45)
+    assert summary.returncode == 0, summary.stdout + summary.stderr
+    manifest = json.loads((target / "snapshot.json").read_bytes())
+    assert manifest["base"] == base
+    assert manifest["base_tree"] == invoke.git("rev-parse", f"{base}^{{tree}}") != manifest["tree"]
+    committed = (target / "source/docs/note.md").read_bytes()
+    (repository / "docs/note.md").write_text("uncommitted edit\n")
+    (repository / "untracked.txt").write_text("never committed\n")
+    again = snapshot_tools(native_checkout, tmp_path / "again")
+    repeated = snapshot_tools(native_checkout, tmp_path / "repeated")
+    for tools in (again, repeated):
+        assert tools.summary.returncode == 0, tools.summary.stdout + tools.summary.stderr
+        assert tools.report["commit"] == manifest["commit"]
+        assert (tools.source / "docs/note.md").read_bytes() == committed
+        assert not (tools.source / "untracked.txt").exists()
+    assert again.report["snapshot_sha256"] == repeated.report["snapshot_sha256"], "export is deterministic"
+
+
+def test_snapshot_refuses_links_and_an_existing_output(native_checkout, tmp_path):
+    repository, _, invoke, _ = native_checkout
+    os.symlink("pyproject.toml", repository / "linked.toml")
+    invoke.git("add", ".")
+    invoke.git("commit", "-m", "Add a link")
+    linked = snapshot_tools(native_checkout, tmp_path)
+    assert linked.summary.returncode == 1
+    assert "unsupported" in linked.summary.stderr and not linked.manifest.exists()
+    (repository / "linked.toml").unlink()
+    invoke.git("add", ".")
+    invoke.git("commit", "-m", "Remove the link")
+    tools = snapshot_tools(native_checkout, tmp_path / "clean")
+    assert tools.summary.returncode == 0, tools.summary.stdout + tools.summary.stderr
+    repeat = snapshot_tools(native_checkout, tmp_path / "clean")
+    assert repeat.summary.returncode == 1 and "exists" in repeat.summary.stderr
+    assert hashlib.sha256(tools.manifest.read_bytes()).hexdigest() == tools.report["snapshot_sha256"]
+
+
+def test_snapshot_run_and_verify_need_no_git_and_match_the_committed_identity(native_checkout, tmp_path, core):
+    tools = snapshot_tools(native_checkout, tmp_path)
+    assert tools.summary.returncode == 0, tools.summary.stdout + tools.summary.stderr
+    evidence = tmp_path / "evidence"
+    populations, attempted = [], []
+    for shard in range(4):
+        result = tools.lane("run", tools.artifact(evidence, shard), shard=shard)
+        assert result.returncode == 0, result.stdout + result.stderr
+        receipt = json.loads((tools.artifact(evidence, shard) / "manifest.json").read_text())
+        assert receipt["identity"]["commit"] == tools.report["commit"]
+        assert receipt["identity"]["tree"] == tools.report["tree"]
+        assert receipt["identity"]["authority"] == {
+            path: hashlib.sha256((tools.source / path).read_bytes()).hexdigest() for path in core.AUTHORITIES}
+        assert set(receipt) == core.RECEIPT_FIELDS
+        populations.append(receipt["collected"])
+        attempted.extend(receipt["selected"])
+    assert all(population == populations[0] for population in populations)
+    assert len(attempted) == len(set(attempted)) == 13
+    verified = tools.lane("verify", evidence, workers_result="success")
+    assert verified.returncode == 0, verified.stdout + verified.stderr
+    assert json.loads(verified.stdout)["selected"] == 13
+    stale = tools.lane("verify", evidence, workers_result="success", commit="f" * 40)
+    assert stale.returncode == 1 and "CI evidence rejected" in stale.stderr
+
+
+@pytest.mark.parametrize("change", [
+    "changed_bytes", "missing_file", "extra_file", "lost_exec_bit", "link", "output_inside_source",
+])
+def test_snapshot_run_refuses_a_source_that_differs_from_its_manifest(native_checkout, tmp_path, change):
+    add_executable(native_checkout)
+    tools = snapshot_tools(native_checkout, tmp_path)
+    assert tools.summary.returncode == 0, tools.summary.stdout + tools.summary.stderr
+    victim, executable = tools.source / "tests/test_sample_0.py", tools.source / "dot_local/bin/executable_sample"
+    output = tmp_path / "evidence"
+    if change == "changed_bytes":
+        victim.write_text("def test_pass():\n    assert False\n")
+    elif change == "missing_file":
+        victim.unlink()
+    elif change == "extra_file":
+        (tools.source / "stray.txt").write_text("not in the manifest\n")
+    elif change == "lost_exec_bit":
+        executable.chmod(0o644)
+    elif change == "link":
+        victim.unlink()
+        os.symlink("test_sample_1.py", victim)
+    else:
+        output = tools.source / "evidence"
+    result = tools.lane("run", output, shard=0)
+    assert result.returncode == 1 and "CI evidence rejected" in result.stderr
+    assert not (output / "manifest.json").exists()
+
+
+@pytest.mark.parametrize("change", [
+    "wrong_digest", "wrong_commit", "reformatted_manifest", "duplicate_path", "escaping_path",
+    "unsupported_mode", "missing_digest", "absolute_path",
+])
+def test_snapshot_run_binds_the_trusted_digest_and_a_well_formed_manifest(native_checkout, tmp_path, core, change):
+    tools = snapshot_tools(native_checkout, tmp_path)
+    assert tools.summary.returncode == 0, tools.summary.stdout + tools.summary.stderr
+    digest, commit = tools.report["snapshot_sha256"], None
+    if change == "wrong_digest":
+        digest = "0" * 64
+    elif change == "wrong_commit":
+        commit = "f" * 40
+    elif change == "reformatted_manifest":
+        # Same content, different bytes: the manifest is only trusted in its canonical encoding.
+        tools.manifest.write_text(json.dumps(json.loads(tools.manifest.read_bytes()), indent=1))
+    else:
+        manifest = copy.deepcopy(json.loads(tools.manifest.read_bytes()))
+        if change == "duplicate_path":
+            manifest["files"].append(dict(manifest["files"][0]))
+        elif change == "escaping_path":
+            manifest["files"][0]["path"] = "../" + manifest["files"][0]["path"]
+        elif change == "unsupported_mode":
+            manifest["files"][0]["mode"] = "120000"
+        else:
+            manifest["files"][0]["path"] = "/" + manifest["files"][0]["path"]
+        tools.manifest.write_bytes(core.canonical(manifest))
+        digest = "0" * 64 if change == "missing_digest" else hashlib.sha256(core.canonical(manifest)).hexdigest()
+    output = tmp_path / "evidence"
+    result = tools.lane("run", output, shard=0, digest=digest, commit=commit)
+    assert result.returncode == 1 and "CI evidence rejected" in result.stderr
+    assert not (output / "manifest.json").exists()
+
+
+def test_snapshot_run_tolerates_only_generated_caches_written_by_the_tests(native_checkout, tmp_path, core):
+    repository, _, invoke, _ = native_checkout
+    root = "    root = Path(__file__).resolve().parents[1]\n"
+    caches = (
+        "    (root / 'tests/__pycache__').mkdir(exist_ok=True)\n"
+        "    (root / 'tests/__pycache__/generated.pyc').write_bytes(b'cache')\n"
+        "    (root / '.pytest_cache').mkdir(exist_ok=True)\n"
+        "    (root / '.pytest_cache/generated').write_text('cache')\n"
+    )
+    (repository / "tests/test_generated.py").write_text(
+        "from pathlib import Path\n\n"
+        "def test_writes_generated_caches():\n" + root + caches)
+    # A stray file poisons every later shard too, so the writer belongs to the last one.
+    stray = next(f"test_stray_{index}.py" for index in range(100)
+                 if core.partition(f"tests/test_stray_{index}.py") == 3)
+    (repository / "tests" / stray).write_text(
+        "from pathlib import Path\n\n"
+        "def test_writes_a_stray_file():\n" + root + caches +
+        "    (root / 'stray.txt').write_text('unlisted input')\n")
+    invoke.git("add", ".")
+    invoke.git("commit", "-m", "Add cache and stray writers")
+    tools = snapshot_tools(native_checkout, tmp_path)
+    assert tools.summary.returncode == 0, tools.summary.stdout + tools.summary.stderr
+    evidence = tmp_path / "evidence"
+    results = [tools.lane("run", tools.artifact(evidence, shard), shard=shard) for shard in range(4)]
+    assert [result.returncode for result in results] == [0, 0, 0, 1], [
+        result.stdout + result.stderr for result in results]
+    assert (tools.source / ".pytest_cache/generated").is_file(), "generated caches really were written"
+    codes = [result.returncode for result in results]
+    failed = tools.artifact(evidence, codes.index(1))
+    assert (failed / "junit.xml").is_file() and not (failed / "manifest.json").exists()
+    assert all((tools.artifact(evidence, shard) / "manifest.json").is_file()
+               for shard in range(4) if shard != codes.index(1))
+
+
+def test_checkout_mode_never_falls_back_when_git_is_unavailable(native_checkout, tmp_path):
+    tools = snapshot_tools(native_checkout, tmp_path)
+    assert tools.summary.returncode == 0, tools.summary.stdout + tools.summary.stderr
+    result = tools.lane("run", tmp_path / "evidence", shard=0, snapshot=False)
+    assert result.returncode == 1 and "CI evidence rejected" in result.stderr
+    assert "git must not be consulted" in result.stderr
+
+
+def test_publication_inventory_comes_from_a_verified_snapshot_or_git(native_checkout, tmp_path, core, monkeypatch):
+    repository, _, invoke, _ = native_checkout
+    shutil.copyfile(ROOT / "tests/test_portable_distribution.py", repository / "tests/test_portable_distribution.py")
+    invoke.git("add", ".")
+    invoke.git("commit", "-m", "Add the publication authority")
+    tools = snapshot_tools(native_checkout, tmp_path)
+    assert tools.summary.returncode == 0, tools.summary.stdout + tools.summary.stderr
+
+    def load(path):
+        spec = importlib.util.spec_from_file_location("publication_under_test", path)
+        assert spec is not None and spec.loader is not None, "Publication authority must load"
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    expected = sorted(invoke.git("ls-files").splitlines())
+    checkout = load(repository / "tests/test_portable_distribution.py")._public_tree()
+    assert sorted(path.relative_to(repository).as_posix() for path in checkout) == expected
+    publication = load(tools.source / "tests/test_portable_distribution.py")
+    monkeypatch.setenv("CI_SNAPSHOT_MANIFEST", str(tools.manifest))
+    monkeypatch.setenv("CI_SNAPSHOT_SHA256", tools.report["snapshot_sha256"])
+    listed = publication._public_tree()
+    assert sorted(path.relative_to(tools.source).as_posix() for path in listed) == expected
+    monkeypatch.setenv("CI_SNAPSHOT_SHA256", "0" * 64)
+    with pytest.raises(ValueError):
+        publication._public_tree()
+    monkeypatch.setenv("CI_SNAPSHOT_SHA256", tools.report["snapshot_sha256"])
+    (tools.source / "pyproject.toml").write_text("# tampered after the manifest was trusted\n")
+    with pytest.raises(ValueError):
+        publication._public_tree()
+    monkeypatch.delenv("CI_SNAPSHOT_MANIFEST")
+    monkeypatch.delenv("CI_SNAPSHOT_SHA256")
+    with pytest.raises(subprocess.CalledProcessError):
+        publication._public_tree()
