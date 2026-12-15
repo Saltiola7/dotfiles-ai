@@ -13,6 +13,10 @@
 | Authorities | Rendered chezmoi output, shell syntax, checksums, `pytest`, launchd validation, and configured runtime smokes |
 | Product Intent | `docs/specs/dotfiles_ai_distribution/PRODUCT.md` |
 
+The [desktop OpenCode service](features/remote-opencode-service.md#omarchy-desktop-startup)
+also supports managed native Omarchy Linux workstations on x86-64 and ARM64.
+This feature-specific scope does not expand other workstation support.
+
 Historical RWUE-001 is elevated risk because it adds a standalone Linux platform,
 shell startup, executable installers, user-service recovery, and rollback contracts.
 It must preserve all existing macOS and Fedora aarch64 rendering and deployment
