@@ -138,6 +138,24 @@ population reasons that cover incomplete pagination.
 | Bound controller | Writer sentinel only for Git and `gh`; locators stripped |
 | Recipe with a shared, open, linked or extra credential entry | Refused |
 
+## Maintenance and retirement
+
+- **Expiry and rotation.** An expired or rotated credential never passes silently:
+  the identity read fails and the operation holds. Rotate one role at a time by
+  replacing its encrypted file and re-authoring the recipe. The new path changes
+  the recipe digest, so Start needs a fresh preview and approval.
+- **Change intake.** A widened verifier allowlist, a new policy route or a changed
+  guard digest preimage is a normative change to this feature and the reader
+  contract, not a routine edit. Provider denial semantics are re-established at
+  each paired host qualification.
+- **Deprecation.** The pilot exception ends with the pilot or any scope change.
+  Option B (a separate controller UID, system-scope credentials and a
+  fixed-purpose broker) replaces the same-UID binding; schemas 1 to 6 and the
+  hosted and Forgejo paths are unaffected.
+- **Access removal.** Disabled means no recipe carries `credentials`. The transient
+  unit is collected when its bounded runtime ends, and the operator revokes both
+  tokens. No receipt, journal or record retains a value or a path.
+
 ## Visual Evidence
 
 | Concern | Decision and review question |

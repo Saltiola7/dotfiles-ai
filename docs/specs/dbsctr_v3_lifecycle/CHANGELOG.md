@@ -1,5 +1,30 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## GITHUB-PROTECTION-READER-001 — Separate the pilot's verifier from its PR/merge writer
+
+Critical-risk Python and Security source for the personal GitHub pilot, from
+the approved Discovery contract (INT-033–035). A local coordinator can hold two
+credentials: a non-administrative PR/merge writer and a GET-only verifier
+([feature](features/github-protection-reader.md)). Repository identity, effective
+rules, classic protection, collaborator permissions and CodeQL default setup are
+read only through the verifier. Each policy observation resolves both identities
+independently, requires the enrolled human, proves the writer refused on a route
+the verifier just read, and compares the unchanged guard digest with enrollment;
+any other outcome holds. The pilot is selected only by runtime recipe schema 7,
+whose controller runs in a transient user service holding both role credentials
+and never falls back to the ambient account login. Without a verifier every
+request and digest is unchanged; hosted Actions and Forgejo paths are untouched.
+
+Validation: 153 adapter and custody tests under evidence isolation, 79
+consumer-service tests on the host including a real transient user unit with inert
+credentials, the full suite in four shards (9,621 passed, 93 skipped, 11 failed:
+ten Bun and uv environment failures that fail identically on `9b860275`, and one
+parallel-load failure that passes alone), compilation and scoped typing with no
+new diagnostics. No Gate Exceptions. Source only: no credential, deployment,
+enrollment, publication or merge happens here; paired host qualification, real
+credential provisioning and the pilot Start remain separate decisions. Intended
+delivery is a draft PR into `main`, after one reconciliation at its landing turn.
+
 ## Service qualification after restart
 
 A completed Deploy or Operate record identifies one service activation.
