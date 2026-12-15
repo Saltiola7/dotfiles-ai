@@ -105,10 +105,17 @@ population reasons that cover incomplete pagination.
 - **Postconditions.** A successful observation returns the same `TargetGuards`
   as before. It grants nothing reusable and writes nothing new.
 - **Secrets.** The verifier value is read only by the controller process for its
-  own requests. The writer value reaches Git and `gh` children only through the
-  lifecycle owner's existing authentication variable, never arguments, records
-  or output. Service locators are removed from every child environment, and the
-  directory handles are closed on exec.
+  own requests and never reaches a child. The writer value reaches children
+  through exactly two channels: the Git object mirror passes it as a Git
+  `http.extraHeader` setting in a closed environment of `PATH`, `TMPDIR` and
+  `LANG`, and the lifecycle owner's `gh` and Git children read `GH_TOKEN` from
+  their environment, where a credential-helper function turns it into the Git
+  password. No argument or standard input carries it. Child output is captured,
+  never logged: the mirror discards its streams after a size check, and a failing
+  `gh` child surfaces only its own standard error. A bound controller therefore
+  removes `GH_DEBUG`, `GITHUB_TOKEN` and the service locators, so no verbose
+  output, ambient credential or locator can reach a child. Service directory
+  handles are closed on exec.
 - **Compatibility.** Recipe schemas 1 to 6 keep their digests. The hosted action
   and every Forgejo path are unchanged. `CredentialDirectory` defaults to the
   Forgejo pair.
