@@ -62,7 +62,7 @@ def read(target: str, deadline: float, *args: str, env: dict[str, str] | None = 
 
 def connection(
     target: str, deadline: float, server: str, expected_pid: int | None = None,
-) -> tuple[SplitResult, dict[str, str]]:
+) -> tuple[SplitResult, int, dict[str, str]]:
     url = urlsplit(server)
     if url.scheme not in {"http", "https"} or url.hostname not in {"127.0.0.1", "localhost", "::1"} or not url.port:
         raise ValueError("shared service unavailable")
@@ -83,7 +83,7 @@ def connection(
     if (info.get("version") != version or info.get("pid") != service["pid"]
             or (expected_pid is not None and service["pid"] != expected_pid)):
         raise ValueError("shared service identity or version mismatch")
-    return url, environment
+    return url, service["pid"], environment
 
 
 def check_start(target: str, phase: str) -> int:
@@ -127,7 +127,7 @@ def main() -> int:
     try:
         admission = admit(deadline) if pace else None
         server = read(target, deadline, "service", "status")
-        url, environment = connection(target, deadline, server)
+        url, service_pid, environment = connection(target, deadline, server)
         arguments = sys.argv[3:]
         index = int(sys.argv[2])
         arguments[index:index] = ["--server", server]
@@ -140,7 +140,7 @@ def main() -> int:
                         or meta.st_mode & 0o022 or meta.st_nlink != 1):
                     raise ValueError("unsafe watchdog source")
                 observer = runpy.run_path(str(watchdog))
-                observer["register_attach"](observer["runtime_dir"](), Path(target), os.getpid(), service["pid"], url.port)
+                observer["register_attach"](observer["runtime_dir"](), Path(target), os.getpid(), service_pid, url.port)
             except (OSError, ValueError, KeyError, IndexError, TypeError):
                 # Still allow the owner's authenticated attach. Absent receipts
                 # are reported as unverified and never qualify for idle stop.
