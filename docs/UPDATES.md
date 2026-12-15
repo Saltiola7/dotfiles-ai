@@ -217,6 +217,7 @@ edit its `enabled` key and run `dotfiles-ai-update`.
 |---|---|---|
 | `personal-ai` | `data.dotfiles_ai.personal_ai.enabled` | boolean / `false` |
 | `onepassword` | `data.dotfiles_ai.onepassword.enabled` | boolean / `false` |
+| `atlassian-mcp` | `data.dotfiles_ai.atlassian_mcp.enabled` | boolean / `false` |
 | `prefect-mcp` | `data.dotfiles_ai.prefect_mcp.enabled` | boolean / `false` |
 | `pm-kernel` | `data.dotfiles_ai.pm_kernel.enabled` | boolean / `false` |
 | `jfrog-cli` | `data.dotfiles_ai.jfrog_cli.enabled` | boolean / `false` |
@@ -409,6 +410,33 @@ Worktrunk need the reviewed pin/qualification procedure below, not a generic
 | Reranker Python closure | [Requirements input](specs/dbsctr_knowledge_store/DKS-003.reranker-requirements.in), [macOS ARM64 hash lock](specs/dbsctr_knowledge_store/DKS-003.reranker-macos-arm64-py312.lock) and [runtime/model manifest](../private_dot_config/dotfiles-ai/knowledge/reranker-space.json.tmpl) jointly own Python 3.12.11, torch 2.9.1, transformers 5.5.0, tokenizers 0.22.2 and safetensors 0.7.0. Preserve artifact/model revisions and activation benchmark boundaries; a different global Python or package set is not equivalent. |
 | Jira and native platform utilities | Jira `acli` on PATH, Git/gh, lsof, xz, native mount tools and Apple Swift/SDK are prerequisites with their existing platform owners. [Jira adapter](../dot_local/bin/executable_pm-jira.tmpl) and [Host build hook](../run_onchange_before_build-herdr-host.sh.tmpl) define consumers. Updating the CLI/compiler does not grant authentication, publication, signing, app registration or process-control authority. |
 | Engineering ticket upkeep | Distribution owns the default-off [Linux package and private setting](../README.md#offline-engineering-ticket-upkeep). The separately selected [ACLI installer](../run_after_install-tracker-acli.sh.tmpl) and [offline reader](../private_dot_config/dotfiles-ai/engineering_ticket_upkeep/host.py) share a versioned pin. Follow the procedure below. |
+
+### Atlassian MCP for OpenCode
+
+Before **1 March 2027**, move v1 users to the standard
+`https://mcp.atlassian.com/v2/mcp` endpoint. Distribution maintainers should
+recheck [Atlassian's upgrade guide](https://support.atlassian.com/atlassian-ai-gateway/docs/how-to-upgrade-from-atlassian-rovo-mcp-v1-to-atlassian-rovo-mcp-v2/)
+and native OAuth support when updating OpenCode.
+
+1. Keep a private copy of the previous settings. [Opt in](../README.md#atlassian-mcp-v2-for-opencode)
+   and preview the OpenCode target. A plain `atlassian` remote on `/v1/mcp`
+   or `/v1/mcp/authv2` upgrades; an exact v2 entry is adopted. If the name
+   has custom settings or another name uses the endpoint, reconcile ownership
+   before retrying. Keep credentials out of the TOML.
+2. After apply, sign in to v2 yourself with `opencode mcp auth atlassian`.
+   Check `opencode mcp list` in a fresh directory and the intended checkout.
+   Before publishing a project removal, verify one connected v2 server and
+   its nonempty tool catalog in the clean candidate. Existing worktrees
+   pick up project changes on normal refresh.
+3. To withdraw, set `enabled = false` first. This stops management without
+   deleting anything. Remove only an entry you added and verified still
+   matches the installed version. For an adopted or changed entry, review
+   the saved prior setting with its owner. Preserve newer edits; v1 is not
+   a working fallback. Reapply and verify in a fresh directory. OAuth logout
+   is a separate user choice.
+
+See the [registration and recovery contract](specs/dotfiles_ai_distribution/features/atlassian-mcp.md)
+for scoped rollout and conflict handling.
 
 ### Managed ACLI for engineering tickets
 

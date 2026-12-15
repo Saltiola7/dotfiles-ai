@@ -31,6 +31,7 @@ mise and uv, managed DVC, and Worktrunk. These optional features are off unless 
 | `personal-ai` | Codex CLI and your own OpenAI or Codex sign-in, personal default models and tools |
 | `onepassword` | 1Password CLI (it can't run under OS Login, because it reads `/etc/passwd` directly) |
 | `pm-kernel` | PM Kernel with local PostgreSQL in rootless Podman |
+| `atlassian-mcp` | Atlassian MCP v2 for OpenCode, with your own OAuth sign-in |
 | `prefect-mcp` | Prefect MCP adapter (mise-managed Python 3.13) |
 | `jfrog-cli` | JFrog CLI |
 | `history-projection` | Session history projection |
@@ -72,6 +73,8 @@ Sign in to providers yourself:
 - **Vertex in OpenCode:** run `vertex-reauth`. The machine or your configuration
   supplies the project.
 - **Personal AI:** use the provider's own login.
+- **Atlassian MCP:** outside a project, run `opencode mcp auth atlassian`,
+  then `opencode mcp list`. Check for project overrides before relying on v2.
 
 ## 5. Update and roll back
 
@@ -85,6 +88,10 @@ a rollback, the next plain update returns to `main`.
 
 To change features later, edit the `enabled` keys in
 `~/.config/dotfiles-ai/chezmoi.toml`, then run `dotfiles-ai-update`.
+For Atlassian, add `[data.dotfiles_ai.atlassian_mcp]` with `enabled = true`
+if absent. A new installer flag won't replace saved answers. Setting it to
+`false` stops management; follow [the removal steps](UPDATES.md#atlassian-mcp-for-opencode)
+to withdraw a registration.
 
 ### Idle-stop integration
 

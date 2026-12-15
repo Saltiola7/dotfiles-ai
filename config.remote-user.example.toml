@@ -29,6 +29,11 @@ enabled = false
 [data.dotfiles_ai.onepassword]
 enabled = false
 
+[data.dotfiles_ai.atlassian_mcp]
+# OpenCode only. After applying, sign in with `opencode mcp auth atlassian`.
+# False stops management; see docs/UPDATES.md before removing an existing entry.
+enabled = false
+
 [data.dotfiles_ai.prefect_mcp]
 # Pinned user-local uv is always installed; the managed DVC runtime needs it.
 # Enabling adds the mise-managed Python 3.13 for the Prefect adapter.
