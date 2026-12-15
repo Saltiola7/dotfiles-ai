@@ -313,12 +313,13 @@ weaken policy.
 
 ## Personal GitHub protection reader
 
-Discovery proposal, INT-033–035. For the explicitly enrolled local
-`Saltiola7/dotfiles-ai` pilot, the controller owns two distinct transports.
+Discovery proposal, INT-033–035, approved for the explicitly enrolled local
+`Saltiola7/dotfiles-ai` pilot. The controller owns two distinct transports.
 The PR/merge writer has no Administration permission. The verifier has
 repository Administration **read** only, plus unavoidable metadata reads.
 Distribution owns [credential delivery](../../dotfiles_ai_distribution/features/integration-coordinator-rollout.md#personal-github-pilot-custody).
-Keep existing hosted and Forgejo paths separate.
+Keep existing hosted and Forgejo paths separate. Interfaces, scenarios and
+failure contracts live in [the reader feature](github-protection-reader.md).
 
 | Step | Evidence required before proceeding |
 |---|---|
@@ -341,6 +342,13 @@ absence and policy allowing it. Require fresh proof after recovery;
 reconcile an uncertain effect before retry. Retain only sanitized reason,
 observation time, IDs and digests in existing evidence. No reusable grant
 or new persistent credential schema follows from a successful read.
+
+Build determination. The verifier serves the whole policy read set, because
+effective rules, bypass actors and control writers are administration reads
+too; the writer makes none of them. The refusal route is the default branch's
+classic protection when the verifier reads it, otherwise the repository
+ruleset listing, which must also succeed before a verifier 404 is believed as
+absence. The pilot is selected only by runtime recipe schema 7.
 
 ## Qualification and reversible rollout
 

@@ -165,7 +165,10 @@ original task's repair obligation. Protocol 2 retains version-1 offline records;
 source-only delivery and old cycles remain off unless explicitly enrolled. The
 shared Actions worker and native producer bindings require separate target
 qualification and enrollment after source delivery. Dagger and CI selection keep
-their existing owners and activation state.
+their existing owners and activation state. The
+[personal GitHub protection reader](features/github-protection-reader.md) adds
+an optional GET-only verifier and a credential recipe, so the pilot's PR/merge
+credential holds no Administration permission.
 
 [Verified rebased delivery](features/rebased-delivery.md) adds explicit
 `complete-external --proof rebased_commits` source support. It retains original

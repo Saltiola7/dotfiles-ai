@@ -107,17 +107,37 @@ and a fixed-purpose broker. This exception does not amend
    Administration read and mandatory metadata only. Verify grants and
    rotation independently. Keep encrypted material outside the checkout
    and managed templates; policy contains role references only.
-3. Controller → [Lifecycle adapter](../../dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#personal-github-protection-reader)
+3. Controller → [Lifecycle adapter](../../dbsctr_v3_lifecycle/features/github-protection-reader.md)
    → GitHub. Build receives only an activation reference. Strip credential
    locators and close inherited descriptors before child launch. Neither
-   value enters arguments, environment, traces, journals, receipts, Build
-   or Actions. Disable ambient login fallback. Verify these boundaries with
-   inert sentinels, including failure paths.
+   value enters arguments, the controller's own environment, traces,
+   journals, receipts, Build or Actions; the writer value reaches only the
+   lifecycle owner's existing Git and `gh` child authentication. Disable
+   ambient login fallback. Verify these boundaries with inert sentinels,
+   including failure paths.
 4. On drift, expiry or withdrawal, stop admissions, reconcile outstanding
    effects and retain the journal. Disable the pilot, remove its bindings
    and have the operator revoke the pair. Restore the last compatible
    disabled generation. Requalification precedes reactivation. No host or
    OpenCode restart is part of this procedure.
+
+Source-delivered wiring, inactive until selected. No unit file is rendered
+and no template changes. The pilot is selected only by a runtime recipe of
+[schema 7](../../dbsctr_v3_lifecycle/features/github-protection-reader.md)
+whose `credentials` block names the two encrypted files by role. `initiative-auto
+start` or `resume` then composes one transient user unit with
+`LoadCredentialEncrypted=github-writer:` and `LoadCredentialEncrypted=github-verifier:`
+plus the grant-bounded runtime; outside that unit nothing is composed and the
+controller refuses the ambient account login.
+
+For the inert qualification of step 1, encrypt two distinct sentinel values
+with `systemd-creds encrypt --user --name=github-writer` and
+`--name=github-verifier`, author a disposable schema 7 recipe against a
+disposable enrollment, and confirm from the Start review that only
+`credential_roles` is reported. Then verify, per host: both names arrive
+with mode `0400`, a swapped or missing file is refused, a child of the
+controller sees neither value nor locator, expiry stops admission, and
+removing the `credentials` block restores the previous behavior.
 
 ## Qualification
 
