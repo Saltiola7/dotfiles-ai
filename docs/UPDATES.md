@@ -677,8 +677,21 @@ is normative. `ci-executor` reports by default and changes nothing.
 5. Stop the executor with `ci-executor --stop` (works even under disk pressure
    and permits the lingering user manager and ordinary OS services). Reapply
    restores and verifies service without reinstalling current components.
-   Retirement requires explicit owner authorization: verify stop, disable
-   lingering, then remove the `ci-executor` account, ranges and owned data.
+6. Health and logs: rerun `--apply`; `already_current` means the engine
+   answered the SDK probe. `journalctl _UID=$(id -u ci-executor)` shows the unit
+   lifecycle and the engine log. Rollback is `--stop`: it keeps installed
+   files, the engine volume and `last-success.json`, so a later apply restores
+   service.
+7. Retirement requires explicit owner authorization and stops first:
+
+   ```sh
+   ci-executor --stop
+   sudo loginctl disable-linger ci-executor
+   sudo userdel --remove ci-executor
+   ```
+
+   `userdel` also removes the subordinate ID ranges; the home directory holds
+   the engine image, volume, cache and last-success evidence.
 
 ## Managed DVC owner and update boundary
 

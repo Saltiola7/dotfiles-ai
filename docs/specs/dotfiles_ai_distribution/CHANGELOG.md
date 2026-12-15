@@ -18,16 +18,34 @@ disk growth (150 to >= 190 GiB), last-partition/filesystem extension and
 40 GiB initial free space once; reapply budgets total CI usage within 25 GiB
 plus an 8 GiB free floor and leaves unchanged state and receipt bytes untouched.
 
-Source `42904c02` / amended authority `f3c99a89` / hardened implementation
-`748f5e18`. Red tests (`ev-bc14bf81`) failed on missing managed SDK selection,
-legacy `enable` mocks, owner-side receipt writes and storage geometry; 45
-bootstrap tests (including isolated chezmoi render without checkout access,
-Quadlet generator dry-run and `bash -n` on printed commands) and affected
-distribution, publication and instruction suites pass (287 passed, 8 skipped;
-`ty` zero diagnostics). Earlier disposable probe ran the pinned engine under
-rootless Podman and one nested container; it is exploratory evidence only.
-Deploy, Operate and Maintain/Retire wait for owner-confirmed workstation
-provisioning and real dedicated-user qualification. Target: draft PR to `main`.
+Source `42904c02`, amended authority `f3c99a89`, hardened implementation
+`748f5e18`. Red tests failed before each fix; 49 bootstrap tests (isolated
+chezmoi render without checkout access, Quadlet generator dry-run, `bash -n`
+on printed commands, Podman's recorded digests and accepted state filters)
+and the affected distribution, publication and instruction suites pass (`ty`
+zero diagnostics).
+
+The owner provisioned the workstation: a 200 GiB guest disk, the
+`ci-executor` account with subordinate ranges and lingering. Live
+qualification then exposed four installer defects that the fake host could
+not show. Each was fixed with a failing test first (`4675ac88`, `d2de0dcc`,
+`485ddcdc`, `858b09b3`):
+
+- The CI phase inherited the owner's working directory, which the CI user
+  could not read; it now starts from `/`.
+- Podman records the pull reference's index digest as the image digest and
+  lists the index and the `linux/arm64` manifest as repo digests.
+- `podman ps` rejects the `restarting` state filter.
+- Rootless Podman and the engine own parts of the CI home through subordinate
+  IDs, so CI usage is measured inside the Podman user namespace.
+
+On 2026-12-15 the real executor passed dedicated-user apply (`applied`,
+832 MiB used), unchanged reapply (`already_current`, receipt untouched),
+verified stop and restart (`applied`). Podman's generated unit waits out its
+90-second network-online timeout on this host, where Omarchy masks the
+wait-online services. Operational evidence stays private in the Cycle Record.
+Reboot persistence of the engine start and `last-success.json` waits for the
+owner's reboot. Target: draft PR to `main`.
 
 ## OPENCODE-VERTEX-ISOLATION-002 — Clarify exact scope matching
 
