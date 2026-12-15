@@ -1,0 +1,26 @@
+{
+  "profile": "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
+  "completion": {"schema_version": 1, "contract": "verified_merge"},
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {
+      "applicability": "not_applicable",
+      "reason": "The offline terminal-outcome binding is lifecycle source without a separately released package."
+    },
+    "deploy": {
+      "applicability": "not_applicable",
+      "reason": "This change installs no runtime and changes no consumer or host configuration."
+    },
+    "operate": {
+      "applicability": "not_applicable",
+      "reason": "Synthetic issue bytes and in-memory planner inputs require no service or live provider."
+    },
+    "maintain_retire": {"applicability": "required"}
+  }
+}

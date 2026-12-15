@@ -1,15 +1,17 @@
 # Engineering ticket reconciliation
 
-DBSCTR verified five of twelve slices: `offline-reconciliation` in #469
+DBSCTR verified six of thirteen slices: `offline-reconciliation` in #469
 (`55864921`), `enrollment-and-events` in #471 (`73e77baf`) including the
 benchmark repair, [guarded upkeep](GUARDED-UPKEEP.md) in #474 (`09255100`),
 [tracker distribution](../../specs/dotfiles_ai_distribution/features/tracker-distribution.md)
-in #476 (`e87b4564`) and [offline Jira Story content](#offline-jira-story-content)
-in #478 (`ac418325`). Both parts of the five-point managed-upkeep outcome
-have landed. [Offline Jira Story readback](#offline-jira-story-readback) is
-ready for Build preflight. The live pilot waits for this slice and independent
-`ready-merge-delivery` qualification. The supervised draft merges in #476
-and #478 verified source delivery only.
+in #476 (`e87b4564`), [offline Jira Story content](#offline-jira-story-content)
+in #478 (`ac418325`) and [mapped Story readback](#offline-jira-story-readback)
+in #480 (`91c17640`). Both parts of the five-point managed-upkeep outcome
+have landed. The live Jira pilot has two remaining slice dependencies:
+`ready-merge-delivery`, whose ready PRs the delivery owner must still qualify
+independently, and [terminal outcome by resolution](#terminal-outcome-by-resolution),
+the amendment a read-only pass on the approved consumer made necessary. The
+supervised draft merges verified source delivery.
 
 [Manifest and dependencies](MANIFEST.json) · [Outcome contract](../../specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md) · [Jira readback plan](JIRA-STORY-READBACK.plan.json)
 
@@ -55,7 +57,7 @@ Re-estimate after provider qualification; unknown external effort stays visible.
 | Preview the backlog from approved work | `offline-reconciliation`, `enrollment-and-events` | 3 | An operator can see what would change and why, including conflicts and missing work. |
 | Keep an enrolled backlog current | `guarded-upkeep`, `tracker-distribution` | 5 | Replays, restarts and partial results preserve ownership and pending work; the host can opt out. |
 | Report accepted delivery | `ready-merge-delivery` | Pending delivery-owner assessment | A published PR alone never closes work; review and repair retain ordinary protections. |
-| Keep Jira Stories accurate through delivery | `jira-story-content`, `jira-story-readback`, `jira-pilot` | Estimate after workflow review | Detect changes to a mapped Story, including literal progress. Verify coverage, writes, lineage and recovery in the approved consumer. |
+| Keep Jira Stories accurate through delivery | `jira-story-content`, `jira-story-readback`, `jira-story-terminal-outcome`, `jira-pilot` | Estimate after workflow review | Detect changes to a mapped Story, including literal progress. Verify coverage, writes, lineage and recovery in the approved consumer. |
 | Qualify each remaining destination | `github-issues`, `forgejo-issues` | Estimate separately per consumer | Each consumer accepts its own read, write, lineage and recovery proofs. No shared cross-consumer ticket. |
 
 Allocation and production Jira fallback are later decisions. The table is
@@ -148,17 +150,14 @@ merge of #478 into `main`. Live Jira readback still requires pilot evidence.
 [DBSCTR Lifecycle](../../specs/dbsctr_v3_lifecycle/PROFILE.md) · Elevated risk ·
 Python and Security
 
-An unchanged description can hide a change to the title, issue type,
-status or revision. Give the read-only planner an exact observation of
-one approved mapping under the [mapped Story contract](../../specs/dbsctr_v3_lifecycle/features/engineering-ticket-upkeep.md#offline-mapped-jira-story).
-Keep this work in the Jira outcome without another Story or point allocation.
-
-Start with a failing synthetic example: change only the native summary and
-show that the planner needs a title correction despite the identical body.
-Exercise all five statuses, both terminal outcomes, mismatched identity,
-ambiguous workflows, invalid input and revision drift. Generate equivalent
-ADF splits and reordered inputs. Use `reconciliation.plan` with independent
-coverage facts to verify narrow changes, holds, pending work and closed history.
+`project_mapped_story` gives the planner one [mapped Story observation](../../specs/dbsctr_v3_lifecycle/features/engineering-ticket-upkeep.md#offline-mapped-jira-story).
+With independent coverage, the planner detected a changed summary even when
+the body matched and proposed only a title correction. Synthetic cases covered
+all five statuses, preserved closed history and kept uncertain writes pending.
+The reader refused ambiguous mappings and inconsistent closure. Equivalent
+ADF text runs and JSON order produced the same revision. One read cannot
+prove coverage, acceptance or a write. This work shares the pilot's outcome
+without another Story or point allocation.
 
 One writer owns `private_dot_config/dotfiles-ai/engineering_ticket_upkeep/jira_readback.py`,
 the affected `tests/test_engineering_ticket_*.py` and the Lifecycle changelog.
@@ -176,13 +175,74 @@ using `--extra-search-path private_dot_config/dotfiles-ai` and
 workflow or planner. Rollback removes the unused projection without migrating
 bindings or touching pending work.
 
-The [plan](JIRA-STORY-READBACK.plan.json) requires all six kernel gates,
-Review/Integrate and Maintain/Retire, initially pending without exceptions.
-Release, Deploy and Operate are inapplicable for this source slice. Prefer
-qualified ready publication. If unavailable, the operator permits a supervised
-`--delivery-intent draft_pr --integration-mode draft_pr` for this slice only.
-Require exact launch approval, current candidate CI and ordinary protected
-merge into `main`. Merge and verified completion require separate approvals.
+All eight required [gates](JIRA-STORY-READBACK.plan.json) passed without
+exceptions. Release, Deploy and Operate were inapplicable for this source
+slice. All 607 affected tests passed, including 59 new cases. After a clean
+base refresh, all five required CI checks passed on the tree merged into
+`main` in #480. DBSCTR verified the merge and recorded completion. The
+supervised draft permission ended with this slice.
+
+## Terminal outcome by resolution
+
+`jira-story-terminal-outcome` · `TICKET-JIRA-TERMINAL-001` · Method Revision 3.30 ·
+[DBSCTR Lifecycle](../../specs/dbsctr_v3_lifecycle/PROFILE.md) · Elevated risk ·
+Python and Security
+
+An authorized read-only pass on the approved consumer on 2026-12-15 found a
+workflow that closes every issue through one native status and records the
+outcome in the resolution. The delivered reader requires five distinct status
+IDs, so it refuses every closed Story there. [INT-029](MANIFEST.json) refines
+INT-028: Done and Won't Do may share one terminal status only when each
+carries its own approved resolution ID. The operator chose the refined
+ready-for-development native state for To Do. That mapping stays in the
+consumer's private declaration. No employer issue content, native IDs or
+credentials are retained here.
+
+Extend the pure entry point in `jira_readback.py` under the
+[mapped Story contract](../../specs/dbsctr_v3_lifecycle/features/engineering-ticket-upkeep.md#offline-mapped-jira-story):
+
+```python
+TerminalResolutions = tuple[
+    tuple[Literal["Done"], str], tuple[Literal["Won't Do"], str]]
+
+def project_mapped_story(
+    payload: bytes, *, response_site: str, expected: NativeIssue,
+    key: StoryKey, story_type_id: str, workflow: Workflow,
+    terminal_resolutions: TerminalResolutions | None = None,
+) -> Issue: ...
+```
+
+Start with a failing synthetic example: one terminal status ID bound to both
+terminal states, with the resolution selecting the outcome. Then exercise
+each approved resolution, a refused foreign or missing resolution, an absent
+or malformed binding, separate terminal statuses with the binding absent and
+supplied, and a non-terminal state sharing a status ID. Existing fixtures and
+readers stay unchanged when the binding is absent. Exercise the existing
+planner with synthetic fixtures only.
+
+| Given | When | Required observation |
+|---|---|---|
+| A shared terminal status with an approved resolution ID | The planner receives the observation | Project exactly that terminal state, closed. A replay preserves closed history. |
+| A shared terminal status with any other resolution, or none | Project the issue | Refuse with a bounded reason. Treat the read as unverified and hold that Story for the operator. |
+| Separate terminal statuses | Binding absent or supplied | Resolution only checks consistency. Nothing selects between outcomes. |
+| Native states without a lifecycle equivalent | A Story sits in one | Refuse as unmapped and hold the upkeep, as today: no write happens, and upkeep resumes when the Story returns to a mapped state. Observing them as held states is deferred until pilot evidence shows how often mapped Stories sit there. |
+
+One writer owns `private_dot_config/dotfiles-ai/engineering_ticket_upkeep/jira_readback.py`,
+the affected `tests/test_engineering_ticket_*.py` and the Lifecycle changelog.
+No transport, credential, enrollment, host, workflow, CLI or board changes.
+The observation digest keeps its inputs, because it already covers status and
+resolution IDs. Rollback restores the earlier refusal without migrating or
+clearing pending work.
+
+The [applicability plan](JIRA-STORY-TERMINAL-OUTCOME.plan.json) binds the
+existing profile. Domain, Behavior, Spec, Contract, Test-driven Implementation,
+Refactor, Review/Integrate and Maintain/Retire are required and pending.
+Release, Deploy and Operate are inapplicable for the stated source-only
+reasons. Use the [early publication checks](../../specs/dbsctr_v3_lifecycle/features/early-delivery-checks.md),
+compile changed Python and run `pytest tests/test_engineering_ticket_*.py tests/test_synthetic_jira_reported_shape.py -q`
+in the frozen root Python 3.14 test group, with the pinned `ty check` for
+3.12 and 3.14. Delivery follows the qualified route; a draft needs an
+explicit request.
 
 ## Subsequent work and open proofs
 

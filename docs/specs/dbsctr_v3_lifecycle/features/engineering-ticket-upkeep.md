@@ -337,12 +337,16 @@ pure entry point in `jira_readback` for synthetic Jira Cloud v3 issue JSON:
 def project_mapped_story(
     payload: bytes, *, response_site: str, expected: NativeIssue,
     key: StoryKey, story_type_id: str, workflow: Workflow,
+    terminal_resolutions: TerminalResolutions | None = None,
 ) -> Issue: ...
 ```
 
+`TerminalResolutions` is two pairs, `Done` and `Won't Do` in that order,
+each with the native resolution ID its consumer approved.
+
 | Source | Evidence crossing the boundary | Destination |
 |---|---|---|
-| Trusted caller | One approved `reconciliation.StoryKey`, its pinned `NativeIssue` (site, project ID, immutable issue ID and key), Story type ID and `story_effects.Workflow` | Reader checks the canonical Jira issue destination for that site and project. Consumer and work ID come from the mapping, never from issue text. |
+| Trusted caller | One approved `reconciliation.StoryKey`, its pinned `NativeIssue` (site, project ID, immutable issue ID and key), Story type ID, `story_effects.Workflow` and, for a shared terminal status, the two approved resolution IDs | Reader checks the canonical Jira issue destination for that site and project. Consumer and work ID come from the mapping, never from issue text. |
 | Independently established response site and untrusted bytes | One successful raw issue response, bound to every native pin | Reader applies the existing 256 KiB, UTF-8, duplicate-key, identity and ADF v1 checks before returning any field. |
 | Reader | One `reconciliation.Issue` with the supplied work key, pinned issue key as reference, `exact=True`, observed revision, closed flag and exactly `title`, `description`, `status` | Caller supplies independent coverage, freshness, approval and pending facts to the [planner](ticket-reconciliation.md#which-ticket-should-change). |
 
@@ -362,12 +366,22 @@ or leading zeros. Require
 display labels when comparing status.
 
 Require each of the [five lifecycle states](ticket-reconciliation.md#what-counts-as-done)
-exactly once with five distinct IDs. Only `fields.status.id` selects the
-observed state. Require `fields.resolution` explicitly: null for open states,
-an object with an ID for Done or Won't Do. Resolution checks consistency;
-it never chooses between outcomes. If supplied, `status.statusCategory.key`
-must agree with closure (`done` for closed, `new` or `indeterminate` for open).
-This subset is a fixture assumption pending actual workflow review.
+exactly once. To Do, In Progress and In Review each need their own native
+status ID. Done and Won't Do either keep two IDs of their own, or share one
+terminal status ID when the caller also supplies `terminal_resolutions`: the
+two approved native resolution IDs, one per terminal state, distinct and
+canonical. Without that binding, five distinct IDs remain required.
+
+Only `fields.status.id` selects the observed state, except that on a shared
+terminal status the approved `fields.resolution.id` selects between Done and
+Won't Do. Require `fields.resolution` explicitly: null for open states, an
+object with an ID for Done or Won't Do. With separate terminal statuses,
+resolution only checks consistency; it never chooses between outcomes. On a
+shared terminal status, any other resolution or none is refused. If supplied,
+`status.statusCategory.key` must agree with closure (`done` for closed, `new`
+or `indeterminate` for open). A read-only pass on the approved consumer's
+workflow checked this subset; see the
+[qualification record](#redacted-read-only-qualification-record).
 
 Require a valid timestamp in `fields.updated` with milliseconds and a numeric
 offset as in `2026-01-02T03:04:05.000+0000`. Use a deterministic SHA-256 observation
@@ -380,7 +394,11 @@ ordering guarantee nor a server-side write precondition.
 |---|---|---|
 | An approved open Story and independent, complete, fresh coverage | Only the summary, body or mapped status differs | The planner proposes just the owned difference. Equivalent content yields no change. An updated stamp alone changes the revision without proposing a field edit. |
 | Either terminal ID and a consistent resolution | Earlier work replays | Preserve closed history regardless of body drift. Native closure supplies no acceptance or rejection evidence. |
-| A missing, repeated or shared mapping, unknown status, conflicting closure, wrong type or identity, missing field or malformed response | Project the issue | Refuse with a bounded `ValueError` reason, without payload text or partial facts. Treat the read as unverified, never as a gap. |
+| A shared terminal status with an approved resolution ID | `fields.resolution.id` equals the ID approved for Done or for Won't Do | Project exactly that terminal state, closed. A later replay preserves closed history as above. |
+| A shared terminal status with any other resolution, or none | Project the issue | Refuse with `jira_unapproved_terminal_resolution`. Treat the read as unverified, never as a gap. |
+| A shared terminal status without `terminal_resolutions`, repeated resolution IDs, or a resolution bound to a non-terminal state | Project the issue | Refuse with `jira_invalid_terminal_resolutions`. |
+| Separate terminal statuses | `terminal_resolutions` absent or supplied | Existing behavior: resolution only checks consistency and nothing selects between outcomes. |
+| A missing or repeated mapping, a status shared outside the terminal pair, unknown status, conflicting closure, wrong type or identity, missing field or malformed response | Project the issue | Refuse with a bounded `ValueError` reason, without payload text or partial facts. Treat the read as unverified, never as a gap. |
 | One valid read | Coverage is incomplete, stale or conflicting, or an earlier effect is uncertain | The planner holds incomplete evidence and keeps uncertain work pending. One read never clears an intent or permits creation. |
 
 **Text Equivalent:** Only a coherent observation with separate coverage can
@@ -431,6 +449,17 @@ numeric identities before provisioning or running a live proof.
 One authorized Jira Cloud v3 sample verified the native issue and project
 identity and ADF version 1, including headings, bullets, links and inline
 code. No employer issue content, IDs, or authentication data are retained here.
+
+An authorized read-only pass on the approved consumer on 2026-12-15 verified
+the same identity and ADF checks, an update stamp with milliseconds and a
+numeric offset, token-based result pagination, and a create screen that needs
+only issue type, project, reporter and summary. Its workflow closes every
+issue through one native status and records the outcome in the resolution,
+which led to the shared-terminal binding above. Several other native states
+have no lifecycle equivalent and stay refused as unmapped. The initial state
+on create, Story transitions out of the review state, link lineage and
+structured output from the managed CLI remain unproven. No employer issue
+content, native IDs, or authentication data are retained here.
 
 One raw GitHub issue response for the synthetic smoke issue matched the native
 repository and issue binding and the exact Markdown body. The smoke issue
