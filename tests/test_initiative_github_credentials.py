@@ -129,6 +129,8 @@ def test_a_bound_controller_authenticates_with_the_writer_sentinel_and_strips_lo
     for key in LOCATORS:
         monkeypatch.setenv(key, "/run/user/1000/credentials/x.service")
     monkeypatch.setenv("GH_TOKEN", "not-a-token")
+    monkeypatch.setenv("GITHUB_TOKEN", "ambient-other-credential")
+    monkeypatch.setenv("GH_DEBUG", "api")
     bound = Held()
     token = helper.GITHUB_SERVICE_CREDENTIALS.set(bound)
     try:
@@ -137,13 +139,18 @@ def test_a_bound_controller_authenticates_with_the_writer_sentinel_and_strips_lo
         helper.GITHUB_SERVICE_CREDENTIALS.reset(token)
     assert env["GH_TOKEN"] == "inert-writer-sentinel" and bound.reads == [WRITER]
     assert not set(LOCATORS) & set(env) and env["GIT_CONFIG_COUNT"] == "3"
+    # Exactly one credential and no gh verbose output reaches a child of a bound controller.
+    assert not {"GITHUB_TOKEN", "GH_DEBUG"} & set(env)
 
 
 def test_without_a_pilot_binding_the_existing_account_login_is_unchanged(helper, monkeypatch) -> None:
     monkeypatch.setattr(subprocess, "run", ambient)
     monkeypatch.setenv("DBSCTR_CREDENTIALS_DIRECTORY", "/run/user/1000/credentials/x.service")
+    monkeypatch.setenv("GH_DEBUG", "api")
+    monkeypatch.setenv("GITHUB_TOKEN", "ambient-other-credential")
     env = helper.github_environment("fixture")
     assert env["GH_TOKEN"] == "ambient-sentinel" and "DBSCTR_CREDENTIALS_DIRECTORY" not in env
+    assert env["GH_DEBUG"] == "api" and env["GITHUB_TOKEN"] == "ambient-other-credential"
 
 
 def store(tmp_path: Path, document: dict[str, object] | None) -> None:

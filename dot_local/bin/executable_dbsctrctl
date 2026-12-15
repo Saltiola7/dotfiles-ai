@@ -24182,7 +24182,12 @@ def github_environment(account):
     env = {**os.environ, "GH_TOKEN": token, "GIT_TERMINAL_PROMPT": "0",
            "GCM_INTERACTIVE": "Never"}
     # No child of the lifecycle owner inherits where a service keeps its credentials.
-    for key in FORGEJO_CREDENTIAL_LOCATORS:
+    withheld = FORGEJO_CREDENTIAL_LOCATORS
+    if bound is not None:
+        # A bound controller leaves exactly one credential in reach and no gh verbose
+        # output, because a failing child's own standard error is surfaced verbatim.
+        withheld += ("GITHUB_TOKEN", "GH_DEBUG")
+    for key in withheld:
         env.pop(key, None)
     for key in tuple(env):
         if (key in {"GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_CURL_VERBOSE"}
