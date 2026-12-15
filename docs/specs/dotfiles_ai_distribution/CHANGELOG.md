@@ -49,6 +49,16 @@ user manager about 90 seconds after boot, and a reapply then reported
 `already_current` with the receipt's original verification time. Account
 removal was rehearsed only up to the verified stop; it needs explicit owner
 authorization. Target: draft PR to `main`.
+## OMARCHY-OPENCODE-SERVICE-001 — Qualify desktop service startup
+
+Project the existing OpenCode service on managed Omarchy desktops and verify
+authenticated PID and version before releasing dependent start jobs. Preserve
+an already compatible backend and retain remote enablement and idle policy.
+Focused tests cover projection, saved-state routing, delayed readiness and
+failure. A disposable systemd transaction exercised the installed native
+binary. Intended delivery: draft PR to `main`; supervised live apply and cold
+login follow the personal Herdr ordering change.
+
 ## ATLMCP-001 — Opt into Atlassian MCP v2 in OpenCode
 
 Select the per-user remote in private TOML or during RHEL setup. Upgrade

@@ -9,7 +9,7 @@ import stat
 import subprocess
 import sys
 import time
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 
 def admit(deadline: float) -> int:
@@ -51,40 +51,83 @@ def admit(deadline: float) -> int:
         raise
 
 
+SERVICE_ERRORS = (OSError, ValueError, AttributeError, subprocess.SubprocessError)
+
+
+def read(target: str, deadline: float, *args: str, env: dict[str, str] | None = None) -> str:
+    return subprocess.check_output([target, *args], env=env, text=True,
+                                   stderr=subprocess.DEVNULL,
+                                   timeout=min(10, max(0.001, deadline - time.monotonic()))).strip()
+
+
+def connection(
+    target: str, deadline: float, server: str, expected_pid: int | None = None,
+) -> tuple[SplitResult, int, dict[str, str]]:
+    url = urlsplit(server)
+    if url.scheme not in {"http", "https"} or url.hostname not in {"127.0.0.1", "localhost", "::1"} or not url.port:
+        raise ValueError("shared service unavailable")
+    registration = Path(read(target, deadline, "debug", "paths", "state")) / "service.json"
+    with os.fdopen(os.open(registration, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
+        metadata = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid()
+                or metadata.st_mode & 0o077 or metadata.st_size > 65536):
+            raise ValueError("unsafe native service registration")
+        service = json.load(stream)
+    if (service.get("url") != server or type(service.get("pid")) is not int
+            or not isinstance(service.get("password"), str) or not service["password"]):
+        raise ValueError("invalid native service registration")
+    # Keep credentials in the child environment, never argv or output.
+    environment = dict(os.environ, OPENCODE_PASSWORD=service["password"])
+    info = json.loads(read(target, deadline, "api", "--server", server, "get", "/api/info", env=environment))
+    version = read(target, deadline, "--version").removeprefix("opencode v")
+    if (info.get("version") != version or info.get("pid") != service["pid"]
+            or (expected_pid is not None and service["pid"] != expected_pid)):
+        raise ValueError("shared service identity or version mismatch")
+    return url, service["pid"], environment
+
+
+def check_start(target: str, phase: str) -> int:
+    if phase == "before-start":
+        deadline = time.monotonic() + 10
+        try:
+            server = read(target, deadline, "service", "status")
+            if server == "stopped":
+                return 0
+            connection(target, deadline, server)
+        except SERVICE_ERRORS:
+            print("OpenCode shared service state could not be verified; refusing to start a second service.",
+                  file=sys.stderr)
+            return 255  # ExecCondition: fail the unit, rather than skipping it.
+        print("Compatible OpenCode shared service already running; leaving it in place.")
+        return 1  # ExecCondition: skip owned startup; guarded clients can use this service.
+
+    if not phase.isascii() or not phase.isdecimal() or int(phase) <= 1:
+        print("OpenCode shared service readiness requires the managed process ID.", file=sys.stderr)
+        return 75
+    expected_pid = int(phase)
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        try:
+            server = read(target, deadline, "service", "status")
+            connection(target, deadline, server, expected_pid)
+            return 0
+        except SERVICE_ERRORS:
+            time.sleep(min(0.5, max(0, deadline - time.monotonic())))
+    print("OpenCode shared service did not become ready for guarded clients.", file=sys.stderr)
+    return 75
+
+
 def main() -> int:
     target = sys.argv[1]
-    environment = os.environ.copy()
-    pace = environment.get("DOTFILES_AI_HERDR_PACE") == "1" and sys.platform == "linux"
+    if sys.argv[2] == "--check":
+        return check_start(target, sys.argv[3])
+    pace = os.environ.get("DOTFILES_AI_HERDR_PACE") == "1" and sys.platform == "linux"
     deadline = time.monotonic() + 280
-
-    def read(*args: str) -> str:
-        return subprocess.check_output([target, *args], env=environment, text=True,
-                                       stderr=subprocess.DEVNULL,
-                                       timeout=min(10, max(0.001, deadline - time.monotonic()))).strip()
-
     admission = None
     try:
         admission = admit(deadline) if pace else None
-        server = read("service", "status")
-        url = urlsplit(server)
-        if url.scheme not in {"http", "https"} or url.hostname not in {"127.0.0.1", "localhost", "::1"} or not url.port:
-            raise ValueError("shared service unavailable")
-        registration = Path(read("debug", "paths", "state")) / "service.json"
-        with os.fdopen(os.open(registration, os.O_RDONLY | os.O_NOFOLLOW)) as stream:
-            metadata = os.fstat(stream.fileno())
-            if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid()
-                    or metadata.st_mode & 0o077 or metadata.st_size > 65536):
-                raise ValueError("unsafe native service registration")
-            service = json.load(stream)
-        if (service.get("url") != server or type(service.get("pid")) is not int
-                or not isinstance(service.get("password"), str) or not service["password"]):
-            raise ValueError("invalid native service registration")
-        # Keep credentials in the child environment, never argv or output.
-        environment["OPENCODE_PASSWORD"] = service["password"]
-        info = json.loads(read("api", "--server", server, "get", "/api/info"))
-        version = read("--version").removeprefix("opencode v")
-        if info.get("version") != version or info.get("pid") != service["pid"]:
-            raise ValueError("shared service version mismatch")
+        server = read(target, deadline, "service", "status")
+        url, service_pid, environment = connection(target, deadline, server)
         arguments = sys.argv[3:]
         index = int(sys.argv[2])
         arguments[index:index] = ["--server", server]
@@ -97,7 +140,7 @@ def main() -> int:
                         or meta.st_mode & 0o022 or meta.st_nlink != 1):
                     raise ValueError("unsafe watchdog source")
                 observer = runpy.run_path(str(watchdog))
-                observer["register_attach"](observer["runtime_dir"](), Path(target), os.getpid(), service["pid"], url.port)
+                observer["register_attach"](observer["runtime_dir"](), Path(target), os.getpid(), service_pid, url.port)
             except (OSError, ValueError, KeyError, IndexError, TypeError):
                 # Still allow the owner's authenticated attach. Absent receipts
                 # are reported as unverified and never qualify for idle stop.
@@ -110,7 +153,7 @@ def main() -> int:
             os.pwrite(admission, stamp, 0)
         # An explicit authenticated endpoint cannot replace the shared service.
         os.execvpe(target, [target, *arguments], environment)
-    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+    except SERVICE_ERRORS:
         print("OpenCode start blocked: shared service unavailable or version mismatch; "
               "use a coordinated opencode service start/restart, or explicit --standalone/--server.",
               file=sys.stderr)

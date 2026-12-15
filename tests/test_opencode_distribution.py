@@ -66,6 +66,8 @@ else:
         template = (ROOT / f'dot_local/bin/executable_{name}.tmpl').read_text()
         values = data(state_root=str(state), remote_user_environment=role == 'remote')
         values['chezmoi'] = {'os': platform, 'arch': arch}
+        if role == 'workstation':
+            values['chezmoi']['osRelease'] = {'id': 'omarchy'}
         values['dotfiles_ai']['linux_workstation'] = {'enabled': role == 'workstation'}
         # Never let a regression execute the real Homebrew installation.
         template = template.replace('/opt/homebrew/bin/opencode', str(tmp_path / 'forbidden-brew'))
@@ -77,6 +79,35 @@ else:
         subprocess.run(['/bin/bash', '-n', str(script)], check=True, capture_output=True)
         scripts[name] = script
     return native, state, scripts
+
+
+def test_desktop_service_condition_uses_workstation_state(native_host_fixture, request):
+    if request.node.callspec.params['native_host_fixture'][2] != 'workstation':
+        pytest.skip('Desktop service condition is only projected on Omarchy')
+    _, _, scripts = native_host_fixture
+    args = ['/bin/bash', str(scripts['opencode']), 'service', 'dotfiles-ai-check', 'before-start']
+    result = subprocess.run(args, capture_output=True, text=True, timeout=10)
+    assert result.returncode == 1, result.stderr
+    assert 'leaving it in place' in result.stdout
+    assert 'synthetic-private' not in result.stdout + result.stderr
+
+
+def test_only_remote_tui_tracks_verified_backend(native_host_fixture, request):
+    _, _, scripts = native_host_fixture
+    home = Path(os.environ['HOME'])
+    observer = home / '.local/share/dotfiles-ai/remote-agent-watchdog.py'
+    observer.write_text('from pathlib import Path\n'
+                        'def runtime_dir(): return Path.home()\n'
+                        'def register_attach(root, binary, client, server, port):\n'
+                        '    (root / "attached").write_text(f"{server}:{port}")\n')
+    result = subprocess.run(['/bin/bash', str(scripts['opencode']), '--session', 'ses_test'],
+                            text=True, capture_output=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)[:2] == ['--server', 'http://127.0.0.1:12345']
+    if sys.platform == 'linux' and request.node.callspec.params['native_host_fixture'][2] == 'remote':
+        assert (home / 'attached').read_text() == '123:12345'
+    else:
+        assert not (home / 'attached').exists()
 
 
 @pytest.mark.parametrize('argv,interactive,paced', [
