@@ -51,6 +51,10 @@ The [refresh history table](features/draft-merge-completion.md#consecutive-clean
 shows how `base_refresh_chain` verifies each step against protected history
 and preserves the original Gate Commits. Qualify readers before recording
 this proof. If verification fails, retain the publication and pending state.
+When clean target refreshes alternate with linked follow-up source,
+`base_refresh_segments` verifies each refresh and each recorded follow-up
+under the [segment table](features/draft-merge-completion.md#refresh-and-follow-up-segments)
+instead.
 
 The same [Initiative handoff](../../initiatives/dbsctr-workflow-convergence/BUILD-HANDOFF.md#publication-and-evidence)
 sequences [isolated evidence commands](features/evidence-checkout-isolation.md),

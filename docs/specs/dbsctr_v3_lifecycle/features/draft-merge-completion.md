@@ -70,7 +70,7 @@ private receipt sequence.
 |---|---|
 | `binding` | The publication digest and recorded source, or the exact bytes of a historical completed record |
 | `native` | The merged pull request, its head, merge and first parent, and the independently fetched target that contains it |
-| `delivery` | `verified` with proof `unchanged_head`, `base_refresh`, `base_refresh_chain` or `follow_up_extension`; otherwise `unverified` with a reason, or `unavailable` when the retained source is gone |
+| `delivery` | `verified` with proof `unchanged_head`, `base_refresh`, `base_refresh_chain`, `follow_up_extension` or `base_refresh_segments`; otherwise `unverified` with a reason, or `unavailable` when the retained source is gone |
 | `gates`, `conditions` | Frozen evidence identities and the deferred review conditions, under their original meaning |
 | `completion` | `ready`, `pending` with a reason, or `already_completed` with its route |
 
@@ -127,8 +127,8 @@ requires the cycle's linked outcome to match its digest, frozen publication,
 projected head, landed base, merge and merge time. Missing custody blocks
 readback even when no external observation remains.
 
-For unchanged heads, one refresh, chains and linked follow-ups, the
-observation and recording times sit outside
+For unchanged heads, one refresh, chains, linked follow-ups and segment
+lines, the observation and recording times sit outside
 the approved digest, so the observation must fall between the publication
 and its own recording; otherwise status and completion refuse. An append
 stages its receipt outside the custody directory and publishes it with one
@@ -141,9 +141,52 @@ any other cycle's active pointer. Offline status reads stored evidence; protecte
 dependency release still requires its own verified ledger decision.
 
 Before first live use, qualify the merged writer and all required readers.
-Older writers reject the new completion proof. On rollback, stop new writes
+Older writers reject the new completion proofs. On rollback, stop new writes
 and retain a compatible reader, original objects, records and receipts. Never
-relabel a chain as one refresh to accommodate an older reader.
+relabel a chain or a segment line as one refresh to accommodate an older reader.
+
+## Refresh and follow-up segments
+
+A target update and a linked follow-up can both precede the landing: the
+provider refreshes the feature branch, a follow-up cycle then records its
+corrections on that refreshed head, and the provider may refresh again. No
+earlier proof covers such a line. Given an original schema-5 publication bound
+to `verified_merge`, `base_refresh_segments` proves it from the first-parent
+line between the published tip `P` and the pinned PR head. The operator
+previews it through the same `complete-external --cycle-id` command, and it is
+selected only after the chain and linked follow-up proofs fail.
+
+Every commit on that line belongs to exactly one segment, in order:
+
+| Segment | Required evidence |
+|---|---|
+| Refresh | One or more merges, each with the preceding head as first parent and a new protected base as second parent. Each tree equals the merge Git recomputes in disposable storage, and each base advances along the pre-landing target's first-parent history beyond the previous one. No base already belongs to the preceding head or contains `P`. |
+| Follow-up | One or more linked follow-up cycles on the same pull request, each published on it and bound to the preceding head, whose recorded commits equal that stretch of the line exactly, as for `follow_up_extension`. |
+
+Segments alternate: a refresh run absorbs consecutive refreshes, and a
+follow-up chain continues while the next cycle is bound to the preceding tip.
+A head that a linked follow-up claims is never read as a refresh, and a claimed
+head without exactly one qualifying follow-up proves nothing. The line starts
+at `P` and ends exactly at the pinned head, with at least one segment of each
+kind: refreshes alone are the chain proof and follow-ups alone the extension.
+At most 32 refresh merges and 1,024 follow-up commits are admitted. The
+landing has exact ordered parents `[base, head]`, sits on the independently
+fetched protected line and carries the head's tree.
+
+Given an unrecorded edit, a hand-resolved merge outside a recorded follow-up,
+a foreign or ambiguous claim, a missing link, a base that does not advance, an
+out-of-bound run or an unsupported landing, a matching final tree cannot earn
+this proof. The cycle stays pending and is reported, never raised as an error.
+
+A verified line appends its commits to `delivery.recorded_commits` after the
+frozen source and records `delivery.segments`: each segment's kind and commits
+with their parents and trees, each refresh's imported bases, and for each
+follow-up its cycle ID, publication digest and commits. Offline readers
+validate that shape without Git objects or provider access: alternating kinds,
+each commit continuing the previous one from `P`, each base equal to its
+refresh's second parent, followers accounting for their segment's commits, and
+the whole line equal to the appended commits. Completion binds the observation
+digest, so a well-formed but altered segment list cannot complete a record.
 
 ## Operator and coordinator interfaces
 
@@ -200,6 +243,10 @@ Use disposable Git histories and the existing synthetic GitHub boundary:
    observation time, an interrupted append or directory sync, a rival
    destination, stale native reads, digest substitution and interrupted
    replay. Check both sides of the v1 boundary.
+5. Exercise a refresh, a linked follow-up and another refresh, and a linked
+   follow-up followed by a refresh. Refuse an unrecorded edit on either side
+   of a refresh, a hand-resolved or side-base refresh, and a 33rd refresh
+   merge. Record, read back offline and refuse an edited stored segment list.
 
 Start with `tests/test_draft_merge_completion.py`, which carries the acceptance
 below, then `tests/test_dbsctr_external_completion.py`,
@@ -223,6 +270,8 @@ where they interpret cycle state. See the [source handoff](../../../initiatives/
 **Text Equivalent:** Publication freezes source and frees its slot. Native reads
 may establish a merge before they establish delivery. The cycle completes only
 on qualified delivery and disposed gates. For repeated updates, every step
-and the direct projection must agree. A legacy completion never changes.
+and the direct projection must agree. When refreshes and linked follow-ups
+alternate, every later commit is proven to be one or the other. A legacy
+completion never changes.
 Owner: lifecycle maintainer; update both tables when an authority, transition,
 receipt binding or outcome changes.

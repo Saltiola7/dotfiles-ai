@@ -35,6 +35,16 @@ append. `05ad5115` checks linked coordinator outcomes, rejects extra
 follow-up commits beyond the native head and preserves the frozen PR URL
 when GitHub returns different repository capitalization.
 
+Scope amendment, approved after the relay source landed. `7875df4f` adds
+`base_refresh_segments` for a line that mixes clean target refreshes with
+linked follow-up source, as when the provider refreshes a draft, a follow-up
+cycle records its correction on that refreshed head and the provider
+refreshes again. Git alone proves each refresh, and a head that a linked
+follow-up claims must be that follow-up's recorded source. The stored
+observation carries the
+[segment list](features/draft-merge-completion.md#refresh-and-follow-up-segments)
+and is validated offline. The four earlier proofs are unchanged.
+
 ## Service qualification after restart
 
 A completed Deploy or Operate record identifies one service activation.
