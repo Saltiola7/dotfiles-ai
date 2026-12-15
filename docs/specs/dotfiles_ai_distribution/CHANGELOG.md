@@ -44,8 +44,11 @@ On 2026-12-15 the real executor passed dedicated-user apply (`applied`,
 verified stop and restart (`applied`). Podman's generated unit waits out its
 90-second network-online timeout on this host, where Omarchy masks the
 wait-online services. Operational evidence stays private in the Cycle Record.
-Reboot persistence of the engine start and `last-success.json` waits for the
-owner's reboot. Target: draft PR to `main`.
+The owner's reboot on 2026-12-15 started the engine through the lingering
+user manager about 90 seconds after boot, and a reapply then reported
+`already_current` with the receipt's original verification time. Account
+removal was rehearsed only up to the verified stop; it needs explicit owner
+authorization. Target: draft PR to `main`.
 ## ATLMCP-001 — Opt into Atlassian MCP v2 in OpenCode
 
 Select the per-user remote in private TOML or during RHEL setup. Upgrade
