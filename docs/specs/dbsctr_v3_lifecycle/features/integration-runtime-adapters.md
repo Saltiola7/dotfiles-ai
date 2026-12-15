@@ -311,6 +311,37 @@ but cannot be reported as unattended/offline activation. A credential value or
 identity not yet enrolled is an explicit activation blocker, not a reason to
 weaken policy.
 
+## Personal GitHub protection reader
+
+Discovery proposal, INT-033–035. For the explicitly enrolled local
+`Saltiola7/dotfiles-ai` pilot, the controller owns two distinct transports.
+The PR/merge writer has no Administration permission. The verifier has
+repository Administration **read** only, plus unavoidable metadata reads.
+Distribution owns [credential delivery](../../dotfiles_ai_distribution/features/integration-coordinator-rollout.md#personal-github-pilot-custody).
+Keep existing hosted and Forgejo paths separate.
+
+| Step | Evidence required before proceeding |
+|---|---|
+| Bind | Resolve each identity independently with `GET /user`. Match both numeric user IDs to the enrolled merge actor and check the exact repository ID, owner/name, default `main`, distinct control ref and policy revision. Require operator-confirmed repository and permission grants. A denied writer request alone cannot establish scope. |
+| Read | Only the verifier reads `GET /repos/{repository}/branches/{branch}/protection` for the two enrolled branch names and `GET /repos/{repository}/code-scanning/default-setup`. Construct paths from enrollment, encode each branch as one segment and reject other routes, methods, hosts and redirects. Never retry a writer operation with the verifier. |
+| Evaluate | Combine those responses with current effective branch rules, bypass actors, control writers and existing CodeQL requirements. Require strict current-base checks and administrator enforcement on main, applicable reviews, and enforced control restrictions excluding force pushes and deletion. No weakening of other requirements. |
+| Act or hold | At Start, admission, refresh and merge, repeat the reads before the effect under the existing reservation. Compare normalized `native_guard_digest` with the enrolled value. Bind the decision to current policy, actor, refs, predecessor and exact candidate; invalidate on any change. Native protection still arbitrates the final race. |
+
+Require `test (3.14)` and `Full suite (3.14, partition N)` for each
+N = 0, 1, 2, 3 from GitHub Actions (app 15368), the enrolled workflow
+and current run/attempt. A matching guard digest is not a CI result.
+Keep the current required producer until a separately approved cutover.
+
+Verify writer refusal against a known protected branch at qualification
+and guard checks. Unexpected success, an ambiguous denial, incomplete
+pagination, rate limits, missing or expired identities, unavailable policy
+or drift hold the operation. A 403 or 404 must never silently remove a
+requirement. Accept an optional absent CodeQL setup only with authoritative
+absence and policy allowing it. Require fresh proof after recovery;
+reconcile an uncertain effect before retry. Retain only sanitized reason,
+observation time, IDs and digests in existing evidence. No reusable grant
+or new persistent credential schema follows from a successful read.
+
 ## Qualification and reversible rollout
 
 The shared source Build delivers code, default-off workflow, synthetic fixtures,

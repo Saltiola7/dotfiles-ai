@@ -79,6 +79,46 @@ can apply. Rollback retains compatible readers, ledger history, local mappings,
 original phase commits and unresolved delivery/repair obligations. No automatic
 branch/worktree deletion or remote history rewriting is added.
 
+## Personal GitHub pilot custody
+
+Option A, INT-034–035. The operator explicitly accepted **protocol-level
+isolation only** for `Saltiola7/dotfiles-ai`. The operator's systemd user
+manager supplies two distinct encrypted credentials to the local controller
+unit alone. Processes under the same UID can still access user-scoped
+credentials. This exception expires at pilot end or scope change, whichever
+comes first. Before any work-organization enrollment, require a new review
+and Option B: a separate non-login controller UID, system-scope credentials
+and a fixed-purpose broker. This exception does not amend
+[Forgejo controller isolation](forgejo-controller-isolation.md).
+
+| Host | Partial evidence | Still required |
+|---|---|---|
+| Omarchy | systemd 262; inert user-scoped encryption round trip passed without a TPM. | Delivery to the intended controller, child isolation, lifecycle and rollback. |
+| RHEL | Operator probe, Python 3.14.10: systemd 257 (`257-23.el10_2.2-g009f2a8`), +TPM2 +OPENSSL +PAM +SELINUX +SECCOMP, -GCRYPT. `systemd-creds` advertises `--user`; user manager reported `running`. | CLI and manager support only. Neither TPM availability nor runtime credential delivery is established. |
+
+1. Distribution prepares one compatible disabled generation for Omarchy
+   and RHEL. Under separate installation authority, qualify both with
+   distinct inert values via `LoadCredentialEncrypted=` in the user unit.
+   Check correct role delivery, swapped/missing values, service recovery,
+   expiry and clean rollback. A failed host holds paired activation.
+2. After separate approval, the operator personally provisions two expiring
+   fine-grained credentials for this repository alone: writer with necessary
+   contents/PR writes and required reads, no Administration; verifier with
+   Administration read and mandatory metadata only. Verify grants and
+   rotation independently. Keep encrypted material outside the checkout
+   and managed templates; policy contains role references only.
+3. Controller → [Lifecycle adapter](../../dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#personal-github-protection-reader)
+   → GitHub. Build receives only an activation reference. Strip credential
+   locators and close inherited descriptors before child launch. Neither
+   value enters arguments, environment, traces, journals, receipts, Build
+   or Actions. Disable ambient login fallback. Verify these boundaries with
+   inert sentinels, including failure paths.
+4. On drift, expiry or withdrawal, stop admissions, reconcile outstanding
+   effects and retain the journal. Disable the pilot, remove its bindings
+   and have the operator revoke the pair. Restore the last compatible
+   disabled generation. Requalification precedes reactivation. No host or
+   OpenCode restart is part of this procedure.
+
 ## Qualification
 
 | Case | Required result |
