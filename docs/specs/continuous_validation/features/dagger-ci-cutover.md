@@ -269,7 +269,9 @@ invisible on a VM and structural in a container.
 - A privileged lane opens a user session first, through a small entry script
   under the init: a user manager and its bus, which the transient-service
   tests need. The hosted job already runs in one. Without root capabilities
-  no user manager starts in the workload, so those tests skip there.
+  no user manager starts in the workload, so those tests skip there. The
+  entry also writes the machine ID a fresh image lacks, which the keys of
+  encrypted credentials derive from; that key lives on the scratch volume.
 
 ### Foundation acceptance and rollback
 

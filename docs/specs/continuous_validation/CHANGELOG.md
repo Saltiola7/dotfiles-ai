@@ -55,7 +55,9 @@ stop and returns the partition's evidence. It installs nothing.
   `patch` and a missing `perl`, which a helper's timeout wrapper needs;
   two of the skips were tests that start transient user services. The
   toolchain now carries perl and patch, and a privileged lane opens a
-  user session first.
+  user session first. A second census of the partition passed 1,751 with
+  no failure; its two remaining extra skips needed a machine ID for
+  credential encryption, which the entry now writes.
 - Validation: 82 new collected tests; the affected suites pass, including the
   publication and instruction contracts. The owner and CI sides are joined in
   one test through the exact `sudo` argument vector. `ty` is clean for every

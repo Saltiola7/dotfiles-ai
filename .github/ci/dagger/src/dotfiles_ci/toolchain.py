@@ -153,6 +153,10 @@ LANE_SCRIPT = """#!/bin/bash
 # Lane entry: what a logged-in session gives the tests on a VM runner, inside a container.
 set -euo pipefail
 umask 022
+# A machine ID, which a fresh image lacks; the keys of encrypted credentials derive from it.
+[ -s /etc/machine-id ] || systemd-machine-id-setup >/dev/null
+# The credential host key lives on the scratch volume and leaves with it.
+export SYSTEMD_CREDENTIAL_SECRET=/tmp/systemd-credential.secret
 mkdir -p /run/systemd/system /run/user/0
 chmod 700 /run/user/0
 export XDG_RUNTIME_DIR=/run/user/0

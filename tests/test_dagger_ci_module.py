@@ -372,6 +372,13 @@ def test_git_is_built_from_the_release_the_hosted_image_carries(toolchain):
     assert "/usr/local/etc/gitconfig" in script, "`git config --system` needs a present system file"
 
 
+def script_setup_precedes(script):
+    """The machine ID and the key location are set before the user manager starts."""
+    order = [script.index(token) for token in ("systemd-machine-id-setup", "SYSTEMD_CREDENTIAL_SECRET=",
+                                              "/usr/lib/systemd/systemd --user &", '"$@"')]
+    return order == sorted(order)
+
+
 def test_a_privileged_lane_opens_a_user_session_first(staged, toolchain):
     """Transient-user-service tests need a user manager. The hosted job already runs in one;
     in the workload nothing did, and without root capabilities none starts."""
@@ -387,6 +394,9 @@ def test_a_privileged_lane_opens_a_user_session_first(staged, toolchain):
     assert toolchain.LANE_SCRIPT.rstrip().endswith('"$@"'), "the lane command decides the exit status"
     assert "/usr/lib/systemd/systemd --user &" in toolchain.LANE_SCRIPT
     assert "XDG_RUNTIME_DIR=/run/user/0" in toolchain.LANE_SCRIPT
+    # A fresh image has no machine ID, and encrypted credentials derive their keys from one.
+    assert f"SYSTEMD_CREDENTIAL_SECRET={toolchain.SCRATCH}/" in toolchain.LANE_SCRIPT
+    assert script_setup_precedes(toolchain.LANE_SCRIPT)
     script = toolchain.toolchain_script("arm64")
     assert script.index(toolchain.LANE_SCRIPT) < script.index(f"chmod 0755 {toolchain.LANE_ENTRY}")
 
