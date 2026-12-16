@@ -14,6 +14,7 @@ from .toolchain import (
     LANE_USER,
     PARTITIONS,
     PREPARE,
+    PRIVILEGED_CHECKS,
     PRIVILEGED_PARTITIONS,
     QUALIFIED_PLATFORM,
     RESULTS,
@@ -177,7 +178,7 @@ async def _contracts(stage: dict) -> None:
     identity = stage["identity"]
     _, exit_code, stdout, stderr = await _lane(
         stage["container"], contract_command(), lane_environment(identity["snapshot_sha256"]),
-        scratch=_scratch(stage["platform"], "contracts"),
+        privileged="contracts" in PRIVILEGED_CHECKS, scratch=_scratch(stage["platform"], "contracts"),
         sweep_key=f"{identity['run_id']}-{identity['attempt']}",
     )
     await _require("contracts", exit_code, stdout, stderr)

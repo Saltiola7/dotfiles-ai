@@ -224,15 +224,16 @@ def test_every_check_is_registered_argument_free_and_documented(toolchain, objec
     assert {"shard-0", "shard-3"} <= documented, "The contract names the partition range"
 
 
-def test_only_the_recorded_partitions_run_with_root_capabilities(toolchain):
-    """Owner decision of 2026-12-16: partition 0, for one qualification run;
-    every other partition stays unprivileged."""
+def test_only_the_recorded_checks_run_with_root_capabilities(toolchain):
+    """Owner decisions of 2026-12-16: partition 0 for one qualification run, then partitions 1 to 3
+    and the contracts check, each on evidence that its tests need the evidence sandbox."""
     assert toolchain.QUALIFIED_PLATFORM == "linux/arm64"
-    assert toolchain.PRIVILEGED_PARTITIONS == frozenset({0})
+    assert toolchain.PRIVILEGED_PARTITIONS == frozenset({0, 1, 2, 3})
+    assert toolchain.PRIVILEGED_CHECKS == frozenset({"contracts"})
     contract = (ROOT / "docs/specs/continuous_validation/features/dagger-ci-cutover.md").read_text()
     records = contract.split("#### Escalation records\n", 1)[1].split("\n#### ", 1)[0]
-    for shard in sorted(toolchain.PRIVILEGED_PARTITIONS):
-        assert f"| {shard} |" in records, f"partition {shard} has no escalation record"
+    for check in [*sorted(toolchain.PRIVILEGED_PARTITIONS), *sorted(toolchain.PRIVILEGED_CHECKS)]:
+        assert f"| {check} |" in records, f"{check} has no escalation record"
 
 
 def test_contract_command_equals_the_hosted_step(toolchain):
@@ -544,6 +545,10 @@ def test_root_capabilities_are_requested_for_exactly_the_recorded_partitions(sta
     lanes = [kwargs["insecure_root_capabilities"] for method, args, kwargs in container.calls
              if method == "with_exec" and "ci_shard.py" in " ".join(args[0])]
     assert lanes == [shard in toolchain.PRIVILEGED_PARTITIONS for shard in range(toolchain.PARTITIONS)]
+    asyncio.run(main._contracts(stage))
+    contracts = [kwargs["insecure_root_capabilities"] for method, args, kwargs in container.calls
+                 if method == "with_exec" and toolchain.CONTRACT_TESTS[0] in " ".join(args[0])]
+    assert contracts == ["contracts" in toolchain.PRIVILEGED_CHECKS]
 
 
 def test_the_lane_runs_under_an_init_and_keeps_its_scratch_off_the_layer(staged, toolchain):

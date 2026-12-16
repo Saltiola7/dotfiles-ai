@@ -78,6 +78,10 @@ stop and returns the partition's evidence. It installs nothing.
   owns a copy of the verified tree, because the lifecycle helper refuses an
   adapter or a runtime file owned by another user; one test in each of
   partitions 0 and 1 showed it.
+- Privilege decision, 2026-12-16, second: the owner approved the same
+  capability for partitions 1, 2, 3 and the `contracts` check, each on the
+  census. The tests always run as the ordinary user; the capability is on
+  the exec only. The rows are in the escalation table under F2.
 - Validation: 82 new collected tests; the affected suites pass, including the
   publication and instruction contracts. The owner and CI sides are joined in
   one test through the exact `sudo` argument vector. `ty` is clean for every

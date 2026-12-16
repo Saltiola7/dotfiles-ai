@@ -164,10 +164,14 @@ PREPARE = ["bash", "-c", "set -e; " + SWEEP[2] + f"; chmod 1777 {SCRATCH}; mkdir
            f" cp -a {STAGED} {SOURCE} && chown -R {LANE_USER}:{LANE_USER} {SOURCE}"]
 PARTITIONS = 4
 
-# A partition runs with root capabilities only after the capability census showed
-# a need and the owner approved it. Each addition is a reviewed data change with
-# an escalation record in the contract, not new code. Partition 0: 2026-12-16.
-PRIVILEGED_PARTITIONS: frozenset[int] = frozenset({0})
+# A check runs with root capabilities on its exec only after the capability census showed
+# a need and the owner approved it. Each addition is a reviewed data change with an
+# escalation record in the contract, not new code. The tests themselves always run as the
+# ordinary user: the capability is what lets the evidence sandbox create its namespaces.
+# Partition 0: 2026-12-16, for one qualification run; partitions 1 to 3 and the contracts
+# check: 2026-12-16, on the census of the replica.
+PRIVILEGED_PARTITIONS: frozenset[int] = frozenset({0, 1, 2, 3})
+PRIVILEGED_CHECKS: frozenset[str] = frozenset({"contracts"})
 
 CONTRACT_TESTS = (
     "tests/test_portable_distribution.py::test_public_tree_has_no_maintainer_identifiers",
