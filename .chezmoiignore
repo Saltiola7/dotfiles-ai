@@ -6,6 +6,7 @@ uv.lock
 .config/dotfiles-ai/runtime/dvc/requirements.in
 {{ $linux := eq .chezmoi.os "linux" }}
 {{ $workstation := and $linux .dotfiles_ai.linux_workstation.enabled }}
+{{ $desktopOpenCode := and $workstation (not .dotfiles_ai.remote_user_environment.enabled) (not .dotfiles_ai.headless_server.enabled) (eq (dig "osRelease" "id" "" .chezmoi) "omarchy") (or (eq .chezmoi.arch "arm64") (eq .chezmoi.arch "amd64")) }}
 {{ $vertex := false }}
 {{ if and $linux (or $workstation .dotfiles_ai.remote_user_environment.enabled) }}
 {{ $selection := includeTemplate "vertex-project.tmpl" . | fromJson }}
@@ -50,7 +51,6 @@ install-05-herdr-service.sh
 install-02-remote-tools.sh
 install-03-remote-mise.sh
 install-04-remote-opencode-service.sh
-.config/systemd/user/opencode-shared.service
 .config/systemd/user/opencode-client-watchdog.service
 .config/systemd/user/opencode-idle-hold.service
 .config/systemd/user/opencode-idle-hold.timer
@@ -62,6 +62,12 @@ install-04-remote-opencode-service.sh
 .local/bin/remote-mise
 .config/mise/
 .bashrc.d/00-dotfiles-ai-mise.sh
+{{ end }}
+{{ if not (or .dotfiles_ai.remote_user_environment.enabled $desktopOpenCode) }}
+.config/systemd/user/opencode-shared.service
+{{ end }}
+{{ if not $desktopOpenCode }}
+.config/systemd/user/opencode-shared.service.d/
 {{ end }}
 # Worktree policy targets: a remote user environment or a Linux workstation.
 {{ if not (or .dotfiles_ai.remote_user_environment.enabled $workstation) }}
@@ -244,6 +250,12 @@ install-dbsctr-quality-services.sh
 !.config/dotfiles-ai/continuous_validation
 .config/dotfiles-ai/continuous_validation/*
 !.config/dotfiles-ai/continuous_validation/feedback.py
+{{ if and $workstation (eq .chezmoi.arch "arm64") (not .dotfiles_ai.remote_user_environment.enabled) (not .dotfiles_ai.headless_server.enabled) }}
+!.config/dotfiles-ai/continuous_validation/dagger_runtime
+.config/dotfiles-ai/continuous_validation/dagger_runtime/*
+!.config/dotfiles-ai/continuous_validation/dagger_runtime/pyproject.toml
+!.config/dotfiles-ai/continuous_validation/dagger_runtime/uv.lock
+{{ end }}
 {{ if $vertex }}
 !.config/dotfiles-ai/opencode-vertex
 !.config/dotfiles-ai/opencode-vertex/**
@@ -319,6 +331,11 @@ install-guest-development-tools.sh
 
 {{ if not .dotfiles_ai.linux_workstation.enabled }}
 .local/bin/dotfiles-ai-omarchy-setup
+{{ end }}
+
+# The CI executor installer targets the Linux ARM64 workstation only.
+{{ if not (and $workstation (eq .chezmoi.arch "arm64") (not .dotfiles_ai.remote_user_environment.enabled) (not .dotfiles_ai.headless_server.enabled)) }}
+.local/bin/ci-executor
 {{ end }}
 
 {{ if not (and .dotfiles_ai.linux_workstation.enabled (not .dotfiles_ai.remote_user_environment.enabled) (eq .chezmoi.os "linux") (eq (dig "osRelease" "id" "" .chezmoi) "omarchy")) }}

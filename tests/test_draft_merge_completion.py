@@ -9,7 +9,9 @@ import contextlib
 import dataclasses
 import hashlib
 import json
+import os
 from pathlib import Path
+import stat
 import sys
 
 import pytest
@@ -232,6 +234,375 @@ def test_accepted_base_refresh_completes_and_an_absent_pointer_stays_absent(publ
     assert record["merge_completion"]["proof"] == "base_refresh" and record["merge_completion"]["head"] == ws.pr_head
     assert not ws.core.resolved_active_path(ws.root, bindings=False).exists()
     assert not ws.core.resolved_active_path(other, bindings=False).exists()
+
+
+@bound
+def test_refresh_chain_completes_once_from_another_checkout(waiting, monkeypatch):
+    ws = waiting
+    original = json.loads(ws.path.read_bytes())
+    foreign = ws.pointer.read_bytes(), ws.second.read_bytes()
+    heads = post.refresh_chain(ws)
+    other = elsewhere(ws, monkeypatch)
+    report = preview(ws, other)
+    source = [entry["id"] for entry in original["commits"]]
+    assert report["delivery"] == {"status": "verified", "proof": "base_refresh_chain", "reason": None,
+                                  "head": ws.pr_head, "recorded_commits": source + heads}
+    assert report["binding"]["recorded_commits"] == source
+    assert report["completion"] == {"status": "ready"} and not receipt_names(ws)
+
+    # Target advancement changes approval, but does not change the historical landing.
+    later = post.commit_tree(ws, f"{ws.merge}^{{tree}}", ws.merge)
+    real("update-ref", "refs/remotes/origin/main", later, cwd=ws.root)
+
+    def approved(digest):
+        return observe(ws, "--expected-receipt-digest", digest, "--approval", "agent-confirmed")
+
+    assert "plan changed" in post.rejected_argv(ws, approved(report["receipt_digest"]))
+    current = preview(ws, other)
+    digest = current["receipt_digest"]
+    assert current["native"]["target_head"] == later and digest != report["receipt_digest"]
+    with ws.core.evidence_lock(ws.root, "cycle-1"):
+        post.rejected_argv(ws, approved(digest))
+    assert not receipt_names(ws)
+    awaiting = ws.path.read_bytes()
+    receipt = append(ws, other, digest)
+    assert receipt["mode"] == "recorded" and receipt["cycle_state"] == "completed"
+    completed = ws.path.read_bytes()
+    ws.path.write_bytes(awaiting)  # crash between durable receipt and Cycle Record save
+    assert "original receipt digest" in post.rejected_argv(ws, approved(report["receipt_digest"]))
+    assert "pins" in post.rejected_argv(ws, [*approved(digest), "--expected-head", heads[0]])
+    assert "pins" in post.rejected_argv(ws, [*approved(digest), "--expected-merge", later])
+    assert ws.path.read_bytes() == awaiting
+    for _ in range(2):
+        assert append(ws, other, digest)["mode"] == "already_recorded"
+        assert ws.path.read_bytes() == completed and len(receipt_names(ws)) == 1
+    stored = status(ws)
+    completion = stored["merge_completion"]
+    assert completion["proof"] == "base_refresh_chain" and completion["observation_digest"] == digest
+    assert completion["recorded_commits"] == source + heads
+    assert stored["completed_at"] == receipt["observed_at"]
+    assert all(json.loads(completed)[key] == original[key] for key in FROZEN)
+    assert (ws.pointer.read_bytes(), ws.second.read_bytes()) == foreign
+
+
+@bound
+def test_refresh_chain_requires_every_link_and_the_direct_projection(published, monkeypatch):
+    ws = published
+    other = elsewhere(ws, monkeypatch)
+    first, second = post.refresh_chain(ws)
+    b1, b2 = [real("rev-parse", f"{head}^2", cwd=ws.root) for head in (first, second)]
+    tree = real("rev-parse", f"{second}^{{tree}}", cwd=ws.root)
+    assert tree == post.clean_merge_tree(ws, b2)
+
+    def pending(head, base=b2, landed_tree=tree, *, parents=None):
+        post.land(ws, pr_head=head, tree=landed_tree, parents=parents or (base, head))
+        report = preview(ws, other)
+        assert report["native"]["status"] == "merged"
+        assert report["delivery"]["proof"] is None and report["completion"]["status"] == "pending"
+
+    def commit(tree, *parents):
+        return post.commit_tree(ws, tree, *parents)
+
+    # Even a perfect final union cannot excuse a changed intermediate or an extra commit.
+    altered = post.tree_with(ws, first, additions=[("unrecorded", "temporary\n")])
+    pending(commit(tree, commit(altered, ws.head, b1), b2))
+    pending(commit(tree, commit(f"{first}^{{tree}}", first), b2))
+    pending(commit(tree, b2, first))
+    pending(commit(tree, first, ws.base, b2))
+    pending(commit(tree, first, b1), b1)
+    pending(commit(tree, second, b1), b1)
+    pending(second, parents=(b2,))
+    pending(second, parents=(second, b2))
+    pending(second, parents=(b1, second))
+    pending("f" * 40, parents=(b2,))
+    # The landing must be the final refresh itself: another tree is a merged fact that stays pending.
+    pending(second, landed_tree=post.tree_with(ws, tree, additions=[("landing-edit", "x\n")]))
+    # So is a landing with more than two parents.
+    pending(second, parents=(b2, second, b1))
+    # The observed merge must itself be on the protected line, not imported by a different PR.
+    post.land(ws, pr_head=second, tree=tree, parents=(b2, second))
+    indirect = commit(tree, b2, ws.merge)
+    real("update-ref", "refs/remotes/origin/main", indirect, cwd=ws.root)
+    assert preview(ws, other)["delivery"]["status"] == "unverified"
+    # B1 can be a real ancestor of the landing and still not on the protected first-parent line.
+    side = commit(f"{b2}^{{tree}}", ws.base, b1)
+    pending(commit(tree, first, side), side)
+    # No intermediate base may import the source it is supposed to verify.
+    absorbed = commit(tree, b2, ws.head)
+    pending(commit(tree, first, absorbed), absorbed)
+
+    # A conflicting update resolved by hand, followed by restoration of the original base.
+    conflict = post.advance_base(ws, conflict=True)
+    restored = commit(f"{ws.base}^{{tree}}", conflict)
+    pending(commit(ws.tree, commit(ws.tree, ws.head, conflict), restored), restored, ws.tree)
+    # Two individually clean merges can lose a source change: main independently
+    # duplicates the feature edit, then reverts it. The direct union retains the edit.
+    duplicate = post.tree_with(ws, ws.base, replacements=[("tracked.txt", "Delivered fixture change\n")])
+    copied = commit(duplicate, ws.base)
+    reverted = commit(f"{ws.base}^{{tree}}", copied)
+    shared = commit(post.clean_merge_tree(ws, copied), ws.head, copied)
+    lost = real("merge-tree", "--write-tree", shared, reverted, cwd=ws.root)
+    assert lost != post.clean_merge_tree(ws, reverted)
+    pending(commit(lost, shared, reverted), reverted, lost)
+    assert not receipt_names(ws)
+
+
+@bound
+def test_refresh_chain_blocks_changed_native_observations(published, monkeypatch):
+    ws = published
+    post.refresh_chain(ws)
+    other = elsewhere(ws, monkeypatch)
+    native = ws.native.json
+    reads = 0
+
+    def changed_time(*args):
+        nonlocal reads
+        result = native(*args)
+        if "merged_at" in result:
+            reads += 1
+            if reads > 1:
+                result["merged_at"] = "2026-11-14T01:23:45Z"
+        return result
+
+    monkeypatch.setattr(ws.core, "github_json", changed_time)
+    assert "merge time changed" in refused(ws, other)
+
+
+@pytest.mark.parametrize("count", [2, 32, 33])
+def test_refresh_chain_projection_in_disposable_store(cycle, monkeypatch, capsys, count):
+    """Exercise Git and authenticated readback without nesting a publication sandbox."""
+    ws = post.transport(cycle, monkeypatch, capsys)
+    ws.tree = post.tree_with(ws, ws.base, replacements=[("tracked.txt", "Feature\n")])
+    ws.head = post.commit_tree(ws, ws.tree, ws.base)
+    heads = post.refresh_chain(ws, count)
+    record = {**json.loads(ws.path.read_bytes()), "commits": [{"id": ws.head}], "completion_contract": CONTRACT,
+              "publication": {"head": ws.head, "digest": "a" * 64,
+                              "pull_request": {"number": NUMBER, "url": post.URL, "draft": True}}}
+    binding = ws.core.merge_observation_binding(record, None)
+    args = ws.core.parser().parse_args(observe(ws, "--preview"))
+    native, delivery, _ = ws.core.merge_observation_landing(ws.root, record, args, binding)
+    assert native["merge"] == ws.merge and native["head"] == heads[-1]
+    if count == 33:
+        assert delivery["status"] == "unverified" and delivery["proof"] is None
+    else:
+        assert delivery["proof"] == "base_refresh_chain" and delivery["recorded_commits"] == [ws.head, *heads]
+        # Substituting a sibling for the exact baseline can leave the same rev-list range.
+        sibling = post.commit_tree(ws, f"{ws.base}^{{tree}}", ws.base)
+        changed = {**binding, "cycle_base": sibling}
+        assert ws.core.merge_observation_landing(ws.root, record, args, changed)[1]["status"] == "unverified"
+        if count == 2:
+            # A landing that is not the final refresh is reported pending; it never aborts the observation.
+            final = real("rev-parse", f"{heads[-1]}^{{tree}}", cwd=ws.root)
+            post.land(ws, pr_head=heads[-1], tree=post.tree_with(ws, final, additions=[("landing-edit", "x\n")]),
+                      parents=(real("rev-parse", f"{heads[-1]}^2", cwd=ws.root), heads[-1]))
+            args = ws.core.parser().parse_args(observe(ws, "--preview"))
+            assert ws.core.merge_observation_landing(ws.root, record, args, binding)[1]["status"] == "unverified"
+            # A landing with three parents is likewise a merged fact, never an error.
+            post.land(ws, pr_head=heads[-1], tree=final, parents=(
+                real("rev-parse", f"{heads[-1]}^2", cwd=ws.root), heads[-1], ws.base))
+            args = ws.core.parser().parse_args(observe(ws, "--preview"))
+            assert ws.core.merge_observation_landing(ws.root, record, args, binding)[1]["status"] == "unverified"
+
+
+@bound
+def test_refresh_chain_receipt_is_bound_to_frozen_source_and_exact_observation(published, monkeypatch):
+    ws = published
+    heads = post.refresh_chain(ws)
+    other = elsewhere(ws, monkeypatch)
+    # A previous inconclusive observation remains in custody when proof becomes available.
+    with monkeypatch.context() as patch:
+        patch.setattr(ws.core, "post_delivery_source", lambda *a, **kw: False)
+        earlier = append(ws, other, preview(ws, other)["receipt_digest"])
+    assert earlier["cycle_state"] == "awaiting_merge"
+    receipt = append(ws, other, preview(ws, other)["receipt_digest"])
+    assert receipt["previous"] == earlier["digest"] and receipt["cycle_state"] == "completed"
+    original = ws.path.read_bytes()
+    prefix = receipt["binding"]["recorded_commits"]
+    for changes in ({"observation_digest": earlier["digest"]}, {"merge_parent": ws.base},
+                    {"proof": "base_refresh"}, {"recorded_commits": heads + prefix},
+                    {"recorded_commits": prefix + heads[1:]}, {"recorded_commits": prefix + heads[::-1]},
+                    {"recorded_commits": prefix + [heads[0], *heads]},
+                    {"recorded_commits": prefix + ["a" * 40, heads[1]]},
+                    {"route": "coordinator", "proof": "coordinated_outcome", "outcome_digest": "a" * 64,
+                     "observation_digest": None}):
+        record = json.loads(original)
+        record["merge_completion"].update(changes)
+        ws.path.write_text(json.dumps(record))
+        assert ws.invoke("status", "--cycle-id", "cycle-1", "--json") == 1, changes
+        assert "dbsctrctl:" in ws.capsys.readouterr().err
+    ws.path.write_bytes(original)
+    assert [item["digest"] for item in status(ws)["observations"]] == [earlier["digest"], receipt["digest"]]
+    directory = ws.core.cycle_dir(ws.root) / "evidence" / "cycle-1" / "post-delivery"
+    # Removing the ready observation does not let a relabelled completion cite an earlier or a missing one.
+    ready_path = directory / receipt_names(ws)[-1]
+    kept = ready_path.read_bytes()
+    ready_path.unlink()
+    for changes in ({"proof": "base_refresh", "observation_digest": earlier["digest"]}, {"proof": "base_refresh"},
+                    {"proof": "follow_up_extension"},
+                    {"proof": "base_refresh", "recorded_commits": prefix + heads[-1:]},
+                    {"route": "coordinator", "proof": "coordinated_outcome", "outcome_digest": "a" * 64,
+                     "observation_digest": None, "recorded_commits": prefix}):
+        record = json.loads(original)
+        record["merge_completion"].update(changes)
+        ws.path.write_text(json.dumps(record))
+        assert ws.invoke("status", "--cycle-id", "cycle-1", "--json") == 1, changes
+        ws.capsys.readouterr()
+    ready_path.write_bytes(kept)
+    ready_path.chmod(0o600)
+    ws.path.write_bytes(original)
+    assert ws.invoke("status", "--cycle-id", "cycle-1", "--json") == 0
+    ws.capsys.readouterr()
+    # Losing the evidence must not leave an apparently verified completion.
+    (directory / receipt_names(ws)[-1]).unlink()
+    assert ws.invoke("status", "--cycle-id", "cycle-1", "--json") == 1
+    assert "observation binding" in ws.capsys.readouterr().err
+
+
+@bound
+def test_an_append_interrupted_before_publication_leaves_no_receipt_and_retries_once(waiting, monkeypatch):
+    ws = waiting
+    post.refresh_chain(ws)
+    other = elsewhere(ws, monkeypatch)
+    report = preview(ws, other)
+    awaiting = ws.path.read_bytes()
+    foreign = ws.pointer.read_bytes(), ws.second.read_bytes()
+    custody = ws.core.cycle_dir(ws.root) / "evidence" / "cycle-1" / "post-delivery"
+
+    def killed(*_args):
+        raise KeyboardInterrupt  # staged outside custody: the writer dies before publication
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ws.core, "rename_noreplace", killed)
+        with pytest.raises(KeyboardInterrupt):
+            append(ws, other, report["receipt_digest"])
+    ws.capsys.readouterr()
+    assert ws.path.read_bytes() == awaiting and not receipt_names(ws)
+    assert not custody.exists() or not list(custody.iterdir())  # no receipt and no linked temporary name
+    assert preview(ws, other)["receipt_digest"] == report["receipt_digest"]
+    receipt = append(ws, other, report["receipt_digest"])
+    assert receipt["mode"] == "recorded" and len(receipt_names(ws)) == 1
+    published = custody / receipt_names(ws)[0]
+    assert published.stat().st_nlink == 1 and stat.S_IMODE(published.stat().st_mode) == 0o600
+    assert append(ws, other, report["receipt_digest"])["mode"] == "already_recorded"
+    assert len(receipt_names(ws)) == 1
+    assert (ws.pointer.read_bytes(), ws.second.read_bytes()) == foreign
+
+
+@bound
+def test_the_legacy_retry_never_answers_with_a_chain_observation(waiting, monkeypatch):
+    ws = waiting
+    post.refresh_chain(ws)
+    other = elsewhere(ws, monkeypatch)
+    receipt = append(ws, other, preview(ws, other)["receipt_digest"])
+    assert receipt["mode"] == "recorded" and receipt["cycle_state"] == "completed"
+    legacy = ["complete-external", "--post-delivery", "--cycle-id", "cycle-1", "--pr-number", str(external.NUMBER),
+              "--expected-head", "f" * 40, "--expected-merge", "e" * 40,
+              "--expected-receipt-digest", receipt["digest"], "--approval", "agent-confirmed"]
+    before = state(ws, other)
+    assert ws.invoke(*legacy) == 1
+    output = ws.capsys.readouterr()
+    assert "dbsctrctl:" in output.err and not output.out
+    assert state(ws, other) == before
+
+
+@bound
+@pytest.mark.parametrize("refresh", [False, True])
+def test_ready_external_observation_excludes_coordinator(published, monkeypatch, refresh):
+    ws = published
+    if refresh:
+        post.advance_base(ws)
+        post.refresh(ws)
+    else:
+        post.land(ws)
+    other = elsewhere(ws, monkeypatch)
+    append(ws, other, preview(ws, other)["receipt_digest"])
+    record = json.loads(ws.path.read_bytes())
+    record["merge_completion"].update(route="coordinator", proof="coordinated_outcome",
+                                      outcome_digest="a" * 64, observation_digest=None)
+    ws.path.write_text(json.dumps(record))
+    for flags in ([], ["--post-delivery"]):
+        post.rejected_argv(ws, ["status", *flags, "--cycle-id", "cycle-1", "--json"])
+
+
+@bound
+def test_legacy_digest_cannot_identify_a_ready_observation(published, monkeypatch):
+    ws = published
+    post.land(ws)
+    other = elsewhere(ws, monkeypatch)
+    append(ws, other, preview(ws, other)["receipt_digest"])
+    legacy = post.append(ws, post.preview(ws)["receipt_digest"])
+    assert legacy["schema_version"] == 1
+    assert ws.invoke("status", "--cycle-id", "cycle-1", "--json") == 0
+    assert json.loads(ws.capsys.readouterr().out)["state"] == "completed"
+    record = json.loads(ws.path.read_bytes())
+    record["merge_completion"]["observation_digest"] = legacy["digest"]
+    ws.path.write_text(json.dumps(record))
+    for flags in ([], ["--post-delivery"]):
+        post.rejected_argv(ws, ["status", *flags, "--cycle-id", "cycle-1", "--json"])
+
+
+@bound
+@pytest.mark.parametrize("updates", [0, 1, 2])
+def test_an_edited_chain_observation_time_cannot_complete(waiting, monkeypatch, updates):
+    ws = waiting
+    if updates == 0:
+        post.land(ws)
+    elif updates == 1:
+        post.advance_base(ws)
+        post.refresh(ws)
+    else:
+        post.refresh_chain(ws)
+    other = elsewhere(ws, monkeypatch)
+    digest = preview(ws, other)["receipt_digest"]
+    awaiting = ws.path.read_bytes()
+    receipt = append(ws, other, digest)
+    path = ws.core.cycle_dir(ws.root) / "evidence" / "cycle-1" / "post-delivery" / receipt_names(ws)[0]
+    stored = path.read_bytes()
+    assert ws.invoke("status", "--post-delivery", "--cycle-id", "cycle-1", "--json") == 0
+    assert json.loads(ws.capsys.readouterr().out)["observations"][-1]["record_matches"] is True
+    approved = observe(ws, "--expected-receipt-digest", digest, "--approval", "agent-confirmed")
+    # Clocks sit outside the digest; only their order can vouch for a stored observation time.
+    for observed in ("2001-01-01T00:00:00Z", "2999-01-01T00:00:00Z"):
+        path.write_bytes(ws.core.amendment_bytes({**json.loads(stored), "observed_at": observed}))
+        ws.path.write_bytes(awaiting)  # the state save after the durable receipt was interrupted
+        for argv in (approved, ["status", "--cycle-id", "cycle-1", "--json"],
+                     ["status", "--post-delivery", "--cycle-id", "cycle-1", "--json"]):
+            assert ws.invoke(*argv) == 1
+            output = ws.capsys.readouterr()
+            assert "dbsctrctl:" in output.err and "Traceback" not in output.err
+        assert ws.path.read_bytes() == awaiting
+    path.write_bytes(stored)
+    assert append(ws, other, digest)["mode"] == "already_recorded"
+    completed = status(ws)
+    assert completed["state"] == "completed" and completed["completed_at"] == receipt["observed_at"]
+
+
+@bound
+def test_an_observation_whose_directory_sync_failed_is_resynced_by_the_exact_retry(waiting, monkeypatch):
+    ws = waiting
+    post.refresh_chain(ws)
+    other = elsewhere(ws, monkeypatch)
+    digest = preview(ws, other)["receipt_digest"]
+    awaiting = ws.path.read_bytes()
+    custody = ws.core.cycle_dir(ws.root) / "evidence" / "cycle-1" / "post-delivery"
+    synced = []
+
+    def failing(directory):
+        if Path(directory) == custody:
+            raise OSError(5, "input/output error")  # readable already, but its directory entry is not durable
+        synced.append(Path(directory))
+
+    approved = observe(ws, "--expected-receipt-digest", digest, "--approval", "agent-confirmed")
+    with monkeypatch.context() as patch:
+        patch.setattr(ws.core, "fsync_directory", failing)
+        assert ws.invoke(*approved) == 1
+    output = ws.capsys.readouterr()
+    assert "dbsctrctl:" in output.err and custody.name not in output.err
+    assert ws.path.read_bytes() == awaiting and len(receipt_names(ws)) == 1
+    monkeypatch.setattr(ws.core, "fsync_directory", lambda directory: synced.append(Path(directory)))
+    retry = append(ws, other, digest)
+    assert retry["mode"] == "already_recorded" and retry["cycle_state"] == "completed"
+    assert custody in synced and len(receipt_names(ws)) == 1
 
 
 @bound
@@ -511,10 +882,18 @@ def test_coordinator_binds_the_frozen_publication_and_completes_once_on_its_veri
     stored = status(ready)
     assert stored["state"] == "completed" and stored["observations"] == []
     assert stored["merged_at"] == "2026-11-13T00:00:00Z" and stored["published_at"] == publication["published_at"]
+    for field, replacement in (("outcome_digest", "a" * 64), ("merge", "b" * 40)):
+        changed = json.loads(completed)
+        changed["merge_completion"][field] = replacement
+        ready.path.write_text(json.dumps(changed))
+        assert ready.invoke("status", "--cycle-id", "cycle-1", "--json") == 1
+        assert "dbsctrctl:" in capsys.readouterr().err
+    ready.path.write_bytes(completed)
 
 
 @bound
-def test_linked_follow_up_publication_accounts_for_the_original_cycle(published, monkeypatch, capsys):
+@pytest.mark.parametrize("canonical", [False, True])
+def test_linked_follow_up_publication_accounts_for_the_original_cycle(published, monkeypatch, capsys, canonical):
     ws = published
     core, root = ws.core, ws.root
     tip = ws.publication["head"]
@@ -523,6 +902,9 @@ def test_linked_follow_up_publication_accounts_for_the_original_cycle(published,
     real("update-ref", "refs/remotes/origin/cycle-worktree", tip, cwd=root)
     real("branch", "--set-upstream-to=origin/cycle-worktree", cwd=root)
     ws.native.pull.update(state="open", merged=False, merged_at=None, merge_commit_sha=None, draft=True)
+    if canonical:
+        ws.native.pull["html_url"] = f"https://github.com/Example-Org/Dotfiles-AI/pull/{NUMBER}"
+        monkeypatch.setattr(post, "URL", ws.native.pull["html_url"])
     ws.native.pull["head"]["sha"] = tip
     receipt = core.initiative_receipt(ws.primary / MANIFEST, "slice-a", ws.primary)
     argv = ["begin", "--cycle-id", "cycle-3", "--context", "test", "--risk", "routine",
@@ -566,8 +948,578 @@ def test_linked_follow_up_publication_accounts_for_the_original_cycle(published,
     assert json.loads(ws.path.read_text())["merge_completion"]["proof"] == "follow_up_extension"
     own = preview(ws, other, cycle_id="cycle-3")
     assert own["delivery"]["proof"] == "unchanged_head"
+    assert own["native"]["pull_request"]["url"] == follower["publication"]["pull_request"]["url"]
+    awaiting = follow.read_bytes()
     assert append(ws, other, own["receipt_digest"], cycle_id="cycle-3")["cycle_state"] == "completed"
-    assert status(ws)["state"] == status(ws)["state"] == "completed"
+    assert status(ws)["state"] == "completed"
+    directory = core.cycle_dir(root) / "evidence" / "cycle-3" / "post-delivery"
+    source, = directory.glob("*.json")
+    original_bytes = source.read_bytes()
+    follow.write_bytes(awaiting)
+    changed = json.loads(original_bytes)
+    changed["delivery"]["recorded_commits"].append("a" * 40)
+    digest = core.continuation_digest({key: changed[key] for key in core.OBSERVATION_CORE})
+    changed["digest"] = digest
+    rival = source.with_name(f"0001-{digest}.json")
+    source.rename(rival)
+    rival.write_bytes(core.amendment_bytes(changed))
+    post.rejected_argv(ws, observe(ws, "--expected-receipt-digest", digest, "--approval", "agent-confirmed",
+                                   cycle_id="cycle-3"))
+    assert follow.read_bytes() == awaiting
+    rival.rename(source)
+    source.write_bytes(original_bytes)
+    assert append(ws, other, own["receipt_digest"], cycle_id="cycle-3")["cycle_state"] == "completed"
+
+
+def follow_up_on(ws, capsys, head):
+    """A review correction recorded and published as a linked follow-up on the pull request's head."""
+    core, root = ws.core, ws.root
+    real("update-ref", "refs/remotes/origin/cycle-worktree", head, cwd=root)
+    real("branch", "--set-upstream-to=origin/cycle-worktree", cwd=root)
+    if real("rev-parse", "HEAD", cwd=root) != head:
+        real("reset", "--hard", "--quiet", head, cwd=root)
+    ws.native.pull.update(state="open", merged=False, merged_at=None, merge_commit_sha=None, draft=True)
+    ws.native.pull["head"]["sha"] = head
+    receipt = core.initiative_receipt(ws.primary / MANIFEST, "slice-a", ws.primary)
+    argv = ["begin", "--cycle-id", "cycle-3", "--context", "test", "--risk", "routine",
+            "--delivery-intent", "draft_pr", "--plan", str(ws.plan), "--base-branch", "main",
+            "--github-account", external.ACCOUNT, "--github-repository", external.REPOSITORY,
+            "--follow-up-pr", str(NUMBER), "--initiative-manifest", MANIFEST, "--initiative-slice", "slice-a",
+            "--initiative-digest", receipt["manifest_digest"], "--expected-repository", external.REPOSITORY,
+            "--expected-plan-digest", hashlib.sha256(ws.plan.read_bytes()).hexdigest()]
+    core.command_begin(core.parser().parse_args([*argv, "--preflight"]))
+    launch = json.loads(capsys.readouterr().out)["launch_digest"]
+    core.command_begin(core.parser().parse_args(
+        [*argv, "--expected-launch-digest", launch, "--approval", "agent-confirmed"]))
+    capsys.readouterr()
+    (root / "tracked.txt").write_text("Follow-up correction\n")
+    (root / "docs/specs/test/CHANGELOG.md").write_text("Follow-up correction.\n")
+    paths = ["tracked.txt", "docs/specs/test/CHANGELOG.md"]
+    for gate in post.required_gates(ws):
+        post.evidence(ws, gate, paths=paths)
+    core.command_gate_commit(core.parser().parse_args(
+        ["gate-commit", "--message", "follow-up", "--gates", *post.required_gates(ws), "--paths", *paths]))
+    post.reviews(ws)
+    ws.native.pull["head"]["sha"] = real("rev-parse", "HEAD", cwd=root)
+    assert ws.invoke("final-push") == 0
+    capsys.readouterr()
+    follower = json.loads((core.cycle_dir(root) / "cycles" / "cycle-3.json").read_text())
+    assert follower["delivery"]["follow_up"]["published_head"] == head
+    return follower
+
+
+def later_base(ws, parent, name):
+    """One later commit on the protected line after `parent`, touching a file the feature leaves alone."""
+    return post.commit_tree(ws, post.tree_with(ws, f"{parent}^{{tree}}", additions=[(name, f"{name} change\n")]), parent)
+
+
+def closed(ws):
+    ws.native.pull.update(state="closed", merged=True, merged_at=external.MERGED_AT)
+
+
+@bound
+def test_refresh_follow_up_refresh_segments_verify_the_original_cycle(published, monkeypatch, capsys):
+    """A clean refresh, a linked follow-up recorded on that head, then another clean refresh."""
+    ws = published
+    original = json.loads(ws.path.read_bytes())
+    source = [entry["id"] for entry in original["commits"]]
+    tip = ws.publication["head"]
+    first_base = later_base(ws, ws.base, "later.txt")
+    first = post.take_in(ws, first_base)
+    real("update-ref", "refs/remotes/origin/main", first_base, cwd=ws.root)
+    follower = follow_up_on(ws, capsys, first)
+    ws.head = follower["publication"]["head"]
+    last_base = later_base(ws, first_base, "later-2.txt")
+    last = post.take_in(ws, last_base)
+    post.land(ws, pr_head=last, tree=ws.refresh_tree, parents=(last_base, last))
+    closed(ws)
+    other = elsewhere(ws, monkeypatch)
+
+    # The original cycle is delivered only because every later commit is a proven refresh or that follow-up's source.
+    report = preview(ws, other)
+    delivery = report["delivery"]
+    assert delivery["status"] == "verified" and delivery["proof"] == "base_refresh_segments"
+    assert delivery["head"] == last and delivery["recorded_commits"] == source + [first, ws.head, last]
+    assert report["binding"]["recorded_commits"] == source and report["completion"] == {"status": "ready"}
+    opening, linked, closing = delivery["segments"]
+    assert [segment["kind"] for segment in delivery["segments"]] == ["refresh", "follow_up", "refresh"]
+    assert [(entry["id"], entry["parents"]) for entry in opening["commits"]] == [(first, [tip, first_base])]
+    assert opening["bases"] == [first_base]
+    assert [(entry["id"], entry["parents"]) for entry in closing["commits"]] == [(last, [ws.head, last_base])]
+    assert closing["bases"] == [last_base]
+    assert [entry["id"] for entry in linked["commits"]] == [ws.head]
+    assert linked["followers"] == [{"cycle": "cycle-3", "publication": follower["publication"]["digest"],
+                                    "commits": [ws.head]}]
+    assert all(entry["tree"] == real("rev-parse", f"{entry['id']}^{{tree}}", cwd=ws.root)
+               for segment in delivery["segments"] for entry in segment["commits"])
+    assert not receipt_names(ws)
+    receipt = append(ws, other, report["receipt_digest"])
+    assert receipt["mode"] == "recorded" and receipt["cycle_state"] == "completed"
+    stored = status(ws)
+    completion = stored["merge_completion"]
+    assert completion["proof"] == "base_refresh_segments" and completion["observation_digest"] == report["receipt_digest"]
+    assert completion["recorded_commits"] == source + [first, ws.head, last] and stored["state"] == "completed"
+    assert all(json.loads(ws.path.read_bytes())[key] == original[key] for key in FROZEN)
+    # The follow-up's own record sees one clean refresh on top of its tip, as the published follow-up did.
+    assert preview(ws, other, cycle_id="cycle-3")["delivery"]["proof"] == "base_refresh"
+
+    # A stored segment list that contradicts itself is refused offline, even with a recomputed digest.
+    directory = ws.core.cycle_dir(ws.root) / "evidence" / "cycle-1" / "post-delivery"
+    kept_path, = directory.glob("*.json")
+    kept = kept_path.read_bytes()
+
+    def wrong_base(value):
+        value["delivery"]["segments"][0]["bases"] = [last_base]
+
+    def wrong_publication(value):
+        value["delivery"]["segments"][1]["followers"][0]["publication"] = "a" * 64
+
+    def wrong_order(value):
+        value["delivery"]["segments"].reverse()
+
+    def wrong_parents(value):
+        value["delivery"]["segments"][2]["commits"][0]["parents"] = [first]
+
+    for change in (wrong_base, wrong_order, wrong_parents):
+        changed = json.loads(kept)
+        change(changed)
+        digest = ws.core.continuation_digest({key: changed[key] for key in ws.core.OBSERVATION_CORE})
+        changed["digest"] = digest
+        rival = directory / f"0001-{digest}.json"
+        kept_path.rename(rival)
+        rival.write_bytes(ws.core.amendment_bytes(changed))
+        assert ws.invoke("status", "--cycle-id", "cycle-1", "--json") == 1
+        assert "custody is invalid" in ws.capsys.readouterr().err
+        rival.rename(kept_path)
+    kept_path.write_bytes(kept)
+    # A well-formed but false follow-up digest has no shape contradiction: the completion's binding to the
+    # exact observation refuses it instead.
+    changed = json.loads(kept)
+    wrong_publication(changed)
+    digest = ws.core.continuation_digest({key: changed[key] for key in ws.core.OBSERVATION_CORE})
+    changed["digest"] = digest
+    rival = directory / f"0001-{digest}.json"
+    kept_path.rename(rival)
+    rival.write_bytes(ws.core.amendment_bytes(changed))
+    assert ws.invoke("status", "--cycle-id", "cycle-1", "--json") == 1
+    assert "observation binding" in ws.capsys.readouterr().err
+    rival.rename(kept_path)
+    kept_path.write_bytes(kept)
+    assert ws.invoke("status", "--cycle-id", "cycle-1", "--json") == 0
+    ws.capsys.readouterr()
+
+
+@bound
+def test_a_linked_follow_up_followed_by_a_clean_refresh_is_verified(published, monkeypatch, capsys):
+    ws = published
+    source = [entry["id"] for entry in json.loads(ws.path.read_text())["commits"]]
+    tip = ws.publication["head"]
+    follower = follow_up_on(ws, capsys, tip)
+    ws.head = follower["publication"]["head"]
+    base = later_base(ws, ws.base, "later.txt")
+    real("update-ref", "refs/remotes/origin/main", base, cwd=ws.root)
+    closing = post.take_in(ws, base)
+    post.land(ws, pr_head=closing, tree=ws.refresh_tree, parents=(base, closing))
+    closed(ws)
+    other = elsewhere(ws, monkeypatch)
+    report = preview(ws, other)
+    assert report["delivery"]["status"] == "verified" and report["delivery"]["proof"] == "base_refresh_segments"
+    assert [segment["kind"] for segment in report["delivery"]["segments"]] == ["follow_up", "refresh"]
+    assert report["delivery"]["recorded_commits"] == source + [ws.head, closing]
+    assert report["completion"] == {"status": "ready"}
+    assert append(ws, other, report["receipt_digest"])["cycle_state"] == "completed"
+    assert json.loads(ws.path.read_text())["merge_completion"]["proof"] == "base_refresh_segments"
+
+
+@bound
+@pytest.mark.parametrize("variant", ["edit-before-refresh", "edit-after-refresh", "resolved-refresh", "side-base"])
+def test_refresh_follow_up_refresh_refuses_unrecorded_or_unclean_history(published, monkeypatch, capsys, variant):
+    """Only proven refreshes and recorded follow-up source may sit between the published tip and the merged head."""
+    ws = published
+    first_base = later_base(ws, ws.base, "later.txt")
+    first = post.take_in(ws, first_base)
+    real("update-ref", "refs/remotes/origin/main", first_base, cwd=ws.root)
+    follower = follow_up_on(ws, capsys, first)
+    ws.head = follower["publication"]["head"]
+    if variant == "edit-before-refresh":
+        # An unrecorded single-parent commit between the follow-up and the last refresh.
+        ws.head = post.commit_tree(ws, post.tree_with(ws, f"{ws.head}^{{tree}}", replacements=[
+            ("tracked.txt", "Unrecorded edit\n")]), ws.head)
+    if variant == "resolved-refresh":
+        # The base rewrites the file the follow-up changed, and the conflict is resolved by hand.
+        base = post.commit_tree(ws, post.tree_with(ws, f"{first_base}^{{tree}}", replacements=[
+            ("tracked.txt", "Base change\n")]), first_base)
+        last = post.take_in(ws, base, tree=post.tree_with(ws, f"{ws.head}^{{tree}}", additions=[("hand", "x\n")]))
+    elif variant == "side-base":
+        # A real ancestor of the landing that is not on the protected first-parent line.
+        base = post.commit_tree(ws, f"{first_base}^{{tree}}", ws.base, first_base)
+        last = post.take_in(ws, base)
+    else:
+        base = later_base(ws, first_base, "later-2.txt")
+        last = post.take_in(ws, base)
+    if variant == "edit-after-refresh":
+        last = post.commit_tree(ws, ws.refresh_tree, last)
+    post.land(ws, pr_head=last, tree=ws.refresh_tree, parents=(base, last))
+    closed(ws)
+    other = elsewhere(ws, monkeypatch)
+    report = preview(ws, other)
+    assert report["native"]["status"] == "merged"
+    assert report["delivery"]["proof"] is None and "segments" not in report["delivery"]
+    assert report["completion"]["status"] == "pending" and not receipt_names(ws)
+
+
+@bound
+@pytest.mark.parametrize("closing", [31, 32])
+def test_refresh_follow_up_refresh_is_bounded_by_thirty_two_refreshes(published, monkeypatch, capsys, closing):
+    """One leading refresh plus the closing ones: 32 links in all verify, and the 33rd stays pending."""
+    ws = published
+    source = [entry["id"] for entry in json.loads(ws.path.read_text())["commits"]]
+    first_base = later_base(ws, ws.base, "later.txt")
+    first = post.take_in(ws, first_base)
+    real("update-ref", "refs/remotes/origin/main", first_base, cwd=ws.root)
+    follower = follow_up_on(ws, capsys, first)
+    ws.head = follower["publication"]["head"]
+    base, heads = first_base, []
+    for index in range(closing):
+        base = later_base(ws, base, f"later-{index}.txt")
+        heads.append(post.take_in(ws, base))
+        ws.head = ws.pr_head
+    post.land(ws, pr_head=heads[-1], tree=ws.refresh_tree, parents=(base, heads[-1]))
+    closed(ws)
+    other = elsewhere(ws, monkeypatch)
+    report = preview(ws, other)
+    if closing == 32:
+        assert report["delivery"]["status"] == "unverified" and report["completion"]["status"] == "pending"
+    else:
+        assert report["delivery"]["proof"] == "base_refresh_segments"
+        assert report["delivery"]["recorded_commits"] == source + [first, follower["publication"]["head"], *heads]
+        assert [segment["kind"] for segment in report["delivery"]["segments"]] == ["refresh", "follow_up", "refresh"]
+        assert len(report["delivery"]["segments"][2]["commits"]) == 31
+
+
+@pytest.mark.parametrize("case", ["verified", "unrecorded-edit", "ambiguous-claim", "unpublished-follow-up",
+                                  "foreign-source", "thirty-three-refreshes"])
+def test_refresh_follow_up_refresh_segments_in_disposable_store(cycle, monkeypatch, capsys, case):
+    """Exercise Git and the segment walker without nesting a publication sandbox."""
+    ws = post.transport(cycle, monkeypatch, capsys)
+    ws.tree = post.tree_with(ws, ws.base, replacements=[("tracked.txt", "Feature\n")])
+    ws.head = post.commit_tree(ws, ws.tree, ws.base)
+    tip = ws.head
+    first_base = later_base(ws, ws.base, "later.txt")
+    first = post.commit_tree(ws, post.clean_merge_tree(ws, first_base), ws.head, first_base)
+    ws.head = post.commit_tree(ws, post.tree_with(ws, f"{first}^{{tree}}", additions=[("follow.txt", "Correction\n")]),
+                               first)
+    followed = ws.head
+    base, heads = first_base, []
+    for index in range(32 if case == "thirty-three-refreshes" else 1):
+        base = later_base(ws, base, f"later-{index}.txt")
+        tree = post.clean_merge_tree(ws, base)
+        ws.head = post.commit_tree(ws, tree, ws.head, base)
+        heads.append(ws.head)
+    if case == "unrecorded-edit":
+        ws.head = post.commit_tree(ws, post.tree_with(ws, tree, additions=[("extra.txt", "Unrecorded\n")]), ws.head)
+    stored = json.loads(ws.path.read_bytes())
+    record = {**stored, "commits": [{"id": tip}], "completion_contract": CONTRACT,
+              "publication": {"head": tip, "digest": "a" * 64,
+                              "pull_request": {"number": NUMBER, "url": post.URL, "draft": True}}}
+    # The stored-record readers are covered above; here one validated follower is supplied directly.
+    follower = {"cycle_id": "cycle-3", "commits": [{"id": tip if case == "foreign-source" else followed}],
+                "git": {"head": first},
+                "delivery": {"branch": stored["delivery"]["branch"], "github": stored["delivery"]["github"],
+                             "follow_up": {"number": NUMBER, "published_head": first},
+                             "pull_request": {"number": NUMBER}},
+                "publication": {} if case == "unpublished-follow-up" else {"digest": "b" * 64}}
+    followers = [follower, {**follower, "cycle_id": "cycle-4"}] if case == "ambiguous-claim" else [follower]
+    monkeypatch.setattr(ws.core, "linked_followers", lambda root, selected, args: followers)
+    head = ws.head
+    post.land(ws, pr_head=head, tree=real("rev-parse", f"{head}^{{tree}}", cwd=ws.root), parents=(base, head))
+    closed(ws)
+    binding = ws.core.merge_observation_binding(record, None)
+    args = ws.core.parser().parse_args(observe(ws, "--preview"))
+    native, delivery, _ = ws.core.merge_observation_landing(ws.root, record, args, binding)
+    assert native["merge"] == ws.merge and native["head"] == head
+    if case == "verified":
+        assert delivery["status"] == "verified" and delivery["proof"] == "base_refresh_segments"
+        assert delivery["recorded_commits"] == [tip, first, followed, *heads]
+        assert [segment["kind"] for segment in delivery["segments"]] == ["refresh", "follow_up", "refresh"]
+    else:
+        assert delivery["status"] == "unverified" and delivery["proof"] is None and "segments" not in delivery
+
+
+def published_tip(ws, *, replacements=(("tracked.txt", "Feature\n"),), additions=()):
+    """A one-commit publication observed directly, without a publication sandbox."""
+    ws.tree = post.tree_with(ws, ws.base, replacements=list(replacements), additions=list(additions))
+    ws.head = post.commit_tree(ws, ws.tree, ws.base)
+    return {**json.loads(ws.path.read_bytes()), "commits": [{"id": ws.head}], "completion_contract": CONTRACT,
+            "publication": {"head": ws.head, "digest": "a" * 64,
+                            "pull_request": {"number": NUMBER, "url": post.URL, "draft": True}}}
+
+
+def recorded_follow_up(record, head, commits, cycle_id="cycle-3", digest="b" * 64):
+    """One linked follow-up supplied directly to the proof, as a validated stored record would be read."""
+    return {"cycle_id": cycle_id, "commits": [{"id": oid} for oid in commits], "git": {"head": head},
+            "delivery": {"branch": record["delivery"]["branch"], "github": record["delivery"]["github"],
+                         "follow_up": {"number": NUMBER, "published_head": head},
+                         "pull_request": {"number": NUMBER}},
+            "publication": {"digest": digest}}
+
+
+def landed(ws, head, base, tree=None):
+    """Place the landing on `base` and describe it natively."""
+    post.land(ws, pr_head=head, tree=tree or real("rev-parse", f"{head}^{{tree}}", cwd=ws.root), parents=(base, head))
+    closed(ws)
+
+
+def observed(ws, record):
+    """One direct observation from the disposable store."""
+    args = ws.core.parser().parse_args(observe(ws, "--preview"))
+    return ws.core.merge_observation_landing(ws.root, record, args, ws.core.merge_observation_binding(record, None))[:2]
+
+
+def linear(ws, tip, count):
+    """`count` single-parent commits on `tip`, written in one fast-import stream."""
+    chunks = []
+    for index in range(count):
+        parent = tip if not index else f":{index}"
+        chunks.append(f"commit refs/heads/probe-chain\nmark :{index + 1}\n"
+                      f"committer Synthetic <x@example.invalid> {1750000000 + index} +0000\ndata 1\nx\n"
+                      f"from {parent}\n\n")
+    post.git_input("fast-import", "--quiet", cwd=ws.root, text="".join(chunks) + "done\n")
+    listed = real("rev-list", "--first-parent", "--reverse", f"{tip}..refs/heads/probe-chain", cwd=ws.root).split()
+    assert len(listed) == count
+    return listed
+
+
+def test_segments_refuse_bases_off_the_protected_line_and_unsupported_landings(cycle, monkeypatch, capsys):
+    """Only protected history explains a refresh, and a landing the proof cannot classify stays pending."""
+    ws = post.transport(cycle, monkeypatch, capsys)
+    record = published_tip(ws)
+    tip = ws.head
+    followed = post.commit_tree(ws, post.tree_with(ws, tip, additions=[("follow.txt", "Correction\n")]), tip)
+    protected = later_base(ws, ws.base, "protected.txt")
+    ws.head = followed
+    clean = post.take_in(ws, protected)
+    outside = later_base(ws, ws.base, "outside-protected-line.txt")
+    # A sibling of the clean refresh: it imports a child of the cycle base that never reached the target.
+    wrong = post.take_in(ws, outside)
+    assert real("merge-base", outside, protected, cwd=ws.root) == ws.base
+    monkeypatch.setattr(ws.core, "linked_followers",
+                        lambda root, selected, args: [recorded_follow_up(record, tip, [followed])])
+
+    landed(ws, clean, protected)
+    assert observed(ws, record)[1]["proof"] == "base_refresh_segments"
+    # The landing's first parent is the cycle base, which never contained the imported commit.
+    landed(ws, wrong, ws.base)
+    assert observed(ws, record)[1]["status"] == "unverified"
+    # A landing with another tree, or with a first parent the head does not contain, is only a merged fact.
+    landed(ws, clean, protected, tree=post.tree_with(ws, clean, additions=[("landing.txt", "extra\n")]))
+    assert observed(ws, record)[1]["status"] == "unverified"
+    advanced = post.commit_tree(ws, f"{protected}^{{tree}}", protected)
+    landed(ws, clean, advanced)
+    assert observed(ws, record)[1]["status"] == "unverified"
+    landed(ws, wrong, protected)
+    assert observed(ws, record)[1]["status"] == "unverified"
+
+
+def test_segments_keep_a_change_the_target_duplicated_and_reverted(cycle, monkeypatch, capsys):
+    """Two clean refreshes can drop a published change; each refresh run must equal its direct merge."""
+    ws = post.transport(cycle, monkeypatch, capsys)
+    file, text = "only-in-the-original.txt", "Original publication feature\n"
+    record = published_tip(ws, additions=((file, text),))
+    tip = ws.head
+    followed = post.commit_tree(ws, post.tree_with(ws, tip, additions=[("follow.txt", "Correction\n")]), tip)
+    monkeypatch.setattr(ws.core, "linked_followers",
+                        lambda root, selected, args: [recorded_follow_up(record, tip, [followed])])
+
+    # Control: two later protected commits import cleanly in one run and keep the file.
+    first_base = later_base(ws, ws.base, "later-1.txt")
+    second_base = later_base(ws, first_base, "later-2.txt")
+    ws.head = followed
+    post.take_in(ws, first_base)
+    ws.head = ws.pr_head
+    kept = post.take_in(ws, second_base)
+    landed(ws, kept, second_base)
+    assert observed(ws, record)[1]["proof"] == "base_refresh_segments"
+    assert real("show", f"{kept}:{file}", cwd=ws.root) == text.strip()
+
+    # The target adds the same file, then reverts it. Each merge is clean, yet the file is gone,
+    # while the direct merge of the follow-up and the last base keeps it.
+    copied = post.commit_tree(ws, post.tree_with(ws, ws.base, additions=[(file, text)]), ws.base)
+    reverted = post.commit_tree(ws, f"{ws.base}^{{tree}}", copied)
+    ws.head = followed
+    post.take_in(ws, copied)
+    ws.head = ws.pr_head
+    dropped = post.take_in(ws, reverted)
+    direct = real("merge-tree", "--write-tree", followed, reverted, cwd=ws.root)
+    assert direct != ws.refresh_tree
+    assert file in real("ls-tree", "--name-only", direct, cwd=ws.root).splitlines()
+    assert file not in real("ls-tree", "--name-only", ws.refresh_tree, cwd=ws.root).splitlines()
+    landed(ws, dropped, reverted)
+    assert observed(ws, record)[1]["status"] == "unverified"
+
+
+def test_the_follow_up_walk_ends_at_the_pinned_head_within_its_budget(cycle, monkeypatch, capsys):
+    """A walk cut by its budget is no extension, an unretained commit stays pending, and the head ends the line."""
+    ws = post.transport(cycle, monkeypatch, capsys)
+    record = published_tip(ws)
+    tip = ws.head
+    recorded = linear(ws, tip, 1025)
+    base = later_base(ws, ws.base, "protected.txt")
+    for count in (1023, 1024, 1025):
+        ws.head = recorded[count - 1]
+        head = post.take_in(ws, base)
+        landed(ws, head, base)
+        followers = [recorded_follow_up(record, tip, recorded[:count])]
+        monkeypatch.setattr(ws.core, "linked_followers", lambda root, selected, args: followers)
+        native, delivery = observed(ws, record)
+        args = ws.core.parser().parse_args(observe(ws, "--preview"))
+        with ws.core.local_completion_git_context():
+            extension = ws.core.follow_up_extension(ws.root, ws.root, record, args, followers)
+        assert native["head"] == head and extension is None
+        if count <= 1024:
+            assert delivery["status"] == "verified" and delivery["proof"] == "base_refresh_segments"
+            assert delivery["recorded_commits"] == [tip, *recorded[:count], head]
+        else:
+            assert delivery["status"] == "unverified" and delivery["proof"] is None
+            assert "segments" not in delivery
+
+    # An unretained linked commit leaves its interval unprovable: pending, never an error. The line is no
+    # single refresh, so the earlier proofs cannot verify it.
+    ws.head = tip
+    followed = post.commit_tree(ws, post.tree_with(ws, tip, additions=[("follow.txt", "Correction\n")]), tip)
+    ws.head = followed
+    landed(ws, post.take_in(ws, base), base)
+    for claims in ([recorded_follow_up(record, tip, ["f" * 40])],
+                   [recorded_follow_up(record, tip, [followed]), recorded_follow_up(record, followed, ["f" * 40])]):
+        monkeypatch.setattr(ws.core, "linked_followers", lambda root, selected, args: claims)
+        assert observed(ws, record)[1]["status"] == "unverified"
+
+    # The pinned head ends the line: later records cannot speak for it.
+    ws.head = tip
+    first = post.take_in(ws, base)
+    final = post.commit_tree(ws, post.tree_with(ws, first, additions=[("follow.txt", "recorded\n")]), first)
+    landed(ws, final, base)
+    claims = [recorded_follow_up(record, first, [final])]
+    monkeypatch.setattr(ws.core, "linked_followers", lambda root, selected, args: claims)
+    assert observed(ws, record)[1]["proof"] == "base_refresh_segments"
+    after = post.commit_tree(ws, post.tree_with(ws, final, additions=[("after.txt", "not landed\n")]), final)
+    claims.append(recorded_follow_up(record, final, [after], cycle_id="later-1", digest="1" * 64))
+    assert observed(ws, record)[1]["proof"] == "base_refresh_segments"
+    claims.append(recorded_follow_up(record, final, [after], cycle_id="later-2", digest="2" * 64))
+    assert observed(ws, record)[1]["proof"] == "base_refresh_segments"
+
+
+def test_stored_segments_are_bounded_by_follow_up_commits(cycle, monkeypatch, capsys):
+    """Offline readers count follow-up commits, not the records that own them."""
+    ws = post.transport(cycle, monkeypatch, capsys)
+    record = published_tip(ws)
+    tip = ws.head
+    followed = post.commit_tree(ws, post.tree_with(ws, tip, additions=[("follow.txt", "Correction\n")]), tip)
+    base = later_base(ws, ws.base, "protected.txt")
+    ws.head = followed
+    landed(ws, post.take_in(ws, base), base)
+    monkeypatch.setattr(ws.core, "linked_followers",
+                        lambda root, selected, args: [recorded_follow_up(record, tip, [followed])])
+    native, delivery = observed(ws, record)
+    assert delivery["proof"] == "base_refresh_segments"
+    binding = ws.core.merge_observation_binding(record, None)
+    item = {"binding": binding, "native": native, "delivery": delivery,
+            "gates": ws.core.merge_observation_gates(record), "conditions": [],
+            "completion": {"status": "pending", "reason": "required_gates_pending"}}
+    assert ws.core.valid_segments_observation(item)
+    linked, closing = delivery["segments"]
+    entry = linked["commits"][0]
+    for total in (1024, 1025):
+        changed = json.loads(json.dumps(item))
+        segment = changed["delivery"]["segments"][0]
+        previous, extra = entry["parents"][0], []
+        for index in range(total - 1):
+            oid = hashlib.sha1(f"follow-up-{index}".encode()).hexdigest()
+            extra.append({"id": oid, "parents": [previous], "tree": entry["tree"]})
+            previous = oid
+        segment["commits"] = [*extra, {**entry, "parents": [previous]}]
+        owned = [piece["id"] for piece in segment["commits"]]
+        segment["followers"][0]["commits"] = owned
+        changed["delivery"]["recorded_commits"] = [*binding["recorded_commits"], *owned, closing["commits"][0]["id"]]
+        assert ws.core.valid_segments_observation(changed) is (total == 1024)
+
+
+def test_a_follow_up_record_is_taken_whole_or_not_at_all(cycle, monkeypatch, capsys):
+    """A last record that would cross the commit bound ends the walk without the proof, even at a pure pin."""
+    ws = post.transport(cycle, monkeypatch, capsys)
+    record = published_tip(ws)
+    tip = ws.head
+    recorded = linear(ws, tip, ws.core.MAX_FOLLOW_UP_COMMITS + 1)
+    # Two linked records reach the same pinned head: the bound is crossed by the last record or not at all.
+    for first, second in ((1, 1024), (1024, 1), (512, 512)):
+        head = recorded[first + second - 1]
+        landed(ws, head, ws.base)
+        claims = [recorded_follow_up(record, tip, recorded[:first]),
+                  recorded_follow_up(record, recorded[first - 1], recorded[first:first + second],
+                                      cycle_id="cycle-4", digest="c" * 64)]
+        monkeypatch.setattr(ws.core, "linked_followers", lambda root, selected, args: claims)
+        native, delivery = observed(ws, record)
+        assert native["head"] == head
+        within = first + second <= ws.core.MAX_FOLLOW_UP_COMMITS
+        args = ws.core.parser().parse_args(observe(ws, "--preview"))
+        with ws.core.local_completion_git_context():
+            extension = ws.core.follow_up_extension(ws.root, ws.root, record, args, claims)
+        assert (extension is not None) is within
+        if within:
+            assert delivery["status"] == "verified" and delivery["proof"] == "follow_up_extension"
+            assert delivery["recorded_commits"] == [tip, *recorded[:first + second]]
+        else:
+            assert delivery["status"] == "unverified" and delivery["proof"] is None
+            assert "segments" not in delivery
+
+
+@legacy
+def test_a_historical_record_never_gains_an_over_budget_observation(delivered, monkeypatch):
+    """The follow-up bound holds on the historical route, where a completion cannot recheck it."""
+    ws = delivered
+    post.deliver(ws)
+    historical = ws.path.read_bytes()
+    record = json.loads(historical)
+    tip = record["commits"][-1]["id"]
+    recorded = linear(ws, tip, ws.core.MAX_FOLLOW_UP_COMMITS + 1)
+    other = elsewhere(ws, monkeypatch)
+    for first, second in ((1, 1024), (512, 512)):
+        head = recorded[first + second - 1]
+        landed(ws, head, ws.base)
+        claims = [recorded_follow_up(record, tip, recorded[:first]),
+                  recorded_follow_up(record, recorded[first - 1], recorded[first:first + second],
+                                      cycle_id="cycle-4", digest="c" * 64)]
+        monkeypatch.setattr(ws.core, "linked_followers", lambda root, selected, args: claims)
+        report = preview(ws, other)
+        assert report["binding"]["kind"] == "historical_record"
+        assert report["completion"] == {"status": "already_completed", "route": "final_push"}
+        within = first + second <= ws.core.MAX_FOLLOW_UP_COMMITS
+        assert (report["delivery"]["status"] == "verified") is within
+        if within:
+            assert report["delivery"]["proof"] == "follow_up_extension"
+            receipt = append(ws, other, report["receipt_digest"])
+            assert receipt["mode"] == "recorded" and receipt["cycle_state"] == "completed"
+    assert ws.path.read_bytes() == historical
+    assert [item["delivery"]["status"] for item in status(ws)["observations"]] == ["verified"]
+
+
+@legacy
+def test_every_append_checks_a_verified_observation_against_its_proof(delivered, monkeypatch):
+    """Whatever route it takes, an observation that claims more commits than its proof allows is not stored."""
+    ws = delivered
+    post.deliver(ws)
+    historical = ws.path.read_bytes()
+    other = elsewhere(ws, monkeypatch)
+    extra = post.commit_tree(ws, post.tree_with(ws, ws.head, additions=[("extra.txt", "Later\n")]), ws.head)
+    landed(ws, extra, ws.base)
+    # Only the walk is replaced: the rest of the proof runs for real, and the append is what refuses.
+    monkeypatch.setattr(ws.core, "follow_up_extension",
+                        lambda *args, **kwargs: [extra] * (ws.core.MAX_FOLLOW_UP_COMMITS + 1))
+    report = preview(ws, other)
+    assert report["delivery"]["status"] == "verified" and report["delivery"]["proof"] == "follow_up_extension"
+    assert "do not match its proof" in post.rejected_argv(ws, observe(
+        ws, "--expected-receipt-digest", report["receipt_digest"], "--approval", "agent-confirmed"))
+    assert not receipt_names(ws) and ws.path.read_bytes() == historical
 
 
 @bound
@@ -701,15 +1653,21 @@ def test_enrolled_evidence_policy_freezes_its_applicability_with_the_publication
 
     # Completing later keeps that custody valid: it binds the frozen sections, not the completion fields.
     head, base = published["commits"][-1]["id"], published["git"]["head"]
-    receipt = {"digest": "c" * 64, "observed_at": helper.now(),
-               "binding": helper.merge_observation_binding(published, path.read_bytes()),
-               "completion": {"status": "ready"},
-               "native": {"pull_request": {key: publication["pull_request"][key] for key in ("number", "url")},
-                          "head": head, "merge": "a" * 40, "merge_parent": base, "target_branch": "main",
-                          "target_head": "b" * 40, "merged_at": external.MERGED_AT},
-               "delivery": {"proof": "unchanged_head",
-                            "recorded_commits": [entry["id"] for entry in published["commits"]]}}
-    assert helper.complete_publication(root, path, receipt) == {"cycle_state": "completed"}
+    native = {"status": "merged", "merged": True, "state": "closed",
+              "pull_request": {key: publication["pull_request"][key] for key in ("number", "url")},
+              "head": head, "merge": "a" * 40, "merge_parent": base, "target_branch": "main",
+              "target_head": "b" * 40, "merged_at": external.MERGED_AT}
+    delivery = {"status": "verified", "proof": "unchanged_head", "head": head, "reason": None,
+                "recorded_commits": [entry["id"] for entry in published["commits"]]}
+    monkeypatch.setattr(helper, "merge_observation_landing", lambda *_: (native, delivery, helper.now()))
+    argv = ["complete-external", "--cycle-id", published["cycle_id"], "--pr-number", "1",
+            "--expected-head", head, "--expected-merge", native["merge"]]
+    helper.merge_observation(helper.parser().parse_args([*argv, "--preview"]))
+    digest = json.loads(capsys.readouterr().out)["receipt_digest"]
+    helper.merge_observation(helper.parser().parse_args(
+        [*argv, "--expected-receipt-digest", digest, "--approval", "agent-confirmed"]))
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["cycle_state"] == "completed" and receipt["digest"] == digest
     completed = helper.read_cycle_record(root, path, historical=True)
     assert completed["state"] == "completed" and completed["completed_at"] == receipt["observed_at"]
     assert completed["merge_completion"]["publication_digest"] == publication["digest"]
