@@ -1,5 +1,6 @@
 """The read-only /handoff-relay skill stays bound to its Discovery contract."""
 
+import hashlib
 import re
 from pathlib import Path
 
@@ -15,6 +16,8 @@ COMMAND_DESCRIPTION = ("Find, compare and summarize work across OpenCode session
                        "task context, or preview one scoped question to another session. Read-only.")
 COMMAND_BODY = ("Use the skill tool to load `handoff-relay`, then execute it against the arguments below.\n"
                 "Do not answer from memory without loading the skill.\n\n$ARGUMENTS\n")
+# SHA-256 of the whitespace-flattened skill body. Any edit to the skill changes it and must update it here.
+SKILL_BODY_DIGEST = "bb8caf8b64d26f1a376bf064c6cb0d9209ffc55364676f515e337ba8aed0f76d"
 # Every span the skill may show in backticks: its three read-only lookups, their flags and result fields.
 ALLOWED = {
     "dbsctrctl session-relay search", "dbsctrctl session-relay task",
@@ -78,6 +81,10 @@ def test_skill_names_only_its_three_lookups():
     assert "dbsctrctl" not in prose and "session-relay" not in prose
     assert not OTHER_TOOLS.search(prose)
     assert "Sending is not available in this release" in body
+
+
+def test_skill_body_is_the_reviewed_text():
+    assert hashlib.sha256(flat(split_frontmatter(SKILL)[1]).encode()).hexdigest() == SKILL_BODY_DIGEST
 
 
 def test_descriptions_and_command_state_the_read_only_limit():
