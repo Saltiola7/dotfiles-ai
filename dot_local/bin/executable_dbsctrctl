@@ -30780,7 +30780,7 @@ def valid_segments_observation(item):
         return False
     width = len(native["head"]) if external_oid(native["head"]) else 0
     oid = lambda value: bool(width) and external_oid(value, width)
-    listed, kinds, refreshes, followers = [], [], 0, 0
+    listed, kinds, refreshes, linked = [], [], 0, 0
     for segment in segments:
         # Refresh runs and linked follow-up chains alternate; neither kind repeats beside itself.
         if (not isinstance(segment, dict) or segment.get("kind") not in ("refresh", "follow_up")
@@ -30818,13 +30818,14 @@ def valid_segments_observation(item):
                         or not isinstance(recorded, list) or not recorded or not all(oid(value) for value in recorded)):
                     return False
                 owned.extend(recorded)
-                followers += 1
+                linked += len(recorded)
             if owned != ids:
                 return False
         kinds.append(kind)
         listed.extend(commits)
     return ({"refresh", "follow_up"} <= set(kinds) and 1 <= refreshes <= MAX_BASE_REFRESHES
-            and followers <= MAX_FOLLOW_UP_COMMITS
+            # The bound counts follow-up commits, not the records that own them.
+            and linked <= MAX_FOLLOW_UP_COMMITS
             and accounted[:len(source)] == source and len(accounted) > len(source)
             and accounted[len(source):] == [entry["id"] for entry in listed]
             and len(set(accounted)) == len(accounted)
@@ -31153,17 +31154,23 @@ def follow_up_extension(root, store, record, args, followers=None):
     if followers is None:
         followers = linked_followers(root, record, args)
     extension, head = [], record["commits"][-1]["id"]
-    while head != args.expected_head and len(extension) < MAX_FOLLOW_UP_COMMITS:
-        # Each link is a validated record whose own readers proved its baseline; Git proves the interval.
-        follower = unique_follower(followers, head, args.pr_number)
-        if follower is None:
-            return None
-        expected = follow_up_source(follower)
-        if git(store, "rev-list", "--first-parent", "--reverse", f"{head}..{expected[-1]}").stdout.split() != expected:
-            return None
-        extension.extend(expected)
-        head = expected[-1]
-    return extension or None
+    try:
+        while head != args.expected_head and len(extension) < MAX_FOLLOW_UP_COMMITS:
+            # Each link is a validated record whose own readers proved its baseline; Git proves the interval.
+            follower = unique_follower(followers, head, args.pr_number)
+            if follower is None:
+                return None
+            expected = follow_up_source(follower)
+            if git(store, "rev-list", "--first-parent", "--reverse", f"{head}..{expected[-1]}").stdout.split() != expected:
+                return None
+            extension.extend(expected)
+            head = expected[-1]
+    except RuntimeError:
+        # An unretained linked commit cannot prove its interval. That stays pending; it is never an error.
+        return None
+    # Only a walk that ends exactly at the pinned head within its budget is this proof. A prefix cut by
+    # the budget belongs to another proof, or to none.
+    return extension if extension and head == args.expected_head else None
 
 
 def object_links(store, commits):
@@ -31181,16 +31188,21 @@ def base_refresh_segments(store, binding, native, followers):
     """Prove the line from a published tip to the merged head as clean target imports and linked follow-up source.
 
     Git alone proves each refresh: two parents, the preceding head first, a base that advances along the
-    protected first-parent line and never already contains the source, and the tree Git recomputes for
-    that merge. A head that a linked follow-up claims is never read as a refresh; its commits must be
-    that follow-up's recorded source.
+    protected first-parent line, never already contains the source and lies on the protected line that the
+    landing's first parent ends, and the tree Git recomputes for that merge. Each run of consecutive
+    refreshes must also equal the direct merge of the head it began at. A head that a linked follow-up
+    claims is never read as a refresh; its commits must be that follow-up's recorded source.
     """
     commits = binding["recorded_commits"]
     tip, head = commits[-1], native["head"]
     base, merge, number = native["merge_parent"], native["merge"], native["pull_request"]["number"]
     try:
+        # A landing the proof cannot classify is a merged fact that stays pending; it is never an error.
         if (lineage_git(store, "show", "-s", "--format=%P", merge).split() != [base, head]
                 or not on_first_parent_line(store, merge, native["target_head"])
+                or not lineage_ancestor(store, base, head)
+                or lineage_git(store, "rev-parse", f"{merge}^{{tree}}").strip()
+                != lineage_git(store, "rev-parse", f"{head}^{{tree}}").strip()
                 or lineage_git(store, "rev-parse", "--verify", f"{commits[0]}^1").strip() != binding["cycle_base"]):
             return None
         limit = MAX_BASE_REFRESHES + MAX_FOLLOW_UP_COMMITS + 1
@@ -31219,7 +31231,8 @@ def base_refresh_segments(store, binding, native, followers):
                                   "commits": expected})
                     owned.extend(expected)
                     cursor = expected[-1]
-                    follower = unique_follower(followers, cursor, number)
+                    # The pinned head ends the line: a later record cannot speak for it.
+                    follower = None if cursor == head else unique_follower(followers, cursor, number)
                 segments.append({"kind": "follow_up", "commits": object_links(store, owned), "followers": group})
                 kinds.append("follow_up")
                 listed.extend(owned)
@@ -31229,8 +31242,10 @@ def base_refresh_segments(store, binding, native, followers):
             if len(entry["parents"]) != 2 or entry["parents"][0] != cursor:
                 return None
             imported = entry["parents"][1]
-            if (not on_first_parent_line(store, prior_base, imported) or lineage_ancestor(store, imported, cursor)
-                    or lineage_ancestor(store, tip, imported)
+            # Each imported base advances from the previous one and lies on the protected first-parent
+            # line that the landing's own first parent ends.
+            if (not on_first_parent_line(store, prior_base, imported) or not on_first_parent_line(store, imported, base)
+                    or lineage_ancestor(store, imported, cursor) or lineage_ancestor(store, tip, imported)
                     or lineage_merge_tree(store, cursor, imported) != entry["tree"]):
                 return None
             if kinds[-1:] != ["refresh"]:
@@ -31247,6 +31262,17 @@ def base_refresh_segments(store, binding, native, followers):
     # Refreshes alone are the chain proof and follow-ups alone the extension; a longer run is out of bounds.
     if (cursor != head or len(set(kinds)) != 2 or refreshes > MAX_BASE_REFRESHES
             or len(listed) - refreshes > MAX_FOLLOW_UP_COMMITS):
+        return None
+    # Individually clean refreshes can drop a change the target duplicated and then reverted. Each run of
+    # consecutive refreshes must equal the direct merge of the head it began at and its last imported base.
+    try:
+        start = tip
+        for segment in segments:
+            if (segment["kind"] == "refresh"
+                    and lineage_merge_tree(store, start, segment["bases"][-1]) != segment["commits"][-1]["tree"]):
+                return None
+            start = segment["commits"][-1]["id"]
+    except RuntimeError:
         return None
     return {"segments": segments, "commits": listed}
 
