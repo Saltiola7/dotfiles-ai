@@ -80,6 +80,12 @@ follow-up walk exactly at the pinned head within its budget and stops there,
 and counts follow-up commits offline. The claimed-head rule governs the
 segment proof alone.
 
+A second review found one remaining defect: the walk took a whole follow-up
+record after checking its bound only before, so a last record could cross
+1,024 commits and still end at the pinned head. `f2f3f747` takes a record only
+when it fits the remaining budget, and every append now checks a verified
+observation's commit count against its proof, on the historical route as well.
+
 ## Service qualification after restart
 
 A completed Deploy or Operate record identifies one service activation.
