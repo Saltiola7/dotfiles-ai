@@ -1,5 +1,40 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## SHARED-LANDING-004 — Keep the tested merge across polls and restarts
+
+For #452, new offline claims use checkpoint v2. Before the first check,
+the local Git owner records the current member's exact merge and pins it
+with a private ref. Each call observes that commit at most once. Pending
+or unreadable evidence leaves it available for a later poll. A different
+commit with the same tree and parents cannot qualify it.
+
+Recovery verifies the authorized position even after the batch record
+advanced. Incomplete retention holds custody. Keep these records and refs
+through fixture retirement, including on rollback: v1 readers reject v2,
+and historical v1 claims still recover without pins.
+
+Discovery import `4f83eaef` on `c07d5935`; one Build Gate Commit for
+the helper, tests, fingerprint and this entry. Validation covers disposable
+Git pruning, interrupted and concurrent polls, sealed recovery, compatibility,
+compilation, scoped typing against baseline, performance and publication
+contracts. No exceptions or deployment. Intended delivery: supervised
+draft PR to `main`, complete at verified merge. Live producer, cross-clone
+exclusion and native merge-boundary qualification remain separate.
+
+Reconciled once onto the protected base before publication.
+The fingerprint is regenerated from the reconciled CLI, and all
+eight gates were re-recorded over the merged helper, fingerprint and
+this entry.
+
+An exact-head review before the merge found seven gaps in that
+retention. A linked follow-up closes them: one raw Git view for trial,
+checks, writer and recovery; a content-hash identity check; refusal of
+unsafe loose ref storage; a selection witness against a consistent swap;
+fail-closed record stores; an intent that is created, never replaced;
+checks over every retained position; and the outage response when the
+origin remote cannot be read. Its corrected head was reconciled
+once more with main, which had moved, before it was pushed.
+
 ## TICKET-JIRA-TERMINAL-001 — Select a Jira terminal outcome by resolution
 
 `b6cef618` imports the approved contract. `4e3350e4` lets Done and Won't Do

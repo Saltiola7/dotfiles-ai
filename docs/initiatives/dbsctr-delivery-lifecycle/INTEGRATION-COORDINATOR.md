@@ -231,6 +231,55 @@ material drift. Use a supervised GitHub draft PR to `main` with
 Publication, protected inclusion and later activation are distinct. No
 Discovery or fixture result grants a gate pass or live landing authority.
 
+#### Candidate persistence follow-up
+
+**#452 · `shared-landing-offline` · `SHARED-LANDING-004` · INT-126–INT-130.**
+Can a check started for X finish after the landing caller exits? On the
+source merged in #484, three calls selected three different merge commits
+with identical trees and parents. The gate correctly rejected a late result
+for the first commit. Rebuilding on every poll can therefore keep a valid
+result from ever matching. The [retention contract](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#candidate-retention-across-polls)
+extends the Git owner's existing claim. It needs neither a blocking producer
+nor receipt reuse.
+
+**Build acceptance, in addition to the cases above:**
+
+1. Start red in the disposable harness. Capture the actual gate request,
+   return pending, then retry in another process with a different Git
+   committer date. Require X on every poll. Expire reflogs and prune only
+   in the idle fixture to prove X remains reachable. Count detached member
+   trials separately from gate calls, writer invocations and ref movements.
+2. Construct Y with the same tree and ordered parents. A success for Y
+   must wait. A complete current reply for X must land X once. Repeat after
+   losing the writer response. Verify B is first selected on the proven X
+   and late C waits for a new generation.
+3. Interrupt between record and pin, after both and during observation.
+   Test missing, replaced, malformed and non-private records, a missing
+   or symbolic pin and a missing object. Inconsistent custody must hold;
+   a complete pair survives restart. Race two pollers. Recheck policy,
+   plan, source, base and ownership, including a change during observation.
+4. Separate an absent gate or initial fetch outage (no new selection) from
+   a failed observation or post-check fetch outage (retain the pair only).
+   Verify no authorization on either path. Exercise v1 pending recovery,
+   v1-only refusal of v2 and ordinary batch compatibility. Keep the existing
+   interruption tests aimed at the intended durable writes.
+5. The first exact-head review of the first publication
+   (`shared-landing-004-r1`) added, for the follow-up: one raw Git view for
+   trial, checks, writer and recovery, with no replacement object and no
+   automatic maintenance; a content-hash identity check; refusal of unsafe
+   loose ref storage; a selection witness against a consistent replacement
+   of both halves; fail-closed record stores; an intent that is created and
+   never replaced; checks over every retained position; and the outage
+   response when the origin remote cannot be read.
+
+One Lifecycle writer owns the same Build paths, critical-risk gates and
+verified-merge plan above. Serialize shared edits and the final refresh
+with the other landing owners. Regenerate the fingerprint from the final
+reconciled CLI. Dagger can develop its producer independently; the fixture
+only verifies Git's consumption of injected replies. Cross-clone exclusion
+and the GitHub pilot's rejection of a base change during the actual merge
+request remain prerequisites for their respective live paths.
+
 ### Runtime-adapter consolidation, 2026-11-12
 
 The operator now authorizes completing lifecycle/current-Actions adoption and

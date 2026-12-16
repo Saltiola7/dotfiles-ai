@@ -223,12 +223,13 @@ Cycle Records, session identities and raw evidence outside tracked content.
 | Ready inventory → frozen claim | One batch ID, owned worktree and full landing ref, original base and initial tip O, fresh monotonic generation, ordered list of 1–32 distinct full source refs and exact heads, policy, check plan and ordered preview digest. One immutable checkpoint covers only this selection. |
 | Claim → local exclusion | One active owner per landing ref and per source ref. In the common directory, key each source by canonical repository and full ref, **not** by head or batch ID. Bind the expected head, batch, generation and checkpoint in its marker. |
 | Later inventory → next claim | Derive a separate next-claim view from the existing durable completed deliveries, excluding frozen or already integrated branches. Deduplicate exact ref/head pairs. Rebuild after restart; do not create a second queue store. Recheck the selected order, eligibility and current tip on admission. |
-| Current member → injected evidence gate | Bind checkpoint, generation, position, landing ref, actual predecessor tip, frozen head, tested merge OID and ordered parents `[tip, head]`. Require exactly the current required checks, each with check ID, plan and definition digests, trusted producer, run, job, current attempt and conclusion `success`. Retain the evidence digest with the decision. |
+| Current member → retained candidate | For a polling claim, pin the exact merge on the verified predecessor before asking for evidence. Only the current position can select a candidate. |
+| Candidate → injected evidence gate | Bind checkpoint, generation, position, landing ref, actual predecessor tip, frozen head, tested merge OID and ordered parents `[tip, head]`. Require exactly the current required checks, each with check ID, plan and definition digests, trusted producer, run, job, current attempt and conclusion `success`. Retain the evidence digest with the decision. |
 | Gate → local ref writer → recovery | One outstanding member reservation binds the checkpoint, position, evidence, exact tested object and one-member preview to the existing old/new batch intent and unique operation identity. The matching drain seal proves writer exit. The verified recorded merge prefix determines the cursor and next base. |
 
 **Text Equivalent:** An immutable claim owns its sources until settlement.
-Later arrivals wait separately. The evidence producer tests just the next
-exact merge. Only its successful binding permits the local writer. A seal
+Later arrivals wait separately. Git retains the next exact merge while the
+producer checks it. Only its successful binding permits the local writer. A seal
 alone proves neither application nor success. The lifecycle owner maintains
 these bindings with the custody and check contracts.
 
@@ -238,23 +239,30 @@ The claimed fixture uses batch schema **3**, so an older `load_batch` must
 refuse it. Carry the existing open batch fields `batch_id`, `branch`,
 `base`, `worktree`, `sources`, `state`, `graphify`, `graphify_policy_set`,
 `github`, `created_at` and optional `updated_at` with their existing meanings.
-Add `generation` and `claim_digest` referring to one immutable v1 checkpoint.
-Only the internal fixture creates this version. Never silently migrate or
-downgrade a batch.
+Add `generation` and `claim_digest` referring to one immutable checkpoint.
+Only the internal fixture creates claimed state. New freezes use checkpoint
+**v2** with the same fields as v1. The version is covered by `claim_digest`:
+v1-only readers must refuse v2 before acting. Existing v1 generations retain
+their single-call evidence and recovery rules without requiring a pin. Never
+silently migrate or downgrade a batch or rewrite a checkpoint.
 Keep historical generations and evidence as private, immutable inputs;
 the authoritative cursor is the verified length of the new source prefix
 since `start_count`, not a second independently writable counter.
 
-| Private v1 record | Exact body fields (in addition to `schema_version: 1`) |
+| Private record | Exact body fields besides `schema_version` (1 unless specified) |
 |---|---|
-| Checkpoint | `repository`, `common_dir`, `batch_id`, `worktree`, `landing_ref`, `reference_base`, `initial_tip`, `start_count`, `generation`, `members` (ordered `{ref, head}`), `policy_digest`, `plan_digest`, `preview_digest` |
+| Checkpoint (1 or 2) | `repository`, `common_dir`, `batch_id`, `worktree`, `landing_ref`, `reference_base`, `initial_tip`, `start_count`, `generation`, `members` (ordered `{ref, head}`), `policy_digest`, `plan_digest`, `preview_digest` |
 | Exclusive marker | `repository`, `ref`, `head`, `batch_id`, `generation`, `claim_digest` |
+| Candidate (v2 checkpoint only) | `claim_digest`, `generation`, `position`, `landing_ref`, `base`, `head`, `tested_oid`, `tested_tree`, `tested_parents`, `plan_digest`, `member_preview_digest` |
+| Selection witness (v2 checkpoint only) | `claim_digest`, `generation`, `position`, `tested_oid`, `tested_tree` |
 | Qualification | `claim_digest`, `generation`, `position`, `landing_ref`, `base`, `head`, `tested_oid`, `tested_parents`, `plan_digest`, `checks` (one `{check_id, definition_digest, producer, run_id, job_id, attempt, conclusion}` per obligation) |
 | Member authorization | `claim_digest`, `generation`, `position`, `candidate`, `member_preview_digest`, `qualification_digest`, `intent_digest` |
 | Resolution | `claim_digest`, `generation`, `position`, `outcome`, `tip`, `authorization_digest`, `reason` |
 
 **Text Equivalent:** One checkpoint binds an ordered list and its markers.
-Each authorized attempt binds one qualification and one proposed intent.
+For v2 each selected position has one selection witness and one retained
+candidate, which can be observed many times. Each authorized attempt binds
+one qualification and one proposed intent.
 Resolutions retain the authorization digest for `landed`, `not_issued` or `not_applied`;
 use null only for a pre-effect `failed` or `invalidated` close, with a
 bounded reason code. The last landed position closes a successful claim.
@@ -279,6 +287,72 @@ pre-effect reservation. Never steal by age, change of head or process exit.
 Reject unsafe, corrupt, oversized, duplicate, unknown-version or inconsistent
 records without replacing them. Preserve existing preview, origin, clean
 worktree, source lineage, Graphify and publication guards.
+
+### Candidate retention across polls
+
+**Which commit can a later invocation land?** Repeating a detached merge
+can change its timestamp and object ID even when the tree and parents match.
+For a v2 checkpoint, keep the original commit **X** reachable until the
+disposable repository is retired. A stored object ID alone cannot protect
+the commit from Git pruning.
+
+1. Under the batch lock settle outstanding effects first. With no gate,
+   return `unavailable` before selecting anything. Check ownership, policy,
+   plan, source eligibility, reference base, verified tip and Graphify
+   admission. A failed fetch without confirmed drift returns
+   `unavailable / fetch_failed`; preserve any existing selection. An origin
+   remote that cannot be read is the same outage for either checkpoint
+   version: nothing is closed, and status reports `unavailable`.
+2. Key the selection by checkpoint digest and zero-based position. On first
+   selection only, build the one-member merge. In this durable order, write
+   the immutable selection witness under the batch claim's
+   `selections/<claim_digest>/<position>.json`, then the candidate under
+   `candidates/<claim_digest>/<position>.json`, then create the direct local
+   ref `refs/dbsctr/batch-candidates/<claim_digest>/<position>` at X only if
+   absent. Read all three back before the first observation. None of these
+   operations moves the landing ref. Never publish the retention ref.
+3. Verify the witness, the record and the ref against the checkpoint,
+   current member, one-member preview digest and predecessor. Require the
+   exact direct ref target X: a commit whose raw bytes hash to X in the
+   repository's object format, with the recorded tree and ordered parents
+   `[predecessor, head]`, and no Git replacement object for it. Trial merges,
+   these checks, the ref writer and recovery all use one raw Git view that
+   ignores replacement objects and runs no automatic maintenance, which
+   could rewrite the storage about to be inspected. Accept only owner-held
+   regular storage for the ref: no symlink, directory or extra link at its
+   loose path, and an unshared `packed-refs`. A partial or disagreeing set,
+   including interruption between writes, conflicting or unsafe state, or a
+   missing object holds custody for investigation. Evidence of a prior
+   selection is any surviving part, a candidate or selection directory that
+   already exists when a generation's first position is selected, or a
+   qualification or authorization at that position, settled or not; a store
+   that cannot be listed is never empty. Do not replace a survivor or
+   rebuild over such evidence.
+4. Pass the existing binding and plan to the injected gate once per call.
+   Return `waiting` or `unavailable` promptly when evidence is pending,
+   stale or unreadable. Release the lock between calls; retain X and all
+   markers. Reopen the same pair on retry or restart. Keep the gate payload
+   unchanged: tree and preview are local checks. A different policy or plan
+   cannot use X; refuse the mismatch without rebinding the frozen claim.
+5. Recheck custody, drift and the selected pair after a decisive reply,
+   before recording a failure or authorizing a write. Resolve an outstanding
+   intent against the selection for its **authorized position**, even if
+   the batch record already advanced. A retained object never substitutes
+   for current evidence, a new authorization or a matching drain seal.
+   Check again immediately before publishing the intent, and create it
+   without replacing any existing file.
+
+Every landed position keeps its complete set for exactly the merge that
+landed: each call verifies all earlier positions before the current one,
+and an unexposed generation with any trace at any position keeps its
+markers.
+
+The fixture retains at most one selection per evaluated position per
+generation, including after closure. A later generation cannot adopt an
+old selection. On rollback preserve the records and refs for a compatible
+reader. The
+validation owner decides whether executions can be reused under #453;
+this contract requires a fresh decision for X and works with reuse disabled.
 
 ### Member transitions and restart
 
@@ -307,17 +381,21 @@ proof to finish bookkeeping without dispatching another writer.
 |---|---|---|
 | A and B ready at O | One coordinator freezes `[A,B]` | Persist exactly that order and generation. Reject edits, duplicate or competing claims, stale writers and attempts to bypass custody with manual apply. |
 | The claim is open | C arrives or its notification repeats | C waits once for the next claim, including across restart. A and B retain their positions. |
+| A's candidate X is retained | The gate returns pending or the caller exits during observation | The next call asks about X again. No qualification, authorization, intent or landing follows from the incomplete observation. B has no candidate yet. |
+| A is waiting on X | A reply names Y with the same tree and parents | Wait for X. Keep the original pair and landing tip unchanged. |
+| X is retained | Both halves are replaced with an equivalent Y, other bytes are stored under X's name, or a replacement object exists for X | Hold with custody unchanged: the witness still names X, the raw bytes do not hash to X, or the replacement is refused. Nothing is rebuilt. |
 | Authorization is durable but the intent was never published | Under lock, the old batch and tip are unchanged, with no pending intent, seal, result or other sign of issuance | Record `not_issued` once. A fresh attempt needs a fresh authorization. Contradictory or missing custody holds for investigation. |
 | A is next | The gate verifies the exact no-ff merge T1 with parents `[O, headA]` | Persist the reservation and pending intent before invoking the writer once. Fast-forward the owned landing ref only. Verify T1 and the recorded prefix before advancing. |
 | A's response was lost | Restart finds the exact sealed intent and T1 | Reconcile the old record (`reconciled`) or confirm the new one (`already_committed`). Recover the same cursor once, including a crash between record replacement and cursor acknowledgement. Do not invoke the writer again. |
-| The matching seal proves exit | The old record and old tip still match | Record `not_applied`; recovery issues no write to the ref. Require a fresh preview, gate and reservation before any later apply. |
+| The matching seal proves exit | The old record and old tip still match | Record `not_applied`; recovery issues no write to the ref. Require a fresh preview, gate and reservation before any later apply. For v2 revalidate the preview against X; never replace X with a new trial. |
 | An intent exists | Authorization, seal, intent, owner, worktree, prefix or tip cannot be reconciled | Retain the claim, markers and pending evidence. No replay, next member, finalization, publication, cleanup or takeover. Neither an unchanged ref nor a matching tip without drainage proves the result. |
-| A is verified at T1 | B has green evidence at O, a stale attempt or another untrusted binding | Refuse without changing the batch or issuing a write. Pending or missing evidence also waits. Require new evidence on T1 for the original head. |
+| A is verified at T1 | B has green evidence at O, a stale attempt or another untrusted binding | Retain B's candidate at T1 for v2. Leave the batch record and landing ref unchanged. Pending or missing evidence also waits. Require new evidence on T1 for the original head. |
 | B qualifies on T1 | The verified merge T2 has parents `[T1, headB]` | Record B once, close the claim and release its markers after settlement. A fresh preview and generation on the **same owned ref** can select C at T2. Do not create a new batch from the protected base. |
 | B has a confirmed current failure or conflict | A has landed and no effect remains uncertain | Close with the failure, retain A, return B to its original task and leave C and other unlanded work eligible for fresh selection. No silent skip or compensation. |
 | A member changes, the reference base drifts or an outsider advances the landing ref | An owner attempts to continue | Invalidate the claim. Reconcile outstanding effects first. Require a fresh selection and checkpoint; never reinterpret an outside advance as an owned result. |
 
-**Text Equivalent:** At O only A may land. A verified T1, even after a lost
+**Text Equivalent:** At O only A may land. Waiting preserves its exact
+candidate without advancing the cursor. A verified T1, even after a lost
 reply, is the only next base for B. Uncertainty holds everyone in the claim;
 stale checks wait without spending a repair. A terminal failure retains the
 proven prefix. Late arrivals require a new claim. The lifecycle maintainer

@@ -149,8 +149,15 @@ class DVCCommandUnavailable(RuntimeError):
     """A sanitized DVC command failure, not evidence of unsafe output contents."""
 
 
+class ClaimSourceUnavailable(RuntimeError):
+    """The claim's origin remote cannot be read; drift and previews are unknown, not confirmed."""
+
+
 LOCAL_COMPLETION_GIT: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
     "local_completion_git", default=None)
+# One raw Git view for everything that reads or applies a frozen claim's retained candidate.
+BATCH_CLAIM_GIT: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "batch_claim_git", default=None)
 INITIATIVE_PUBLICATION_DEADLINE = contextvars.ContextVar("initiative_publication_deadline", default=None)
 FORGEJO_SYSTEMD_LOCATOR: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "forgejo_systemd_locator", default=None)
@@ -158,6 +165,25 @@ FORGEJO_SYSTEMD_LOCATOR: contextvars.ContextVar[str | None] = contextvars.Contex
 # Outside that service it is None and the lifecycle owner keeps its existing authentication.
 GITHUB_SERVICE_CREDENTIALS: contextvars.ContextVar[object | None] = contextvars.ContextVar(
     "github_service_credentials", default=None)
+
+
+@contextlib.contextmanager
+def batch_claim_git_context():
+    """One raw, unmodified Git view for every Git call of one claim operation.
+
+    Trial merges, retention checks, the ref writer and recovery must all see the same raw
+    commit: a repository-local replacement would otherwise be landed as another tree.
+    Automatic maintenance is off too, because a fetch that packs loose refs would rewrite
+    the storage a retention check is about to inspect.
+    """
+    token = BATCH_CLAIM_GIT.set({**GIT_REPOSITORY_ENV, "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1",
+                                 "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "gc.auto",
+                                 "GIT_CONFIG_VALUE_0": "0", "GIT_CONFIG_KEY_1": "maintenance.auto",
+                                 "GIT_CONFIG_VALUE_1": "false"})
+    try:
+        yield
+    finally:
+        BATCH_CLAIM_GIT.reset(token)
 
 
 def initiative_publication_timeout(default=None):
@@ -171,8 +197,10 @@ def initiative_publication_timeout(default=None):
 
 
 def git_environment(environment):
-    selected = LOCAL_COMPLETION_GIT.get()
-    return selected if selected is not None else environment
+    for selected in (LOCAL_COMPLETION_GIT.get(), BATCH_CLAIM_GIT.get()):
+        if selected is not None:
+            return selected
+    return environment
 
 
 @contextlib.contextmanager
@@ -472,7 +500,7 @@ def atomic_json(path, value):
     os.replace(temp, path)
 
 
-def private_json(path, value, *, strict=False):
+def private_json(path, value, *, strict=False, exclusive=False):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(path.parent, 0o700)
     descriptor, temporary = tempfile.mkstemp(dir=path.parent)
@@ -483,7 +511,11 @@ def private_json(path, value, *, strict=False):
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary, path)
+        if exclusive:
+            # Create only: an existing file is custody to investigate, never replaced.
+            os.link(temporary, path)
+        else:
+            os.replace(temporary, path)
         if strict:
             fsync_directory(path.parent)
         else:
@@ -25160,6 +25192,7 @@ def command_batch_publish(args):
 # in-process caller supplies the ordered members, policy, check plan and evidence
 # gate; an absent gate is unavailable before any admission, trial merge or provider.
 BATCH_CLAIM_RECORD = 1024 * 1024
+CLAIM_CHECKPOINT_VERSION = 2
 CLAIM_OUTCOMES = ("landed", "not_issued", "not_applied", "failed", "invalidated")
 
 
@@ -25249,6 +25282,12 @@ CLAIM_QUALIFICATION = {
 CLAIM_BINDING = {name: CLAIM_QUALIFICATION[name] for name in (
     "claim_digest", "generation", "position", "landing_ref", "base", "head", "tested_oid",
     "tested_parents", "plan_digest")}
+CLAIM_CANDIDATE = {"schema_version": claim_version, **CLAIM_BINDING, "tested_tree": claim_oid,
+                   "member_preview_digest": claim_digest}
+# Written before the candidate record and kept in its own directory: a pair that is replaced or
+# lost as a whole then disagrees with it.
+CLAIM_WITNESS = {"schema_version": claim_version, "claim_digest": claim_digest, "generation": claim_positive,
+                 "position": claim_count, "tested_oid": claim_oid, "tested_tree": claim_oid}
 CLAIM_OBSERVATION = {**CLAIM_CHECK, "current_run_id": claim_positive, "current_attempt": claim_positive}
 CLAIM_AUTHORIZATION = {
     "schema_version": claim_version, "claim_digest": claim_digest, "generation": claim_positive,
@@ -25265,7 +25304,8 @@ CLAIM_MARKER = {
     "batch_id": claim_batch, "generation": claim_positive, "claim_digest": claim_digest,
 }
 CLAIM_CHECKPOINT = {
-    "schema_version": claim_version, "repository": claim_text, "common_dir": claim_path,
+    "schema_version": lambda value: type(value) is int and value in (1, 2),
+    "repository": claim_text, "common_dir": claim_path,
     "batch_id": claim_batch, "worktree": claim_path, "landing_ref": claim_ref,
     "reference_base": claim_oid, "initial_tip": claim_oid, "start_count": claim_count,
     "generation": claim_positive, "members": (1, 32, {"ref": claim_source, "head": claim_oid}),
@@ -25313,13 +25353,23 @@ def batch_claim_digest_record(root, path, rule, label):
     return record
 
 
+def batch_claim_names(root, directory, label):
+    """Sorted record names; a store that cannot be listed is never treated as empty."""
+    managed_directory(root, directory)
+    if directory.lstat().st_mode & 0o077:
+        fail(f"claim {label} directory is unsafe")
+    try:
+        return sorted(name for name in os.listdir(directory) if name.endswith(".json"))
+    except OSError:
+        fail(f"claim {label} directory is unreadable")
+
+
 def batch_claim_records(root, directory, rule, label):
     """Every record of one kind in a deterministic order; an unsafe store is never skipped."""
     if not os.path.lexists(directory):
         return []
-    managed_directory(root, directory)
-    return [batch_claim_digest_record(root, path, rule, label)
-            for path in sorted(directory.glob("*.json"))]
+    return [batch_claim_digest_record(root, directory / name, rule, label)
+            for name in batch_claim_names(root, directory, label)]
 
 
 def batch_claim_markers(root):
@@ -25337,6 +25387,7 @@ def batch_claim_checkpoint(root, value):
             / f"{value['generation']}.json")
     checkpoint = batch_claim_load(root, path, CLAIM_CHECKPOINT, "checkpoint")
     if (continuation_digest(checkpoint) != value["claim_digest"]
+            or checkpoint["generation"] != value["generation"]
             or checkpoint["batch_id"] != value["batch_id"]
             or checkpoint["worktree"] != value["worktree"]
             or checkpoint["landing_ref"] != f"refs/heads/{value['branch']}"
@@ -25345,6 +25396,17 @@ def batch_claim_checkpoint(root, value):
             or checkpoint["common_dir"] != str(common_git_dir(root).resolve())
             or not 0 <= len(value["sources"]) - checkpoint["start_count"] <= len(checkpoint["members"])):
         fail("claim checkpoint does not match its batch record")
+    if checkpoint["schema_version"] == 2:
+        start = checkpoint["start_count"]
+        if not all(isinstance(item, dict) and set(item) == {"branch", "sha", "merge"} for item in value["sources"]):
+            fail("claim checkpoint source prefix is invalid")
+        initial = value["sources"][start - 1]["merge"] if start else value["base"]
+        sources = [[item["ref"].removeprefix("refs/heads/"), item["head"]] for item in checkpoint["members"]]
+        prefix = [[item["branch"], item["sha"]] for item in value["sources"][start:]]
+        if (checkpoint["initial_tip"] != initial
+                or checkpoint["preview_digest"] != batch_claim_preview(root, value, value["base"], initial, sources)
+                or prefix != sources[:len(prefix)]):
+            fail("claim checkpoint does not match its preview or source prefix")
     return checkpoint
 
 
@@ -25418,21 +25480,65 @@ def batch_claim_release_all(root, checkpoint, exposed=True):
         batch_claim_release(root, checkpoint, batch_claim_marker(checkpoint, member), exposed)
 
 
+def batch_claim_pin(root, ref):
+    """Where a retention ref lives: 'absent', 'loose' or 'packed'. Unsafe storage fails.
+
+    Unlike for-each-ref, show-ref --exists tells absence from a dangling symref or a broken
+    ref. Git's own dangling symrefs are custody to hold; a symlink, a directory or an extra
+    link at the loose path is not storage this owner accepts.
+    """
+    common = common_git_dir(root)
+    loose, current = None, common
+    for part in PurePosixPath(ref).parts:
+        current = current / part
+        try:
+            details = current.lstat()
+        except FileNotFoundError:
+            break
+        if current == common / ref:
+            loose = details
+            break
+        if stat.S_ISLNK(details.st_mode) or not stat.S_ISDIR(details.st_mode) or details.st_uid != os.getuid():
+            fail("claim candidate ref storage is unsafe")
+    with local_completion_git_context():
+        present = git(root, "show-ref", "--exists", ref, check=False).returncode != 2
+    packed = common / "packed-refs"
+    if present and loose is None and os.path.lexists(packed):
+        loose = packed.lstat()  # A packed ref is valid only in one owner-held, unshared file.
+    if loose is not None and (not stat.S_ISREG(loose.st_mode) or loose.st_nlink != 1
+                              or loose.st_uid != os.getuid() or loose.st_mode & 0o022):
+        fail("claim candidate ref storage is unsafe")
+    return "absent" if not present else "loose" if os.path.lexists(common / ref) else "packed"
+
+
+def batch_claim_selection(root, claims, claim, members):
+    """Any trace of a candidate for one claim: a store directory, or a ref at any position."""
+    if any(os.path.lexists(claims / kind / claim) for kind in ("candidates", "selections")):
+        return True
+    with local_completion_git_context():
+        return any(git(root, "show-ref", "--exists", f"refs/dbsctr/batch-candidates/{claim}/{position}",
+                       check=False).returncode != 2 for position in range(members))
+
+
 def batch_claim_unwind(root, value):
     """Release markers of a newer generation that was never exposed or issued any effect."""
     claims = batch_claim_root(root, value["batch_id"])
     directory = claims / "checkpoints"
     if not os.path.lexists(directory):
         return
-    managed_directory(root, directory)
-    for path in sorted(directory.glob("*.json")):
-        if re.fullmatch(r"[1-9][0-9]*", path.stem) is None:
+    for name in batch_claim_names(root, directory, "checkpoint"):
+        if re.fullmatch(r"[1-9][0-9]*", name.removesuffix(".json")) is None:
             fail("claim checkpoint name is invalid")
-        if int(path.stem) <= value.get("generation", 0):
+        if int(name[:-5]) <= value.get("generation", 0):
             continue  # The record already names this generation, so it was exposed.
-        checkpoint = batch_claim_load(root, path, CLAIM_CHECKPOINT, "checkpoint")
+        checkpoint = batch_claim_load(root, directory / name, CLAIM_CHECKPOINT, "checkpoint")
+        claim = continuation_digest(checkpoint)
+        # Even one half of a selection at any position proves this was more than an interrupted acquisition.
+        if checkpoint["schema_version"] == 2 and batch_claim_selection(
+                root, claims, claim, len(checkpoint["members"])):
+            fail("unexposed claim has candidate custody")
         if checkpoint["batch_id"] != value["batch_id"] or any(
-                record["claim_digest"] == continuation_digest(checkpoint)
+                record["claim_digest"] == claim
                 for kind, rule in CLAIM_KINDS.items()
                 for record in batch_claim_records(root, claims / kind, rule, kind[:-1])):
             fail("unexposed claim has effect records")
@@ -25525,7 +25631,7 @@ def batch_claim_plan(plan, policy):
     return digests
 
 
-def batch_claim_freeze(root, identifier, members, policy, plan):
+def batch_claim_freeze_in_view(root, identifier, members, policy, plan):
     """Freeze one ordered selection after a clean full trial; later work waits for the next claim."""
     plan_digest, policy_digest = batch_claim_plan(plan, policy)
     if not claim_valid(members, (1, 32, {"ref": claim_source, "head": claim_oid})) or len(
@@ -25562,21 +25668,18 @@ def batch_claim_freeze(root, identifier, members, policy, plan):
         preview_batch_merges(root, identifier, tip, source_heads)
         batch_graphify_admission(root, value, source_heads)
         directory = claims / "checkpoints"
-        if os.path.lexists(directory):
-            managed_directory(root, directory)
-            generations = [path.stem for path in directory.glob("*.json")]
-        else:
-            generations = []
+        generations = ([name.removesuffix(".json") for name in batch_claim_names(root, directory, "checkpoint")]
+                       if os.path.lexists(directory) else [])
         if any(re.fullmatch(r"[1-9][0-9]*", name) is None for name in generations):
             fail("claim checkpoint name is invalid")
         checkpoint = {
-            "schema_version": 1, "repository": value["github"]["repository"].casefold(),
+            "schema_version": CLAIM_CHECKPOINT_VERSION, "repository": value["github"]["repository"].casefold(),
             "common_dir": str(common_git_dir(root).resolve()), "batch_id": identifier,
             "worktree": value["worktree"], "landing_ref": f"refs/heads/{value['branch']}",
             "reference_base": value["base"], "initial_tip": tip, "start_count": len(value["sources"]),
             "generation": max(map(int, generations), default=0) + 1, "members": members,
             "policy_digest": policy_digest, "plan_digest": plan_digest,
-            "preview_digest": batch_preview_digest(root, value, value["base"], tip,
+            "preview_digest": batch_claim_preview(root, value, value["base"], tip,
                                                    [[name, sha] for name, sha, _ in source_heads]),
         }
         batch_claim_store(root, directory / f"{checkpoint['generation']}.json", checkpoint)
@@ -25599,6 +25702,12 @@ def batch_claim_freeze(root, identifier, members, policy, plan):
                 "preview_digest": checkpoint["preview_digest"]}
 
 
+def batch_claim_freeze(root, identifier, members, policy, plan):
+    """Freeze under the raw Git view that later polls, the writer and recovery all use."""
+    with batch_claim_git_context():
+        return batch_claim_freeze_in_view(root, identifier, members, policy, plan)
+
+
 def batch_claim_close(root, checkpoint, position, outcome, reason, tip):
     """Close an open claim before any further effect and release its sources after settlement."""
     resolution = {"schema_version": 1, "claim_digest": continuation_digest(checkpoint),
@@ -25609,6 +25718,126 @@ def batch_claim_close(root, checkpoint, position, outcome, reason, tip):
     batch_claim_release_all(root, checkpoint)
     return {"batch_id": checkpoint["batch_id"], "generation": checkpoint["generation"], "status": "closed",
             "outcome": outcome, "reason": reason, "position": position}
+
+
+def batch_claim_preview(root, value, base, tip, sources):
+    """The preview digest; an origin remote that cannot be read is unknown, not a confirmed mismatch."""
+    if git(root, "remote", "get-url", "origin", check=False).returncode:
+        raise ClaimSourceUnavailable("claim origin remote is unavailable")
+    return batch_preview_digest(root, value, base, tip, sources)
+
+
+def batch_claim_commit_hash(root, oid):
+    """Hash of the raw commit bytes in the repository's object format; None when unreadable."""
+    with local_completion_git_context():
+        child = subprocess.Popen(["git", "cat-file", "commit", oid], cwd=root, env=git_environment(INSPECT_ENV),
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 start_new_session=True)
+        output, errors = preservation_output(child, limit=1024 * 1024, timeout=5)
+        if child.returncode or errors.strip():
+            return None
+        algorithm = lineage_git(root, "rev-parse", "--show-object-format").strip()
+    if algorithm not in ("sha1", "sha256"):
+        return None
+    return hashlib.new(algorithm, b"commit %d\0" % len(output) + output).hexdigest()
+
+
+def batch_claim_candidate(root, value, checkpoint, position, *, trial_heads=None, expected_oid=None,
+                          retained=False, previewed=True):
+    """Read and verify the selection at one position.
+
+    The current position may build a missing pair from admitted trial heads. An earlier
+    position must already be complete, and any surviving record at this position forbids a
+    rebuild. The one-member preview needs the origin remote; a caller that could not read
+    it verifies everything else and confirms no drift.
+    """
+    member = checkpoint["members"][position]
+    source, head = member["ref"].removeprefix("refs/heads/"), member["head"]
+    claim = value["claim_digest"]
+    index = checkpoint["start_count"] + position
+    tip = value["sources"][index - 1]["merge"] if index else value["base"]
+    preview = (batch_claim_preview(root, value, value["base"], tip, [[source, head]]) if previewed else None)
+    binding = {"claim_digest": claim, "generation": value["generation"], "position": position,
+               "landing_ref": checkpoint["landing_ref"], "base": tip, "head": head,
+               "tested_parents": [tip, head], "plan_digest": checkpoint["plan_digest"]}
+
+    if checkpoint["schema_version"] == 1:
+        # Historical callers qualified a single trial and recovered without a retention ref.
+        if expected_oid is None:
+            if trial_heads is None:
+                return None
+            expected_oid, _entries = preview_batch_merges(root, value["batch_id"], tip, trial_heads)
+        return {**binding, "tested_oid": expected_oid}, preview
+
+    claims = batch_claim_root(root, value["batch_id"])
+    directory, witnesses = claims / "candidates" / claim, claims / "selections" / claim
+    path, ref = directory / f"{position}.json", f"refs/dbsctr/batch-candidates/{claim}/{position}"
+    witness = witnesses / f"{position}.json"
+    # Surviving records at this position, settled or not, still name the object that was selected.
+    prior = [item for item in batch_claim_records(
+        root, claims / "qualifications", CLAIM_QUALIFICATION, "qualification")
+        if item["claim_digest"] == claim and item["position"] == position]
+    linked = [item for item in batch_claim_records(
+        root, claims / "authorizations", CLAIM_AUTHORIZATION, "authorization")
+        if item["claim_digest"] == claim and item["position"] == position]
+    state = batch_claim_pin(root, ref)
+    selected, attested = os.path.lexists(path), os.path.lexists(witness)
+    if not selected:
+        if (retained or expected_oid is not None or prior or linked or state != "absent" or attested
+                or (index == checkpoint["start_count"] and (os.path.lexists(directory) or os.path.lexists(witnesses)))):
+            fail("claim candidate retention is incomplete")
+        if trial_heads is None:
+            return None
+        expected_oid, _entries = preview_batch_merges(root, value["batch_id"], tip, trial_heads)
+        with local_completion_git_context():
+            tree = lineage_git(root, "rev-parse", "--verify", expected_oid + "^{tree}").strip()
+        # Durable order of a first selection: its witness, then the record, then the ref.
+        for item in (claims / "selections", witnesses, claims / "candidates", directory):
+            created = not os.path.lexists(item)
+            managed_directory(root, item, create=True)
+            if created:
+                os.chmod(item, 0o700)  # Owner-only storage never depends on the caller's umask.
+        batch_claim_store(root, witness, {"schema_version": 1, "claim_digest": claim,
+                                          "generation": value["generation"], "position": position,
+                                          "tested_oid": expected_oid, "tested_tree": tree})
+        batch_claim_store(root, path, {"schema_version": 1, **binding, "tested_oid": expected_oid,
+                                       "tested_tree": tree, "member_preview_digest": preview})
+        with local_completion_git_context():
+            lineage_git(root, "update-ref", "--no-deref", ref, expected_oid, "0" * len(expected_oid))
+        selected, attested = os.path.lexists(path), os.path.lexists(witness)
+    for item in (claims / "selections", witnesses, claims / "candidates", directory):
+        if os.path.lexists(item) and item.lstat().st_mode & 0o077:
+            fail("claim candidate directory is unsafe")
+    record = batch_claim_load(root, path, CLAIM_CANDIDATE, "candidate")
+    oid, tree = record["tested_oid"], record["tested_tree"]
+    if not attested:
+        fail("claim candidate retention is incomplete")  # The witness is written first; a lone record was replaced.
+    proof = batch_claim_load(root, witness, CLAIM_WITNESS, "selection witness")
+    if any(proof[name] != record[name] for name in CLAIM_WITNESS if name != "schema_version"):
+        fail("claim candidate does not match its selection witness")
+    request = {**binding, "tested_oid": oid}
+    if ((expected_oid is not None and oid != expected_oid)
+            or (previewed and record["member_preview_digest"] != preview)
+            or any(record[key] != item for key, item in binding.items())
+            or any({key: item[key] for key in CLAIM_BINDING} != request for item in prior)
+            or any(item["candidate"] != oid for item in linked)):
+        fail("claim candidate does not match the frozen member")
+    # Both halves are read back on every call. The ref must name a commit whose raw bytes hash
+    # to that name, with the recorded tree and ordered parents, and no replacement object.
+    try:
+        with local_completion_git_context():
+            fields = "%(refname) %(objectname) %(objecttype) %(symref) %(tree) %(parent)"
+            actual = lineage_git(root, "for-each-ref", "--format=" + fields, ref).split()
+            replacements = lineage_git(root, "for-each-ref", "--format=%(refname)", "refs/replace/").split()
+            valid = (actual == [ref, oid, "commit", tree, tip, head]
+                     and lineage_git(root, "cat-file", "-t", tree).strip() == "tree"
+                     and f"refs/replace/{oid}" not in replacements
+                     and batch_claim_commit_hash(root, oid) == oid)
+    except RuntimeError:
+        valid = False
+    if not valid:
+        fail("claim candidate retention ref or commit is invalid")
+    return request, preview
 
 
 def batch_claim_settle(root, path, value, checkpoint):
@@ -25633,6 +25862,16 @@ def batch_claim_settle(root, path, value, checkpoint):
         return [item for item in resolutions
                 if item["authorization_digest"] == continuation_digest(authorization)]
 
+    def verify_candidate(old, authorization):
+        qualification = batch_claim_digest_record(
+            root, claims / "qualifications" / f"{authorization['qualification_digest']}.json",
+            CLAIM_QUALIFICATION, "qualification")
+        binding, preview = batch_claim_candidate(root, old, checkpoint, authorization["position"],
+                                                 expected_oid=authorization["candidate"])
+        if (authorization["member_preview_digest"] != preview
+                or {name: qualification[name] for name in CLAIM_BINDING} != binding):
+            fail("claim intent, authorization or qualification do not match")
+
     if os.path.lexists(pending):
         # An intent, a seal or a matching tip alone proves nothing without its authorization.
         intent = batch_read_pending(root, pending, value)
@@ -25642,9 +25881,6 @@ def batch_claim_settle(root, path, value, checkpoint):
         if len(matches) != 1 or len(settled(matches[0])) > 1:
             fail("claim intent has no single matching authorization")
         authorization = matches[0]
-        qualification = batch_claim_digest_record(
-            root, claims / "qualifications" / f"{authorization['qualification_digest']}.json",
-            CLAIM_QUALIFICATION, "qualification")
         if authorization["position"] >= len(checkpoint["members"]):
             fail("claim authorization position is outside the frozen members")
         member = checkpoint["members"][authorization["position"]]
@@ -25659,15 +25895,9 @@ def batch_claim_settle(root, path, value, checkpoint):
                              "merge": authorization["candidate"]}
                 or {name: item for name, item in new.items() if name not in unchanged}
                 != {name: item for name, item in old.items() if name not in unchanged}
-                or authorization["member_preview_digest"] != intent["body"]["preview"]
-                or {name: qualification[name] for name in CLAIM_BINDING} != {
-                    "claim_digest": claim, "generation": value["generation"],
-                    "position": authorization["position"], "landing_ref": checkpoint["landing_ref"],
-                    "base": batch_source_tip(old), "head": member["head"],
-                    "tested_oid": authorization["candidate"],
-                    "tested_parents": [batch_source_tip(old), member["head"]],
-                    "plan_digest": checkpoint["plan_digest"]}):
+                or authorization["member_preview_digest"] != intent["body"]["preview"]):
             fail("claim intent, authorization or qualification do not match")
+        verify_candidate(old, authorization)
         status, _record, _intent = batch_pending_outcome(root, path, pending, value, worktree)
         if status == "not_applied":
             resolve(authorization, status, batch_source_tip(old), "writer_exited_without_effect")
@@ -25676,9 +25906,10 @@ def batch_claim_settle(root, path, value, checkpoint):
         batch_finish_intent(pending)
         return status
     unresolved = [item for item in authorizations if not settled(item)]
+    position = len(value["sources"]) - checkpoint["start_count"]
     if (len(unresolved) > 1
-            or any(item["generation"] != value["generation"] or item["position"] != len(
-                value["sources"]) - checkpoint["start_count"] for item in unresolved)):
+            or any(item["generation"] != value["generation"] or item["position"] != position
+                   or position >= len(checkpoint["members"]) for item in unresolved)):
         fail("claim authorization has no matching outcome")
     if os.path.lexists(batch_drained_path(pending)):
         if unresolved:
@@ -25689,6 +25920,8 @@ def batch_claim_settle(root, path, value, checkpoint):
     if not unresolved:
         return None
     validate_batch_tip(worktree, value)
+    if checkpoint["schema_version"] == 2:
+        verify_candidate(value, unresolved[0])
     resolve(unresolved[0], "not_issued", batch_source_tip(value), "authorization_without_intent")
     return "not_issued"
 
@@ -25775,7 +26008,20 @@ def batch_claim_hold(identifier, position):
 
 
 def batch_claim_land(root, identifier, policy, plan, gate):
-    """Settle any outstanding member, then land at most one exact tested merge."""
+    """Settle any outstanding member, then land at most one exact tested merge.
+
+    Every Git call runs under one raw view. An origin remote that cannot be read is an
+    outage, never a confirmed change: the same member waits, as the older helpers answer.
+    """
+    with batch_claim_git_context():
+        try:
+            return batch_claim_land_in_view(root, identifier, policy, plan, gate)
+        except ClaimSourceUnavailable:
+            return {"batch_id": identifier, "status": "unavailable", "reason": "fetch_failed"}
+
+
+def batch_claim_land_in_view(root, identifier, policy, plan, gate):
+    """One landing attempt under the claim's raw Git view."""
     plan_digest, policy_digest = batch_claim_plan(plan, policy)
     with batch_lock(root, identifier) as descriptor:
         path, value = load_batch(root, identifier)
@@ -25801,6 +26047,11 @@ def batch_claim_land(root, identifier, policy, plan, gate):
         if state["status"] == "closed":
             batch_claim_release_all(root, checkpoint)
             return {"batch_id": identifier, "generation": value["generation"], **state}
+        if checkpoint["schema_version"] == 2:
+            # Every landed position keeps a complete pair for exactly the merge that landed.
+            for earlier in range(position):
+                batch_claim_candidate(root, value, checkpoint, earlier, retained=True,
+                                      expected_oid=value["sources"][checkpoint["start_count"] + earlier]["merge"])
         if gate is None:
             # Unqualified input is unavailable before admitting work or touching a provider.
             return {"batch_id": identifier, "status": "unavailable"}
@@ -25810,23 +26061,24 @@ def batch_claim_land(root, identifier, policy, plan, gate):
         batch_claim_guard(root, worktree, value, checkpoint)
         reason, record = batch_claim_drift(root, worktree, value, checkpoint, position)
         tip = batch_source_tip(value)
-        if reason == "fetch_failed":
-            return batch_claim_hold(identifier, position)
         if reason is not None:
+            if checkpoint["schema_version"] == 2:
+                # A broken local pin can itself cause a fetch failure. Never close over partial
+                # custody, and do not need the origin remote, which may be the fault, to see that.
+                batch_claim_candidate(root, value, checkpoint, position, previewed=False)
+            if reason == "fetch_failed":
+                return batch_claim_hold(identifier, position)
             # Reconcile first, then close: an outside advance is never an owned result.
             return batch_claim_close(root, checkpoint, position, "invalidated", reason, tip)
         validate_batch_tip(worktree, value)
-        heads = [(member["ref"].removeprefix("refs/heads/"), member["head"], record)]
+        source = member["ref"].removeprefix("refs/heads/")
+        heads = [(source, member["head"], record)]
+        incoming = batch_graphify_admission(root, value, heads)
         try:
-            candidate, entries = preview_batch_merges(root, identifier, tip, heads)
+            request, preview = batch_claim_candidate(root, value, checkpoint, position, trial_heads=heads)
         except BatchTrialConflict:
             return batch_claim_close(root, checkpoint, position, "failed", "conflict", tip)
-        incoming = batch_graphify_admission(root, value, heads)
-        request = {
-            "claim_digest": value["claim_digest"], "generation": value["generation"], "position": position,
-            "landing_ref": checkpoint["landing_ref"], "base": tip, "head": member["head"],
-            "tested_oid": candidate, "tested_parents": [tip, member["head"]], "plan_digest": plan_digest,
-        }
+        candidate = request["tested_oid"]
         try:
             reply = gate(json.loads(json.dumps(request)), json.loads(json.dumps(plan)))
         except Exception:
@@ -25837,23 +26089,30 @@ def batch_claim_land(root, identifier, policy, plan, gate):
             # Stale, pending or missing evidence waits without spending a repair.
             return {"batch_id": identifier, "status": decision, "position": position}
         # A slow producer returns to a changed world: act only on what was just rechecked.
+        if (load_batch(root, identifier)[1] != value or batch_claim_checkpoint(root, value) != checkpoint
+                or batch_claim_unsettled(root, path, value) or batch_claim_state(root, value, checkpoint) != state
+                or batch_claim_plan(plan, policy) != (plan_digest, policy_digest)):
+            fail("claim custody, policy or check plan changed during observation")
         batch_claim_guard(root, worktree, value, checkpoint)
-        reason, _record = batch_claim_drift(root, worktree, value, checkpoint, position)
+        reason, current = batch_claim_drift(root, worktree, value, checkpoint, position)
+        if checkpoint["schema_version"] == 2:
+            batch_claim_candidate(root, value, checkpoint, position, expected_oid=candidate)
         if reason == "fetch_failed":
             return batch_claim_hold(identifier, position)
         if reason is not None:
             return batch_claim_close(root, checkpoint, position, "invalidated", reason, tip)
+        if batch_graphify_admission(root, value, [(source, member["head"], current)]) != incoming:
+            fail("batch Graphify selection changed")
         if decision == "failed":
             return batch_claim_close(root, checkpoint, position, "failed", "check_failed", tip)
         batch_claim_store(root, claims / "qualifications" / f"{continuation_digest(qualification)}.json",
                           qualification)
-        proposed = {**value, "sources": [*value["sources"], *entries], "graphify": incoming,
+        entry = {"branch": source, "sha": member["head"], "merge": candidate}
+        proposed = {**value, "sources": [*value["sources"], entry], "graphify": incoming,
                     "graphify_policy_set": True, "updated_at": now()}
         intent = {
             "schema": 1, "common_dir": str(common_git_dir(root).resolve()), "old": value,
-            "new": proposed, "preview": batch_preview_digest(root, value, value["base"], tip,
-                                                             [head[:2] for head in heads]),
-            "nonce": os.urandom(32).hex(),
+            "new": proposed, "preview": preview, "nonce": os.urandom(32).hex(),
         }
         envelope = {"body": intent, "digest": continuation_digest(intent)}
         if len(json.dumps(envelope, sort_keys=True, separators=(",", ":")).encode()) + 1 > 1024 * 1024:
@@ -25866,8 +26125,15 @@ def batch_claim_land(root, identifier, policy, plan, gate):
         batch_claim_store(root, claims / "authorizations" / f"{continuation_digest(authorization)}.json",
                           authorization)
         pending = batch_intent_path(path)
+        # Slow reads ran after the last custody check: nothing may have published an intent or seal.
+        if os.path.lexists(pending) or os.path.lexists(batch_drained_path(pending)):
+            fail("claim custody changed during observation")
         # Durable order: qualification, authorization naming this exact intent, then the intent.
-        private_json(pending, envelope, strict=True)
+        # The intent is created, never replaced: a file that appeared meanwhile is custody to investigate.
+        try:
+            private_json(pending, envelope, strict=True, exclusive=True)
+        except FileExistsError:
+            fail("claim custody changed during observation")
         writer = batch_invoke_ref_writer(worktree, descriptor, pending, candidate, envelope["digest"])
         recovery = batch_claim_settle(root, path, value, checkpoint)
         if recovery != "reconciled":
@@ -25894,18 +26160,25 @@ def batch_claim_unsettled(root, path, value):
 
 
 def batch_claim_status(root, identifier):
-    """Read one claim under its lock; an unsettled effect is reported, never reconciled."""
-    with batch_lock(root, identifier):
-        path, value = load_batch(root, identifier)
-        if not batch_claimed(value):
-            return {"batch_id": identifier, "status": "unclaimed"}
-        checkpoint = batch_claim_checkpoint(root, value)
-        report = {"batch_id": identifier, "generation": value["generation"],
-                  "claim_digest": value["claim_digest"],
-                  "position": len(value["sources"]) - checkpoint["start_count"]}
-        if batch_claim_unsettled(root, path, value):
-            return {**report, "status": "unsettled", "outcome": None, "reason": None}
-        return {**report, **batch_claim_state(root, value, checkpoint)}
+    """Read one claim under its lock; an unsettled effect is reported, never reconciled.
+
+    An origin remote that cannot be read leaves every confirmation unknown, so the report
+    says so instead of failing.
+    """
+    with batch_lock(root, identifier), batch_claim_git_context():
+        try:
+            path, value = load_batch(root, identifier)
+            if not batch_claimed(value):
+                return {"batch_id": identifier, "status": "unclaimed"}
+            checkpoint = batch_claim_checkpoint(root, value)
+            report = {"batch_id": identifier, "generation": value["generation"],
+                      "claim_digest": value["claim_digest"],
+                      "position": len(value["sources"]) - checkpoint["start_count"]}
+            if batch_claim_unsettled(root, path, value):
+                return {**report, "status": "unsettled", "outcome": None, "reason": None}
+            return {**report, **batch_claim_state(root, value, checkpoint)}
+        except ClaimSourceUnavailable:
+            return {"batch_id": identifier, "status": "unavailable", "reason": "fetch_failed"}
 
 
 def batch_claim_require_settled(root, value):
