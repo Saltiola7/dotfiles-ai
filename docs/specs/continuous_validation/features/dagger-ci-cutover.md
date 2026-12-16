@@ -266,14 +266,19 @@ invisible on a VM and structural in a container.
   `/tmp` and emptied before and after the lane. The engine keeps every exec's
   filesystem as a layer: `run-05` left 3.4 GB there after 408 tests, and a
   partition in the replica 3.2 GB. The hosted runner discards its VM instead.
-- A privileged lane opens a user session first, through a small entry script
-  under the init: a user manager and its bus, which the transient-service
-  tests need. The hosted job already runs in one. Without root capabilities
-  no user manager starts in the workload, so those tests skip there. The
-  entry also writes the machine ID a fresh image lacks, which the keys of
-  encrypted credentials derive from, and runs a volatile journal: the session
-  bus that `systemd-run --wait` needs logs to it, and its launcher cannot
-  start without one. That key lives on the scratch volume.
+- A privileged lane opens a user manager first, through a small entry script
+  under the init. Without root capabilities none starts in the workload. The
+  hosted job already runs in a login session.
+- **Named gap, 2026-12-16.** Two tests of partition 0, in
+  `test_forgejo_consumer_service.py`, start a transient user service that
+  holds decrypted credentials. They skip in the workload. The lane gets as
+  far as a machine ID, a volatile journal and the session bus, and
+  `systemd-run --wait --pipe` then runs the unit, but the manager does not
+  deliver the encrypted credentials into it; the cause is not yet
+  established. Half-opening the session makes both tests fail instead of
+  skip, so the entry stops at the user manager. The hosted lane runs both.
+  This is an unresolved need in partition 0: Foundation needs an owner
+  decision on it, and Parity owns finding the cause.
 
 ### Foundation acceptance and rollback
 

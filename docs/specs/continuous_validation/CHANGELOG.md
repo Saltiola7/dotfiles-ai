@@ -55,10 +55,12 @@ stop and returns the partition's evidence. It installs nothing.
   `patch` and a missing `perl`, which a helper's timeout wrapper needs;
   two of the skips were tests that start transient user services. The
   toolchain now carries perl and patch, and a privileged lane opens a
-  user session first. A second census of the partition passed 1,751 with
-  no failure; its two remaining extra skips needed a machine ID for
-  credential encryption and a session bus whose launcher needs a journal,
-  which the entry now provides.
+  user manager first. A second census of the partition passed 1,751 with
+  no failure and 31 skips. Two of those skips are a named gap: tests that
+  start a transient user service holding decrypted credentials. With a
+  machine ID, a journal and the session bus the unit runs, but the manager
+  does not deliver its credentials there, so the entry stops at the user
+  manager and the contract records the gap for an owner decision.
 - Validation: 82 new collected tests; the affected suites pass, including the
   publication and instruction contracts. The owner and CI sides are joined in
   one test through the exact `sudo` argument vector. `ty` is clean for every

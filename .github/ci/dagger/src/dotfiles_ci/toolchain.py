@@ -147,25 +147,19 @@ INIT_ARGS = ("/usr/libexec/catatonit/catatonit", "--")
 SCRATCH = "/tmp"
 SWEEP = ["bash", "-c", "rm -rf -- /tmp/* /tmp/.[!.]* || true"]
 # A privileged lane runs through this entry: the init outside reaps orphans, and the entry opens
-# what a logged-in session gives the tests on a VM runner. A user manager needs root capabilities.
+# a user manager, which needs root capabilities. It stops short of a login session: see the
+# named gap in the contract, "What a container asks of the lane".
 LANE_ENTRY = "/opt/ci/lane"
 LANE_SCRIPT = """#!/bin/bash
 # Lane entry: what a logged-in session gives the tests on a VM runner, inside a container.
 set -euo pipefail
 umask 022
-# A machine ID, which a fresh image lacks; the keys of encrypted credentials derive from it.
-[ -s /etc/machine-id ] || systemd-machine-id-setup >/dev/null
-# The credential host key lives on the scratch volume and leaves with it.
-export SYSTEMD_CREDENTIAL_SECRET=/tmp/systemd-credential.secret
-mkdir -p /run/systemd/system /run/user/0 /run/log/journal
+mkdir -p /run/systemd/system /run/user/0
 chmod 700 /run/user/0
 export XDG_RUNTIME_DIR=/run/user/0
-# The session bus that `systemd-run --wait` needs logs to the journal, and its
-# launcher cannot start without one.
-/usr/lib/systemd/systemd-journald >/dev/null 2>&1 &
 /usr/lib/systemd/systemd --user &
 manager=$!
-trap 'kill "$manager" 2>/dev/null || true; wait "$manager" 2>/dev/null || true; pkill -x systemd-journald 2>/dev/null || true' EXIT
+trap 'kill "$manager" 2>/dev/null || true; wait "$manager" 2>/dev/null || true' EXIT
 for _ in $(seq 1 30); do
   systemctl --user is-system-running >/dev/null 2>&1 && break
   sleep 1
