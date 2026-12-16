@@ -1444,6 +1444,84 @@ def test_stored_segments_are_bounded_by_follow_up_commits(cycle, monkeypatch, ca
         assert ws.core.valid_segments_observation(changed) is (total == 1024)
 
 
+def test_a_follow_up_record_is_taken_whole_or_not_at_all(cycle, monkeypatch, capsys):
+    """A last record that would cross the commit bound ends the walk without the proof, even at a pure pin."""
+    ws = post.transport(cycle, monkeypatch, capsys)
+    record = published_tip(ws)
+    tip = ws.head
+    recorded = linear(ws, tip, ws.core.MAX_FOLLOW_UP_COMMITS + 1)
+    # Two linked records reach the same pinned head: the bound is crossed by the last record or not at all.
+    for first, second in ((1, 1024), (1024, 1), (512, 512)):
+        head = recorded[first + second - 1]
+        landed(ws, head, ws.base)
+        claims = [recorded_follow_up(record, tip, recorded[:first]),
+                  recorded_follow_up(record, recorded[first - 1], recorded[first:first + second],
+                                      cycle_id="cycle-4", digest="c" * 64)]
+        monkeypatch.setattr(ws.core, "linked_followers", lambda root, selected, args: claims)
+        native, delivery = observed(ws, record)
+        assert native["head"] == head
+        within = first + second <= ws.core.MAX_FOLLOW_UP_COMMITS
+        args = ws.core.parser().parse_args(observe(ws, "--preview"))
+        with ws.core.local_completion_git_context():
+            extension = ws.core.follow_up_extension(ws.root, ws.root, record, args, claims)
+        assert (extension is not None) is within
+        if within:
+            assert delivery["status"] == "verified" and delivery["proof"] == "follow_up_extension"
+            assert delivery["recorded_commits"] == [tip, *recorded[:first + second]]
+        else:
+            assert delivery["status"] == "unverified" and delivery["proof"] is None
+            assert "segments" not in delivery
+
+
+@legacy
+def test_a_historical_record_never_gains_an_over_budget_observation(delivered, monkeypatch):
+    """The follow-up bound holds on the historical route, where a completion cannot recheck it."""
+    ws = delivered
+    post.deliver(ws)
+    historical = ws.path.read_bytes()
+    record = json.loads(historical)
+    tip = record["commits"][-1]["id"]
+    recorded = linear(ws, tip, ws.core.MAX_FOLLOW_UP_COMMITS + 1)
+    other = elsewhere(ws, monkeypatch)
+    for first, second in ((1, 1024), (512, 512)):
+        head = recorded[first + second - 1]
+        landed(ws, head, ws.base)
+        claims = [recorded_follow_up(record, tip, recorded[:first]),
+                  recorded_follow_up(record, recorded[first - 1], recorded[first:first + second],
+                                      cycle_id="cycle-4", digest="c" * 64)]
+        monkeypatch.setattr(ws.core, "linked_followers", lambda root, selected, args: claims)
+        report = preview(ws, other)
+        assert report["binding"]["kind"] == "historical_record"
+        assert report["completion"] == {"status": "already_completed", "route": "final_push"}
+        within = first + second <= ws.core.MAX_FOLLOW_UP_COMMITS
+        assert (report["delivery"]["status"] == "verified") is within
+        if within:
+            assert report["delivery"]["proof"] == "follow_up_extension"
+            receipt = append(ws, other, report["receipt_digest"])
+            assert receipt["mode"] == "recorded" and receipt["cycle_state"] == "completed"
+    assert ws.path.read_bytes() == historical
+    assert [item["delivery"]["status"] for item in status(ws)["observations"]] == ["verified"]
+
+
+@legacy
+def test_every_append_checks_a_verified_observation_against_its_proof(delivered, monkeypatch):
+    """Whatever route it takes, an observation that claims more commits than its proof allows is not stored."""
+    ws = delivered
+    post.deliver(ws)
+    historical = ws.path.read_bytes()
+    other = elsewhere(ws, monkeypatch)
+    extra = post.commit_tree(ws, post.tree_with(ws, ws.head, additions=[("extra.txt", "Later\n")]), ws.head)
+    landed(ws, extra, ws.base)
+    # Only the walk is replaced: the rest of the proof runs for real, and the append is what refuses.
+    monkeypatch.setattr(ws.core, "follow_up_extension",
+                        lambda *args, **kwargs: [extra] * (ws.core.MAX_FOLLOW_UP_COMMITS + 1))
+    report = preview(ws, other)
+    assert report["delivery"]["status"] == "verified" and report["delivery"]["proof"] == "follow_up_extension"
+    assert "do not match its proof" in post.rejected_argv(ws, observe(
+        ws, "--expected-receipt-digest", report["receipt_digest"], "--approval", "agent-confirmed"))
+    assert not receipt_names(ws) and ws.path.read_bytes() == historical
+
+
 @bound
 def test_deleted_feature_ref_leaves_the_retained_source_verifiable(waiting, monkeypatch):
     ws = waiting

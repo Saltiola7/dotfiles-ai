@@ -30850,6 +30850,15 @@ def valid_publication_observation_time(receipt, record):
             and published <= observed <= recorded)
 
 
+def within_proof_extent(delivered, source):
+    """Whether a verified delivery adds no more and no fewer commits than its proof allows around the source."""
+    fewest, most = {"unchanged_head": (0, 0), "base_refresh": (1, 1),
+                    "follow_up_extension": (1, MAX_FOLLOW_UP_COMMITS),
+                    "base_refresh_chain": (2, MAX_BASE_REFRESHES),
+                    "base_refresh_segments": (2, MAX_BASE_REFRESHES + MAX_FOLLOW_UP_COMMITS)}[delivered["proof"]]
+    return fewest <= len(delivered["recorded_commits"]) - len(source) <= most
+
+
 def ready_publication_observation(chain, record):
     """Select by stored kind and disposition, independently of the claimed completion route."""
     ready = [item for item in chain if item["kind"] == "merge_observation"
@@ -30882,11 +30891,7 @@ def ready_publication_observation(chain, record):
     listed = delivered["recorded_commits"]
     if not isinstance(source, list) or not source or listed[:len(source)] != source:
         fail("merge observation source prefix changed")
-    fewest, most = {"unchanged_head": (0, 0), "base_refresh": (1, 1),
-                    "follow_up_extension": (1, MAX_FOLLOW_UP_COMMITS),
-                    "base_refresh_chain": (2, MAX_BASE_REFRESHES),
-                    "base_refresh_segments": (2, MAX_BASE_REFRESHES + MAX_FOLLOW_UP_COMMITS)}[delivered["proof"]]
-    if (not fewest <= len(listed) - len(source) <= most
+    if (not within_proof_extent(delivered, source)
             or listed[-1] != native["head"] or delivered.get("head") != native["head"]
             or not all(external_oid(oid) for oid in listed) or len(set(listed)) != len(listed)):
         fail("merge observation recorded commits do not match its proof")
@@ -31161,7 +31166,10 @@ def follow_up_extension(root, store, record, args, followers=None):
             if follower is None:
                 return None
             expected = follow_up_source(follower)
-            if git(store, "rev-list", "--first-parent", "--reverse", f"{head}..{expected[-1]}").stdout.split() != expected:
+            # A record is taken whole or not at all: none may carry the walk past the commit bound.
+            if (len(extension) + len(expected) > MAX_FOLLOW_UP_COMMITS
+                    or git(store, "rev-list", "--first-parent", "--reverse",
+                           f"{head}..{expected[-1]}").stdout.split() != expected):
                 return None
             extension.extend(expected)
             head = expected[-1]
@@ -31582,6 +31590,9 @@ def merge_observation(args):
         receipt = {"schema_version": 2, "kind": "merge_observation", "sequence": len(chain) + 1, **core,
                    "digest": digest, "approval": dict(POST_DELIVERY_APPROVAL), "observed_at": observed,
                    "recorded_at": now()}
+        # Every route checks a verified delivery against its proof: a historical completion has no later reader to.
+        if delivered["status"] == "verified" and not within_proof_extent(delivered, binding["recorded_commits"]):
+            fail("merge observation recorded commits do not match its proof")
         ready_publication_observation([receipt], record)
         try:
             receipt_write_once(root, cycle_dir(root) / "evidence" / args.cycle_id / "post-delivery"
