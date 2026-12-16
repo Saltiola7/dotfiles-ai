@@ -316,9 +316,13 @@ def toolchain_script(arch: str = "arm64") -> str:
         "probe() { /usr/bin/bwrap --unshare-user --disable-userns --unshare-pid --unshare-net"
         " --unshare-ipc --die-with-parent --cap-drop ALL --ro-bind / / --proc /proc --dev /dev -- /bin/true; }",
         "if probe; then echo ok > /opt/census/bubblewrap-unprivileged; else echo refused > /opt/census/bubblewrap-unprivileged; fi",
-        # The lane user reads the toolchain and owns its results directory.
-        "chmod -R go+rX /opt/tools /opt/uv /opt/venv",
-        f"su -s /bin/bash {LANE_USER} -c 'test -w {RESULTS} && test -x /opt/tools/worktrunk/wt && test -x /opt/venv/bin/python'",
+        # The lane user reads the toolchain and owns its results directory. The environment
+        # does not exist yet: lane_user_check proves the user can read it once it does.
+        "chmod -R go+rX /opt/tools /opt/uv",
+        f"su -s /bin/bash {LANE_USER} -c 'test -w {RESULTS} && test -x /opt/tools/worktrunk/wt'",
+        # The hosted image keeps the Quadlet generator at /usr/lib/podman/quadlet; UBI keeps it
+        # under /usr/libexec. Link the hosted path, so the same test runs against the same units.
+        "mkdir -p /usr/lib/podman && ln -sfn /usr/libexec/podman/quadlet /usr/lib/podman/quadlet",
         "test -x /usr/lib/podman/quadlet",
         "rm -rf /tmp/*",
     ]
@@ -341,6 +345,11 @@ def base_environment() -> dict[str, str]:
 def dependency_command() -> list[str]:
     """Install the repository's locked test group; the same command test.yml runs."""
     return ["uv", "sync", "--frozen", "--group", "test", "--python", PYTHON]
+
+
+def lane_user_check() -> list[str]:
+    """Prove the lane user can read the environment that was just installed."""
+    return ["bash", "-ec", f"chmod -R go+rX /opt/venv && su -s /bin/bash {LANE_USER} -c 'test -x /opt/venv/bin/python'"]
 
 
 def dependency_check() -> list[str]:

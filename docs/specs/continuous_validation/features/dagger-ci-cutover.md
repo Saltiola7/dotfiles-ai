@@ -279,7 +279,8 @@ invisible on a VM and structural in a container.
 - The image gets a machine ID, as every real system has, because nine tests
   of partition 1 read it through evidence bindings; `jq`; and Podman, whose
   Quadlet generator one test of partition 1 dry-runs against the executor's
-  own units.
+  own units. UBI keeps that generator under `/usr/libexec`; the toolchain
+  links it at the hosted image's path, where the test looks for it.
 - **Named gap, 2026-12-16, accepted by the owner.** Two tests of partition
   0, in `test_forgejo_consumer_service.py`, start a transient user service
   that holds decrypted credentials. They skip in the workload, because no

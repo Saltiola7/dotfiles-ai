@@ -30,6 +30,7 @@ from .toolchain import (
     dependency_check,
     dependency_command,
     lane_environment,
+    lane_user_check,
     partition_command,
     toolchain_script,
 )
@@ -91,6 +92,7 @@ async def _stage() -> dict:
         .with_mounted_cache("/root/.cache/uv", dag.cache_volume("dotfiles-ci-uv-" + platform.replace("/", "-")))
         .with_exec(dependency_command())
         .with_exec(dependency_check())
+        .with_exec(lane_user_check())
     )
     container = (
         dependencies.with_mounted_directory(SNAPSHOT, source.directory("snapshot"))
