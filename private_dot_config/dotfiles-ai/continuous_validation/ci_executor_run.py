@@ -438,6 +438,21 @@ def sweep_orphans(runs: Path, *, current: str) -> list[str]:
     return swept
 
 
+def listed_check(listing: str, check: str) -> str:
+    """The name the CLI lists for a check, to run exactly that.
+
+    `check --list` prints `Name  Description` rows, and in a workspace the
+    name is the module-qualified path, `dotfiles-ci:shard-0`. A bare name is
+    accepted where a single-module listing shows one; anything else, including
+    a check that only a description mentions, is not a discovery.
+    """
+    rows = re.findall(rf"(?m)^([A-Za-z0-9_.-]+:)?{re.escape(check)}(?=\s)", listing)
+    names = sorted({f"{module}{check}" for module in rows})
+    if len(names) != 1:
+        raise Refused("check_not_discovered", _tail(listing, 2000))
+    return names[0]
+
+
 def cache_counts(log: str) -> dict:
     """What the plain progress log says about reused steps (a count, not a claim)."""
     return {"cached_lines": len(re.findall(r"^#\d+ CACHED", log, re.M)),
@@ -487,10 +502,13 @@ def ci_run(options: dict, archive: bytes, *, probe=probe_engine, run=spawn,
                 started = time.monotonic()
                 try:
                     listing = run([*dagger, "check", "--list"], cwd=workspace, env=environment, timeout=600)
-                    if listing.returncode or not re.search(rf"(?m)^{re.escape(check)}\s+\S", listing.stdout):
+                    if listing.returncode:
                         raise Refused("check_not_discovered", _tail(listing.stdout + listing.stderr, 2000))
                     (logs / "list.log").write_text(listing.stdout + listing.stderr)
-                    outcome = run([*dagger, "check", check], cwd=workspace, env=environment, timeout=CHECK_TIMEOUT)
+                    # The CLI lists `dotfiles-ci:shard-0`; run exactly the name it listed.
+                    target = listed_check(listing.stdout, check)
+                    result["listed_check"] = target
+                    outcome = run([*dagger, "check", target], cwd=workspace, env=environment, timeout=CHECK_TIMEOUT)
                     log = outcome.stdout + outcome.stderr
                     (logs / "check.log").write_text(log[-MAX_LOG:])
                     result["cancelled"] = _STOP_REASON[-1] if _STOP_REASON else None

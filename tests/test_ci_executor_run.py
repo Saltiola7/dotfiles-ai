@@ -102,14 +102,15 @@ def stage_for(tool, tmp_path, committed, *, attempt="1", run_id="987654"):
     return stage, composed, archive, tool.write_stage(stage, archive)
 
 
-LISTING = ("Name        Description\n"
-           "contracts   Publication and instruction contracts on the committed tree\n"
-           "shard-0     Partition 0 of the full suite on the committed tree\n"
-           "shard-1     Partition 1 of the full suite on the committed tree\n"
-           "shard-2     Partition 2 of the full suite on the committed tree\n"
-           "shard-3     Partition 3 of the full suite on the committed tree\n"
-           "aggregate   The four partition receipts cover the whole collection exactly once\n"
-           "full        Every check, for the nightly run\n")
+# What the pinned CLI printed for this module on its first real load.
+LISTING = ("Name                    Description\n"
+           "dotfiles-ci:aggregate   The four partition receipts cover the whole collection exactly once.\n"
+           "dotfiles-ci:contracts   Publication and instruction contracts on the committed tree.\n"
+           "dotfiles-ci:full        Every check, for the nightly run.\n"
+           "dotfiles-ci:shard-0     Partition 0 of the full suite on the committed tree.\n"
+           "dotfiles-ci:shard-1     Partition 1 of the full suite on the committed tree.\n"
+           "dotfiles-ci:shard-2     Partition 2 of the full suite on the committed tree.\n"
+           "dotfiles-ci:shard-3     Partition 3 of the full suite on the committed tree.\n")
 
 
 def fake_runner(tool, *, check_exit=0, listing=LISTING,
@@ -267,6 +268,7 @@ def test_ci_run_uses_the_frozen_lock_and_hands_back_the_evidence(tool, tmp_path,
     assert sorted(result["evidence"]["files"]) == sorted([
         "ci-results/pytest-3.14-0.83.0-0/junit.xml", "ci-results/pytest-3.14-0.83.0-0/manifest.json",
         "logs/check.log", "logs/export.log", "logs/list.log"])
+    assert result["listed_check"] == "dotfiles-ci:shard-0"
     assert result["run"] == {"run_id": "987654", "attempt": "1",
                              "snapshot_sha256": composed["snapshot_sha256"]}
     assert composed["snapshot_sha256"] != digest, "the manifest digest is not the archive digest"
@@ -274,7 +276,7 @@ def test_ci_run_uses_the_frozen_lock_and_hands_back_the_evidence(tool, tmp_path,
     commands = [command for command, _ in calls]
     assert [command[1:4] for command in commands] == [["--lock=frozen", "--progress", "plain"]] * 3
     assert [command[-2:] for command in commands] == [
-        ["check", "--list"], ["check", "shard-0"], ["--output", str(run_dir / "export/ci-results")]]
+        ["check", "--list"], ["check", "dotfiles-ci:shard-0"], ["--output", str(run_dir / "export/ci-results")]]
     assert commands[2][4:6] == ["call", "partition"] and commands[2][6:8] == ["--shard", "0"]
     for command, options in calls:
         assert options["cwd"] == run_dir / "stage"
@@ -445,8 +447,9 @@ def test_ci_run_reports_a_failed_check_without_exporting_evidence(tool, tmp_path
     tool.read_stage(evidence, hashlib.sha256(evidence).hexdigest(), tmp_path / "evidence")
     assert tool.tree_files(tmp_path / "evidence") == ["logs/check.log", "logs/list.log"]
     assert not any("call" in command for command, _ in calls)
-    run, _ = fake_runner(tool, listing="Name        Description\ncontracts   Publication and instruction contracts\n"
-                                  "aggregate   runs shard-0 first, then the rest\n")
+    run, _ = fake_runner(tool, listing="Name                    Description\n"
+                                  "dotfiles-ci:contracts   Publication and instruction contracts on the committed tree.\n"
+                                  "dotfiles-ci:aggregate   runs shard-0 first, then the rest\n")
     with pytest.raises(tool.Refused, match="check_not_discovered"):
         tool.ci_run(options_for(tool, digest), archive.read_bytes(), probe=probe_pinned, run=run,
                     user=tool.CI_USER, home=tmp_path / "home")
@@ -506,6 +509,36 @@ def test_engine_probe_requires_the_pinned_cli_sdk_engine_and_a_private_socket(to
         with pytest.raises(tool.Refused, match=reason):
             tool.probe_engine(home, run=run, lstat=view)
     assert tool.verify_socket(home, lstat=private) is None
+
+
+@pytest.mark.parametrize("listing, target", [
+    (LISTING, "dotfiles-ci:shard-0"),
+    ("Name        Description\nshard-0     Partition 0 of the full suite on the committed tree\n", "shard-0"),
+    ("\x1b[1mName\x1b[0m                    \x1b[1mDescription\x1b[0m\n" + LISTING.split("\n", 1)[1], "dotfiles-ci:shard-0"),
+    ("Name   Description\nshard-03   other\nshard-0   Partition 0\n", "shard-0"),
+])
+def test_the_run_targets_the_name_the_cli_lists(tool, listing, target):
+    assert tool.listed_check(listing, "shard-0") == target
+
+
+@pytest.mark.parametrize("listing", [
+    "",
+    "Name   Description\n",
+    "Name        Description\naggregate   runs shard-0 first, then the rest\n",  # a mention is not a row
+    "Name   Description\nshard-03   Partition 3\n",  # a longer name is another check
+    "Name   Description\nshard-0   Partition 0\ndotfiles-ci:shard-0   Partition 0\n",  # ambiguous
+])
+def test_nothing_runs_when_the_check_is_not_listed_once(tool, tmp_path, committed, listing):
+    with pytest.raises(tool.Refused, match="check_not_discovered"):
+        tool.listed_check(listing, "shard-0")
+    _, _, archive, digest = stage_for(tool, tmp_path, committed)
+    run, calls = fake_runner(tool, listing=listing)
+    with pytest.raises(tool.Refused, match="check_not_discovered"):
+        tool.ci_run(options_for(tool, digest), archive.read_bytes(), probe=probe_pinned, run=run,
+                    user=tool.CI_USER, home=tmp_path / "home")
+    runs = [command for command, _ in calls if command[4:5] == ["check"] and "--list" not in command]
+    assert runs == [], "a check that was not discovered never runs"
+    assert not (tmp_path / "home" / tool.RUNS / "active.lock").exists()
 
 
 class HandoffStdout:

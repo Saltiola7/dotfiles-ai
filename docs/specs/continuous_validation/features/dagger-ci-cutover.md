@@ -106,8 +106,9 @@ python3 -I <checkout>/private_dot_config/dotfiles-ai/continuous_validation/ci_ex
   Dagger call uses `--lock=frozen`, because the CLI's default lock mode is
   `disabled` and it consults the lock only under an explicit mode; this
   command is therefore the only supported way to run these checks. The
-  check must appear in `check --list` before it runs, and a run ends after
-  six hours. The answer is one JSON
+  CLI lists checks by their workspace path, `dotfiles-ci:shard-0`; the
+  check must appear in `check --list` exactly once and the run then targets
+  the listed name. A run ends after six hours. The answer is one JSON
   line and, when the run completed, an evidence archive with the partition's
   files and the full logs. Nothing stays on the executor unless `--keep`
   is given.
