@@ -5,8 +5,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).parents[1]
 SKILL = ROOT / "dot_agents/skills/handoff-relay/SKILL.md"
+COMMAND = ROOT / "private_dot_config/opencode/commands/handoff-relay.md"
 CONTRACT = ROOT / "docs/initiatives/native-slice-builders/HANDOFF-RELAY.md"
 HANDOFF = ROOT / "dot_agents/skills/dbsctr/references/delegation-handoff.md"
+DESCRIPTION = ("Find, compare and summarize work across OpenCode sessions on both Linux hosts, "
+               "read verified task context, or preview one scoped question to another session. "
+               "Read-only; it sends nothing.")
+COMMAND_DESCRIPTION = ("Find, compare and summarize work across OpenCode sessions, read verified "
+                       "task context, or preview one scoped question to another session. Read-only.")
+COMMAND_BODY = ("Use the skill tool to load `handoff-relay`, then execute it against the arguments below.\n"
+                "Do not answer from memory without loading the skill.\n\n$ARGUMENTS\n")
 # Every span the skill may show in backticks: its three read-only lookups, their flags and result fields.
 ALLOWED = {
     "dbsctrctl session-relay search", "dbsctrctl session-relay task",
@@ -14,7 +22,9 @@ ALLOWED = {
     "coverage", "gaps", "omitted", "cursor", "owner", "stale", "unknown", "conflicting",
     "/discovery", "pm-kernel", "jira-ticket", "sprint-ticket-refinement", "dbsctr-backlog",
 }
-OTHER_TOOLS = re.compile(r"\b(opencode|curl|wget|ssh|herdr|sudo|git|gh|wt)\s+[a-z]")
+BACKTICKS = re.compile(r"`([^`]+)`")
+# Names that may appear only inside an allowed span. No address belongs in the skill at all.
+OTHER_TOOLS = re.compile(r"\b(opencode|curl|wget|ssh|herdr|sudo|git|gh|wt|tmux|sqlite3|env)\b|https?://")
 # One boundary per contract intent, in order; then the sentences that bound what relayed text can cause.
 BOUNDARIES = (
     "It sends nothing and prompts no peer.",
@@ -62,11 +72,19 @@ def test_skill_names_only_its_three_lookups():
     assert set(meta) == {"name", "description", "trigger"}
     assert meta["name"] == SKILL.parent.name
     assert meta["trigger"] == "/" + SKILL.parent.name
-    assert 0 < len(meta["description"]) <= 1024
     body = flat(body)
-    assert {flat(span) for span in re.findall(r"`([^`]+)`", body)} == ALLOWED
-    assert not OTHER_TOOLS.search(body)
+    assert {flat(span) for span in BACKTICKS.findall(body)} == ALLOWED
+    prose = BACKTICKS.sub("", body)
+    assert "dbsctrctl" not in prose and "session-relay" not in prose
+    assert not OTHER_TOOLS.search(prose)
     assert "Sending is not available in this release" in body
+
+
+def test_descriptions_and_command_state_the_read_only_limit():
+    assert split_frontmatter(SKILL)[0]["description"] == DESCRIPTION
+    meta, body = split_frontmatter(COMMAND)
+    assert meta == {"description": COMMAND_DESCRIPTION}
+    assert body == "\n" + COMMAND_BODY
 
 
 def test_each_route_keeps_its_boundary():
