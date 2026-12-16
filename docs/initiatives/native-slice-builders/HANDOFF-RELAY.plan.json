@@ -1,0 +1,17 @@
+{
+  "profile": "docs/specs/opencode_control_plane/PROFILE.md",
+  "completion": {"schema_version": 1, "contract": "verified_merge"},
+  "gates": {
+    "domain": {"applicability":"required"},
+    "behavior": {"applicability":"required"},
+    "spec": {"applicability":"required"},
+    "contract": {"applicability":"required"},
+    "test_driven_implementation": {"applicability":"required"},
+    "refactor": {"applicability":"required"},
+    "review_integrate": {"applicability":"required"},
+    "release": {"applicability":"not_applicable","reason":"The relay skill and command ship with managed source; there is no versioned package."},
+    "deploy": {"applicability":"not_applicable","reason":"Contract tests use isolated roots and the rendered configuration. The paired Linux rollout owns installation."},
+    "operate": {"applicability":"not_applicable","reason":"The skill is read-only and sends nothing. The rollout verifies live search on the two Linux targets."},
+    "maintain_retire": {"applicability":"required"}
+  }
+}
