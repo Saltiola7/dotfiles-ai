@@ -367,10 +367,13 @@ display labels when comparing status.
 
 Require each of the [five lifecycle states](ticket-reconciliation.md#what-counts-as-done)
 exactly once. To Do, In Progress and In Review each need their own native
-status ID. Done and Won't Do either keep two IDs of their own, or share one
-terminal status ID when the caller also supplies `terminal_resolutions`: the
-two approved native resolution IDs, one per terminal state, distinct and
-canonical. Without that binding, five distinct IDs remain required.
+status ID, distinct from one another and from every terminal ID. Done and
+Won't Do either keep two IDs of their own, or share one terminal status ID
+when the caller also supplies `terminal_resolutions`: the two approved
+native resolution IDs, one per terminal state, distinct and canonical. The
+binding is the ordered pair `Done`, then `Won't Do`. Without that binding,
+five distinct IDs remain required. The whole map is validated before any
+read, whatever status the issue carries.
 
 Only `fields.status.id` selects the observed state, except that on a shared
 terminal status the approved `fields.resolution.id` selects between Done and
@@ -396,7 +399,9 @@ ordering guarantee nor a server-side write precondition.
 | Either terminal ID and a consistent resolution | Earlier work replays | Preserve closed history regardless of body drift. Native closure supplies no acceptance or rejection evidence. |
 | A shared terminal status with an approved resolution ID | `fields.resolution.id` equals the ID approved for Done or for Won't Do | Project exactly that terminal state, closed. A later replay preserves closed history as above. |
 | A shared terminal status with any other resolution, or none | Project the issue | Refuse with `jira_unapproved_terminal_resolution`. Treat the read as unverified, never as a gap. |
-| A shared terminal status without `terminal_resolutions`, repeated resolution IDs, or a resolution bound to a non-terminal state | Project the issue | Refuse with `jira_invalid_terminal_resolutions`. |
+| A shared terminal status without `terminal_resolutions` | Project the issue | Refuse with `jira_invalid_workflow`, as for any ambiguous workflow before this binding existed. |
+| A malformed binding: a missing or reversed pair, repeated resolution IDs, or a resolution bound to a non-terminal state | Project the issue | Refuse with `jira_invalid_terminal_resolutions`. |
+| Open states sharing a status with one another or with a terminal state, whatever status is then read | Project the issue | Refuse with `jira_invalid_workflow`; the whole map is validated before any read. |
 | Separate terminal statuses | `terminal_resolutions` absent or supplied | Existing behavior: resolution only checks consistency and nothing selects between outcomes. |
 | A missing or repeated mapping, a status shared outside the terminal pair, unknown status, conflicting closure, wrong type or identity, missing field or malformed response | Project the issue | Refuse with a bounded `ValueError` reason, without payload text or partial facts. Treat the read as unverified, never as a gap. |
 | One valid read | Coverage is incomplete, stale or conflicting, or an earlier effect is uncertain | The planner holds incomplete evidence and keeps uncertain work pending. One read never clears an intent or permits creation. |
