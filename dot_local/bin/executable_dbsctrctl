@@ -154,6 +154,10 @@ LOCAL_COMPLETION_GIT: contextvars.ContextVar[dict | None] = contextvars.ContextV
 INITIATIVE_PUBLICATION_DEADLINE = contextvars.ContextVar("initiative_publication_deadline", default=None)
 FORGEJO_SYSTEMD_LOCATOR: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "forgejo_systemd_locator", default=None)
+# The two role credentials a personal GitHub pilot's transient user service gives its controller.
+# Outside that service it is None and the lifecycle owner keeps its existing authentication.
+GITHUB_SERVICE_CREDENTIALS: contextvars.ContextVar[object | None] = contextvars.ContextVar(
+    "github_service_credentials", default=None)
 
 
 def initiative_publication_timeout(default=None):
@@ -4285,20 +4289,26 @@ def _forgejo_systemd_directory():
         raise RuntimeError("Forgejo systemd credential unavailable") from None
 
 
-def _consumer_credential_directory():
-    """The bound service credential directory of a consumer controller, or None outside its service.
+def _service_credential_directory(names, unavailable):
+    """Bind the credential directory a user service gave this controller, or None outside a service.
 
     A process that was given a credential directory is the controller inside its transient
     user service, or a shell inside some other unit: either way it is bound like a service,
-    and refuses unless the directory holds exactly the two names. Nothing is decrypted here.
+    and refuses unless the directory holds exactly `names`. Nothing is decrypted here.
     """
     if FORGEJO_SYSTEMD_LOCATOR.get() is None and "CREDENTIALS_DIRECTORY" not in os.environ:
         return None
     from integration_coordinator.initiative_forgejo import CredentialDirectory
     try:
-        return CredentialDirectory(str(_forgejo_systemd_directory()))
+        return CredentialDirectory(str(_forgejo_systemd_directory()), names=names)
     except (RuntimeError, ValueError):
-        fail("managed Initiative consumer credentials are unavailable")
+        fail(unavailable)
+
+
+def _consumer_credential_directory():
+    """The bound service credential directory of a consumer controller, or None outside its service."""
+    from integration_coordinator.initiative_forgejo import CREDENTIAL_NAMES
+    return _service_credential_directory(CREDENTIAL_NAMES, "managed Initiative consumer credentials are unavailable")
 
 
 def _forgejo_broker_credentials():
@@ -24207,17 +24217,31 @@ def validate_follow_up_lineage(root, record, target_head):
 
 
 def github_environment(account):
-    lookup_env = {key: value for key, value in os.environ.items()
-                  if key not in {"GH_TOKEN", "GITHUB_TOKEN"}}
-    result = subprocess.run(
-        ["gh", "auth", "token", "--hostname", "github.com", "--user", account],
-        text=True, capture_output=True, env=lookup_env,
-    )
-    token = result.stdout.strip()
-    if result.returncode or not token:
-        fail(result.stderr.strip() or f"GitHub account is not authenticated: {account}")
+    bound = GITHUB_SERVICE_CREDENTIALS.get()
+    if bound is not None:
+        from integration_coordinator.initiative_service import GITHUB_CREDENTIAL_ROLES
+        # A pilot controller authenticates with its non-administrative writer credential only.
+        token = bound.token(GITHUB_CREDENTIAL_ROLES[0])
+    else:
+        lookup_env = {key: value for key, value in os.environ.items()
+                      if key not in {"GH_TOKEN", "GITHUB_TOKEN"}}
+        result = subprocess.run(
+            ["gh", "auth", "token", "--hostname", "github.com", "--user", account],
+            text=True, capture_output=True, env=lookup_env,
+        )
+        token = result.stdout.strip()
+        if result.returncode or not token:
+            fail(result.stderr.strip() or f"GitHub account is not authenticated: {account}")
     env = {**os.environ, "GH_TOKEN": token, "GIT_TERMINAL_PROMPT": "0",
            "GCM_INTERACTIVE": "Never"}
+    # No child of the lifecycle owner inherits where a service keeps its credentials.
+    withheld = FORGEJO_CREDENTIAL_LOCATORS
+    if bound is not None:
+        # A bound controller leaves exactly one credential in reach and no gh verbose
+        # output, because a failing child's own standard error is surfaced verbatim.
+        withheld += ("GITHUB_TOKEN", "GH_DEBUG")
+    for key in withheld:
+        env.pop(key, None)
     for key in tuple(env):
         if (key in {"GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_CURL_VERBOSE"}
                 or re.fullmatch(r"GIT_CONFIG_(?:KEY|VALUE)_\d+", key)
@@ -26871,23 +26895,63 @@ def integration_cycle_custody(root: Path, cycle_id: str) -> "tuple[dict, bytes, 
     return record, raw, owner.Custody(common_git_dir(root).resolve())
 
 
+def integration_pilot_credentials(root: Path):
+    """The bound directory of a credential recipe's controller, or None when the pilot is not selected.
+
+    Only a missing recipe, a valid recipe without service credentials, or a readable earlier-schema
+    recipe with an unrelated validation error keeps the lifecycle owner's existing authentication.
+    A schema 7 document, with or without its credentials, and any recipe that cannot be read never
+    falls back to the ambient account login: outside its transient user service the controller is
+    refused.
+    """
+    from integration_coordinator.initiative_service import read_recipe, selects_credentials
+    store = integration_lifecycle_owner().Custody(common_git_dir(root).resolve())
+    try:
+        recipe = read_recipe(store)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as error:
+        # A retained recipe that cannot be read may select the pilot, and one that keeps a
+        # credentials block did: neither may select the ambient account login.
+        if selects_credentials(store):
+            raise RuntimeError("integration_native_credential_source_unavailable") from error
+        return None
+    if recipe.credentials is None:
+        return None
+    bound = GITHUB_SERVICE_CREDENTIALS.get()
+    if bound is None:
+        raise RuntimeError("integration_native_credential_source_unavailable")
+    return bound
+
+
 @contextlib.contextmanager
 def integration_native_client(root: Path, selected: dict, record: dict, *, initiative_guard=None):
     """The existing lifecycle owner alone selects a credential, only in memory."""
     integration_lifecycle_owner()
     from integration_coordinator.client import LocalClient
-    from integration_coordinator.github import HttpTransport
+    from integration_coordinator.github import HttpTransport, ReaderTransport
     from integration_coordinator.gitproof import GitMirror, ProofPort
+    from integration_coordinator.initiative_service import GITHUB_CREDENTIAL_ROLES
     github = record["delivery"]["github"]
     if github["repository"] != selected["coordinator"]["remote_repository"]:
         raise RuntimeError("integration_native_repository_changed")
-    env = github_environment(github["account"])
-    token = env.get("GH_TOKEN")
-    if not isinstance(token, str) or not token:
-        raise RuntimeError("integration_native_credential_unavailable")
+    verifier = None
+    bound = integration_pilot_credentials(root)
+    if bound is None:
+        env = github_environment(github["account"])
+        token = env.get("GH_TOKEN")
+        if not isinstance(token, str) or not token:
+            raise RuntimeError("integration_native_credential_unavailable")
+    else:
+        # Two service credentials: the non-administrative writer and the GET-only verifier.
+        writer, reader = GITHUB_CREDENTIAL_ROLES
+        token = bound.token(writer)
+        nested = selected["coordinator"]
+        branches = tuple(ref.removeprefix("refs/heads/") for ref in (nested["target_ref"], nested["control_ref"]))
+        verifier = ReaderTransport(HttpTransport(bound.token(reader)), github["repository"], branches)
     with GitMirror(github["repository"], token) as mirror:
         yield LocalClient(HttpTransport(token), selected["coordinator"], ProofPort(mirror.supply),
-                          initiative_guard=initiative_guard)
+                          initiative_guard=initiative_guard, verifier=verifier)
 
 
 def integration_outbox(root: Path, cycle_id: str, store: "IntegrationLifecycle.Custody", record: dict,
@@ -28130,23 +28194,33 @@ CONSUMER_SERVICE_VARIABLES = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ"
 
 
 class ConsumerServiceLaunch:
-    """A consumer recipe's controller runs only as its transient user service; this process starts it."""
+    """A consumer or pilot recipe's controller runs only as its transient user service; this process starts it."""
 
     def __init__(self, runtime, recipe):
         self.runtime, self.recipe = runtime, recipe
 
 
+def service_credentials(recipe):
+    """The encrypted files a controller unit loads, by credential ID. Never a token value."""
+    from dataclasses import asdict
+    from integration_coordinator.initiative_forgejo import CI_CREDENTIAL, OPERATOR_CREDENTIAL
+    from integration_coordinator.initiative_service import GITHUB_CREDENTIAL_ROLES
+    consumer = recipe.forgejo is not None
+    held = recipe.consumer.credentials if consumer else recipe.credentials
+    roles = (OPERATOR_CREDENTIAL, CI_CREDENTIAL) if consumer else GITHUB_CREDENTIAL_ROLES
+    return tuple(zip(roles, asdict(held).values()))
+
+
 def consumer_service_arguments(unit, seconds, credentials, command, *, environment, working_directory):
     """One transient user unit: collected, waited for, piped to this terminal, bounded by the grant.
 
-    The two encrypted credential files are named by their validated paths and decrypted by the
+    Each encrypted credential file is named by its validated path and decrypted by the
     service manager into the unit's own credential directory. No argument carries a token.
     """
     return [SYSTEMD_RUN, "--user", "--quiet", "--collect", "--wait", "--pipe",
             "--unit=" + unit, "--working-directory=" + working_directory,
             "--property=RuntimeMaxSec=" + str(seconds),
-            "--property=LoadCredentialEncrypted=forgejo-operator:" + credentials.operator,
-            "--property=LoadCredentialEncrypted=forgejo-ci:" + credentials.ci,
+            *("--property=LoadCredentialEncrypted=" + name + ":" + path for name, path in credentials),
             *("--setenv=" + name + "=" + environment[name] for name in CONSUMER_SERVICE_VARIABLES if name in environment),
             *command]
 
@@ -28237,7 +28311,7 @@ def consumer_service_launch(launch, args):
     except (OSError, RuntimeError, ValueError):
         fail("managed Initiative consumer service command is unavailable")
     return run_transient_service(consumer_service_arguments(
-        unit + ".service", seconds, recipe.consumer.credentials,
+        unit + ".service", seconds, service_credentials(recipe),
         [interpreter, "-I", "-B", str(Path(__file__).resolve()), *_consumer_replay(args)],
         environment=os.environ, working_directory=working_directory))
 
@@ -28251,6 +28325,15 @@ def initiative_managed_service(root):
     repair_route = None
     ci_reader = None
     fixture = recipe.forgejo
+    if fixture is None and recipe.credentials is not None:
+        # A pilot controller runs only inside its transient user service, holding both role
+        # credentials. Outside it this process starts the unit; nothing is composed here.
+        from integration_coordinator.initiative_service import GITHUB_CREDENTIAL_ROLES
+        bound = _service_credential_directory(
+            GITHUB_CREDENTIAL_ROLES, "managed Initiative GitHub pilot credentials are unavailable")
+        if bound is None:
+            return ConsumerServiceLaunch(runtime, recipe), runtime.operator_identity
+        GITHUB_SERVICE_CREDENTIALS.set(bound)
     if fixture is not None:
         runtime.credentials = None if fixture.consumer is None else _consumer_credential_directory()
         if fixture.consumer is not None and runtime.credentials is None:
@@ -28311,6 +28394,7 @@ def github_recipe_review(runtime, recipe):
     """Resolve the local target's committed policy; Start still verifies live enrollment."""
     from dataclasses import asdict
     from integration_coordinator.controller import parse_config
+    from integration_coordinator.initiative_service import GITHUB_CREDENTIAL_ROLES
 
     if recipe.github_account is None:
         fail("GitHub recipe required")
@@ -28356,6 +28440,7 @@ def github_recipe_review(runtime, recipe):
         fail("local GitHub enrollment mismatch")
     controller, writer = runtime.running_identities()
     return {"source": "offline", "recipe_digest": recipe.digest, "github_account": recipe.github_account,
+            **({"credential_roles": list(GITHUB_CREDENTIAL_ROLES)} if recipe.credentials is not None else {}),
             "authority_checkout": str(checkout), "manifest_path": recipe.manifest_path,
             "authority_commit": revision, "manifest_digest": manifest_digest,
             **({"workers": recipe.workers} if recipe.workers is not None else {}),

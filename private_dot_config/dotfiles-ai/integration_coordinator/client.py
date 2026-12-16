@@ -70,7 +70,8 @@ class LocalClient:
     """Consume the existing validated coordinator table and the shared wire policy."""
 
     def __init__(self, transport: g.Transport, coordinator: Mapping[str, object],
-                 proof: g.ProofPort | None = None, *, initiative_guard: g.InitiativeGuard | None = None) -> None:
+                 proof: g.ProofPort | None = None, *, initiative_guard: g.InitiativeGuard | None = None,
+                 verifier: g.Transport | None = None) -> None:
         allowed = {"schema_version", "enabled", "protocol_version", "strategy", "remote_repository",
                    "target_ref", "control_ref", "policy_path", "policy_digest", "guarded_refresh"}
         required = allowed - {"strategy", "guarded_refresh"}
@@ -81,6 +82,7 @@ class LocalClient:
                 or type(coordinator.get("guarded_refresh", False)) is not bool):
             raise c.Unavailable("local_coordinator_not_enrolled")
         self.transport = transport
+        self.verifier = verifier
         self.proof = proof
         self.initiative_guard = initiative_guard
         self.repository = g._text(coordinator["remote_repository"], 201)
@@ -102,10 +104,18 @@ class LocalClient:
         except g.ApiFailure:
             raise c.Unavailable("local_native_read_unavailable") from None
 
+    def _identity(self) -> dict[str, object]:
+        """The repository itself is a policy read: the verifier serves it whenever one is selected."""
+        transport = self.verifier if self.verifier is not None else self.transport
+        try:
+            return g._object(transport.request("GET", "repos/" + self.repository))
+        except g.ApiFailure:
+            raise c.Unavailable("local_native_read_unavailable") from None
+
     def configuration(self) -> tuple[h.HostedConfig, g.GitHub]:
         if self._loaded is not None:
             return self._loaded
-        repository = g._object(self._get(""))
+        repository = self._identity()
         default = g._text(repository.get("default_branch"), 256)
         if (repository.get("full_name") != self.repository or self.target_ref != "refs/heads/" + default
                 or self.control_ref in {self.target_ref, "refs/heads/main", "refs/heads/master"}):
@@ -135,7 +145,8 @@ class LocalClient:
                 or enrollment.policy_digest != self.policy_digest or h.policy_identity(config) != self.policy_digest):
             raise c.Unavailable("local_remote_policy_mismatch")
         native = g.GitHub(self.transport, enrollment, self.proof, config.check_plan,
-                          policy_path=self.policy_path, initiative_guard=self.initiative_guard)
+                          policy_path=self.policy_path, initiative_guard=self.initiative_guard,
+                          verifier=self.verifier)
         # Contents API can follow repository symlinks. Independently require the
         # exact regular Git blob at one actual default-branch commit.
         head = native.ref(default)

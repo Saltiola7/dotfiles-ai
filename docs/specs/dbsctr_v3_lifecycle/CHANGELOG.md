@@ -108,6 +108,43 @@ record after checking its bound only before, so a last record could cross
 1,024 commits and still end at the pinned head. `f2f3f747` takes a record only
 when it fits the remaining budget, and every append now checks a verified
 observation's commit count against its proof, on the historical route as well.
+## GITHUB-PROTECTION-READER-001 — Separate the pilot's verifier from its PR/merge writer
+
+Critical-risk Python and Security source for the personal GitHub pilot, from
+the approved Discovery contract (INT-033–035). A local coordinator can hold two
+credentials: a non-administrative PR/merge writer and a GET-only verifier
+([feature](features/github-protection-reader.md)). Repository identity, effective
+rules, classic protection, collaborator permissions and CodeQL default setup are
+read only through the verifier. Each policy observation resolves both identities
+independently, requires the enrolled human, proves the writer refused on a route
+the verifier just read, and compares the unchanged guard digest with enrollment;
+any other outcome holds. The pilot is selected only by runtime recipe schema 7,
+whose controller runs in a transient user service holding both role credentials
+and never falls back to the ambient account login. Without a verifier every
+request and digest is unchanged; hosted Actions and Forgejo paths are untouched.
+
+Validation: 153 adapter and custody tests under evidence isolation, 79
+consumer-service tests on the host including a real transient user unit with inert
+credentials, the full suite in four shards (9,621 passed, 93 skipped, 11 failed:
+ten Bun and uv environment failures that fail identically on `9b860275`, and one
+parallel-load failure that passes alone), compilation and scoped typing with no
+new diagnostics. No Gate Exceptions. Source only: no credential, deployment,
+enrollment, publication or merge happens here; paired host qualification, real
+credential provisioning and the pilot Start remain separate decisions. Intended
+delivery is a draft PR into `main`, after one reconciliation at its landing turn.
+
+Independent review of the published candidate found four defects. `361cddaa`
+lets an ordinary GitHub Begin preflight reach its first account lookup without
+loading the coordinator package, reads repository identity through the
+verifier, and lets only a missing recipe, a valid recipe without credentials,
+or a readable earlier-schema recipe with an unrelated validation error select
+the ambient account login; any schema 7 document is a retained selection. `ceae4efb` states rollback as an explicit
+replacement with the prior valid recipe.
+
+A second review found one defect left: a retained schema 7 recipe without its
+credentials key still selected the ambient account login in the coordinator's
+selector, while the recipe reader and the managed runtime refuse that document.
+`9d44cac3` counts any schema 7 document as a retained selection.
 
 ## Service qualification after restart
 

@@ -1156,3 +1156,163 @@ def test_deterministic_projection_refusal_is_source_changed_but_transient_failur
     api.proof = RefusedProof(transient=True)
     with pytest.raises(c.Unavailable) as result: api.projection(source_series(), oid(10), oid(1))
     assert not isinstance(result.value, g.SourceChanged)
+
+
+# Personal GitHub protection reader: one writer, one GET-only verifier.
+
+BASE = "repos/example/repo"
+PROBE = BASE + "/branches/main/protection"
+CHECKS = (g.CheckRequirement("gate", 15368),)
+
+
+class StatusTransport(FakeTransport):
+    """A route answers with a body or raises the recorded status or failure."""
+
+    def request(self, method: str, path: str, body: dict[str, object] | None = None) -> object:
+        self.calls.append((method, path, body))
+        if (method, path) not in self.routes:
+            raise c.Unavailable("fixture_route_missing")
+        answer = self.routes[(method, path)]
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+
+def control_classic() -> dict[str, object]:
+    value = classic()
+    value["restrictions"] = {"users": [{"id": 7}], "teams": [], "apps": [{"id": 44}]}
+    return value
+
+
+def reader_routes() -> dict[tuple[str, str], object]:
+    return {
+        ("GET", "user"): {"id": 7, "type": "User"},
+        ("GET", BASE): {"id": 51, "full_name": "example/repo", "default_branch": "main"},
+        ("GET", BASE + "/rules/branches/main?per_page=100&page=1"): [],
+        ("GET", PROBE): classic(),
+        ("GET", BASE + "/rules/branches/integration-state?per_page=100&page=1"): [],
+        ("GET", BASE + "/branches/integration-state/protection"): control_classic(),
+        ("GET", BASE + "/collaborators?affiliation=all&per_page=100&page=1"): [
+            {"id": 7, "permissions": {"admin": True}}],
+        ("GET", BASE + "/code-scanning/default-setup"): g.ApiFailure(404),
+    }
+
+
+def reader_api(writer=None, reader=None, *, digest=None, exception=False) -> g.GitHub:
+    """The enrolled adapter over two controlled transports that share no credential."""
+    writer_routes = {("GET", "user"): {"id": 7, "type": "User"}, ("GET", PROBE): g.ApiFailure(403),
+                     **(writer or {})}
+    verifier = g.ReaderTransport(StatusTransport({**reader_routes(), **(reader or {})}),
+                                 "example/repo", ("main", "integration-state"))
+    enrolled = replace(enrollment(), enabled=True, native_guard_digest=digest, review_exception=exception)
+    return g.GitHub(StatusTransport(writer_routes), enrolled, verifier=verifier)
+
+
+def test_reader_is_get_only_and_limited_to_the_enrolled_policy_routes() -> None:
+    reader = reader_api(reader={("GET", BASE + "/rulesets/21"): ruleset("required_status_checks")}).verifier
+    assert repr(reader) == "ReaderTransport(<credential>)"
+    for method, path, body in (
+            ("POST", "user", None), ("DELETE", PROBE, None), ("GET", "user", {"query": "mutation{}"}),
+            ("GET", "repos/other/repo/rulesets", None), ("GET", BASE + "/pulls/5", None),
+            ("GET", BASE + "/branches/develop/protection", None), ("GET", BASE + "/rulesets/0", None),
+            ("GET", BASE + "/rulesets/21/rules", None), ("GET", BASE + "/branches/main", None),
+            ("GET", BASE + "/collaborators?affiliation=all&per_page=100&page=1&user=7", None),
+            ("GET", BASE + "/branches/main/protection?x=1", None), ("GET", "repos/example/repo/", None)):
+        with pytest.raises(c.Invalid, match="^native_reader_route$"):
+            reader.request(method, path, body)
+    with pytest.raises(c.Invalid, match="^native_reader_route$"):
+        reader.archive(BASE + "/actions/artifacts/1/zip")
+    assert reader._inner.calls == []
+    for repository, branches in (("example/../repo", ("main", "integration-state")),
+                                 ("example/repo", ("main", "main")), ("example/repo", ("main",))):
+        with pytest.raises(c.Invalid):
+            g.ReaderTransport(reader._inner, repository, branches)
+    assert reader.request("GET", BASE + "/rulesets/21")["id"] == 21
+
+
+def test_policy_reads_use_only_the_verifier_and_the_enrolled_digest_still_binds() -> None:
+    api = reader_api(); guards = api.observe_policy()
+    assert guards.checks == CHECKS and not guards.code_scanning
+    enrolled = reader_api(digest=guards.digest)
+    assert enrolled.observe_policy() == guards
+    writer, verifier = enrolled.transport.calls, [path for method, path, _body in enrolled.verifier._inner.calls]
+    # The writer authenticates itself and is refused once; it makes no policy read.
+    assert writer == [("GET", "user", None), ("GET", PROBE, None)]
+    assert all(method == "GET" and body is None for method, _path, body in enrolled.verifier._inner.calls)
+    assert {BASE, BASE + "/rules/branches/main?per_page=100&page=1",
+            BASE + "/branches/integration-state/protection", BASE + "/code-scanning/default-setup",
+            BASE + "/collaborators?affiliation=all&per_page=100&page=1"} <= set(verifier)
+    assert "user" in verifier
+    drifted = reader_api(reader={("GET", BASE + "/code-scanning/default-setup"): {"state": "configured"}},
+                         digest=guards.digest)
+    with pytest.raises(c.Unavailable, match="^native_guard_drift$"):
+        drifted.observe_policy()
+    assert reader_api().observe_policy() == guards
+
+
+@pytest.mark.parametrize("reader, reason", [
+    ({("GET", "user"): {"id": 8, "type": "User"}}, "native_reader_identity_mismatch"),
+    ({("GET", "user"): {"id": 7, "type": "Bot"}}, "native_identity_unavailable"),
+    ({("GET", "user"): g.ApiFailure(401)}, "native_identity_unavailable"),
+    ({("GET", "user"): g.ApiFailure(403)}, "native_identity_unavailable"),
+])
+def test_reader_identity_is_read_independently_and_must_be_the_enrolled_human(reader, reason: str) -> None:
+    with pytest.raises(c.Unavailable, match="^" + reason + "$"):
+        reader_api(reader=reader).observe_policy()
+
+
+@pytest.mark.parametrize("writer, reason", [
+    (classic(), "native_writer_overprivileged"), (g.ApiFailure(403), None), (g.ApiFailure(404), None),
+    (g.ApiFailure(401), "native_identity_unavailable"),
+    (g.ApiFailure(429), "native_rate_limited"), (g.ApiFailure(500), "native_writer_scope_unavailable"),
+    (c.Unavailable("native_api_unavailable"), "native_api_unavailable"),
+])
+def test_only_a_refusal_on_the_route_the_verifier_read_proves_the_writer_scope(writer, reason) -> None:
+    api = reader_api(writer={("GET", PROBE): writer})
+    if reason is None:
+        assert api.observe_policy().checks == CHECKS
+    else:
+        with pytest.raises(c.Unavailable, match="^" + reason + "$"):
+            api.observe_policy()
+
+
+def layered_rules() -> tuple[list[dict[str, object]], dict[tuple[str, str], object]]:
+    kinds = (("pull_request", "always"), ("required_status_checks", "never"), ("code_scanning", "never"))
+    listed: list[dict[str, object]] = [
+        {"ruleset_id": 30 + index, "type": kind} for index, (kind, _bypass) in enumerate(kinds)]
+    detail: dict[tuple[str, str], object] = {
+        ("GET", BASE + "/rulesets/" + str(30 + index)): {**ruleset(kind, bypass), "id": 30 + index}
+        for index, (kind, bypass) in enumerate(kinds)}
+    return listed, detail
+
+
+def test_rulesets_only_target_proves_verifier_scope_before_absence_is_believed() -> None:
+    listed, detail = layered_rules()
+    reader = {("GET", PROBE): g.ApiFailure(404), ("GET", BASE + "/rulesets"): [],
+              ("GET", BASE + "/rules/branches/main?per_page=100&page=1"): listed,
+              ("GET", BASE + "/code-scanning/default-setup"): {"state": "configured"}, **detail}
+    refused = reader_api(writer={("GET", BASE + "/rulesets"): g.ApiFailure(404)}, reader=reader, exception=True)
+    assert refused.observe_policy().code_scanning
+    assert ("GET", BASE + "/rulesets", None) in refused.transport.calls
+    blind = reader_api(reader={**reader, ("GET", BASE + "/rulesets"): g.ApiFailure(404)}, exception=True)
+    with pytest.raises(c.Unavailable, match="^native_verifier_scope_unavailable$"):
+        blind.observe_policy()
+    assert ("GET", BASE + "/rulesets", None) not in blind.transport.calls
+    with pytest.raises(c.Unavailable, match="^native_writer_overprivileged$"):
+        reader_api(writer={("GET", BASE + "/rulesets"): []}, reader=reader, exception=True).observe_policy()
+
+
+def test_a_failed_writer_operation_is_never_retried_with_the_verifier() -> None:
+    api = reader_api(writer={("POST", BASE + "/graphql"): g.ApiFailure(403)})
+    api.observe_policy(); before = len(api.verifier._inner.calls)
+    with pytest.raises(g.NativeRejection):
+        api._write("POST", "graphql", {"query": "mutation{nothing}"})
+    assert len(api.verifier._inner.calls) == before
+
+
+def test_without_a_verifier_every_read_keeps_using_the_single_legacy_transport() -> None:
+    fake = StatusTransport(dict(reader_routes()))
+    api = g.GitHub(fake, replace(enrollment(), enabled=True))
+    assert api.verifier is None and api.observe_policy().checks == CHECKS
+    # One credential reads the policy; no identity binding or refusal probe is added.
+    assert PROBE in [path for _method, path, _body in fake.calls] and ("GET", "user", None) not in fake.calls

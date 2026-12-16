@@ -331,7 +331,8 @@ def test_the_vector_is_one_collected_waited_piped_user_unit_with_two_encrypted_c
                    **{key: "/run/user/1000/credentials/x.service" for key in LOCATORS}}
 
     arguments = helper.consumer_service_arguments(
-        "dbsctr-initiative-" + GRANT + ".service", 3600, auto.Credentials(credentials["operator"], credentials["ci"]),
+        "dbsctr-initiative-" + GRANT + ".service", 3600,
+        ((auto.OPERATOR_CREDENTIAL, credentials["operator"]), (auto.CI_CREDENTIAL, credentials["ci"])),
         ["/usr/bin/python3", "-I", "-B", "/home/nobody/bin/dbsctrctl", "initiative-auto", "resume", GRANT],
         environment=environment, working_directory="/repo")
 
@@ -781,7 +782,7 @@ def test_a_real_transient_user_service_holds_exactly_the_two_names_and_a_scrubbe
     unit = "dbsctr-initiative-test-" + uuid.uuid4().hex[:16] + ".service"
 
     arguments = helper.consumer_service_arguments(
-        unit, 60, auto.Credentials(paths["operator"], paths["ci"]),
+        unit, 60, ((auto.OPERATOR_CREDENTIAL, paths["operator"]), (auto.CI_CREDENTIAL, paths["ci"])),
         [helper.sys.executable, "-I", "-B", str(program)], environment={"PATH": "/usr/bin:/bin"},
         working_directory=str(tmp_path))
 
