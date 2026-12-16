@@ -272,6 +272,38 @@ nor receipt reuse.
    never replaced; checks over every retained position; and the outage
    response when the origin remote cannot be read.
 
+#### Retention review notes follow-up
+
+**#452 · `shared-landing-offline` · `SHARED-LANDING-005` · INT-131–INT-133.**
+Session B's second exact-head review of PR #489 (`shared-landing-004-r2`)
+found no blocker and left four notes. Three are corrected here in the
+same Git owner; the fourth is recorded as an accepted boundary. None
+reaches a caller before the live-path qualification.
+
+**Build acceptance, in addition to the cases above:**
+
+1. N1, a false refusal: Git creates a loose ref, and `packed-refs`, with
+   mode 0666 less the caller's umask, so under umask 002 the retention ref
+   is 0664. Start red: the first poll answers waiting and every later poll
+   exits 1 with the storage held as unsafe. Green: the same sequence lands
+   X, for a loose and for a packed ref. World write, a foreign owner or
+   group, an extra link, a symlink and a directory are still refused.
+2. N2, enumeration: with the markers directory execute-only, the readiness
+   view start red: exits 0 and lists the frozen source as ready. Green: it
+   exits 1. Apply the same fail-closed listing to the batch records that
+   view reads; an actual freeze already refuses.
+3. N3, response shape: the origin-outage answer start red: lacks the member
+   position. Green: it equals the fetch-outage answer for the current
+   position; status still answers `unavailable`.
+4. N4 is an accepted boundary: a v1 claim with a lost writer reply and no
+   origin still exits 1 while reading the pending intent, as the helper
+   before #489 did. No change.
+
+One Lifecycle writer owns the same Build paths, critical-risk gates and
+verified-merge plan as the candidate persistence follow-up: tests first
+with a recorded red run, one draft PR to `main`, Session B's exact-head
+review and the operator's merge approval.
+
 One Lifecycle writer owns the same Build paths, critical-risk gates and
 verified-merge plan above. Serialize shared edits and the final refresh
 with the other landing owners. Regenerate the fingerprint from the final
