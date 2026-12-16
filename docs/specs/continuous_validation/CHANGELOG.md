@@ -60,7 +60,8 @@ stop and returns the partition's evidence. It installs nothing.
   start a transient user service holding decrypted credentials. With a
   machine ID, a journal and the session bus the unit runs, but the manager
   does not deliver its credentials there, so the entry stops at the user
-  manager and the contract records the gap for an owner decision.
+  manager and the contract records the gap. The owner accepted it for
+  Foundation on 2026-12-16; the Parity slice owns the cause.
 - Build finding, executor command: its cache observation had counted nothing
   in every run, because the pinned CLI prints step lines in another form than
   the one the command read. It now counts the lines the CLI prints. The sweep

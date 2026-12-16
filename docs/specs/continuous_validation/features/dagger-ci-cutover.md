@@ -280,8 +280,8 @@ invisible on a VM and structural in a container.
   deliver the encrypted credentials into it; the cause is not yet
   established. Half-opening the session makes both tests fail instead of
   skip, so the entry stops at the user manager. The hosted lane runs both.
-  This is an unresolved need in partition 0: Foundation needs an owner
-  decision on it, and Parity owns finding the cause.
+  The owner accepted this gap for Foundation on 2026-12-16: the Parity slice
+  owns the cause and reviews it at its own census.
 
 ### Foundation acceptance and rollback
 
