@@ -141,6 +141,11 @@ or a readable earlier-schema recipe with an unrelated validation error select
 the ambient account login; any schema 7 document is a retained selection. `ceae4efb` states rollback as an explicit
 replacement with the prior valid recipe.
 
+A second review found one defect left: a retained schema 7 recipe without its
+credentials key still selected the ambient account login in the coordinator's
+selector, while the recipe reader and the managed runtime refuse that document.
+`9d44cac3` counts any schema 7 document as a retained selection.
+
 ## Service qualification after restart
 
 A completed Deploy or Operate record identifies one service activation.
