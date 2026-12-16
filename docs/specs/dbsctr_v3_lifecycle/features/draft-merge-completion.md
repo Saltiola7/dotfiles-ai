@@ -172,7 +172,9 @@ it. The chain and linked follow-up proofs are selected first and are
 unchanged, so the claimed-head rule governs this proof alone. The linked
 follow-up proof itself holds only when its walk ends exactly at the pinned
 head within 1,024 commits; a walk cut by that budget is no extension, and an
-unretained linked commit leaves it pending.
+unretained linked commit leaves it pending. A follow-up record is taken whole
+or not at all: a last record that would cross the bound ends the walk without
+the proof.
 
 The line starts at `P` and ends exactly at the pinned head, with at least one
 segment of each kind: refreshes alone are the chain proof and follow-ups
@@ -199,7 +201,9 @@ follow-up its cycle ID, publication digest and commits. Offline readers
 validate that shape without Git objects or provider access: alternating kinds,
 each commit continuing the previous one from `P`, each base equal to its
 refresh's second parent, followers accounting for their segment's commits, and
-the whole line equal to the appended commits. Completion binds the observation
+the whole line equal to the appended commits. Every append checks a verified
+observation's commit count against its proof, on the historical route as well,
+where no completion rechecks it. Completion binds the observation
 digest, so a well-formed but altered segment list cannot complete a record.
 
 ## Operator and coordinator interfaces
