@@ -114,14 +114,19 @@ def read_recipe(custody: l.Custody) -> RuntimeRecipe:
 def selects_credentials(custody: l.Custody) -> bool:
     """Whether the repository's recipe carries a service-credential selection, read without validating it.
 
-    A recipe that cannot be read may select the pilot, so it counts as one.
+    Any schema 7 document is one, with or without its credentials key, because every reader refuses
+    that schema once the key is gone. A recipe that cannot be read as an object may select the
+    pilot, so it counts as one.
     """
     try:
         document = json.loads(custody._read(custody.directory / "initiative-runtime.json"),
                               object_pairs_hook=l.no_duplicates)
     except (OSError, ValueError):
         return True
-    return isinstance(document, dict) and "credentials" in document
+    if not isinstance(document, dict):
+        return True
+    version = document.get("schema_version")
+    return "credentials" in document or (type(version) is int and version == 7)
 
 
 def parse_recipe(document: object) -> RuntimeRecipe:

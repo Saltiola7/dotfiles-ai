@@ -326,7 +326,9 @@ class LegacySelected(Exception):
 
 
 def test_a_retained_credential_selection_never_becomes_the_ambient_login(helper, monkeypatch, tmp_path: Path) -> None:
-    """Only a missing recipe, or a valid one without credentials, selects the existing account login."""
+    """A missing recipe, a valid one without credentials, or a readable earlier schema with its own
+    validation error selects the existing account login. A schema 7 document and anything
+    unreadable never do."""
     monkeypatch.setattr(helper, "common_git_dir", lambda root: tmp_path)
     monkeypatch.setattr(helper, "integration_lifecycle_owner", lambda: l)
 
@@ -379,5 +381,72 @@ def test_a_retained_credential_selection_never_becomes_the_ambient_login(helper,
         store(tmp_path, own)
         with pytest.raises(LegacySelected):
             native()
+    finally:
+        helper.GITHUB_SERVICE_CREDENTIALS.reset(token)
+
+
+def test_a_schema_seven_document_is_a_retained_selection_without_its_credentials(helper, monkeypatch,
+                                                                                tmp_path: Path) -> None:
+    """Every reader refuses a schema 7 recipe that lacks only its credentials, before any lookup or role read."""
+    monkeypatch.setattr(helper, "common_git_dir", lambda root: tmp_path)
+    monkeypatch.setattr(helper, "integration_lifecycle_owner", lambda: l)
+    monkeypatch.setattr(subprocess, "run", refuse_ambient)
+
+    def legacy(account: str) -> dict[str, str]:
+        raise LegacySelected(account)
+
+    monkeypatch.setattr(helper, "github_environment", legacy)
+    stripped = pilot(tmp_path)
+    del stripped["credentials"]
+    store(tmp_path, stripped)
+    with pytest.raises(ValueError, match="^initiative_recipe_invalid$"):
+        service.read_recipe(l.Custody(tmp_path))
+    selected, record = {"coordinator": COORDINATOR}, RECORD
+    for bound in (None, Held()):
+        token = helper.GITHUB_SERVICE_CREDENTIALS.set(bound)
+        try:
+            # Unbound, nothing may be looked up; bound, no role may be read.
+            with pytest.raises(RuntimeError, match="^integration_native_credential_source_unavailable$"):
+                helper.integration_pilot_credentials(ROOT)
+            with pytest.raises(RuntimeError, match="^integration_native_credential_source_unavailable$"):
+                with helper.integration_native_client(ROOT, selected, record):
+                    pass
+            assert bound is None or bound.reads == []
+        finally:
+            helper.GITHUB_SERVICE_CREDENTIALS.reset(token)
+
+
+@pytest.mark.parametrize("version", [1, 2, 3, 4, 5, 6])
+def test_a_readable_earlier_schema_with_its_own_error_keeps_the_existing_login(helper, monkeypatch,
+                                                                              tmp_path: Path, version: int) -> None:
+    """An earlier schema that is invalid for a reason of its own and carries no credentials is no selection."""
+    monkeypatch.setattr(helper, "common_git_dir", lambda root: tmp_path)
+    monkeypatch.setattr(helper, "integration_lifecycle_owner", lambda: l)
+    monkeypatch.setattr(subprocess, "run", refuse_ambient)
+    token = helper.GITHUB_SERVICE_CREDENTIALS.set(None)
+    try:
+        broken = pilot(tmp_path, schema_version=version, unexpected="field")
+        del broken["credentials"]
+        store(tmp_path, broken)
+        with pytest.raises(ValueError):
+            service.read_recipe(l.Custody(tmp_path))
+        assert helper.integration_pilot_credentials(ROOT) is None
+    finally:
+        helper.GITHUB_SERVICE_CREDENTIALS.reset(token)
+
+
+def test_a_recipe_that_is_not_an_object_never_becomes_the_ambient_login(helper, monkeypatch, tmp_path: Path) -> None:
+    """A recipe that cannot be read as an object may select the pilot, so the selector refuses it."""
+    monkeypatch.setattr(helper, "common_git_dir", lambda root: tmp_path)
+    monkeypatch.setattr(helper, "integration_lifecycle_owner", lambda: l)
+    token = helper.GITHUB_SERVICE_CREDENTIALS.set(None)
+    try:
+        custody = l.Custody(tmp_path)
+        custody.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        custody._write(custody.directory / "initiative-runtime.json", b"[]\n")
+        with pytest.raises(ValueError):
+            service.read_recipe(custody)
+        with pytest.raises(RuntimeError, match="^integration_native_credential_source_unavailable$"):
+            helper.integration_pilot_credentials(ROOT)
     finally:
         helper.GITHUB_SERVICE_CREDENTIALS.reset(token)

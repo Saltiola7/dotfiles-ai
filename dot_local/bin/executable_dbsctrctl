@@ -26898,10 +26898,11 @@ def integration_cycle_custody(root: Path, cycle_id: str) -> "tuple[dict, bytes, 
 def integration_pilot_credentials(root: Path):
     """The bound directory of a credential recipe's controller, or None when the pilot is not selected.
 
-    Only a missing recipe, or a valid recipe without service credentials, keeps the lifecycle
-    owner's existing authentication. A recipe that cannot be read, or that keeps a credentials
-    block, never falls back to the ambient account login: outside its transient user service
-    the controller is refused.
+    Only a missing recipe, a valid recipe without service credentials, or a readable earlier-schema
+    recipe with an unrelated validation error keeps the lifecycle owner's existing authentication.
+    A schema 7 document, with or without its credentials, and any recipe that cannot be read never
+    falls back to the ambient account login: outside its transient user service the controller is
+    refused.
     """
     from integration_coordinator.initiative_service import read_recipe, selects_credentials
     store = integration_lifecycle_owner().Custody(common_git_dir(root).resolve())
