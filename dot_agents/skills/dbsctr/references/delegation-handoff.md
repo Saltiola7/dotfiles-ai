@@ -15,6 +15,9 @@ from the approved artifacts; the operator should not have to assign helpers.
    A fork inherits context, not an executable grant or a reserved worktree.
    Preserve the controller's serial-per-target limit until more concurrency
    is qualified. The existing execution DAG governs eligible read-only work.
+   To find who already works on a target, compare plans across sessions, or
+   prepare one scoped question for another owner, use `/handoff-relay`. It
+   reads and previews only and cannot send, assign or wake a session.
 4. Match the task to tools actually available to that role. In Discovery,
    delegate research and explicitly owned documentation. In Build, give an
    eligible coding helper its checkout, owned and off-limits paths and test
