@@ -20,6 +20,7 @@ from .toolchain import (
     SCRATCH,
     SNAPSHOT,
     SOURCE,
+    STAGED,
     SWEEP,
     UBI_IMAGE,
     UV_IMAGE,
@@ -96,8 +97,7 @@ async def _stage() -> dict:
     )
     container = (
         dependencies.with_mounted_directory(SNAPSHOT, source.directory("snapshot"))
-        .with_mounted_directory(SOURCE, tree)
-        .with_workdir(SOURCE)
+        .with_mounted_directory(STAGED, tree)
     )
     return {"identity": identity, "container": container, "platform": platform}
 
@@ -131,8 +131,9 @@ async def _lane(container: Container, command: list[str], environment: dict[str,
         container, swept = await _exec(container, [*PREPARE, "sweep", sweep_key], privileged=privileged)
         if swept:
             raise CheckFailed(f"the preparation before the lane exited {swept}")
-    # The runtime changes only the uid: the user needs its own home to look like the hosted runner.
-    lane = (container.with_user(LANE_USER).with_env_variable(LANE_HOME_ENV, LANE_HOME)
+    # The runtime changes only the uid: the user needs its own home to look like the hosted
+    # runner, and it runs in its own copy of the tree, which the preparation made.
+    lane = (container.with_workdir(SOURCE).with_user(LANE_USER).with_env_variable(LANE_HOME_ENV, LANE_HOME)
             .with_env_variable("USER", LANE_USER).with_env_variable("LOGNAME", LANE_USER))
     lane, exit_code = await _exec(lane, command, privileged=privileged)
     stdout, stderr = await lane.stdout(), await lane.stderr()

@@ -74,7 +74,10 @@ stop and returns the partition's evidence. It installs nothing.
   as, because as root two tests never see the refusal they expect. The
   toolchain now provides them, the lane runs its tests as `runner` as on the
   hosted image, and the user manager is gone, since it never delivered
-  credentials. Root remains for the toolchain and the sweeps.
+  credentials. Root remains for the toolchain and the sweeps. The lane user
+  owns a copy of the verified tree, because the lifecycle helper refuses an
+  adapter or a runtime file owned by another user; one test in each of
+  partitions 0 and 1 showed it.
 - Validation: 82 new collected tests; the affected suites pass, including the
   publication and instruction contracts. The owner and CI sides are joined in
   one test through the exact `sudo` argument vector. `ty` is clean for every

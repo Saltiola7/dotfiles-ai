@@ -388,6 +388,17 @@ def test_the_lane_runs_its_tests_as_an_ordinary_user(staged, toolchain):
             "repository", "commit", "run_id", "attempt", "snapshot_sha256")], 0)]
     assert ("with_env_variable", (toolchain.LANE_HOME_ENV, toolchain.LANE_HOME), {}) in calls[:lane_at], (
         "a switched user needs its own home: the runtime only changes the uid")
+    # The lifecycle helper refuses an adapter or a runtime file owned by another user, so the
+    # lane user owns a copy of the verified tree, as the hosted runner owns its checkout. The
+    # committed tree itself stays a read-only mount owned by root.
+    assert toolchain.SOURCE.startswith(toolchain.SCRATCH + "/") and toolchain.STAGED == "/src"
+    assert [args[0] for method, args, _ in calls if method == "with_mounted_directory" and args[0] == toolchain.STAGED] == [
+        toolchain.STAGED], "the tree is mounted once, read-only"
+    prepare_at = next(i for i, (method, args, _) in enumerate(calls)
+                      if method == "with_exec" and toolchain.PREPARE[2] in args[0])
+    assert ("with_workdir", (toolchain.SOURCE,), {}) in calls[prepare_at + 1:lane_at], "the lane runs in the copy"
+    assert f"cp -a {toolchain.STAGED} {toolchain.SOURCE} && chown -R {toolchain.LANE_USER}:{toolchain.LANE_USER} {toolchain.SOURCE}" in toolchain.PREPARE[2]
+    assert toolchain.PREPARE[2].startswith("set -e;"), "a failed preparation must fail the lane"
     script = toolchain.toolchain_script("arm64")
     order = [script.index(token) for token in (
         "systemd-machine-id-setup", "useradd --create-home --uid 1001 --user-group --shell /bin/bash runner",

@@ -275,7 +275,10 @@ invisible on a VM and structural in a container.
   root, two tests of partition 3 never see the refusal they expect. The exec
   keeps its capabilities only so that the evidence sandbox may create its
   user namespaces: in a plain container that fails at mounting `/proc`. The
-  tests themselves hold none.
+  tests themselves hold none. The lane user owns a copy of the verified tree
+  on the scratch volume, as the hosted runner owns its checkout: the
+  lifecycle helper refuses an adapter or a runtime file owned by another
+  user. The committed tree itself stays a read-only mount owned by root.
 - The image gets a machine ID, as every real system has, because nine tests
   of partition 1 read it through evidence bindings; `jq`; and Podman, whose
   Quadlet generator one test of partition 1 dry-runs against the executor's

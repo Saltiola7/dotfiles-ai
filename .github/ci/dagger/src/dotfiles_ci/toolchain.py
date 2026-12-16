@@ -138,13 +138,18 @@ OPENCODE_EXECUTABLE = f"{TOOLS}/bun/bin/opencode"
 # leaves the committed tree as it found it.
 PROJECT_ENVIRONMENT = "/opt/venv"
 PYTHON_INSTALL_DIR = "/opt/uv/python"
-SOURCE = "/src"
+# The committed tree is mounted here, read-only and owned by root.
+STAGED = "/src"
 SNAPSHOT = "/snapshot"
 RESULTS = "/ci-results"
 # The lane runs under UBI's container init: as PID 1 a plain command never reaps exited children.
 INIT_ARGS = ("/usr/libexec/catatonit/catatonit", "--")
 # Test temporary files live on a cache volume at this path, emptied before and after each lane.
 SCRATCH = "/tmp"
+# The lane user owns its own copy of the committed tree, as the hosted runner owns its checkout:
+# the lifecycle helper refuses an adapter or a runtime file owned by another user. The copy
+# lives on the scratch volume and leaves with it.
+SOURCE = f"{SCRATCH}/source"
 SWEEP = ["bash", "-c", "rm -rf -- /tmp/* /tmp/.[!.]* || true"]
 # The lane's tests run as an ordinary user, as on the hosted image (uid 1001, passwordless
 # sudo). Root is kept for the toolchain and the sweeps. The exec keeps its capabilities only
@@ -152,9 +157,11 @@ SWEEP = ["bash", "-c", "rm -rf -- /tmp/* /tmp/.[!.]* || true"]
 LANE_USER = "runner"
 LANE_HOME = "/home/runner"
 LANE_HOME_ENV = "HOME"
-# Before a lane, as root: an empty, world-writable scratch and a results directory the lane user owns.
-PREPARE = ["bash", "-c", SWEEP[2] + f"; chmod 1777 {SCRATCH}; mkdir -p {RESULTS};"
-           f" chown {LANE_USER}:{LANE_USER} {RESULTS}"]
+# Before a lane, as root: an empty, world-writable scratch, a results directory the lane user
+# owns, and the lane user's copy of the verified tree. Any failure fails the lane.
+PREPARE = ["bash", "-c", "set -e; " + SWEEP[2] + f"; chmod 1777 {SCRATCH}; mkdir -p {RESULTS};"
+           f" chown {LANE_USER}:{LANE_USER} {RESULTS};"
+           f" cp -a {STAGED} {SOURCE} && chown -R {LANE_USER}:{LANE_USER} {SOURCE}"]
 PARTITIONS = 4
 
 # A partition runs with root capabilities only after the capability census showed
