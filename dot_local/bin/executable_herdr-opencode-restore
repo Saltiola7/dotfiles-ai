@@ -109,17 +109,22 @@ def pace_start(command: list[str]) -> int:
                         else:
                             held = True
                 if not held:
-                    candidate = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+                    # A signal must not discard ownership after the lock file exists.
+                    previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM})
                     try:
-                        fcntl.flock(candidate, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    except BlockingIOError:
-                        os.close(candidate)
-                    else:
-                        os.lseek(candidate, 0, os.SEEK_SET)
-                        os.truncate(candidate, 0)
-                        os.write(candidate, f"{os.getpid()}\n".encode())
-                        lock_handle = candidate
-                owned = lock_handle is not None
+                        candidate = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+                        try:
+                            fcntl.flock(candidate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except BlockingIOError:
+                            os.close(candidate)
+                        else:
+                            os.lseek(candidate, 0, os.SEEK_SET)
+                            os.truncate(candidate, 0)
+                            os.write(candidate, f"{os.getpid()}\n".encode())
+                            lock_handle = candidate
+                        owned = lock_handle is not None
+                    finally:
+                        signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
             if owned:
                 break
             now = time.monotonic()
