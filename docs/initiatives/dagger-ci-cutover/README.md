@@ -89,13 +89,14 @@ Related Initiatives, deliberately not duplicated:
 | INT-031 | decision | Use hosted Dagger for forks, other actors and owner PRs without usable local execution. Require settled ownership and trusted publication. |
 | INT-032 | requirement | Preserve or explicitly supersede every hosted trigger, coverage obligation and authority in the workflow inventory. |
 | INT-033 | decision | Deliver one slice at a time. Prepare independent inputs early, reconcile each join in one checkout and verify inclusion on `main` before the next Build. |
+| INT-034 | decision | A staged source carries no Git metadata; the manifest records what is committed. Tests read that record through one shared inventory or skip as a named gap when they need repository history. |
 
 ## Delivery slices and dependencies
 
 | Slice | Context | State | Requirements | Depends on | Outcome |
 |---|---|---|---|---|---|
 | `ci-executor-bootstrap` | `dotfiles_ai_distribution` | delivered | INT-002, INT-015, INT-016, INT-026, INT-027 | none | Repeatable managed installation and recovery |
-| `dagger-ci-foundation` | `continuous_validation` | ready | INT-001, INT-008, INT-019, INT-020, INT-022, INT-025, INT-032, INT-033 | `ci-executor-bootstrap` | Inventory, module, toolchain and one partition end to end |
+| `dagger-ci-foundation` | `continuous_validation` | ready | INT-001, INT-008, INT-019, INT-020, INT-022, INT-025, INT-032, INT-033, INT-034 | `ci-executor-bootstrap` | Inventory, module, toolchain and one partition end to end |
 | `dagger-ci-parity` | `continuous_validation` | discovering | INT-004, INT-006, INT-007, INT-013, INT-014, INT-022, INT-028, INT-029, INT-031, INT-032, INT-033 | `dagger-ci-foundation` | All checks, selection, cadence, fallback and measured comparison |
 | `dagger-ci-publication` | `continuous_validation` | discovering | INT-005, INT-011, INT-012, INT-013, INT-021, INT-029, INT-030, INT-031, INT-033 | `dagger-ci-parity` | Qualified receipts, CI identity and publisher |
 | `dagger-ci-status-consumption` | `dbsctr_v3_lifecycle` | discovering | INT-005, INT-006, INT-010, INT-011, INT-030, INT-031, INT-033 | `dagger-ci-publication` | Coordinator verification and the lifecycle half of #453 |
@@ -170,6 +171,8 @@ the cutover. Retiring the hosted reference is a later owner decision.
   assigns inputs, paths and acceptance tests. Prepare R and I against the
   candidate rules below. The census informs H; deployment of new privileges
   always requires a separate decision.
+  Carry every named census gap, starting with the history-dependent test,
+  into the owner review as an explicit exception.
 - **Next:** compare P2 selections with P1 full results, exercise P3 and P4
   together for takeover, and use all four as P5 inputs. Prepare coordinator
   refusal cases (A) during Parity and Publication, and the reverse edit (T)
@@ -347,6 +350,11 @@ Facts verified in Discovery:
 
 Separate accounts prevent accidental credential sharing. Isolation from
 privileged test code needs independent proof under INT-009 before cutover.
+
+- Run on a staged tree on 2026-12-15, four tests asked the repository root for Git.
+  The owner kept the design (INT-034): three tests were adapted and one, which needs
+  repository history, skips in the staged lane as a named census gap. The hosted lane
+  still runs it; the cutover review decides whether the staged lane must cover it.
 
 Foundation specifies the toolchain and census; their real results are Build
 obligations. Resolve measured admission limits and nightly window at Parity,

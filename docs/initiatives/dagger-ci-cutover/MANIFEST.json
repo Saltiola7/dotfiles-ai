@@ -255,6 +255,13 @@
       "text": "Deliver one draft PR per slice with one primary, one active Build and one integration window at a time. Prepare independent inputs early, reconcile at each join and verify delivery on main before the next Build. Cutover completes only after a protected merge, rollback rehearsal and verified reapplication.",
       "disposition": "ready",
       "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md"]
+    },
+    {
+      "id": "INT-034",
+      "kind": "decision",
+      "text": "A staged source carries no Git metadata, and the snapshot manifest is the record of what is committed. Tests ask it through one shared inventory, pass an explicit root where the production caller does, and a test that needs repository history skips in the staged lane as a named census gap until the owner decides otherwise.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md"]
     }
   ],
   "slices": [
@@ -277,7 +284,7 @@
       "context": "continuous_validation",
       "state": "ready",
       "execution_owner": "build",
-      "requirements": ["INT-001", "INT-008", "INT-019", "INT-020", "INT-022", "INT-025", "INT-032", "INT-033"],
+      "requirements": ["INT-001", "INT-008", "INT-019", "INT-020", "INT-022", "INT-025", "INT-032", "INT-033", "INT-034"],
       "depends_on": ["ci-executor-bootstrap"],
       "release_group": "cutover",
       "artifacts": [
