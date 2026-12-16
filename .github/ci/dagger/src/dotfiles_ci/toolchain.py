@@ -160,10 +160,10 @@ export XDG_RUNTIME_DIR=/run/user/0
 manager=$!
 trap 'kill "$manager" 2>/dev/null || true; wait "$manager" 2>/dev/null || true' EXIT
 for _ in $(seq 1 30); do
-  systemctl --user is-system-running 2>/dev/null && break
+  systemctl --user is-system-running >/dev/null 2>&1 && break
   sleep 1
 done
-systemctl --user is-system-running
+systemctl --user is-system-running >/dev/null
 "$@"
 """
 PARTITIONS = 4

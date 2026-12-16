@@ -382,7 +382,8 @@ def test_a_privileged_lane_opens_a_user_session_first(staged, toolchain):
     lane = [args[0] for method, args, _ in container.calls if method == "with_exec" and "ci_shard.py" in " ".join(args[0])]
     command = toolchain.partition_command(*[stage["identity"][key] for key in (
         "repository", "commit", "run_id", "attempt", "snapshot_sha256")], 0)
-    assert lane == [[*toolchain.INIT_ARGS, toolchain.LANE_ENTRY, "--", *command]]
+    # catatonit takes the first `--` as its option terminator; the entry takes the command itself.
+    assert lane == [[*toolchain.INIT_ARGS, toolchain.LANE_ENTRY, *command]]
     assert toolchain.LANE_SCRIPT.rstrip().endswith('"$@"'), "the lane command decides the exit status"
     assert "/usr/lib/systemd/systemd --user &" in toolchain.LANE_SCRIPT
     assert "XDG_RUNTIME_DIR=/run/user/0" in toolchain.LANE_SCRIPT

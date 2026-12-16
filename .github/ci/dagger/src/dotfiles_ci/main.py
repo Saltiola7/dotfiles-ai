@@ -102,7 +102,8 @@ async def _exec(container: Container, command: list[str], *, privileged: bool = 
     """Run one command under the init to completion and report its real exit status.
 
     A privileged lane also goes through the lane entry, which opens a user session."""
-    entry = [*INIT_ARGS, *([LANE_ENTRY, "--"] if session else [])]
+    # catatonit takes the first `--` as its own option terminator; the entry takes the command.
+    entry = [*INIT_ARGS, *([LANE_ENTRY] if session else [])]
     container = container.with_exec([*entry, *command], expect=ReturnType.ANY,
                                     insecure_root_capabilities=privileged)
     return container, await container.exit_code()
