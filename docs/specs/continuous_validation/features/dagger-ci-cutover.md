@@ -55,17 +55,23 @@ statuses.
 - Match [`test.yml`](../../../../.github/workflows/test.yml): standard stable
   CPython 3.14.10 for both parent and `python3`, uv 0.13.15, the frozen root
   test group, Node 26.12.1, Bun 1.4.4, chezmoi 2.74.1, Worktrunk 0.83.0,
-  OpenCode 1.19.4 with its native test opt-in, Git, shell, archive and
-  process tools, and libseccomp. Verify actual binaries. No UBI 10
+  OpenCode 1.19.4 with its native test opt-in, Git 2.56.1, shell, archive
+  and process tools, and libseccomp. Verify actual binaries. No UBI 10
   repository ships bubblewrap, which the hosted runner gets from Ubuntu
   and this repository's evidence isolation needs at `/usr/bin/bwrap`, so
   the toolchain builds upstream 0.9.0 from its release tarball, non-setuid.
+  UBI 10 ships Git 2.52.1; the Forgejo transport requires at least 2.56.0
+  with `git credential capability` and the hosted image carries 2.56.1, so
+  the toolchain builds that release into `/usr/local`, the first trusted
+  path the transport reads, without the optional perl and Rust parts. Git
+  3.0 makes Rust mandatory, which is a retirement signal for this build.
   Every archive is checked against a recorded SHA-256 before use: published
   checksum files for Node, Bun, chezmoi and Worktrunk, whose chezmoi amd64
   and both Worktrunk values equal the ones `test.yml` pins, and for
-  bubblewrap a digest recorded after its detached release signature
-  verified. Every `dnf` package name is checked against the repositories
-  the pinned image enables. The module runtime's own uv is set to the same 0.13.15
+  bubblewrap and Git a digest recorded after the detached release signature
+  verified. The Git signature covers the uncompressed tar, and its signer's
+  key was read from two directories. Every `dnf` package name is checked
+  against the repositories the pinned image enables. The module runtime's own uv is set to the same 0.13.15
   through `[tool.dagger]`, because the SDK's bundled 0.10.3 predates the
   module lock's revision (operator decision, 2026-12-15). Its build backend
   is constrained to `uv_build` 0.8.24, so no module load resolves from an
@@ -189,7 +195,7 @@ only through a row here, and the row is complete once the run is observed.
 
 | Partition | Failure observed unprivileged | Minimum extra capability | Approved execution class | Observed result |
 |---|---|---|---|---|
-| 0 | `run-04`, 2026-12-16: 73 tests passed, then `evidence isolation: checkout_isolation_unavailable`; bubblewrap cannot create a namespace in the workload container. Static lower bound of tests that reach `record-evidence`, partitions 0 to 3: 44, 91, 230, 156. | `insecure_root_capabilities`, the SDK's only switch in 0.21.10: all root capabilities; no finer set exists | Owner material only, one qualification run; the engine stays rootless Podman. Owner decision of 2026-12-16 | Pending `run-05` |
+| 0 | `run-04`, 2026-12-16: 73 tests passed, then `evidence isolation: checkout_isolation_unavailable`; bubblewrap cannot create a namespace in the workload container. Static lower bound of tests that reach `record-evidence`, partitions 0 to 3: 44, 91, 230, 156. | `insecure_root_capabilities`, the SDK's only switch in 0.21.10: all root capabilities; no finer set exists | Owner material only, one qualification run; the engine stays rootless Podman. Owner decision of 2026-12-16 | Works. `run-05`: 408 tests passed, the evidence-sandbox tests among them that stopped `run-04`. The lane then stopped at a tool gap, Git (see F1), which is not a privilege gap. |
 
 ### F3 — committed snapshot and shard contract
 

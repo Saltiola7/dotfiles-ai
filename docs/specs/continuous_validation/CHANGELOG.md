@@ -38,7 +38,14 @@ stop and returns the partition's evidence. It installs nothing.
   finds such tests in all four partitions. The owner approved partition 0
   with root capabilities for one qualification run, the engine staying
   rootless. The record is the escalation table under F2 of the contract.
-- Validation: 79 new collected tests; the affected suites pass, including the
+  A second executor run with that capability passed 408 tests, the
+  evidence-sandbox tests among them.
+- Toolchain finding, executor: that run then stopped at the Forgejo
+  transport's Git requirement, version 2.56.0 or newer with
+  `git credential capability`. UBI 10 ships 2.52.1 and the hosted image
+  carries 2.56.1, so the toolchain now builds Git 2.56.1 from its signed
+  release into `/usr/local`, without the optional perl and Rust parts.
+- Validation: 80 new collected tests; the affected suites pass, including the
   publication and instruction contracts. The owner and CI sides are joined in
   one test through the exact `sudo` argument vector. `ty` is clean for every
   new Python file. The module type-checks and registers its seven checks under

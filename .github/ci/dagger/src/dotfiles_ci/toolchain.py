@@ -32,6 +32,10 @@ OPENCODE = "1.19.4"
 # evidence isolation needs it at /usr/bin/bwrap. No UBI 10 repository ships it,
 # so the toolchain builds the same upstream release.
 BUBBLEWRAP = "0.9.0"
+# The hosted runner image carries Git 2.56.1, and the Forgejo transport requires at
+# least 2.56.0 with `git credential capability`. UBI 10 ships 2.52.1, so the toolchain
+# builds the same release into /usr/local, the first trusted path the transport reads.
+GIT = "2.56.1"
 
 # Only the platform this slice qualifies. Another platform fails closed until
 # its own lock entries and qualification are added.
@@ -86,14 +90,16 @@ DOWNLOADS: dict[str, Download] = {
 
 # Every name below is published for aarch64 in the three repositories the
 # pinned image enables (baseos, appstream, codeready-builder). The image
-# already carries dnf, python3, curl, tar, gzip, find and which. The last three build
-# bubblewrap; the hosted workflow installs libseccomp's counterpart itself.
+# already carries dnf, python3, curl, tar, gzip, find and which, and neither perl
+# nor a Rust toolchain. gcc and make build Git; meson, ninja-build and libcap-devel
+# build bubblewrap; the hosted workflow installs libseccomp's counterpart itself.
 DNF_PACKAGES = (
     "libseccomp",
     "ca-certificates", "git-core", "unzip",
     "diffutils", "findutils", "lsof", "xz", "util-linux", "procps-ng",
     "gcc", "make", "openssh-clients", "shadow-utils", "sudo", "hostname",
     "meson", "ninja-build", "libcap-devel",
+    "zlib-devel", "curl-devel", "openssl-devel", "expat-devel", "pcre2-devel",
 )
 
 class Source(TypedDict):
@@ -102,13 +108,19 @@ class Source(TypedDict):
 
 
 # Built in the toolchain rather than unpacked. Upstream publishes a detached
-# signature and no checksum file; this digest was recorded on 2026-12-15 after
-# that signature verified against the signer's published key.
+# signature and no checksum file; each digest was recorded after that signature
+# verified against the signer's key: bubblewrap on 2026-12-15, Git on 2026-12-16.
+# The Git signature covers the uncompressed tar, and the key was read from two
+# directories (keyserver.ubuntu.com and the block GitHub publishes for the signer).
 SOURCES: dict[str, Source] = {
     "bubblewrap": {
         "url": "https://github.com/containers/bubblewrap/releases/download/"
                 "v{version}/bubblewrap-{version}.tar.xz",
         "sha256": "c6347eaced49ac0141996f46bba3b089e5e6ea4408bc1c43bab9f2d05dd094e1",
+    },
+    "git": {
+        "url": "https://www.kernel.org/pub/software/scm/git/git-{version}.tar.gz",
+        "sha256": "fd0c0495427dc9ac445fdced8e36bb5eb6f233a14da5db3c6dfd8dcfa7f85761",
     },
 }
 
@@ -220,6 +232,30 @@ def _build_bubblewrap() -> list[str]:
     ]
 
 
+def _build_git() -> list[str]:
+    """Fetch, verify and build Git into /usr/local, above the distribution's Git in PATH."""
+    source = SOURCES["git"]
+    url = source["url"].format(version=GIT)
+    archive = url.rsplit("/", 1)[1]
+    tree = f"git-{GIT}"
+    # Both the perl and the Rust parts are optional until Git 3.0, and the image carries
+    # neither toolchain. The system file exists and is empty, as on a fresh distribution.
+    flags = ("prefix=/usr/local NO_TCLTK=YesPlease NO_GETTEXT=YesPlease NO_PERL=YesPlease "
+             "NO_RUST=YesPlease NO_INSTALL_HARDLINKS=1")
+    return [
+        f'curl --fail --location --silent --show-error --retry 3 --proto "=https" --tlsv1.2 "{url}" --output "{archive}"',
+        f'printf \'%s  %s\\n\' "{source["sha256"]}" "{archive}" | sha256sum --check --strict -',
+        f'tar -xzf "{archive}"',
+        f'make -C "{tree}" -j"$(nproc)" {flags} all',
+        f'make -C "{tree}" {flags} install',
+        'install -d -m 0755 /usr/local/etc && install -m 0644 /dev/null /usr/local/etc/gitconfig',
+        f'test "$(/usr/local/bin/git --version)" = "git version {GIT}"',
+        '/usr/local/bin/git credential capability',
+        # The Forgejo transport trusts a Git at a fixed path only when it is root-owned
+        # and not writable by group or others.
+        'test -z "$(find /usr/local/bin/git -perm -4000)" && test -z "$(find /usr/local/bin/git -perm -022)"',
+    ]
+
 def toolchain_script(arch: str = "arm64") -> str:
     """Install and verify every pinned tool in the UBI base image."""
     asset_arch(arch)
@@ -243,6 +279,7 @@ def toolchain_script(arch: str = "arm64") -> str:
     script += _download("worktrunk", WORKTRUNK, arch)
     script += [f'test "$({TOOLS}/worktrunk/wt --version)" = "wt v{WORKTRUNK}"']
     script += _build_bubblewrap()
+    script += _build_git()
     script += [
         f'BUN_INSTALL={TOOLS}/bun {TOOLS}/bun/bin/bun install --global opencode-ai@{OPENCODE}',
         # OpenCode 1.19.4 prints a bare version, as tests/test_dbsctr_rnd.py expects

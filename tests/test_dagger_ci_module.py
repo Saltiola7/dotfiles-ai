@@ -315,6 +315,8 @@ UBI_10_AARCH64_PACKAGES = frozenset({
     "libseccomp", "ca-certificates", "git-core", "unzip", "diffutils", "findutils", "lsof", "xz",
     "util-linux", "procps-ng", "gcc", "make", "openssh-clients", "shadow-utils", "sudo", "hostname",
     "meson", "ninja-build", "libcap-devel",
+    # Git's build dependencies, resolved by dnf inside the pinned image on 2026-12-16.
+    "zlib-devel", "curl-devel", "openssl-devel", "expat-devel", "pcre2-devel",
 })
 
 
@@ -344,6 +346,29 @@ def test_bubblewrap_is_built_from_one_verified_release(toolchain):
     assert f'CFLAGS=-std=gnu17 meson setup "{tree}/build" "{tree}" --prefix=/usr' in script, (
         "name the build directory and the source directory explicitly")
     assert "cd /tmp\n" in script, "the build runs outside the source tree"
+
+
+def test_git_is_built_from_the_release_the_hosted_image_carries(toolchain):
+    """The Forgejo transport requires Git 2.56.0 or newer with `git credential capability`.
+    UBI 10 ships 2.52.1 and the hosted image carries 2.56.1; the first executor run that
+    reached such a test stopped there."""
+    assert toolchain.GIT == "2.56.1"
+    source = toolchain.SOURCES["git"]
+    assert re.fullmatch(r"[0-9a-f]{64}", source["sha256"])
+    assert source["sha256"] != toolchain.SOURCES["bubblewrap"]["sha256"]
+    script = toolchain.toolchain_script("arm64")
+    tree = f"git-{toolchain.GIT}"
+    order = [script.index(token) for token in (
+        source["url"].format(version=toolchain.GIT), source["sha256"], f'tar -xzf "{tree}.tar.gz"',
+        f'make -C "{tree}" -j', "NO_INSTALL_HARDLINKS=1 install",
+        f'" = "git version {toolchain.GIT}"', "/usr/local/bin/git credential capability",
+        "/usr/local/bin/git -perm -022")]
+    assert order == sorted(order), "verify, then unpack, then build, then install, then prove"
+    # The transport reads /usr/local/bin/git before the distribution's /usr/bin/git.
+    assert "prefix=/usr/local " in script and "/usr/bin/git" not in script
+    assert "NO_RUST=YesPlease" in script and "NO_PERL=YesPlease" in script, (
+        "the image carries neither Cargo nor perl; Git makes both optional until 3.0")
+    assert "/usr/local/etc/gitconfig" in script, "`git config --system` needs a present system file"
 
 
 def test_toolchain_script_verifies_every_download_before_using_it(toolchain):
