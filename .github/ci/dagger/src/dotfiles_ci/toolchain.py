@@ -92,9 +92,9 @@ DOWNLOADS: dict[str, Download] = {
 # pinned image enables (baseos, appstream, codeready-builder). The image
 # already carries dnf, python3, curl, tar, gzip, find and which, and neither perl
 # nor a Rust toolchain. gcc and make build Git; meson, ninja-build and libcap-devel
-# build bubblewrap; catatonit is the lane's init; perl and patch are what scripts
-# and tests on the hosted image already have; the hosted workflow installs
-# libseccomp's counterpart itself.
+# build bubblewrap; catatonit is the lane's init; perl, patch, jq and Podman are what
+# the hosted image already carries (Podman for its Quadlet generator); the hosted
+# workflow installs libseccomp's counterpart itself.
 DNF_PACKAGES = (
     "libseccomp",
     "ca-certificates", "git-core", "unzip",
@@ -102,7 +102,7 @@ DNF_PACKAGES = (
     "gcc", "make", "openssh-clients", "shadow-utils", "sudo", "hostname",
     "meson", "ninja-build", "libcap-devel",
     "zlib-devel", "curl-devel", "openssl-devel", "expat-devel", "pcre2-devel",
-    "catatonit", "perl", "patch",
+    "catatonit", "perl", "patch", "jq", "podman",
 )
 
 class Source(TypedDict):
@@ -146,27 +146,15 @@ INIT_ARGS = ("/usr/libexec/catatonit/catatonit", "--")
 # Test temporary files live on a cache volume at this path, emptied before and after each lane.
 SCRATCH = "/tmp"
 SWEEP = ["bash", "-c", "rm -rf -- /tmp/* /tmp/.[!.]* || true"]
-# A privileged lane runs through this entry: the init outside reaps orphans, and the entry opens
-# a user manager, which needs root capabilities. It stops short of a login session: see the
-# named gap in the contract, "What a container asks of the lane".
-LANE_ENTRY = "/opt/ci/lane"
-LANE_SCRIPT = """#!/bin/bash
-# Lane entry: what a logged-in session gives the tests on a VM runner, inside a container.
-set -euo pipefail
-umask 022
-mkdir -p /run/systemd/system /run/user/0
-chmod 700 /run/user/0
-export XDG_RUNTIME_DIR=/run/user/0
-/usr/lib/systemd/systemd --user &
-manager=$!
-trap 'kill "$manager" 2>/dev/null || true; wait "$manager" 2>/dev/null || true' EXIT
-for _ in $(seq 1 30); do
-  systemctl --user is-system-running >/dev/null 2>&1 && break
-  sleep 1
-done
-systemctl --user is-system-running >/dev/null
-"$@"
-"""
+# The lane's tests run as an ordinary user, as on the hosted image (uid 1001, passwordless
+# sudo). Root is kept for the toolchain and the sweeps. The exec keeps its capabilities only
+# so that the evidence sandbox may create its user namespaces: in a plain container that fails.
+LANE_USER = "runner"
+LANE_HOME = "/home/runner"
+LANE_HOME_ENV = "HOME"
+# Before a lane, as root: an empty, world-writable scratch and a results directory the lane user owns.
+PREPARE = ["bash", "-c", SWEEP[2] + f"; chmod 1777 {SCRATCH}; mkdir -p {RESULTS};"
+           f" chown {LANE_USER}:{LANE_USER} {RESULTS}"]
 PARTITIONS = 4
 
 # A partition runs with root capabilities only after the capability census showed
@@ -292,11 +280,14 @@ def toolchain_script(arch: str = "arm64") -> str:
         f'dnf -y install {" ".join(DNF_PACKAGES)}',
         "dnf -y clean all",
         f"test -x {INIT_ARGS[0]}",
+        # A machine ID, as every real system has: evidence bindings derive from it.
+        "[ -s /etc/machine-id ] || systemd-machine-id-setup >/dev/null 2>&1",
+        "grep -Eq '^[0-9a-f]{32}$' /etc/machine-id",
+        # The lane's ordinary user, as on the hosted image: uid 1001, a home, passwordless sudo.
+        "useradd --create-home --uid 1001 --user-group --shell /bin/bash runner",
+        "printf 'runner ALL=(ALL) NOPASSWD:ALL\\n' > /etc/sudoers.d/runner && chmod 0440 /etc/sudoers.d/runner",
+        f"mkdir -p {RESULTS} && chown {LANE_USER}:{LANE_USER} {RESULTS}",
         f'mkdir -p {TOOLS}/node {TOOLS}/bun/bin {TOOLS}/chezmoi {TOOLS}/worktrunk {PYTHON_INSTALL_DIR} /opt/census',
-        f"install -d -m 0755 {LANE_ENTRY.rsplit('/', 1)[0]}",
-        f"cat > {LANE_ENTRY} <<'LANE'\n{LANE_SCRIPT}LANE",
-        f"chmod 0755 {LANE_ENTRY}",
-        f"bash -n {LANE_ENTRY}",
         "cd /tmp",
     ]
     script += _download("node", NODE, arch)
@@ -325,6 +316,10 @@ def toolchain_script(arch: str = "arm64") -> str:
         "probe() { /usr/bin/bwrap --unshare-user --disable-userns --unshare-pid --unshare-net"
         " --unshare-ipc --die-with-parent --cap-drop ALL --ro-bind / / --proc /proc --dev /dev -- /bin/true; }",
         "if probe; then echo ok > /opt/census/bubblewrap-unprivileged; else echo refused > /opt/census/bubblewrap-unprivileged; fi",
+        # The lane user reads the toolchain and owns its results directory.
+        "chmod -R go+rX /opt/tools /opt/uv /opt/venv",
+        f"su -s /bin/bash {LANE_USER} -c 'test -w {RESULTS} && test -x /opt/tools/worktrunk/wt && test -x /opt/venv/bin/python'",
+        "test -x /usr/lib/podman/quadlet",
         "rm -rf /tmp/*",
     ]
     return "\n".join(script) + "\n"

@@ -67,6 +67,14 @@ stop and returns the partition's evidence. It installs nothing.
   the one the command read. It now counts the lines the CLI prints. The sweep
   before a lane carries its run identity, so the engine never serves it from
   an earlier run.
+- Census of the four partitions in a local replica of the workload:
+  partition 2 passed as it was. Partitions 1 and 3 showed what the image
+  lacked: a machine ID, read by nine tests through evidence bindings; `jq`;
+  Podman for its Quadlet generator; and an ordinary user to run the tests
+  as, because as root two tests never see the refusal they expect. The
+  toolchain now provides them, the lane runs its tests as `runner` as on the
+  hosted image, and the user manager is gone, since it never delivered
+  credentials. Root remains for the toolchain and the sweeps.
 - Validation: 82 new collected tests; the affected suites pass, including the
   publication and instruction contracts. The owner and CI sides are joined in
   one test through the exact `sudo` argument vector. `ty` is clean for every

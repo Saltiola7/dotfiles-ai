@@ -55,8 +55,9 @@ statuses.
 - Match [`test.yml`](../../../../.github/workflows/test.yml): standard stable
   CPython 3.14.10 for both parent and `python3`, uv 0.13.15, the frozen root
   test group, Node 26.12.1, Bun 1.4.4, chezmoi 2.74.1, Worktrunk 0.83.0,
-  OpenCode 1.19.4 with its native test opt-in, Git 2.56.1, perl, patch,
-  shell, archive and process tools, and libseccomp. Verify actual binaries. No UBI 10
+  OpenCode 1.19.4 with its native test opt-in, Git 2.56.1, perl, patch, jq,
+  Podman for its Quadlet generator, a machine ID, an ordinary lane user, shell,
+  archive and process tools, and libseccomp. Verify actual binaries. No UBI 10
   repository ships bubblewrap, which the hosted runner gets from Ubuntu
   and this repository's evidence isolation needs at `/usr/bin/bwrap`, so
   the toolchain builds upstream 0.9.0 from its release tarball, non-setuid.
@@ -195,7 +196,7 @@ only through a row here, and the row is complete once the run is observed.
 
 | Partition | Failure observed unprivileged | Minimum extra capability | Approved execution class | Observed result |
 |---|---|---|---|---|
-| 0 | `run-04`, 2026-12-16: 73 tests passed, then `evidence isolation: checkout_isolation_unavailable`; bubblewrap cannot create a namespace in the workload container. Static lower bound of tests that reach `record-evidence`, partitions 0 to 3: 44, 91, 230, 156. | `insecure_root_capabilities`, the SDK's only switch in 0.21.10: all root capabilities; no finer set exists | Owner material only, one qualification run; the engine stays rootless Podman. Owner decision of 2026-12-16 | Works. `run-05`: 408 tests passed, the evidence-sandbox tests among them that stopped `run-04`. The lane then stopped at a tool gap, Git (see F1), which is not a privilege gap. |
+| 0 | `run-04`, 2026-12-16: 73 tests passed, then `evidence isolation: checkout_isolation_unavailable`; bubblewrap cannot create a namespace in the workload container. Static lower bound of tests that reach `record-evidence`, partitions 0 to 3: 44, 91, 230, 156. | `insecure_root_capabilities`, the SDK's only switch in 0.21.10: all root capabilities; no finer set exists. The tests themselves run as an ordinary user; the capability is what lets the sandbox create its user namespaces | Owner material only, one qualification run; the engine stays rootless Podman. Owner decision of 2026-12-16 | Works. `run-05`: 408 tests passed, the evidence-sandbox tests among them that stopped `run-04`. The lane then stopped at a tool gap, Git (see F1), which is not a privilege gap. |
 
 ### F3 — committed snapshot and shard contract
 
@@ -269,19 +270,25 @@ invisible on a VM and structural in a container.
   The sweep before the lane carries the run's identity, so the engine never
   serves it from an earlier run's cache: a run that was stopped leaves its
   scratch behind.
-- A privileged lane opens a user manager first, through a small entry script
-  under the init. Without root capabilities none starts in the workload. The
-  hosted job already runs in a login session.
-- **Named gap, 2026-12-16.** Two tests of partition 0, in
-  `test_forgejo_consumer_service.py`, start a transient user service that
-  holds decrypted credentials. They skip in the workload. The lane gets as
-  far as a machine ID, a volatile journal and the session bus, and
-  `systemd-run --wait --pipe` then runs the unit, but the manager does not
-  deliver the encrypted credentials into it; the cause is not yet
-  established. Half-opening the session makes both tests fail instead of
-  skip, so the entry stops at the user manager. The hosted lane runs both.
-  The owner accepted this gap for Foundation on 2026-12-16: the Parity slice
-  owns the cause and reviews it at its own census.
+- The tests run as an ordinary user, `runner` (uid 1001, passwordless sudo),
+  as on the hosted image. Root is kept for the toolchain and the sweeps; as
+  root, two tests of partition 3 never see the refusal they expect. The exec
+  keeps its capabilities only so that the evidence sandbox may create its
+  user namespaces: in a plain container that fails at mounting `/proc`. The
+  tests themselves hold none.
+- The image gets a machine ID, as every real system has, because nine tests
+  of partition 1 read it through evidence bindings; `jq`; and Podman, whose
+  Quadlet generator one test of partition 1 dry-runs against the executor's
+  own units.
+- **Named gap, 2026-12-16, accepted by the owner.** Two tests of partition
+  0, in `test_forgejo_consumer_service.py`, start a transient user service
+  that holds decrypted credentials. They skip in the workload, because no
+  user manager runs there. The lane once started one and got as far as a
+  machine ID, a journal and the session bus, with `systemd-run --wait --pipe`
+  running the unit; but the manager did not deliver the encrypted
+  credentials into it, and the cause is not established. A half-opened
+  session turns two skips into two failures. The hosted lane runs both; the
+  Parity slice owns the cause and reviews it at its own census.
 
 ### Foundation acceptance and rollback
 

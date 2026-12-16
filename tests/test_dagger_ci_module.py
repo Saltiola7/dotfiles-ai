@@ -317,7 +317,7 @@ UBI_10_AARCH64_PACKAGES = frozenset({
     "meson", "ninja-build", "libcap-devel",
     # Git's build dependencies, resolved by dnf inside the pinned image on 2026-12-16.
     "zlib-devel", "curl-devel", "openssl-devel", "expat-devel", "pcre2-devel",
-    "catatonit", "perl", "patch",
+    "catatonit", "perl", "patch", "jq", "podman",
 })
 
 
@@ -372,35 +372,31 @@ def test_git_is_built_from_the_release_the_hosted_image_carries(toolchain):
     assert "/usr/local/etc/gitconfig" in script, "`git config --system` needs a present system file"
 
 
-def script_setup_precedes(script):
-    """The runtime directory is in place before the user manager starts, which starts before the lane."""
-    order = [script.index(token) for token in ("chmod 700 /run/user/0", "/usr/lib/systemd/systemd --user &", '"$@"')]
-    return order == sorted(order)
-
-
-def test_a_privileged_lane_opens_a_user_session_first(staged, toolchain):
-    """Transient-service tests need a user manager. The hosted job already runs in one; in
-    the workload nothing did, and without root capabilities none starts."""
-    assert subprocess.run(["bash", "-n"], input=toolchain.LANE_SCRIPT, text=True, capture_output=True).returncode == 0
+def test_the_lane_runs_its_tests_as_an_ordinary_user(staged, toolchain):
+    """The hosted runner runs its tests as an ordinary user. As root, two tests of partition 3
+    never see the refusal they expect. Root stays for the toolchain and the sweeps; the exec
+    keeps its capabilities only so the evidence sandbox may create its user namespaces."""
     main, container, _, _ = staged
     stage = asyncio.run(main._stage())
     asyncio.run(main._partition(0, stage))
-    lane = [args[0] for method, args, _ in container.calls if method == "with_exec" and "ci_shard.py" in " ".join(args[0])]
-    command = toolchain.partition_command(*[stage["identity"][key] for key in (
-        "repository", "commit", "run_id", "attempt", "snapshot_sha256")], 0)
-    # catatonit takes the first `--` as its option terminator; the entry takes the command itself.
-    assert lane == [[*toolchain.INIT_ARGS, toolchain.LANE_ENTRY, *command]]
-    assert toolchain.LANE_SCRIPT.rstrip().endswith('"$@"'), "the lane command decides the exit status"
-    assert "/usr/lib/systemd/systemd --user &" in toolchain.LANE_SCRIPT
-    assert "XDG_RUNTIME_DIR=/run/user/0" in toolchain.LANE_SCRIPT
-    # A machine ID and a journal get the session bus up, but the manager then runs the two
-    # transient-service tests of partition 0 without delivering their credentials, and they fail.
-    # Without them those tests skip instead, and the gap is on record in the contract.
-    assert "machine-id" not in toolchain.LANE_SCRIPT and "journald" not in toolchain.LANE_SCRIPT, (
-        "the entry must not half-open a session: see the named gap in the contract")
-    assert script_setup_precedes(toolchain.LANE_SCRIPT)
+    calls = container.calls
+    lane_at = next(i for i, (method, args, _) in enumerate(calls)
+                   if method == "with_exec" and "ci_shard.py" in " ".join(args[0]))
+    assert [args[0] for method, args, _ in calls[:lane_at] if method == "with_user"] == [toolchain.LANE_USER]
+    assert calls[lane_at][0] == "with_exec" and list(calls[lane_at][1][0]) == [
+        *toolchain.INIT_ARGS, *toolchain.partition_command(*[stage["identity"][key] for key in (
+            "repository", "commit", "run_id", "attempt", "snapshot_sha256")], 0)]
+    assert ("with_env_variable", (toolchain.LANE_HOME_ENV, toolchain.LANE_HOME), {}) in calls[:lane_at], (
+        "a switched user needs its own home: the runtime only changes the uid")
     script = toolchain.toolchain_script("arm64")
-    assert script.index(toolchain.LANE_SCRIPT) < script.index(f"chmod 0755 {toolchain.LANE_ENTRY}")
+    order = [script.index(token) for token in (
+        "systemd-machine-id-setup", "useradd --create-home --uid 1001 --user-group --shell /bin/bash runner",
+        "runner ALL=(ALL) NOPASSWD:ALL", f"chown {toolchain.LANE_USER}:{toolchain.LANE_USER} {toolchain.RESULTS}")]
+    assert order == sorted(order), "the machine ID, the user, its sudo rule, then a results directory it owns"
+    assert "grep -Eq '^[0-9a-f]{32}$' /etc/machine-id" in script, "nine tests of partition 1 read the machine ID"
+    assert "systemd --user" not in script, "no user manager: it never delivered credentials (named gap)"
+    assert "podman" in " ".join(toolchain.DNF_PACKAGES) and "jq" in toolchain.DNF_PACKAGES
+    assert "test -x /usr/lib/podman/quadlet" in script, "one test of partition 1 dry-runs the Quadlet generator"
 
 
 def test_toolchain_script_verifies_every_download_before_using_it(toolchain):
@@ -437,11 +433,8 @@ def test_toolchain_script_verifies_every_download_before_using_it(toolchain):
     assert 'found == "1.19.4"' in consumer, "the native OpenCode consumer moved or changed version"
     assert f'"$({toolchain.OPENCODE_EXECUTABLE} --version)" = "{toolchain.OPENCODE}"' in script
     assert f"opencode v{toolchain.OPENCODE}" not in script, "that prefix is the 2.x line, not the pinned binary"
-    # The build never sleeps and never touches AppArmor. The lane entry is the one exception:
-    # it waits for the user manager it starts, on the manager's own state and with a bound.
-    build = script.replace(toolchain.LANE_SCRIPT, "")
-    assert "apparmor" not in script and "sleep" not in build
-    assert toolchain.LANE_SCRIPT.count("sleep") == 1 and "seq 1 30" in toolchain.LANE_SCRIPT
+    # The build never sleeps and never touches AppArmor.
+    assert "apparmor" not in script and "sleep" not in script
     syntax = subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True, timeout=30)
     assert syntax.returncode == 0, syntax.stderr
     with pytest.raises(ValueError):
@@ -556,8 +549,11 @@ def test_the_lane_runs_under_an_init_and_keeps_its_scratch_off_the_layer(staged,
     # The sweep before the lane carries the run's identity (run 7, attempt 1 in the stand-in):
     # with the same command in every run the engine would serve it from cache, and the scratch
     # of a run that was stopped would survive into the next one.
-    assert execs[-3:] == [[*init, *toolchain.SWEEP, "sweep", "7-1"], lane[0], [*init, *toolchain.SWEEP]], (
-        "the lane's three execs, sweep, lane and sweep, each under the init")
+    # Root prepares an empty, world-writable scratch and a results directory; the lane runs as
+    # the ordinary user; root sweeps after it, because sandboxes leave files owned by other ids.
+    assert execs[-3:] == [[*init, *toolchain.PREPARE, "sweep", "7-1"], lane[0], [*init, *toolchain.SWEEP]], (
+        "the lane's three execs, prepare, lane and sweep, each under the init")
+    assert [args[0] for method, args, _ in container.calls if method == "with_user"] == [toolchain.LANE_USER]
     scratch = [args for method, args, _ in container.calls if method == "with_mounted_cache" and args[0] == toolchain.SCRATCH]
     assert len(scratch) == 1 and scratch[0][1] in volumes and "shard-2" in scratch[0][1]
     # The failure report keeps the lane's own output, not the sweep's.

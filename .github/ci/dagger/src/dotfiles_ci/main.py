@@ -9,8 +9,11 @@ from dagger import Container, Directory, ReturnType, check, dag, function, objec
 
 from .toolchain import (
     INIT_ARGS,
-    LANE_ENTRY,
+    LANE_HOME,
+    LANE_HOME_ENV,
+    LANE_USER,
     PARTITIONS,
+    PREPARE,
     PRIVILEGED_PARTITIONS,
     QUALIFIED_PLATFORM,
     RESULTS,
@@ -97,14 +100,9 @@ async def _stage() -> dict:
     return {"identity": identity, "container": container, "platform": platform}
 
 
-async def _exec(container: Container, command: list[str], *, privileged: bool = False,
-                session: bool = False) -> tuple[Container, int]:
-    """Run one command under the init to completion and report its real exit status.
-
-    A privileged lane also goes through the lane entry, which opens a user session."""
-    # catatonit takes the first `--` as its own option terminator; the entry takes the command.
-    entry = [*INIT_ARGS, *([LANE_ENTRY] if session else [])]
-    container = container.with_exec([*entry, *command], expect=ReturnType.ANY,
+async def _exec(container: Container, command: list[str], *, privileged: bool = False) -> tuple[Container, int]:
+    """Run one command under the init to completion and report its real exit status."""
+    container = container.with_exec([*INIT_ARGS, *command], expect=ReturnType.ANY,
                                     insecure_root_capabilities=privileged)
     return container, await container.exit_code()
 
@@ -115,8 +113,9 @@ async def _lane(container: Container, command: list[str], environment: dict[str,
     """Run one lane under the init that reaps orphans, its temporary files off the kept layer.
 
     As PID 1 a plain command never reaps exited children, and a partition filled the process
-    slots with zombies. A cache volume holds the scratch, emptied before and after the lane, so
-    the gigabytes a partition writes never enter the layer the engine keeps.
+    slots with zombies. A cache volume holds the scratch, prepared and swept by root, so the
+    gigabytes a partition writes never enter the layer the engine keeps. The tests themselves
+    run as an ordinary user, as on the hosted runner.
     """
     for name, value in environment.items():
         container = container.with_env_variable(name, value)
@@ -124,15 +123,19 @@ async def _lane(container: Container, command: list[str], environment: dict[str,
         if not sweep_key:
             raise ValueError("a lane with scratch needs the identity of its run")
         container = container.with_mounted_cache(SCRATCH, dag.cache_volume(scratch))
-        # The sweep before the lane must execute in every run and never come from the cache of an
-        # earlier one: a run that was stopped leaves its scratch behind. The identity is an ignored
-        # positional argument of the sweep, so the lane command itself is unchanged.
-        container, swept = await _exec(container, [*SWEEP, "sweep", sweep_key], privileged=privileged)
+        # The preparation before the lane must execute in every run and never come from the
+        # cache of an earlier one: a run that was stopped leaves its scratch behind. The identity
+        # is an ignored positional argument, so the lane command itself is unchanged.
+        container, swept = await _exec(container, [*PREPARE, "sweep", sweep_key], privileged=privileged)
         if swept:
-            raise CheckFailed(f"the scratch sweep before the lane exited {swept}")
-    container, exit_code = await _exec(container, command, privileged=privileged, session=privileged)
-    stdout, stderr = await container.stdout(), await container.stderr()
+            raise CheckFailed(f"the preparation before the lane exited {swept}")
+    # The runtime changes only the uid: the user needs its own home to look like the hosted runner.
+    lane = (container.with_user(LANE_USER).with_env_variable(LANE_HOME_ENV, LANE_HOME)
+            .with_env_variable("USER", LANE_USER).with_env_variable("LOGNAME", LANE_USER))
+    lane, exit_code = await _exec(lane, command, privileged=privileged)
+    stdout, stderr = await lane.stdout(), await lane.stderr()
     if scratch is not None:
+        # Root sweeps: sandboxes leave files owned by other ids.
         container, swept = await _exec(container, SWEEP, privileged=privileged)
         if swept and not exit_code:
             raise CheckFailed(f"the scratch sweep after the lane exited {swept}")
