@@ -160,23 +160,37 @@ Every commit on that line belongs to exactly one segment, in order:
 
 | Segment | Required evidence |
 |---|---|
-| Refresh | One or more merges, each with the preceding head as first parent and a new protected base as second parent. Each tree equals the merge Git recomputes in disposable storage, and each base advances along the pre-landing target's first-parent history beyond the previous one. No base already belongs to the preceding head or contains `P`. |
+| Refresh | One or more merges, each with the preceding head as first parent and a new protected base as second parent. Each tree equals the merge Git recomputes in disposable storage, and each base advances along the pre-landing target's first-parent history beyond the previous one and lies on the protected line that the landing's first parent ends. No base already belongs to the preceding head or contains `P`. Each run of consecutive refreshes also equals the direct merge Git recomputes for the head it began at and its last base, so a change the target duplicated and then reverted cannot vanish. |
 | Follow-up | One or more linked follow-up cycles on the same pull request, each published on it and bound to the preceding head, whose recorded commits equal that stretch of the line exactly, as for `follow_up_extension`. |
 
 Segments alternate: a refresh run absorbs consecutive refreshes, and a
 follow-up chain continues while the next cycle is bound to the preceding tip.
-A head that a linked follow-up claims is never read as a refresh, and a claimed
-head without exactly one qualifying follow-up proves nothing. The line starts
-at `P` and ends exactly at the pinned head, with at least one segment of each
-kind: refreshes alone are the chain proof and follow-ups alone the extension.
-At most 32 refresh merges and 1,024 follow-up commits are admitted. The
-landing has exact ordered parents `[base, head]`, sits on the independently
-fetched protected line and carries the head's tree.
+Within this proof, a head that a linked follow-up claims is never read as a
+refresh, and a claimed head without exactly one qualifying follow-up proves
+nothing. The walk stops at the pinned head; a later record cannot speak for
+it. The chain and linked follow-up proofs are selected first and are
+unchanged, so the claimed-head rule governs this proof alone. The linked
+follow-up proof itself holds only when its walk ends exactly at the pinned
+head within 1,024 commits; a walk cut by that budget is no extension, and an
+unretained linked commit leaves it pending.
+
+The line starts at `P` and ends exactly at the pinned head, with at least one
+segment of each kind: refreshes alone are the chain proof and follow-ups
+alone the extension. At most 32 refresh merges and 1,024 follow-up commits
+are admitted, and offline readers count follow-up commits, not the records
+that own them. The landing has exact ordered parents `[base, head]`, sits on
+the independently fetched protected line and carries the head's tree. A
+landing with another tree, or whose first parent the head does not contain,
+is reported pending like any other unproven line.
 
 Given an unrecorded edit, a hand-resolved merge outside a recorded follow-up,
-a foreign or ambiguous claim, a missing link, a base that does not advance, an
+a foreign or ambiguous claim, a missing link, a base that does not advance or
+lies outside the protected line, a run that differs from its direct merge, an
 out-of-bound run or an unsupported landing, a matching final tree cannot earn
 this proof. The cycle stays pending and is reported, never raised as an error.
+A change the target duplicates and reverts across two refresh runs separated
+by a follow-up is not detected by these direct merges: each run is checked
+against the head it began at.
 
 A verified line appends its commits to `delivery.recorded_commits` after the
 frozen source and records `delivery.segments`: each segment's kind and commits
