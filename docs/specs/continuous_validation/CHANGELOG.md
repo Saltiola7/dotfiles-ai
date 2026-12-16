@@ -24,7 +24,15 @@ stop and returns the partition's evidence. It installs nothing.
   is committed from Git or from the manifest, three tests use it or pass an
   explicit root, and one history-dependent test skips in the staged lane as a
   named census gap.
-- Validation: 77 new collected tests; the affected suites pass, including the
+- Build finding, executor: in the first run of a partition on the real
+  executor the toolchain was built (bubblewrap 0.9.0, OpenCode 1.19.4,
+  CPython 3.14.10) and the lane then exited before any test, because the
+  dependency layer read this module's own `pyproject.toml` and `uv.lock`,
+  which define no test group. It now reads the committed tree's two files,
+  and a test drives the staging code. The same run showed that bubblewrap
+  cannot create a user namespace in the executor's container; the toolchain
+  records that for the capability census and no partition is privileged yet.
+- Validation: 78 new collected tests; the affected suites pass, including the
   publication and instruction contracts. The owner and CI sides are joined in
   one test through the exact `sudo` argument vector. `ty` is clean for every
   new Python file. The module type-checks and registers its seven checks under

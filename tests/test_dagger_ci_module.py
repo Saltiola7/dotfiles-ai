@@ -4,6 +4,8 @@ These tests need no engine: they verify the module's data, the workspace lock,
 its check registration and its command lines against ``test.yml`` itself.
 """
 
+import asyncio
+import hashlib
 import importlib.util
 import inspect
 import json
@@ -33,8 +35,7 @@ def toolchain():
     return module
 
 
-@pytest.fixture
-def object_type(monkeypatch):
+def _load_module(monkeypatch, dag):
     """Import the real module source with a recording stand-in for the Dagger SDK."""
     def function(func=None, *, name=None, **_):
         def decorate(target):
@@ -47,11 +48,14 @@ def object_type(monkeypatch):
         return target
 
     sdk = types.SimpleNamespace(
-        Container=object, Directory=object, dag=None,
+        Container=object, Directory=object, dag=dag,
         ReturnType=types.SimpleNamespace(ANY="ANY"),
         function=function, check=check, object_type=lambda cls: cls,
     )
     monkeypatch.setitem(sys.modules, "dagger", sdk)
+    # ``main`` binds ``dag`` when it is imported: a submodule left by an earlier test would keep
+    # that test's stand-in, so every load imports it again under this one.
+    monkeypatch.delitem(sys.modules, "dotfiles_ci.main", raising=False)
     spec = importlib.util.spec_from_file_location(
         "dotfiles_ci", MODULE / "src/dotfiles_ci/__init__.py",
         submodule_search_locations=[str(MODULE / "src/dotfiles_ci")])
@@ -59,7 +63,13 @@ def object_type(monkeypatch):
     package = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, "dotfiles_ci", package)
     spec.loader.exec_module(package)
-    return package.DotfilesCi
+    monkeypatch.setitem(sys.modules, "dotfiles_ci.main", sys.modules["dotfiles_ci.main"])
+    return package
+
+
+@pytest.fixture
+def object_type(monkeypatch):
+    return _load_module(monkeypatch, None).DotfilesCi
 
 
 def step(name: str) -> str:
@@ -378,3 +388,59 @@ def test_environment_keeps_generated_output_out_of_the_source(toolchain):
     assert environment["UV_PYTHON_DOWNLOADS"] == "never"
     assert environment["PATH"].startswith("/opt/tools/node/bin:/opt/tools/bun/bin")
     assert toolchain.dependency_command() == ["uv", "sync", "--frozen", "--group", "test", "--python", toolchain.PYTHON]
+
+
+def test_dependencies_come_from_the_committed_tree_not_the_module(monkeypatch):
+    """The first executor run of a partition installed the module's own manifest and exited 2:
+    the module defines no test group; the committed tree does."""
+    manifest = '{"commit": "c0ffee", "repository": "Saltiola7/dotfiles-ai"}'
+    run_record = json.dumps({"run_id": "7", "attempt": "1",
+                             "snapshot_sha256": hashlib.sha256(manifest.encode()).hexdigest()})
+    contents = {"snapshot/snapshot.json": manifest, "snapshot/run.json": run_record}
+    read = []
+
+    class File:
+        def __init__(self, path):
+            self.path = path
+
+        async def contents(self):
+            return contents[self.path]
+
+    class Tree:
+        def __init__(self, path=""):
+            self.path = path
+
+        def file(self, name):
+            path = f"{self.path}/{name}".lstrip("/")
+            read.append(path)
+            return File(path)
+
+        def directory(self, name):
+            return Tree(f"{self.path}/{name}".lstrip("/"))
+
+    class Flow:
+        """A Container: every chained call is recorded and returns the same stand-in."""
+
+        def __init__(self):
+            self.calls = []
+
+        def __getattr__(self, method):
+            def call(*args, **_):
+                self.calls.append((method, args))
+                return self
+            return call
+
+    container = Flow()
+
+    async def default_platform():
+        return "linux/arm64"
+
+    dag = types.SimpleNamespace(
+        default_platform=default_platform, container=lambda: container, cache_volume=lambda key: key,
+        current_module=lambda: types.SimpleNamespace(source=lambda: Tree()))
+    _load_module(monkeypatch, dag)
+    asyncio.run(importlib.import_module("dotfiles_ci.main")._stage())
+    assert read == ["snapshot/snapshot.json", "snapshot/run.json", "source/pyproject.toml", "source/uv.lock"]
+    installed = {args[0]: args[1].path for method, args in container.calls
+                 if method == "with_file" and args[0].startswith("/deps/")}
+    assert installed == {"/deps/pyproject.toml": "source/pyproject.toml", "/deps/uv.lock": "source/uv.lock"}

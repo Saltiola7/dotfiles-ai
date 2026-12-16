@@ -72,19 +72,22 @@ async def _stage() -> dict:
     for name, value in base_environment().items():
         base = base.with_env_variable(name, value)
     base = base.with_exec(["bash", "-c", toolchain_script(platform.split("/", 1)[1])])
-    # Only the two dependency files feed this layer, so it stays cached while
-    # the source mount changes from commit to commit.
+    # The two dependency files come from the committed tree, never from this module's own
+    # manifest, which defines no test group (first executor run of a partition, 2026-12-15).
+    # Only those two files feed this layer, so it stays cached while the source mount
+    # changes from commit to commit.
+    tree = source.directory("source")
     dependencies = (
         base.with_workdir("/deps")
-        .with_file("/deps/pyproject.toml", source.file("pyproject.toml"))
-        .with_file("/deps/uv.lock", source.file("uv.lock"))
+        .with_file("/deps/pyproject.toml", tree.file("pyproject.toml"))
+        .with_file("/deps/uv.lock", tree.file("uv.lock"))
         .with_mounted_cache("/root/.cache/uv", dag.cache_volume("dotfiles-ci-uv-" + platform.replace("/", "-")))
         .with_exec(dependency_command())
         .with_exec(dependency_check())
     )
     container = (
         dependencies.with_mounted_directory(SNAPSHOT, source.directory("snapshot"))
-        .with_mounted_directory(SOURCE, source.directory("source"))
+        .with_mounted_directory(SOURCE, tree)
         .with_workdir(SOURCE)
     )
     return {"identity": identity, "container": container}
