@@ -71,6 +71,15 @@ Reconciled with `main` (`0ef38004`) after #481, #482, #483, #484 and #485: both
 sides' entries are kept, and the benchmark helper fingerprint is regenerated
 from the merged CLI.
 
+Independent review of the published candidate found six defects in the
+segment proof and the follow-up walk. `7cfdc867` ties every imported base to
+the protected line the landing's first parent ends, requires each run of
+consecutive refreshes to equal its direct merge, keeps an unsupported landing
+and an unretained linked commit pending instead of erroring, ends the
+follow-up walk exactly at the pinned head within its budget and stops there,
+and counts follow-up commits offline. The claimed-head rule governs the
+segment proof alone.
+
 ## Service qualification after restart
 
 A completed Deploy or Operate record identifies one service activation.
