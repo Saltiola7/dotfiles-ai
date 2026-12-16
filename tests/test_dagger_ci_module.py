@@ -224,9 +224,15 @@ def test_every_check_is_registered_argument_free_and_documented(toolchain, objec
     assert {"shard-0", "shard-3"} <= documented, "The contract names the partition range"
 
 
-def test_partition_is_unprivileged_until_the_census_says_otherwise(toolchain):
-    assert toolchain.PRIVILEGED_PARTITIONS == frozenset()
+def test_only_the_recorded_partitions_run_with_root_capabilities(toolchain):
+    """Owner decision of 2026-12-16: partition 0, for one qualification run;
+    every other partition stays unprivileged."""
     assert toolchain.QUALIFIED_PLATFORM == "linux/arm64"
+    assert toolchain.PRIVILEGED_PARTITIONS == frozenset({0})
+    contract = (ROOT / "docs/specs/continuous_validation/features/dagger-ci-cutover.md").read_text()
+    records = contract.split("#### Escalation records\n", 1)[1].split("\n#### ", 1)[0]
+    for shard in sorted(toolchain.PRIVILEGED_PARTITIONS):
+        assert f"| {shard} |" in records, f"partition {shard} has no escalation record"
 
 
 def test_contract_command_equals_the_hosted_step(toolchain):
@@ -390,9 +396,9 @@ def test_environment_keeps_generated_output_out_of_the_source(toolchain):
     assert toolchain.dependency_command() == ["uv", "sync", "--frozen", "--group", "test", "--python", toolchain.PYTHON]
 
 
-def test_dependencies_come_from_the_committed_tree_not_the_module(monkeypatch):
-    """The first executor run of a partition installed the module's own manifest and exited 2:
-    the module defines no test group; the committed tree does."""
+@pytest.fixture
+def staged(monkeypatch):
+    """The real module over a recording stand-in for the SDK: (main, container, files read)."""
     manifest = '{"commit": "c0ffee", "repository": "Saltiola7/dotfiles-ai"}'
     run_record = json.dumps({"run_id": "7", "attempt": "1",
                              "snapshot_sha256": hashlib.sha256(manifest.encode()).hexdigest()})
@@ -425,10 +431,14 @@ def test_dependencies_come_from_the_committed_tree_not_the_module(monkeypatch):
             self.calls = []
 
         def __getattr__(self, method):
-            def call(*args, **_):
-                self.calls.append((method, args))
+            def call(*args, **kwargs):
+                self.calls.append((method, args, kwargs))
                 return self
             return call
+
+        @staticmethod
+        async def exit_code():
+            return 0
 
     container = Flow()
 
@@ -439,8 +449,26 @@ def test_dependencies_come_from_the_committed_tree_not_the_module(monkeypatch):
         default_platform=default_platform, container=lambda: container, cache_volume=lambda key: key,
         current_module=lambda: types.SimpleNamespace(source=lambda: Tree()))
     _load_module(monkeypatch, dag)
-    asyncio.run(importlib.import_module("dotfiles_ci.main")._stage())
+    return importlib.import_module("dotfiles_ci.main"), container, read
+
+
+def test_dependencies_come_from_the_committed_tree_not_the_module(staged):
+    """The first executor run of a partition installed the module's own manifest and exited 2:
+    the module defines no test group; the committed tree does."""
+    main, container, read = staged
+    asyncio.run(main._stage())
     assert read == ["snapshot/snapshot.json", "snapshot/run.json", "source/pyproject.toml", "source/uv.lock"]
-    installed = {args[0]: args[1].path for method, args in container.calls
+    installed = {args[0]: args[1].path for method, args, _ in container.calls
                  if method == "with_file" and args[0].startswith("/deps/")}
     assert installed == {"/deps/pyproject.toml": "source/pyproject.toml", "/deps/uv.lock": "source/uv.lock"}
+
+
+def test_root_capabilities_are_requested_for_exactly_the_recorded_partitions(staged, toolchain):
+    """The capability flag reaches the SDK for the approved partitions only."""
+    main, container, _ = staged
+    stage = asyncio.run(main._stage())
+    for shard in range(toolchain.PARTITIONS):
+        asyncio.run(main._partition(shard, stage))
+    requested = [kwargs["insecure_root_capabilities"] for method, _, kwargs in container.calls
+                 if method == "with_exec" and "insecure_root_capabilities" in kwargs]
+    assert requested == [shard in toolchain.PRIVILEGED_PARTITIONS for shard in range(toolchain.PARTITIONS)]

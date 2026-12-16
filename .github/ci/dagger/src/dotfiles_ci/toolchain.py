@@ -128,9 +128,10 @@ SNAPSHOT = "/snapshot"
 RESULTS = "/ci-results"
 PARTITIONS = 4
 
-# No partition runs with root capabilities until the capability census shows a
-# test needs it; adding one here is a reviewed data change, not new code.
-PRIVILEGED_PARTITIONS: frozenset[int] = frozenset()
+# A partition runs with root capabilities only after the capability census showed
+# a need and the owner approved it. Each addition is a reviewed data change with
+# an escalation record in the contract, not new code. Partition 0: 2026-12-16.
+PRIVILEGED_PARTITIONS: frozenset[int] = frozenset({0})
 
 CONTRACT_TESTS = (
     "tests/test_portable_distribution.py::test_public_tree_has_no_maintainer_identifiers",

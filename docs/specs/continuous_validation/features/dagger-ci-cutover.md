@@ -182,6 +182,15 @@ gaps and the proposed exception inventory. Feed H with concrete privilege
 needs, isolation boundaries and unresolved exposures. An unresolved need
 in partition 0 blocks Foundation; any unexplained loss blocks Parity.
 
+#### Escalation records
+
+One row per reviewed escalation. A partition joins `PRIVILEGED_PARTITIONS`
+only through a row here, and the row is complete once the run is observed.
+
+| Partition | Failure observed unprivileged | Minimum extra capability | Approved execution class | Observed result |
+|---|---|---|---|---|
+| 0 | `run-04`, 2026-12-16: 73 tests passed, then `evidence isolation: checkout_isolation_unavailable`; bubblewrap cannot create a namespace in the workload container. Static lower bound of tests that reach `record-evidence`, partitions 0 to 3: 44, 91, 230, 156. | `insecure_root_capabilities`, the SDK's only switch in 0.21.10: all root capabilities; no finer set exists | Owner material only, one qualification run; the engine stays rootless Podman. Owner decision of 2026-12-16 | Pending `run-05` |
+
 ### F3 — committed snapshot and shard contract
 
 1. Resolve the requested commit and base to exact objects outside the

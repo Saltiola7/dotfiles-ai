@@ -31,8 +31,14 @@ stop and returns the partition's evidence. It installs nothing.
   which define no test group. It now reads the committed tree's two files,
   and a test drives the staging code. The same run showed that bubblewrap
   cannot create a user namespace in the executor's container; the toolchain
-  records that for the capability census and no partition is privileged yet.
-- Validation: 78 new collected tests; the affected suites pass, including the
+  records that for the capability census. No partition was privileged in it.
+- Privilege decision, 2026-12-16: `run-04` passed 73 tests in the real
+  container and then stopped at a test that needs the evidence sandbox,
+  which the unprivileged workload cannot provide; a static lower bound
+  finds such tests in all four partitions. The owner approved partition 0
+  with root capabilities for one qualification run, the engine staying
+  rootless. The record is the escalation table under F2 of the contract.
+- Validation: 79 new collected tests; the affected suites pass, including the
   publication and instruction contracts. The owner and CI sides are joined in
   one test through the exact `sudo` argument vector. `ty` is clean for every
   new Python file. The module type-checks and registers its seven checks under
