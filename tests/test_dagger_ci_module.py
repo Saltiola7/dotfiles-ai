@@ -317,7 +317,7 @@ UBI_10_AARCH64_PACKAGES = frozenset({
     "meson", "ninja-build", "libcap-devel",
     # Git's build dependencies, resolved by dnf inside the pinned image on 2026-12-16.
     "zlib-devel", "curl-devel", "openssl-devel", "expat-devel", "pcre2-devel",
-    "catatonit",
+    "catatonit", "perl", "patch",
 })
 
 
@@ -367,9 +367,27 @@ def test_git_is_built_from_the_release_the_hosted_image_carries(toolchain):
     assert order == sorted(order), "verify, then unpack, then build, then install, then prove"
     # The transport reads /usr/local/bin/git before the distribution's /usr/bin/git.
     assert "prefix=/usr/local " in script and "/usr/bin/git" not in script
-    assert "NO_RUST=YesPlease" in script and "NO_PERL=YesPlease" in script, (
-        "the image carries neither Cargo nor perl; Git makes both optional until 3.0")
+    assert "NO_RUST=YesPlease" in script and "NO_PERL" not in script, (
+        "the image carries no Cargo and Git makes Rust optional until 3.0; perl is installed")
     assert "/usr/local/etc/gitconfig" in script, "`git config --system` needs a present system file"
+
+
+def test_a_privileged_lane_opens_a_user_session_first(staged, toolchain):
+    """Transient-user-service tests need a user manager. The hosted job already runs in one;
+    in the workload nothing did, and without root capabilities none starts."""
+    assert subprocess.run(["bash", "-n"], input=toolchain.LANE_SCRIPT, text=True, capture_output=True).returncode == 0
+    main, container, _, _ = staged
+    stage = asyncio.run(main._stage())
+    asyncio.run(main._partition(0, stage))
+    lane = [args[0] for method, args, _ in container.calls if method == "with_exec" and "ci_shard.py" in " ".join(args[0])]
+    command = toolchain.partition_command(*[stage["identity"][key] for key in (
+        "repository", "commit", "run_id", "attempt", "snapshot_sha256")], 0)
+    assert lane == [[*toolchain.INIT_ARGS, toolchain.LANE_ENTRY, "--", *command]]
+    assert toolchain.LANE_SCRIPT.rstrip().endswith('"$@"'), "the lane command decides the exit status"
+    assert "/usr/lib/systemd/systemd --user &" in toolchain.LANE_SCRIPT
+    assert "XDG_RUNTIME_DIR=/run/user/0" in toolchain.LANE_SCRIPT
+    script = toolchain.toolchain_script("arm64")
+    assert script.index(toolchain.LANE_SCRIPT) < script.index(f"chmod 0755 {toolchain.LANE_ENTRY}")
 
 
 def test_toolchain_script_verifies_every_download_before_using_it(toolchain):
@@ -406,7 +424,11 @@ def test_toolchain_script_verifies_every_download_before_using_it(toolchain):
     assert 'found == "1.19.4"' in consumer, "the native OpenCode consumer moved or changed version"
     assert f'"$({toolchain.OPENCODE_EXECUTABLE} --version)" = "{toolchain.OPENCODE}"' in script
     assert f"opencode v{toolchain.OPENCODE}" not in script, "that prefix is the 2.x line, not the pinned binary"
-    assert "apparmor" not in script and "sleep" not in script
+    # The build never sleeps and never touches AppArmor. The lane entry is the one exception:
+    # it waits for the user manager it starts, on the manager's own state and with a bound.
+    build = script.replace(toolchain.LANE_SCRIPT, "")
+    assert "apparmor" not in script and "sleep" not in build
+    assert toolchain.LANE_SCRIPT.count("sleep") == 1 and "seq 1 30" in toolchain.LANE_SCRIPT
     syntax = subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True, timeout=30)
     assert syntax.returncode == 0, syntax.stderr
     with pytest.raises(ValueError):

@@ -44,13 +44,19 @@ stop and returns the partition's evidence. It installs nothing.
   transport's Git requirement, version 2.56.0 or newer with
   `git credential capability`. UBI 10 ships 2.52.1 and the hosted image
   carries 2.56.1, so the toolchain now builds Git 2.56.1 from its signed
-  release into `/usr/local`, without the optional perl and Rust parts.
+  release into `/usr/local`, without its optional Rust parts.
 - Build finding, container runtime: the engine kept 3.4 GB of test
   temporary files after that run, and a local replica of the workload
   filled its process slots with about 4,100 unreaped `git` and `bwrap`
   children. The lane now runs under `catatonit` and keeps its scratch on
   a cache volume per check, emptied before and after.
-- Validation: 81 new collected tests; the affected suites pass, including the
+- Replica census of partition 0 after those fixes: 1,748 passed, 3 failed
+  and 31 skipped of 1,782 in 15 minutes. The failures were a missing
+  `patch` and a missing `perl`, which a helper's timeout wrapper needs;
+  two of the skips were tests that start transient user services. The
+  toolchain now carries perl and patch, and a privileged lane opens a
+  user session first.
+- Validation: 82 new collected tests; the affected suites pass, including the
   publication and instruction contracts. The owner and CI sides are joined in
   one test through the exact `sudo` argument vector. `ty` is clean for every
   new Python file. The module type-checks and registers its seven checks under

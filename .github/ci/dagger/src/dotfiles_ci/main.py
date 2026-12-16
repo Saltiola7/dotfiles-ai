@@ -9,6 +9,7 @@ from dagger import Container, Directory, ReturnType, check, dag, function, objec
 
 from .toolchain import (
     INIT_ARGS,
+    LANE_ENTRY,
     PARTITIONS,
     PRIVILEGED_PARTITIONS,
     QUALIFIED_PLATFORM,
@@ -96,9 +97,13 @@ async def _stage() -> dict:
     return {"identity": identity, "container": container, "platform": platform}
 
 
-async def _exec(container: Container, command: list[str], *, privileged: bool = False) -> tuple[Container, int]:
-    """Run one command under the init to completion and report its real exit status."""
-    container = container.with_exec([*INIT_ARGS, *command], expect=ReturnType.ANY,
+async def _exec(container: Container, command: list[str], *, privileged: bool = False,
+                session: bool = False) -> tuple[Container, int]:
+    """Run one command under the init to completion and report its real exit status.
+
+    A privileged lane also goes through the lane entry, which opens a user session."""
+    entry = [*INIT_ARGS, *([LANE_ENTRY, "--"] if session else [])]
+    container = container.with_exec([*entry, *command], expect=ReturnType.ANY,
                                     insecure_root_capabilities=privileged)
     return container, await container.exit_code()
 
@@ -119,7 +124,7 @@ async def _lane(container: Container, command: list[str], environment: dict[str,
         container, swept = await _exec(container, SWEEP, privileged=privileged)
         if swept:
             raise CheckFailed(f"the scratch sweep before the lane exited {swept}")
-    container, exit_code = await _exec(container, command, privileged=privileged)
+    container, exit_code = await _exec(container, command, privileged=privileged, session=privileged)
     stdout, stderr = await container.stdout(), await container.stderr()
     if scratch is not None:
         container, swept = await _exec(container, SWEEP, privileged=privileged)

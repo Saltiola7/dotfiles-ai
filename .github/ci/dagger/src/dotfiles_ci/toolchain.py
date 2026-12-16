@@ -92,7 +92,8 @@ DOWNLOADS: dict[str, Download] = {
 # pinned image enables (baseos, appstream, codeready-builder). The image
 # already carries dnf, python3, curl, tar, gzip, find and which, and neither perl
 # nor a Rust toolchain. gcc and make build Git; meson, ninja-build and libcap-devel
-# build bubblewrap; catatonit is the lane's init; the hosted workflow installs
+# build bubblewrap; catatonit is the lane's init; perl and patch are what scripts
+# and tests on the hosted image already have; the hosted workflow installs
 # libseccomp's counterpart itself.
 DNF_PACKAGES = (
     "libseccomp",
@@ -101,7 +102,7 @@ DNF_PACKAGES = (
     "gcc", "make", "openssh-clients", "shadow-utils", "sudo", "hostname",
     "meson", "ninja-build", "libcap-devel",
     "zlib-devel", "curl-devel", "openssl-devel", "expat-devel", "pcre2-devel",
-    "catatonit",
+    "catatonit", "perl", "patch",
 )
 
 class Source(TypedDict):
@@ -145,6 +146,26 @@ INIT_ARGS = ("/usr/libexec/catatonit/catatonit", "--")
 # Test temporary files live on a cache volume at this path, emptied before and after each lane.
 SCRATCH = "/tmp"
 SWEEP = ["bash", "-c", "rm -rf -- /tmp/* /tmp/.[!.]* || true"]
+# A privileged lane runs through this entry: the init outside reaps orphans, and the entry opens
+# what a logged-in session gives the tests on a VM runner. A user manager needs root capabilities.
+LANE_ENTRY = "/opt/ci/lane"
+LANE_SCRIPT = """#!/bin/bash
+# Lane entry: what a logged-in session gives the tests on a VM runner, inside a container.
+set -euo pipefail
+umask 022
+mkdir -p /run/systemd/system /run/user/0
+chmod 700 /run/user/0
+export XDG_RUNTIME_DIR=/run/user/0
+/usr/lib/systemd/systemd --user &
+manager=$!
+trap 'kill "$manager" 2>/dev/null || true; wait "$manager" 2>/dev/null || true' EXIT
+for _ in $(seq 1 30); do
+  systemctl --user is-system-running 2>/dev/null && break
+  sleep 1
+done
+systemctl --user is-system-running
+"$@"
+"""
 PARTITIONS = 4
 
 # A partition runs with root capabilities only after the capability census showed
@@ -245,10 +266,9 @@ def _build_git() -> list[str]:
     url = source["url"].format(version=GIT)
     archive = url.rsplit("/", 1)[1]
     tree = f"git-{GIT}"
-    # Both the perl and the Rust parts are optional until Git 3.0, and the image carries
-    # neither toolchain. The system file exists and is empty, as on a fresh distribution.
-    flags = ("prefix=/usr/local NO_TCLTK=YesPlease NO_GETTEXT=YesPlease NO_PERL=YesPlease "
-             "NO_RUST=YesPlease NO_INSTALL_HARDLINKS=1")
+    # The Rust parts are optional until Git 3.0, and the image carries no Cargo. The system
+    # file exists and is empty, as on a fresh distribution.
+    flags = "prefix=/usr/local NO_TCLTK=YesPlease NO_GETTEXT=YesPlease NO_RUST=YesPlease NO_INSTALL_HARDLINKS=1"
     return [
         f'curl --fail --location --silent --show-error --retry 3 --proto "=https" --tlsv1.2 "{url}" --output "{archive}"',
         f'printf \'%s  %s\\n\' "{source["sha256"]}" "{archive}" | sha256sum --check --strict -',
@@ -272,6 +292,10 @@ def toolchain_script(arch: str = "arm64") -> str:
         "dnf -y clean all",
         f"test -x {INIT_ARGS[0]}",
         f'mkdir -p {TOOLS}/node {TOOLS}/bun/bin {TOOLS}/chezmoi {TOOLS}/worktrunk {PYTHON_INSTALL_DIR} /opt/census',
+        f"install -d -m 0755 {LANE_ENTRY.rsplit('/', 1)[0]}",
+        f"cat > {LANE_ENTRY} <<'LANE'\n{LANE_SCRIPT}LANE",
+        f"chmod 0755 {LANE_ENTRY}",
+        f"bash -n {LANE_ENTRY}",
         "cd /tmp",
     ]
     script += _download("node", NODE, arch)

@@ -55,16 +55,16 @@ statuses.
 - Match [`test.yml`](../../../../.github/workflows/test.yml): standard stable
   CPython 3.14.10 for both parent and `python3`, uv 0.13.15, the frozen root
   test group, Node 26.12.1, Bun 1.4.4, chezmoi 2.74.1, Worktrunk 0.83.0,
-  OpenCode 1.19.4 with its native test opt-in, Git 2.56.1, shell, archive
-  and process tools, and libseccomp. Verify actual binaries. No UBI 10
+  OpenCode 1.19.4 with its native test opt-in, Git 2.56.1, perl, patch,
+  shell, archive and process tools, and libseccomp. Verify actual binaries. No UBI 10
   repository ships bubblewrap, which the hosted runner gets from Ubuntu
   and this repository's evidence isolation needs at `/usr/bin/bwrap`, so
   the toolchain builds upstream 0.9.0 from its release tarball, non-setuid.
   UBI 10 ships Git 2.52.1; the Forgejo transport requires at least 2.56.0
   with `git credential capability` and the hosted image carries 2.56.1, so
   the toolchain builds that release into `/usr/local`, the first trusted
-  path the transport reads, without the optional perl and Rust parts. Git
-  3.0 makes Rust mandatory, which is a retirement signal for this build.
+  path the transport reads, without its optional Rust parts. Git 3.0 makes
+  Rust mandatory, which is a retirement signal for this build.
   Every archive is checked against a recorded SHA-256 before use: published
   checksum files for Node, Bun, chezmoi and Worktrunk, whose chezmoi amd64
   and both Worktrunk values equal the ones `test.yml` pins, and for
@@ -254,7 +254,7 @@ caches written at the project root are not inputs: `__pycache__`,
 
 ### What a container asks of the lane
 
-**Build finding, 2026-12-16.** Two properties of a disposable runner are
+**Build finding, 2026-12-16.** Three properties of a disposable runner are
 invisible on a VM and structural in a container.
 
 - The lane runs under `catatonit`, the UBI container init. As PID 1 a plain
@@ -266,6 +266,10 @@ invisible on a VM and structural in a container.
   `/tmp` and emptied before and after the lane. The engine keeps every exec's
   filesystem as a layer: `run-05` left 3.4 GB there after 408 tests, and a
   partition in the replica 3.2 GB. The hosted runner discards its VM instead.
+- A privileged lane opens a user session first, through a small entry script
+  under the init: a user manager and its bus, which the transient-service
+  tests need. The hosted job already runs in one. Without root capabilities
+  no user manager starts in the workload, so those tests skip there.
 
 ### Foundation acceptance and rollback
 
