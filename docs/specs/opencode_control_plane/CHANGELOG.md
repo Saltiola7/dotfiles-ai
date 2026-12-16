@@ -9,9 +9,15 @@ sending, the ordinary launch decision and ordinary routing. No permission
 changes, so Plan and General still deny the lookups and the skill reports the
 denial.
 
-Discovery import `506e2a18` on `aaa67ed5`; two Build Gate Commits for the
-specification and for the skill, command, route and tests, and one for this
-entry. Validation on the host: 125 passed with one opt-in native test skipped
+Discovery import `506e2a18` on `aaa67ed5`; Build Gate Commits for the
+specification, for the skill, command, route and tests, for this entry, and
+for one correction after independent review. That review of `6c0d7692` found
+no source blockers and four notes: the drift test caught only 13 of 22 skill
+mutations, two sentences disagreed with the code or contract, and the skill
+did not require quoting relayed strings on a command line. The correction
+pins every backticked span, each route boundary and the trust sentences; a
+replay of the same mutations against the corrected test catches all of them.
+Validation on the host: 126 passed with one opt-in native test skipped
 and three `bun`-dependent tests deselected because this host has no `bun`;
 required CI covers them. Gate evidence ran in the evidence sandbox, where the
 two nested-sandbox tests of the publication step cannot run; they passed on
