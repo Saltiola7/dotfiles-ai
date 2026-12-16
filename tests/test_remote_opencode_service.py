@@ -133,16 +133,24 @@ def test_nonremote_service_hook_has_no_effects(tmp_path):
     assert not list(tmp_path.iterdir())
 
 
-@pytest.mark.parametrize('remote', [False, True])
-def test_remote_unit_and_hook_target_selection(remote):
+@pytest.mark.parametrize(('remote', 'workstation', 'os_id', 'arch', 'desktop'), [
+    (False, False, 'omarchy', 'amd64', False),
+    (True, False, 'rhel', 'amd64', False),
+    (False, True, 'omarchy', 'amd64', True),
+    (False, True, 'omarchy', 'arm64', True),
+    (False, True, 'arch', 'amd64', False),
+])
+def test_remote_unit_and_hook_target_selection(remote, workstation, os_id, arch, desktop):
     data = tomllib.loads((ROOT / '.chezmoidata.toml').read_text())
-    data['chezmoi'] = {'os': 'linux', 'arch': 'amd64'}
+    data['chezmoi'] = {'os': 'linux', 'arch': arch, 'osRelease': {'id': os_id}}
     data['dotfiles_ai']['remote_user_environment']['enabled'] = remote
+    data['dotfiles_ai']['linux_workstation']['enabled'] = workstation
     result = subprocess.run(['chezmoi', '-S', str(ROOT), '--config', '/dev/null',
         '--config-format', 'toml', '--override-data', json.dumps(data), 'managed'],
         text=True, capture_output=True, check=True)
     targets = set(result.stdout.splitlines())
-    assert ('.config/systemd/user/opencode-shared.service' in targets) is remote
+    assert ('.config/systemd/user/opencode-shared.service' in targets) is (remote or desktop)
+    assert ('.config/systemd/user/opencode-shared.service.d/desktop.conf' in targets) is desktop
     assert ('.config/systemd/user/opencode-client-watchdog.service' in targets) is remote
     assert ('.config/systemd/user/opencode-idle-hold.service' in targets) is remote
     assert ('.config/systemd/user/opencode-idle-hold.timer' in targets) is remote
@@ -150,6 +158,37 @@ def test_remote_unit_and_hook_target_selection(remote):
     assert ('.local/share/dotfiles-ai/opencode-idle-hold-tick.py' in targets) is remote
     assert ('.config/dotfiles-ai/opencode-idle-hold/index.ts' in targets) is remote
     assert ('install-04-remote-opencode-service.sh' in targets) is remote
+
+
+def test_desktop_shared_service_checks_existing_and_delayed_start(monkeypatch, capsys):
+    path = ROOT / 'dot_local/share/dotfiles-ai/opencode-shared-client.py'
+    spec = importlib.util.spec_from_file_location('shared_client', path)
+    client = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(client)
+    endpoint = 'http://127.0.0.1:43210'
+    statuses = iter(['stopped', endpoint, endpoint, 'stopped', endpoint, endpoint])
+    monkeypatch.setattr(client, 'read', lambda *_: next(statuses))
+    elapsed = [0.0]
+    monkeypatch.setattr(client.time, 'monotonic', lambda: elapsed[0])
+    monkeypatch.setattr(client.time, 'sleep', lambda seconds: elapsed.__setitem__(0, elapsed[0] + seconds))
+    probes = []
+
+    def connect(_, deadline, url, pid=None):
+        probes.append((url, pid))
+        if url != endpoint or len(probes) in {2, 4}:
+            raise ValueError('private diagnostic')
+
+    monkeypatch.setattr(client, 'connection', connect)
+    assert client.check_start('fake', 'before-start') == 0
+    assert client.check_start('fake', 'before-start') == 1
+    assert client.check_start('fake', 'before-start') == 255
+    assert client.check_start('fake', '1234') == 0
+    assert probes[-3:] == [('stopped', 1234), (endpoint, 1234), (endpoint, 1234)]
+
+    monkeypatch.setattr(client, 'read', lambda *_: 'stopped')
+    assert client.check_start('fake', '1234') == 75
+    assert elapsed[0] == 31.0
+    assert 'private diagnostic' not in capsys.readouterr().err
 
 
 def test_idle_hold_timer_and_reapply_preserve_healthy_service(tmp_path):

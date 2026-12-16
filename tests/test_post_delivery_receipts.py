@@ -5,6 +5,7 @@ external completion tests. Identities are public examples. Nothing here
 establishes production authentication, consent, CI or deployment acceptance.
 """
 
+import errno
 import hashlib
 import json
 import os
@@ -201,6 +202,27 @@ def refresh(ws, *, tree=None):
     """A base-only refresh that lands as an ordinary two-parent merge."""
     pr_head = take_in(ws, ws.new_base, tree=tree)
     return land(ws, pr_head=pr_head, tree=ws.refresh_tree, parents=(ws.new_base, pr_head))
+
+
+def commit_tree(ws, tree, *parents):
+    return real("commit-tree", tree, *(arg for parent in parents for arg in ("-p", parent)),
+                "-m", "Fixture history", cwd=ws.root)
+
+
+def refresh_chain(ws, count=2):
+    """Advance the protected line and merge each new tip into the same PR before landing it."""
+    heads = []
+    base, head = ws.base, ws.head
+    for index in range(count):
+        text = f"first {min(index, 1)}\nunchanged\nlast {max(index - 1, 0)}\n"
+        entry = [("later.txt", text)]
+        tree = tree_with(ws, base, replacements=entry) if index else tree_with(ws, base, additions=entry)
+        base = commit_tree(ws, tree, base)
+        merged = real("merge-tree", "--write-tree", head, base, cwd=ws.root)
+        head = commit_tree(ws, merged, head, base)
+        heads.append(head)
+    land(ws, pr_head=head, tree=merged, parents=(base, head))
+    return heads
 
 
 def later_cycle(ws, monkeypatch, *, authority="hosted-check", code=0, finish=True, cycle_id="cycle-2"):
@@ -519,6 +541,70 @@ def test_changed_heads_without_a_clean_base_only_refresh_are_unverified(delivere
     assert "nothing to record" in rejected(
         delivered, "--expected-receipt-digest", report["receipt_digest"], "--approval", "agent-confirmed")
     assert receipt_names(delivered) == []
+
+
+def test_consecutive_updates_do_not_extend_historical_delivery_proofs(delivered):
+    ws = delivered
+    deliver(ws)
+    refresh_chain(ws)
+    report = preview(ws)
+    assert not report["recordable"] and report["landing"]["reason"] == "head_changed_beyond_base_refresh"
+    observation = preview_argv(ws, [arg for arg in post(ws) if arg != "--post-delivery"])
+    assert observation["delivery"]["status"] == "unverified"
+    assert observation["completion"] == {"status": "already_completed", "route": "final_push"}
+    assert not receipt_names(ws)
+
+
+def test_an_interrupted_observation_write_leaves_only_staging(cycle, monkeypatch):
+    """Staging outside custody: a writer killed before publication leaves no linked temporary name."""
+    core, root = cycle.core, cycle.root
+    custody = core.cycle_dir(root) / "evidence" / "cycle-1" / "post-delivery"
+    path = custody / ("0001-" + "a" * 64 + ".json")
+
+    def killed(*_args):
+        raise KeyboardInterrupt  # staged outside custody: the writer dies before publication
+
+    with monkeypatch.context() as patch:
+        patch.setattr(core, "rename_noreplace", killed)
+        with pytest.raises(KeyboardInterrupt):
+            core.receipt_write_once(root, path, b"{}\n")
+    staging = core.cycle_dir(root) / "post-delivery-staging"
+    (staging / "custody-leftover").write_bytes(b"{}\n")  # a killed process cannot run its own cleanup
+    assert not path.exists() and not list(custody.iterdir())
+    core.receipt_write_once(root, path, b"{}\n")
+    core.receipt_write_once(root, path, b"{}\n")  # an identical retry changes nothing
+    assert core.amendment_read(root, path) == b"{}\n"
+    assert path.stat().st_nlink == 1 and stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert [item.name for item in custody.iterdir()] == [path.name]
+    with pytest.raises(RuntimeError):
+        core.receipt_write_once(root, path, b"different\n")
+    assert [item.name for item in custody.iterdir()] == [path.name]
+    # Publication is one atomic no-replace rename: an existing destination is never overwritten.
+    rival = custody / ("0002-" + "b" * 64 + ".json")
+    rival.write_bytes(b"rival\n")
+    staged = staging / "custody-staged"
+    staged.write_bytes(b"{}\n")
+    with pytest.raises(OSError) as refused:
+        core.rename_noreplace(staged, rival)
+    assert refused.value.errno == errno.EEXIST and rival.read_bytes() == b"rival\n" and staged.exists()
+    assert sorted(item.name for item in custody.iterdir()) == sorted([path.name, rival.name])
+    # A failed directory sync after publication is retried by the identical call before anything completes.
+    later = custody / ("0003-" + "c" * 64 + ".json")
+    synced = []
+
+    def failing(directory):
+        if Path(directory) == custody:
+            raise OSError(5, "input/output error")
+        synced.append(Path(directory))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(core, "fsync_directory", failing)
+        with pytest.raises(OSError):
+            core.receipt_write_once(root, later, b"{}\n")
+    assert later.read_bytes() == b"{}\n"
+    monkeypatch.setattr(core, "fsync_directory", lambda directory: synced.append(Path(directory)))
+    core.receipt_write_once(root, later, b"{}\n")
+    assert custody in synced
 
 
 def test_a_squashed_clean_refresh_is_verified(delivered):

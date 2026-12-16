@@ -21,6 +21,34 @@ contracts. No exceptions or deployment. Intended delivery: supervised
 draft PR to `main`, complete at verified merge. Live producer, cross-clone
 exclusion and native merge-boundary qualification remain separate.
 
+Reconciled once onto the protected base before publication.
+The fingerprint is regenerated from the reconciled CLI, and all
+eight gates were re-recorded over the merged helper, fingerprint and
+this entry.
+
+## TICKET-JIRA-TERMINAL-001 — Select a Jira terminal outcome by resolution
+
+`b6cef618` imports the approved contract. `4e3350e4` lets Done and Won't Do
+share one native Jira status when the consumer approves a resolution ID for
+each; the resolution then selects the outcome. Any other resolution or none
+on a closed Story refuses the read. Separate terminal statuses keep the
+resolution as a consistency check only, and existing readers are unchanged
+when no binding is supplied.
+
+An exact-head review of the published draft found that duplicate open status
+IDs passed beside a shared terminal status, that one malformed resolution
+leaked a `KeyError`, and that the binding order was not enforced. `c1655b1a`
+corrects the contract text and `d0011f67` validates the whole map before any
+read, keeps the base refusal for a shared status without a binding, and
+enforces the ordered binding.
+
+All 660 affected tests passed locally, including 53 new cases. Isolated
+capture covered 657; the three tests that start their own sandbox passed
+on the host. Compilation and scoped typing passed for the changed files.
+No exceptions or deployment. Rollback restores the earlier refusal without
+changing pending work. Intended delivery: draft PR into `main`, completed at
+verified merge.
+
 ## SHARED-LANDING-003 — Hold an unreadable remote and require owner-only claimed records
 
 Follow-up to the merged offline frozen batch claim, on `main` (`9b860275`).
@@ -43,6 +71,69 @@ tree. No gate exceptions,
 installation, provider call, live landing or publication. The hold persists
 nothing new; rollback restores the previous commit and no record is migrated.
 Intended delivery is a draft PR into `main`, with completion at verified merge.
+## BASE-REFRESH-CHAIN-001 — Verify consecutive clean target updates
+
+`2243a6f4` defines the [history proof](features/draft-merge-completion.md#consecutive-clean-base-updates).
+`b853de03` checks each of 2–32 refreshes and the direct union before crediting
+the frozen publication. Disposable Git tests cover changed intermediate trees,
+reverted edits, wrong parents, stale approvals and interrupted completion.
+Competing identical requests recorded one receipt. Older readers refused
+the new proof; qualify consumers before use and retain a compatible reader
+on rollback. Source only, no gate exceptions. Intended delivery: draft PR
+to `main` with completion at verified merge.
+
+Independent review of the first candidate found five defects. `fc803a04`
+binds completion to the stored observation whatever route is claimed, keeps
+a landing with another tree pending, stages observations outside receipt
+custody, limits the legacy `--post-delivery` retry to version 1 receipts and
+refuses an observation time outside its publication and recording. Version 1
+receipts keep their earlier writer.
+
+A second review found five more defects. `b287b174` checks a cited
+observation when present and validates the proof's commit count.
+It publishes observations by one atomic no-replace rename, repeats
+the directory sync on the exact retry, reports a landing with more parents as
+pending, and aligns the legacy status reader with the time check and frozen
+publication digest.
+
+Third review: `a0902fef` requires one ready v2 observation for every external
+publication completion. Both status views and recovery reject missing or
+conflicting evidence, a substituted v1 digest and out-of-order timestamps.
+All 18 existing external completions read back unchanged.
+
+Fourth review: `b69ab56c` exercises the enrolled policy through a durable
+append. `05ad5115` checks linked coordinator outcomes, rejects extra
+follow-up commits beyond the native head and preserves the frozen PR URL
+when GitHub returns different repository capitalization.
+
+Scope amendment, approved after the relay source landed. `7875df4f` adds
+`base_refresh_segments` for a line that mixes clean target refreshes with
+linked follow-up source, as when the provider refreshes a draft, a follow-up
+cycle records its correction on that refreshed head and the provider
+refreshes again. Git alone proves each refresh, and a head that a linked
+follow-up claims must be that follow-up's recorded source. The stored
+observation carries the
+[segment list](features/draft-merge-completion.md#refresh-and-follow-up-segments)
+and is validated offline. The four earlier proofs are unchanged.
+
+Reconciled with `main` (`0ef38004`) after #481, #482, #483, #484 and #485: both
+sides' entries are kept, and the benchmark helper fingerprint is regenerated
+from the merged CLI.
+
+Independent review of the published candidate found six defects in the
+segment proof and the follow-up walk. `7cfdc867` ties every imported base to
+the protected line the landing's first parent ends, requires each run of
+consecutive refreshes to equal its direct merge, keeps an unsupported landing
+and an unretained linked commit pending instead of erroring, ends the
+follow-up walk exactly at the pinned head within its budget and stops there,
+and counts follow-up commits offline. The claimed-head rule governs the
+segment proof alone.
+
+A second review found one remaining defect: the walk took a whole follow-up
+record after checking its bound only before, so a last record could cross
+1,024 commits and still end at the pinned head. `f2f3f747` takes a record only
+when it fits the remaining budget, and every append now checks a verified
+observation's commit count against its proof, on the historical route as well.
 
 ## Service qualification after restart
 
@@ -58,6 +149,43 @@ On RHEL, the installed controller matched the reviewed checksum and mode
 `EPERM` on Unix socket creation. Both completion observations matched the same
 live service activation (superseding `#443` after host restart and controller
 update).
+
+## SESSION-RELAY-001 — Recover handoffs without waking a peer twice
+
+`0c42323b` imports the approved scope. `7d2c644d` defines the
+[handoff proofs](features/session-relay.md); `38ef8139` adds the private
+journal and read-only `session-relay` commands. `6c1e4a63` reconciles
+#445. `65b9d92c` checks the Begin receipt, keeps search gaps across pages
+and verifies replies oldest first so a later result cannot replace the first.
+
+`467c495e` records recovery checks and `f14af697` clarifies the integrated
+contract. After independent review, `b32db977` keeps open questions visible,
+rejects older results and rechecks the journal before sending a summary.
+`d33c2494` reconciles #478. `faab4432` prevents a competing scan from
+stranding the summary. Status now rejects a cursor if the answers change.
+Restart without `--offset` to see the current decisions.
+`5cbcfd7e` checkpoints long histories, holds malformed replies for recheck
+and uses the launcher's writer identity to find assigned sessions.
+`6131ae63` waits for unfinished replies and checks for newer answers after
+an interruption. Restart a paged assignment search if its writer changes.
+`ce1aa211` prevents an older read from clearing or restoring a newer hold.
+`3d0c60fc` reconciles #479. `5735b5c5` checks every recipient for a hold
+before reserving or sending the return, including peers still in the queue.
+`8ebd61b4` keeps a late busy check from blocking a newer send and requires
+proof that each request reached its queue or session before the return.
+`693cc471` rechecks the service and session after reading delivery evidence
+so a restart or checkout move cannot confirm the wrong handoff.
+`8eca75ed` verifies both ends after checking availability. A change
+detected before reservation leaves the wake available for recovery.
+
+Controlled tests covered lost replies, competing resumes, changed roles,
+unavailable workers and disconnected callers. A return grants no authority.
+On rollback, stop sends and retain claims and evidence for readback. Native
+permission and live two-host qualification belong to the later slices.
+
+Reconciled with `main` (`c07d5935`) after #480, #481 and #484 in
+`SESSION-RELAY-001-R1`: one merge, one conflict resolved by hand in the
+benchmark helper fingerprint, regenerated from the merged CLI.
 
 ## Recover runtime gates after an interrupted feature publication
 

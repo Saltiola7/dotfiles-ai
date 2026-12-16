@@ -144,6 +144,11 @@
       "id": "INT-028", "kind": "decision", "disposition": "ready",
       "text": "Project a single already-mapped Jira Story from synthetic v3 JSON for the read-only planner. Require the approved Story type and five distinct status IDs. Hold inconsistent reads. A single observation cannot prove coverage, delivery or a write.",
       "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/engineering-ticket-upkeep.md"]
+    },
+    {
+      "id": "INT-029", "kind": "decision", "disposition": "ready",
+      "text": "Refine INT-028 for a workflow that closes every issue through one native status. Let Done and Won't Do share one native status only when each carries its own approved resolution ID, select the terminal outcome by that ID, refuse any other resolution or none on a closed Story, and keep every other lifecycle state on its own status.",
+      "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/engineering-ticket-upkeep.md"]
     }
   ],
   "contexts": [
@@ -209,7 +214,7 @@
       "release_group": "jira"
     },
     {
-      "id": "jira-story-readback", "context": "dbsctr_v3_lifecycle", "state": "ready", "execution_owner": "build",
+      "id": "jira-story-readback", "context": "dbsctr_v3_lifecycle", "state": "delivered", "execution_owner": "build",
       "requirements": ["INT-004", "INT-006", "INT-012", "INT-017", "INT-025", "INT-027", "INT-028"],
       "depends_on": ["jira-story-content"],
       "artifacts": [
@@ -220,9 +225,20 @@
       "release_group": "jira"
     },
     {
+      "id": "jira-story-terminal-outcome", "context": "dbsctr_v3_lifecycle", "state": "ready", "execution_owner": "build",
+      "requirements": ["INT-004", "INT-012", "INT-017", "INT-025", "INT-027", "INT-028", "INT-029"],
+      "depends_on": ["jira-story-readback"],
+      "artifacts": [
+        "docs/initiatives/engineering-ticket-reconciliation/README.md",
+        "docs/initiatives/engineering-ticket-reconciliation/JIRA-STORY-TERMINAL-OUTCOME.plan.json",
+        "docs/specs/dbsctr_v3_lifecycle/PROFILE.md"
+      ],
+      "release_group": "jira"
+    },
+    {
       "id": "jira-pilot", "context": "dbsctr_v3_lifecycle", "state": "blocked", "execution_owner": "build",
-      "requirements": ["INT-011", "INT-012", "INT-013", "INT-014", "INT-016", "INT-020", "INT-027", "INT-028"],
-      "depends_on": ["guarded-upkeep", "tracker-distribution", "ready-merge-delivery", "jira-story-content", "jira-story-readback"],
+      "requirements": ["INT-011", "INT-012", "INT-013", "INT-014", "INT-016", "INT-020", "INT-027", "INT-028", "INT-029"],
+      "depends_on": ["guarded-upkeep", "tracker-distribution", "ready-merge-delivery", "jira-story-content", "jira-story-readback", "jira-story-terminal-outcome"],
       "artifacts": ["docs/initiatives/engineering-ticket-reconciliation/README.md"],
       "release_group": "jira"
     },
@@ -258,7 +274,7 @@
     {"id": "enrollment", "members": ["enrollment-and-events"], "state": "delivered"},
     {"id": "managed-upkeep", "members": ["guarded-upkeep", "tracker-distribution"], "state": "delivered"},
     {"id": "delivery-proof", "members": ["ready-merge-delivery"], "state": "planning"},
-    {"id": "jira", "members": ["jira-story-content", "jira-story-readback", "jira-pilot"], "state": "planning"},
+    {"id": "jira", "members": ["jira-story-content", "jira-story-readback", "jira-story-terminal-outcome", "jira-pilot"], "state": "blocked"},
     {"id": "github", "members": ["github-issues"], "state": "blocked"},
     {"id": "forgejo", "members": ["forgejo-issues"], "state": "blocked"},
     {"id": "future-planning", "members": ["sprint-allocation"], "state": "deferred"},

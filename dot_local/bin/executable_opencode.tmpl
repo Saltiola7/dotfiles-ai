@@ -79,7 +79,13 @@ fi
 target="$HOME/.opencode/bin/opencode"
 helper="$HOME/.local/share/dotfiles-ai/opencode-shared-client.py"
 guard=()
-if [[ $interactive == 1 && $explicit_server == 0 ]]; then
+shared_check=0
+{{ if and (eq .chezmoi.os "linux") .dotfiles_ai.linux_workstation.enabled (not .dotfiles_ai.remote_user_environment.enabled) (not .dotfiles_ai.headless_server.enabled) (eq (dig "osRelease" "id" "" .chezmoi) "omarchy") -}}
+if [[ $# == 3 && $1 == service && $2 == dotfiles-ai-check ]]; then
+    shared_check=1
+fi
+{{ end -}}
+if [[ $shared_check == 1 || ( $interactive == 1 && $explicit_server == 0 ) ]]; then
     guard=("$helper")
 fi
 python3 -I - "$target" "${guard[@]}" <<'PY' || exit 75
@@ -106,6 +112,9 @@ if len(sys.argv) == 3:
             sys.exit("managed OpenCode shared client helper is unsafe")
 PY
 [[ -x $target ]] || { echo "native OpenCode is not executable" >&2; exit 75; }
+if [[ $shared_check == 1 ]]; then
+    exec python3 -I "$helper" "$target" --check "$3"
+fi
 if [[ $interactive == 1 && $explicit_server == 0 ]]; then
 {{ if .dotfiles_ai.remote_user_environment.enabled -}}
     export DOTFILES_AI_TRACK_SHARED_TUI=1
