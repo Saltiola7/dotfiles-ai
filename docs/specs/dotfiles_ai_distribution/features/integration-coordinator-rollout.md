@@ -118,8 +118,11 @@ and a fixed-purpose broker. This exception does not amend
 4. On drift, expiry or withdrawal, stop admissions, reconcile outstanding
    effects and retain the journal. Disable the pilot, remove its bindings
    and have the operator revoke the pair. Restore the last compatible
-   disabled generation. Requalification precedes reactivation. No host or
-   OpenCode restart is part of this procedure.
+   disabled generation by authoring its recipe again as an explicit
+   replacement: the custody writer never replaces a differing private file,
+   and a recipe that only drops `credentials` is refused as invalid.
+   Requalification precedes reactivation. No host or OpenCode restart is
+   part of this procedure.
 
 Source-delivered wiring, inactive until selected. No unit file is rendered
 and no template changes. The pilot is selected only by a runtime recipe of
@@ -136,8 +139,12 @@ with `systemd-creds encrypt --user --name=github-writer` and
 disposable enrollment, and confirm from the Start review that only
 `credential_roles` is reported. Then verify, per host: both names arrive
 with mode `0400`, a swapped or missing file is refused, a child of the
-controller sees neither value nor locator, expiry stops admission, and
-removing the `credentials` block restores the previous behavior.
+transient unit's controller sees neither value nor locator (the lifecycle
+owner's own Git mirror and `gh` children receive the writer value through
+the two documented channels and never the verifier value), expiry stops
+admission, and an explicit replacement with the prior valid recipe restores
+the previous behavior. Removing the `credentials` block alone leaves an
+invalid recipe that every reader refuses.
 
 ## Qualification
 

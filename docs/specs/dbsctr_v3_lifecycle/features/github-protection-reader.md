@@ -22,7 +22,7 @@ paths are unchanged.
 | Guard digest | The existing `native_guard_digest`; its preimage is unchanged | Lifecycle |
 | Refusal proof | A writer status 403 or 404 on a route the verifier has just read successfully | Lifecycle |
 | Credential recipe | Runtime recipe schema 7: two role references to operator-created encrypted files | Lifecycle, custody by Distribution |
-| Trust boundaries | Credential values exist only in controller memory. The service locator never reaches a child. A Build session receives only an activation reference | Distribution |
+| Trust boundaries | Credential values exist only in controller memory, apart from the writer's two documented channels to the lifecycle owner's Git and `gh` children. The service locator never reaches a child. A Build session receives only an activation reference | Distribution |
 
 Adjacent context: Distribution delivers the encrypted files, the transient unit
 properties and the runbook. Applicable modules: Python and Security.
@@ -110,18 +110,26 @@ population reasons that cover incomplete pagination.
   `http.extraHeader` setting in a closed environment of `PATH`, `TMPDIR` and
   `LANG`, and the lifecycle owner's `gh` and Git children read `GH_TOKEN` from
   their environment, where a credential-helper function turns it into the Git
-  password. No argument or standard input carries it. Child output is captured,
-  never logged: the mirror discards its streams after a size check, and a failing
-  `gh` child surfaces only its own standard error. A bound controller therefore
-  removes `GH_DEBUG`, `GITHUB_TOKEN` and the service locators, so no verbose
-  output, ambient credential or locator can reach a child. Service directory
-  handles are closed on exec.
+  password. No argument or standard input carries it. The controller logs no
+  child output: the mirror discards its streams after a size check, and a
+  failing `gh` child surfaces only its own standard error, the one place a
+  child's own output can reach an operator message. A bound controller
+  therefore removes `GH_DEBUG`, `GITHUB_TOKEN` and the service locators, so no
+  request trace, ambient credential or locator can reach a child. Service
+  directory handles are closed on exec.
 - **Compatibility.** Recipe schemas 1 to 6 keep their digests. The hosted action
   and every Forgejo path are unchanged. `CredentialDirectory` defaults to the
   Forgejo pair.
 - **Migration and rollback.** Selecting the pilot means authoring a schema 7
-  recipe. Removing its `credentials` block restores the previous authentication.
-  Drift, expiry or withdrawal holds the operation; the operator revokes the pair.
+  recipe, and the custody writer never replaces a differing private file.
+  Leaving it is an explicit replacement: remove the retained recipe, author
+  the prior valid schema again through the custody writer (schema 1 for this
+  shape), and confirm from the Start review that no `credential_roles` is
+  reported. A recipe that merely drops `credentials` is an invalid schema 7
+  document that every reader refuses, and removing the credential files alone
+  leaves that recipe in place. Drift, expiry, a withdrawn file or a recipe
+  that cannot be read holds the operation and never selects the ambient
+  account login; the operator revokes the pair.
 - **Validation.** `tests/test_integration_github.py`,
   `tests/test_integration_client.py`, `tests/test_initiative_github_credentials.py`
   and `tests/test_forgejo_consumer_service.py` use inert sentinels and controlled
