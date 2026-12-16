@@ -224,7 +224,7 @@ def test_shared_terminal_status_changes_only_how_the_outcome_is_selected():
         status={"id": "14"}, resolution={"id": "8"}).revision
 
 
-@pytest.mark.parametrize("resolution", [None, {}, {"id": "9"}, {"id": "07"}, {"id": "７"}, {"id": 7}, "7"])
+@pytest.mark.parametrize("resolution", [None, {}, {"id": None}, {"id": "9"}, {"id": "07"}, {"id": "７"}, {"id": 7}, "7"])
 def test_shared_terminal_status_refuses_any_resolution_the_consumer_did_not_approve(resolution):
     with pytest.raises(ValueError, match="^jira_unapproved_terminal_resolution$"):
         shared(status={"id": "14"}, resolution=resolution)
@@ -233,11 +233,28 @@ def test_shared_terminal_status_refuses_any_resolution_the_consumer_did_not_appr
 @pytest.mark.parametrize("binding", [
     (("Done", "7"),), (("Done", "7"), ("Done", "8")), (("Done", "7"), ("Won't Do", "7")),
     (("Done", "7"), ("To Do", "8")), (("Done", 7), ("Won't Do", "8")), (("Done", "7"), ("Won't Do", " 8")),
-    [("Done", "7"), ("Won't Do", "8")], "78",
+    (("Won't Do", "8"), ("Done", "7")), [("Done", "7"), ("Won't Do", "8")], "78",
 ])
-def test_terminal_resolution_binding_must_name_each_terminal_state_once(binding):
+def test_terminal_resolution_binding_must_name_each_terminal_state_once_in_order(binding):
     with pytest.raises(ValueError, match="^jira_invalid_terminal_resolutions$"):
         project(json.dumps(response()).encode(), terminal_resolutions=binding)
+
+
+@pytest.mark.parametrize("workflow", [
+    (("To Do", "11"), ("In Progress", "11"), ("In Review", "13"), ("Done", "14"), ("Won't Do", "14")),
+    (("To Do", "11"), ("In Progress", "11"), ("In Review", "13"), ("Done", "14"), ("Won't Do", "15")),
+    (("To Do", "11"), ("In Progress", "12"), ("In Review", "14"), ("Done", "14"), ("Won't Do", "14")),
+    (("To Do", "11"), ("In Progress", "12"), ("In Review", "13"), ("Done", "11"), ("Won't Do", "15")),
+])
+@pytest.mark.parametrize(("status", "resolution"), [
+    ("13", None), ("14", {"id": "7"}), ("14", {"id": "8"}), ("11", None), ("11", {}), ("11", {"id": None}),
+])
+def test_entire_map_is_validated_before_any_read(workflow, status, resolution):
+    # Session B's r1 finding: a duplicate among the open states must not slip
+    # through beside a shared terminal status, whatever status is then read.
+    with pytest.raises(ValueError, match="^jira_invalid_workflow$"):
+        project(json.dumps(response(status={"id": status}, resolution=resolution)).encode(),
+                workflow=workflow, terminal_resolutions=RESOLUTIONS)
 
 
 @pytest.mark.parametrize("workflow", [

@@ -263,16 +263,20 @@ def _approved_resolutions(binding: object) -> dict[Status, str] | None:
     """Approved resolution IDs per terminal state, or None when none are bound."""
     if binding is None:
         return None
+    order = tuple(state for state in get_args(Status) if state in TERMINAL)
     approved: dict[Status, str] = {}
-    for entry in binding if isinstance(binding, tuple) else ():
+    entries = binding if isinstance(binding, tuple) else ()
+    # The binding is the ordered pair Done, then Won't Do, each named once
+    # with its own canonical native ID.
+    if len(entries) != len(order):
+        raise ValueError("jira_invalid_terminal_resolutions")
+    for entry, expected in zip(entries, order):
         pair = entry if isinstance(entry, tuple) and len(entry) == 2 else (None, None)
-        state, native = _terminal_state(pair[0]), pair[1]
-        # Each terminal state is named once, with its own canonical native ID.
-        if (state is None or state in approved or not isinstance(native, str)
-                or not re.fullmatch(r"0|[1-9][0-9]{0,127}", native)):
+        if (_terminal_state(pair[0]) != expected or not isinstance(pair[1], str)
+                or not re.fullmatch(r"0|[1-9][0-9]{0,127}", pair[1])):
             raise ValueError("jira_invalid_terminal_resolutions")
-        approved[state] = native
-    if len(approved) != len(TERMINAL) or len(set(approved.values())) != len(TERMINAL):
+        approved[expected] = pair[1]
+    if len(set(approved.values())) != len(order):
         raise ValueError("jira_invalid_terminal_resolutions")
     return approved
 
@@ -292,13 +296,14 @@ def _observed_status(
     # A repeated state would leave at least one lifecycle state unmapped.
     if set(bound) != set(states):
         raise ValueError("jira_invalid_workflow")
-    shared = {bound[state] for state in states if state in TERMINAL}
-    # Only the two terminal states may share one native status, and only when
-    # each carries its own approved resolution, because that resolution then
-    # selects between the outcomes.
-    if len(set(bound.values())) < len(states) and not (
-            len(shared) == 1 and approved is not None
-            and all(bound[state] not in shared for state in states if state not in TERMINAL)):
+    opens = [bound[state] for state in states if state not in TERMINAL]
+    terminals = {bound[state] for state in states if state in TERMINAL}
+    # The whole map is validated before any read. Open states never share a
+    # status with one another or with a terminal state. Done and Won't Do may
+    # share one only when each carries its own approved resolution, because
+    # that resolution then selects between the outcomes.
+    if (len(set(opens)) != len(opens) or set(opens) & terminals
+            or len(terminals) != len(TERMINAL) and approved is None):
         raise ValueError("jira_invalid_workflow")
     if not isinstance(status, dict):
         raise ValueError("jira_invalid_status")
@@ -319,10 +324,11 @@ def _terminal_outcome(
     matches: tuple[Status, ...], resolution: object, approved: dict[Status, str],
 ) -> tuple[Status, str]:
     """On one shared terminal status, the approved resolution selects the outcome."""
-    if isinstance(resolution, dict):
+    native = resolution.get("id") if isinstance(resolution, dict) else None
+    if isinstance(native, str):
         for state in matches:
-            if resolution.get("id") == approved.get(state):
-                return state, approved[state]
+            if native == approved.get(state):
+                return state, native
     raise ValueError("jira_unapproved_terminal_resolution")
 
 
