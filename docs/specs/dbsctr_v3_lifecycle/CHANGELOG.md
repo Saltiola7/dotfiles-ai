@@ -1,5 +1,27 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## SHARED-LANDING-005 — Follow Git's ref file modes and fail closed on unreadable stores
+
+For #452, a second exact-head review of #489 left three corrections.
+Git creates a retention ref, and `packed-refs`, as 0666 less the
+caller's umask, so under a login shell's 002 the ref is group-writable
+for the owner's own group and every later poll held it as unsafe.
+World write, a foreign owner or group, an extra link, a symlink and a
+directory are still refused. The readiness view and the freeze now
+fail when the markers or the batch records cannot be listed, instead
+of reading them as empty. An origin outage names the member position
+in every land answer and in status. A v1 sealed recovery without an
+origin is an accepted boundary and still exits with an error.
+
+Discovery import `375f8be6` on `aaa67ed5`; one Build Gate Commit for
+the helper, tests, fingerprint and this entry. Validation covers
+disposable Git under umask 002 for a loose and a packed ref, the
+remaining refusals, execute-only stores, the outage answers,
+compatibility with the earlier v2 helper, compilation, scoped typing
+against baseline, performance and publication contracts. No exceptions
+or deployment. Intended delivery: supervised draft PR to `main`,
+complete at verified merge.
+
 ## SHARED-LANDING-004 — Keep the tested merge across polls and restarts
 
 For #452, new offline claims use checkpoint v2. Before the first check,
