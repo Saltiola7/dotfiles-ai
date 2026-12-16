@@ -1007,6 +1007,38 @@ def test_snapshot_refuses_links_and_an_existing_output(native_checkout, tmp_path
     assert hashlib.sha256(tools.manifest.read_bytes()).hexdigest() == tools.report["snapshot_sha256"]
 
 
+def test_committed_paths_read_git_in_a_checkout_and_the_manifest_in_a_staged_tree(core, tmp_path, native_checkout, monkeypatch):
+    """The commit's file list, wherever a test asks whether a path is committed."""
+    repository, _, invoke, _ = native_checkout
+    expected = sorted(invoke.git("ls-files").splitlines())
+    monkeypatch.delenv("CI_SNAPSHOT_MANIFEST", raising=False)
+    assert core.committed_paths(repository) == expected, "a checkout lists its index"
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    with pytest.raises(subprocess.CalledProcessError):
+        core.committed_paths(plain)
+    tools = snapshot_tools(native_checkout, tmp_path / "staged")
+    source = tools.source
+    with pytest.raises(subprocess.CalledProcessError):
+        core.committed_paths(source)
+    monkeypatch.setenv("CI_SNAPSHOT_MANIFEST", str(tools.manifest))
+    monkeypatch.setenv("CI_SNAPSHOT_SHA256", tools.report["snapshot_sha256"])
+    assert core.committed_paths(source) == expected, "the verified manifest lists exactly the commit"
+    (source / "tests/__pycache__").mkdir()
+    (source / "tests/__pycache__/generated.pyc").write_bytes(b"cache")
+    assert core.committed_paths(source) == expected, "framework caches are not inputs"
+    (source / "stray.txt").write_text("unlisted input")
+    with pytest.raises(ValueError):
+        core.committed_paths(source)
+    (source / "stray.txt").unlink()
+    (source / "pyproject.toml").write_text("# changed after the manifest was trusted\n")
+    with pytest.raises(ValueError):
+        core.committed_paths(source)
+    monkeypatch.setenv("CI_SNAPSHOT_SHA256", "0" * 64)
+    with pytest.raises(ValueError):
+        core.committed_paths(source)
+
+
 def test_snapshot_run_and_verify_need_no_git_and_match_the_committed_identity(native_checkout, tmp_path, core):
     tools = snapshot_tools(native_checkout, tmp_path)
     assert tools.summary.returncode == 0, tools.summary.stdout + tools.summary.stderr
@@ -1142,6 +1174,9 @@ def test_checkout_mode_never_falls_back_when_git_is_unavailable(native_checkout,
 
 def test_publication_inventory_comes_from_a_verified_snapshot_or_git(native_checkout, tmp_path, core, monkeypatch):
     repository, _, invoke, _ = native_checkout
+    # Under the staged lane these name the real staged tree for the whole process.
+    monkeypatch.delenv("CI_SNAPSHOT_MANIFEST", raising=False)
+    monkeypatch.delenv("CI_SNAPSHOT_SHA256", raising=False)
     shutil.copyfile(ROOT / "tests/test_portable_distribution.py", repository / "tests/test_portable_distribution.py")
     invoke.git("add", ".")
     invoke.git("commit", "-m", "Add the publication authority")

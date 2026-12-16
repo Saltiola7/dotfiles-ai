@@ -3495,9 +3495,11 @@ class DbsctrctlTest(unittest.TestCase):
         loader.exec_module(module)
         source = {"path": str(self.repo), "branch": "master", "upstream": "origin/master",
                   "remote": module.remote_destination(self.repo, "origin/master")}
-        self.assertEqual(module.sync_source_checkout({"source": source}, "origin", "master")["status"], "updated")
+        # The production caller passes the root; a staged tree has no Git checkout to derive it from.
+        root = Path(self.temp.name)
+        self.assertEqual(module.sync_source_checkout({"source": source}, "origin", "master", root=root)["status"], "updated")
         (self.repo / "tracked.txt").write_text("dirty\n")
-        result = module.sync_source_checkout({"source": source}, "origin", "master")
+        result = module.sync_source_checkout({"source": source}, "origin", "master", root=root)
         self.assertEqual(result, {"status": "skipped", "reason": "dirty"})
 
     def test_begin_rejects_unknown_ahead_commits(self):

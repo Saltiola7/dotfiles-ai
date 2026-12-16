@@ -18,12 +18,20 @@ stop and returns the partition's evidence. It installs nothing.
 - Build finding: the repository adapter and runner are unchanged, because the
   runner executes as the developer and cannot reach the CI user's private
   socket. Their handoff to the executor is Parity's scheduling work.
-- Validation: 75 new tests; the affected suites pass, including the
+- Build finding, staged sources: run on a staged tree, four tests asked the
+  repository root for Git. The owner kept the design that a staged source
+  carries no Git metadata (INT-034): `ci_shard.committed_paths` answers what
+  is committed from Git or from the manifest, three tests use it or pass an
+  explicit root, and one history-dependent test skips in the staged lane as a
+  named census gap.
+- Validation: 76 new tests; the affected suites pass, including the
   publication and instruction contracts. The owner and CI sides are joined in
   one test through the exact `sudo` argument vector. `ty` is clean for every
   new Python file. The module type-checks and registers its seven checks under
-  the real `dagger-io` 0.21.10. The capability census has a lexical inventory
-  of all 217 test modules; classification by real execution is not yet done.
+  the real `dagger-io` 0.21.10. The whole suite was run on a staged tree on
+  the workstation with the pinned tools: 9,897 passed, 95 skipped and one
+  failure that is specific to that host (a system `uv` under `/usr/bin`).
+  The toolchain script was executed end to end on the same host.
 - Deployment: none on the owner's machine. The first real `shard-0` run on the
   executor is the Deploy and Operate evidence and is performed by the owner.
 - Target: draft PR to `main`.

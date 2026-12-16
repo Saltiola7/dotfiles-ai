@@ -837,6 +837,8 @@ def test_silver_suite_is_frozen_grounded_and_not_human_evidence(tmp_path: Path, 
 
 
 def test_committed_silver_suite_with_legacy_ticket_citations_is_rejected() -> None:
+    if os.environ.get("CI_SNAPSHOT_MANIFEST"):
+        pytest.skip("citations are checked against repository history, which a staged snapshot does not carry")
     dks = load_dksctl()
     profile = ROOT / "dot_local/share/dbsctr-knowledge/source-profile.json"
     project = {"repository": str(ROOT), "remote": "https://github.com/Saltiola7/dotfiles-ai",

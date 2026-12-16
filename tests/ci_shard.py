@@ -513,6 +513,23 @@ def snapshot_modules(snapshot: dict) -> set[str]:
                 for pattern in ("test_*.py", "*_test.py"))}
 
 
+def committed_paths(root: Path) -> list[str]:
+    """Paths of the tested commit's tree, sorted, wherever a test asks what is committed.
+
+    A Git checkout lists its index. A staged tree has no Git checkout, so the same
+    question is answered by the verified snapshot manifest, named with its trusted
+    digest; the tree must still match it, and framework caches are not inputs.
+    """
+    root = Path(root)
+    manifest = os.environ.get("CI_SNAPSHOT_MANIFEST")
+    if manifest is None:
+        tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=root, timeout=30)
+        return sorted(os.fsdecode(name) for name in tracked.split(b"\0") if name)
+    snapshot = read_snapshot(Path(manifest), os.environ.get("CI_SNAPSHOT_SHA256"))
+    verify_source(root.resolve(strict=True), snapshot, final=True)
+    return [entry["path"] for entry in snapshot["files"]]
+
+
 def export_snapshot(repository: str, commit: str, base: str | None, output: Path) -> dict:
     """Write the committed tree and its manifest from Git objects; never read the worktree."""
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):

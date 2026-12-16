@@ -28,6 +28,9 @@ UBI 10 and uv image tags by digest; `dagger --lock=frozen` refuses anything
 else. A check never reads a working copy. It runs against a staged snapshot
 of one commit, produced by `tests/ci_shard.py snapshot`, whose manifest the
 shard runner and the publication check verify before and after the tests.
+A test that needs to know what is committed asks `committed_paths` there:
+Git in a checkout, the manifest in a staged tree. One test that needs
+repository history skips in the staged lane and is a named gap.
 
 `continuous_validation/ci_executor_run.py` stages that workspace and runs
 one check on the managed executor as the CI user. It proves the checkout,

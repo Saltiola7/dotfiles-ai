@@ -198,8 +198,10 @@ in partition 0 blocks Foundation; any unexplained loss blocks Parity.
    outside the source inventory. Recheck identity after execution.
 3. Give [`tests/ci_shard.py`](../../../../tests/ci_shard.py) an explicit
    snapshot mode for `run` and `verify`. Use the same verified inventory
-   for tracked test discovery and the public-tree publication check in
-   `tests/test_portable_distribution.py`. Preserve ordinary checkout
+   for tracked test discovery, and offer it to tests as
+   `committed_paths`: the public-tree publication check in
+   `tests/test_portable_distribution.py` and any test that asks what is
+   committed read it. Preserve ordinary checkout
    validation by default; missing Git or malformed snapshot data cannot
    select a weaker path. Fixture-created Git repositories remain legitimate.
 4. Preserve the existing partition map, `identity` fields, schema-2 manifest,
@@ -209,6 +211,30 @@ in partition 0 blocks Foundation; any unexplained loss blocks Parity.
    collection, selected node IDs, skips, subtests, worker exits and attempts;
    refuse duplicates, omissions and cross-run evidence. A partition result
    can never claim a full union.
+
+### What a staged tree asks of the tests
+
+**Build finding, 2026-12-15.** The whole suite was run on a staged tree
+before the first engine run. Four tests asked the repository root for Git:
+the lifecycle helper finds its root with `git rev-parse --show-toplevel`,
+two tests asked whether documents are committed, and one validates citations
+against repository history. The operator chose to keep the design: a staged
+source carries no Git metadata and the manifest remains the record of what
+is committed. Three tests were adapted and one skips in the staged lane.
+
+- `ci_shard.committed_paths(root)` answers "what is committed": Git's index
+  in a checkout, the verified manifest in a staged tree. The publication
+  check and the two committed-document tests use it.
+- A test that needs the helper's root passes it explicitly, as the
+  production caller does.
+- A test that needs repository history skips in the staged lane with a
+  stated reason. That is a named census gap, not a pass: the hosted lane
+  still runs it, and the cutover review decides whether the staged lane
+  must cover it.
+
+Tests that merely create their own repositories need nothing. Framework
+caches written at the project root are not inputs: `__pycache__`,
+`.pytest_cache` and Hypothesis's `.hypothesis`.
 
 ### Foundation acceptance and rollback
 

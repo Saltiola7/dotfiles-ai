@@ -1213,28 +1213,19 @@ def test_onepassword_helper_supports_noclobber(tmp_path: Path) -> None:
 
 
 def _public_tree() -> list[Path]:
-    """Files the publication authority scans.
+    """Files the publication authority scans: the tested commit's tree.
 
-    A Git checkout lists its tracked files. A container has no checkout, so an exported
-    tree supplies a snapshot manifest instead; it counts only when it is the canonical
-    manifest the caller digested and the tree still matches it. A bad or absent manifest
-    is an error, never a smaller inventory.
+    A Git checkout lists its index. A staged tree has no checkout, so the same question
+    is answered by the verified snapshot manifest (see ``committed_paths`` in the shard
+    runner). A bad or absent manifest is an error, never a smaller inventory.
     """
-    manifest = os.environ.get("CI_SNAPSHOT_MANIFEST")
-    if manifest is None:
-        tracked = subprocess.run(
-            ["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True
-        ).stdout.split(b"\0")
-        return [ROOT / name.decode() for name in tracked if name and (ROOT / name.decode()).is_file()]
     import importlib.util
 
     spec = importlib.util.spec_from_file_location("ci_shard_publication", ROOT / "tests/ci_shard.py")
     assert spec is not None and spec.loader is not None, "CI helper must have an executable module spec"
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    snapshot = module.read_snapshot(Path(manifest), os.environ.get("CI_SNAPSHOT_SHA256"))
-    module.verify_source(ROOT, snapshot, final=True)
-    return [ROOT / entry["path"] for entry in snapshot["files"]]
+    return [ROOT / name for name in module.committed_paths(ROOT) if (ROOT / name).is_file()]
 
 
 def test_public_tree_has_no_maintainer_identifiers() -> None:
