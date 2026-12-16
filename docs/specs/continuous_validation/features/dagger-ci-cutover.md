@@ -252,6 +252,21 @@ Tests that merely create their own repositories need nothing. Framework
 caches written at the project root are not inputs: `__pycache__`,
 `.pytest_cache` and Hypothesis's `.hypothesis`.
 
+### What a container asks of the lane
+
+**Build finding, 2026-12-16.** Two properties of a disposable runner are
+invisible on a VM and structural in a container.
+
+- The lane runs under `catatonit`, the UBI container init. As PID 1 a plain
+  command never reaps exited children: in a local replica of the workload a
+  partition accumulated about 4,100 zombies, all unreaped `git` and `bwrap`
+  processes, until nothing could start. The init reaps them and forwards exit
+  codes and signals. The lane command itself is unchanged.
+- Test temporary files live on one cache volume per check, mounted at
+  `/tmp` and emptied before and after the lane. The engine keeps every exec's
+  filesystem as a layer: `run-05` left 3.4 GB there after 408 tests, and a
+  partition in the replica 3.2 GB. The hosted runner discards its VM instead.
+
 ### Foundation acceptance and rollback
 
 | Given | When | Required observation |

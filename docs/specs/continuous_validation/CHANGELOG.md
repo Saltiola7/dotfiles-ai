@@ -45,7 +45,12 @@ stop and returns the partition's evidence. It installs nothing.
   `git credential capability`. UBI 10 ships 2.52.1 and the hosted image
   carries 2.56.1, so the toolchain now builds Git 2.56.1 from its signed
   release into `/usr/local`, without the optional perl and Rust parts.
-- Validation: 80 new collected tests; the affected suites pass, including the
+- Build finding, container runtime: the engine kept 3.4 GB of test
+  temporary files after that run, and a local replica of the workload
+  filled its process slots with about 4,100 unreaped `git` and `bwrap`
+  children. The lane now runs under `catatonit` and keeps its scratch on
+  a cache volume per check, emptied before and after.
+- Validation: 81 new collected tests; the affected suites pass, including the
   publication and instruction contracts. The owner and CI sides are joined in
   one test through the exact `sudo` argument vector. `ty` is clean for every
   new Python file. The module type-checks and registers its seven checks under

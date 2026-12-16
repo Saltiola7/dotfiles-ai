@@ -317,6 +317,7 @@ UBI_10_AARCH64_PACKAGES = frozenset({
     "meson", "ninja-build", "libcap-devel",
     # Git's build dependencies, resolved by dnf inside the pinned image on 2026-12-16.
     "zlib-devel", "curl-devel", "openssl-devel", "expat-devel", "pcre2-devel",
+    "catatonit",
 })
 
 
@@ -423,7 +424,7 @@ def test_environment_keeps_generated_output_out_of_the_source(toolchain):
 
 @pytest.fixture
 def staged(monkeypatch):
-    """The real module over a recording stand-in for the SDK: (main, container, files read)."""
+    """The real module over a recording stand-in: (main, container, files read, cache volumes)."""
     manifest = '{"commit": "c0ffee", "repository": "Saltiola7/dotfiles-ai"}'
     run_record = json.dumps({"run_id": "7", "attempt": "1",
                              "snapshot_sha256": hashlib.sha256(manifest.encode()).hexdigest()})
@@ -465,22 +466,29 @@ def staged(monkeypatch):
         async def exit_code():
             return 0
 
+        async def stdout(self):
+            return " ".join(self.calls[-1][1][0])
+
+        stderr = stdout
+
     container = Flow()
+    volumes = []
 
     async def default_platform():
         return "linux/arm64"
 
     dag = types.SimpleNamespace(
-        default_platform=default_platform, container=lambda: container, cache_volume=lambda key: key,
+        default_platform=default_platform, container=lambda: container,
+        cache_volume=lambda key: volumes.append(key) or key,
         current_module=lambda: types.SimpleNamespace(source=lambda: Tree()))
     _load_module(monkeypatch, dag)
-    return importlib.import_module("dotfiles_ci.main"), container, read
+    return importlib.import_module("dotfiles_ci.main"), container, read, volumes
 
 
 def test_dependencies_come_from_the_committed_tree_not_the_module(staged):
     """The first executor run of a partition installed the module's own manifest and exited 2:
     the module defines no test group; the committed tree does."""
-    main, container, read = staged
+    main, container, read, _ = staged
     asyncio.run(main._stage())
     assert read == ["snapshot/snapshot.json", "snapshot/run.json", "source/pyproject.toml", "source/uv.lock"]
     installed = {args[0]: args[1].path for method, args, _ in container.calls
@@ -490,10 +498,31 @@ def test_dependencies_come_from_the_committed_tree_not_the_module(staged):
 
 def test_root_capabilities_are_requested_for_exactly_the_recorded_partitions(staged, toolchain):
     """The capability flag reaches the SDK for the approved partitions only."""
-    main, container, _ = staged
+    main, container, _, _ = staged
     stage = asyncio.run(main._stage())
     for shard in range(toolchain.PARTITIONS):
         asyncio.run(main._partition(shard, stage))
-    requested = [kwargs["insecure_root_capabilities"] for method, _, kwargs in container.calls
-                 if method == "with_exec" and "insecure_root_capabilities" in kwargs]
-    assert requested == [shard in toolchain.PRIVILEGED_PARTITIONS for shard in range(toolchain.PARTITIONS)]
+    lanes = [kwargs["insecure_root_capabilities"] for method, args, kwargs in container.calls
+             if method == "with_exec" and "ci_shard.py" in " ".join(args[0])]
+    assert lanes == [shard in toolchain.PRIVILEGED_PARTITIONS for shard in range(toolchain.PARTITIONS)]
+
+
+def test_the_lane_runs_under_an_init_and_keeps_its_scratch_off_the_layer(staged, toolchain):
+    """As PID 1 a plain command never reaps exited children: a partition filled its process
+    slots with zombies. With scratch on the layer, the engine keeps every test's temporary files."""
+    main, container, _, volumes = staged
+    stage = asyncio.run(main._stage())
+    asyncio.run(main._partition(2, stage))
+    execs = [args[0] for method, args, _ in container.calls if method == "with_exec"]
+    lane = [command for command in execs if "ci_shard.py" in " ".join(command)]
+    init = list(toolchain.INIT_ARGS)
+    assert lane == [[*init, *toolchain.partition_command(*[stage["identity"][key] for key in (
+        "repository", "commit", "run_id", "attempt", "snapshot_sha256")], 2)]], "the lane command itself is unchanged"
+    assert execs[-3:] == [[*init, *toolchain.SWEEP], lane[0], [*init, *toolchain.SWEEP]], (
+        "the lane's three execs, sweep, lane and sweep, each under the init")
+    scratch = [args for method, args, _ in container.calls if method == "with_mounted_cache" and args[0] == toolchain.SCRATCH]
+    assert len(scratch) == 1 and scratch[0][1] in volumes and "shard-2" in scratch[0][1]
+    # The failure report keeps the lane's own output, not the sweep's.
+    _, _, stdout, _ = asyncio.run(main._lane(stage["container"], ["bash", "-c", "echo lane-marker; exit 3"], {},
+                                             scratch="scratch-key"))
+    assert "lane-marker" in stdout

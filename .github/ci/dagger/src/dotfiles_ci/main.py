@@ -8,12 +8,15 @@ import json
 from dagger import Container, Directory, ReturnType, check, dag, function, object_type
 
 from .toolchain import (
+    INIT_ARGS,
     PARTITIONS,
     PRIVILEGED_PARTITIONS,
     QUALIFIED_PLATFORM,
     RESULTS,
+    SCRATCH,
     SNAPSHOT,
     SOURCE,
+    SWEEP,
     UBI_IMAGE,
     UV_IMAGE,
     aggregate_command,
@@ -90,24 +93,51 @@ async def _stage() -> dict:
         .with_mounted_directory(SOURCE, tree)
         .with_workdir(SOURCE)
     )
-    return {"identity": identity, "container": container}
+    return {"identity": identity, "container": container, "platform": platform}
 
 
-async def _lane(container: Container, command: list[str], environment: dict[str, str],
-                *, privileged: bool = False) -> tuple[Container, int]:
-    """Run one command to completion and report its real exit status."""
-    for name, value in environment.items():
-        container = container.with_env_variable(name, value)
-    container = container.with_exec(command, expect=ReturnType.ANY, insecure_root_capabilities=privileged)
+async def _exec(container: Container, command: list[str], *, privileged: bool = False) -> tuple[Container, int]:
+    """Run one command under the init to completion and report its real exit status."""
+    container = container.with_exec([*INIT_ARGS, *command], expect=ReturnType.ANY,
+                                    insecure_root_capabilities=privileged)
     return container, await container.exit_code()
 
 
-async def _require(name: str, container: Container, exit_code: int) -> None:
+async def _lane(container: Container, command: list[str], environment: dict[str, str],
+                *, privileged: bool = False, scratch: str | None = None
+                ) -> tuple[Container, int, str, str]:
+    """Run one lane under the init that reaps orphans, its temporary files off the kept layer.
+
+    As PID 1 a plain command never reaps exited children, and a partition filled the process
+    slots with zombies. A cache volume holds the scratch, emptied before and after the lane, so
+    the gigabytes a partition writes never enter the layer the engine keeps.
+    """
+    for name, value in environment.items():
+        container = container.with_env_variable(name, value)
+    if scratch is not None:
+        container = container.with_mounted_cache(SCRATCH, dag.cache_volume(scratch))
+        container, swept = await _exec(container, SWEEP, privileged=privileged)
+        if swept:
+            raise CheckFailed(f"the scratch sweep before the lane exited {swept}")
+    container, exit_code = await _exec(container, command, privileged=privileged)
+    stdout, stderr = await container.stdout(), await container.stderr()
+    if scratch is not None:
+        container, swept = await _exec(container, SWEEP, privileged=privileged)
+        if swept and not exit_code:
+            raise CheckFailed(f"the scratch sweep after the lane exited {swept}")
+    return container, exit_code, stdout, stderr
+
+
+async def _require(name: str, exit_code: int, stdout: str, stderr: str) -> None:
     if exit_code:
-        stdout, stderr = await container.stdout(), await container.stderr()
         raise CheckFailed(
             f"{name} exited {exit_code}\n--- stdout ---\n{stdout[-MAX_REPORT:]}\n--- stderr ---\n{stderr[-MAX_REPORT:]}"
         )
+
+
+def _scratch(platform: str, check: str) -> str:
+    """One scratch cache volume per check, so checks that run in parallel never share it."""
+    return f"dotfiles-ci-scratch-{platform.replace('/', '-')}-{check}"
 
 
 async def _partition(shard: int, stage: dict) -> Container:
@@ -117,20 +147,21 @@ async def _partition(shard: int, stage: dict) -> Container:
         identity["repository"], identity["commit"], identity["run_id"], identity["attempt"],
         identity["snapshot_sha256"], shard,
     )
-    container, exit_code = await _lane(
+    container, exit_code, stdout, stderr = await _lane(
         stage["container"], command, lane_environment(identity["snapshot_sha256"], shard),
-        privileged=shard in PRIVILEGED_PARTITIONS,
+        privileged=shard in PRIVILEGED_PARTITIONS, scratch=_scratch(stage["platform"], f"shard-{shard}"),
     )
-    await _require(f"shard-{shard}", container, exit_code)
+    await _require(f"shard-{shard}", exit_code, stdout, stderr)
     return container
 
 
 async def _contracts(stage: dict) -> None:
     identity = stage["identity"]
-    container, exit_code = await _lane(
+    _, exit_code, stdout, stderr = await _lane(
         stage["container"], contract_command(), lane_environment(identity["snapshot_sha256"]),
+        scratch=_scratch(stage["platform"], "contracts"),
     )
-    await _require("contracts", container, exit_code)
+    await _require("contracts", exit_code, stdout, stderr)
 
 
 async def _aggregate(stage: dict) -> None:
@@ -141,13 +172,14 @@ async def _aggregate(stage: dict) -> None:
     for shard, receipt in enumerate(receipts):
         container = container.with_mounted_directory(f"{RESULTS}/{artifact_name(shard)}", receipt)
     identity = stage["identity"]
-    container, exit_code = await _lane(
+    _, exit_code, stdout, stderr = await _lane(
         container,
         aggregate_command(identity["repository"], identity["commit"], identity["run_id"],
                           identity["attempt"], identity["snapshot_sha256"]),
         lane_environment(identity["snapshot_sha256"]),
+        scratch=_scratch(stage["platform"], "aggregate"),
     )
-    await _require("aggregate", container, exit_code)
+    await _require("aggregate", exit_code, stdout, stderr)
 
 
 @object_type

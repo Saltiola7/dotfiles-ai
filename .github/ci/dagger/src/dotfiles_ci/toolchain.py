@@ -92,7 +92,8 @@ DOWNLOADS: dict[str, Download] = {
 # pinned image enables (baseos, appstream, codeready-builder). The image
 # already carries dnf, python3, curl, tar, gzip, find and which, and neither perl
 # nor a Rust toolchain. gcc and make build Git; meson, ninja-build and libcap-devel
-# build bubblewrap; the hosted workflow installs libseccomp's counterpart itself.
+# build bubblewrap; catatonit is the lane's init; the hosted workflow installs
+# libseccomp's counterpart itself.
 DNF_PACKAGES = (
     "libseccomp",
     "ca-certificates", "git-core", "unzip",
@@ -100,6 +101,7 @@ DNF_PACKAGES = (
     "gcc", "make", "openssh-clients", "shadow-utils", "sudo", "hostname",
     "meson", "ninja-build", "libcap-devel",
     "zlib-devel", "curl-devel", "openssl-devel", "expat-devel", "pcre2-devel",
+    "catatonit",
 )
 
 class Source(TypedDict):
@@ -138,6 +140,11 @@ PYTHON_INSTALL_DIR = "/opt/uv/python"
 SOURCE = "/src"
 SNAPSHOT = "/snapshot"
 RESULTS = "/ci-results"
+# The lane runs under UBI's container init: as PID 1 a plain command never reaps exited children.
+INIT_ARGS = ("/usr/libexec/catatonit/catatonit", "--")
+# Test temporary files live on a cache volume at this path, emptied before and after each lane.
+SCRATCH = "/tmp"
+SWEEP = ["bash", "-c", "rm -rf -- /tmp/* /tmp/.[!.]* || true"]
 PARTITIONS = 4
 
 # A partition runs with root capabilities only after the capability census showed
@@ -263,6 +270,7 @@ def toolchain_script(arch: str = "arm64") -> str:
         "set -euo pipefail",
         f'dnf -y install {" ".join(DNF_PACKAGES)}',
         "dnf -y clean all",
+        f"test -x {INIT_ARGS[0]}",
         f'mkdir -p {TOOLS}/node {TOOLS}/bun/bin {TOOLS}/chezmoi {TOOLS}/worktrunk {PYTHON_INSTALL_DIR} /opt/census',
         "cd /tmp",
     ]
