@@ -1,5 +1,28 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## TICKET-JIRA-TERMINAL-001 — Select a Jira terminal outcome by resolution
+
+`b6cef618` imports the approved contract. `4e3350e4` lets Done and Won't Do
+share one native Jira status when the consumer approves a resolution ID for
+each; the resolution then selects the outcome. Any other resolution or none
+on a closed Story refuses the read. Separate terminal statuses keep the
+resolution as a consistency check only, and existing readers are unchanged
+when no binding is supplied.
+
+An exact-head review of the published draft found that duplicate open status
+IDs passed beside a shared terminal status, that one malformed resolution
+leaked a `KeyError`, and that the binding order was not enforced. `c1655b1a`
+corrects the contract text and `d0011f67` validates the whole map before any
+read, keeps the base refusal for a shared status without a binding, and
+enforces the ordered binding.
+
+All 660 affected tests passed locally, including 53 new cases. Isolated
+capture covered 657; the three tests that start their own sandbox passed
+on the host. Compilation and scoped typing passed for the changed files.
+No exceptions or deployment. Rollback restores the earlier refusal without
+changing pending work. Intended delivery: draft PR into `main`, completed at
+verified merge.
+
 ## SHARED-LANDING-003 — Hold an unreadable remote and require owner-only claimed records
 
 Follow-up to the merged offline frozen batch claim, on `main` (`9b860275`).
