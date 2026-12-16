@@ -76,6 +76,10 @@ parity and affected pytest. Source-only draft PR to `main` at its landing turn;
 paired host installation, real credential provisioning, enrollment and the
 pilot Start remain separate decisions. No Gate Exceptions.
 
+Review correction: rollback is an explicit replacement with the prior valid
+recipe, because the custody writer never replaces a differing private file and
+a recipe that only drops `credentials` is refused (`361cddaa`, `ceae4efb`).
+
 ## ATLMCP-001 — Opt into Atlassian MCP v2 in OpenCode
 
 Select the per-user remote in private TOML or during RHEL setup. Upgrade

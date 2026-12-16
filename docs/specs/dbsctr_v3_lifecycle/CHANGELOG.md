@@ -133,6 +133,13 @@ enrollment, publication or merge happens here; paired host qualification, real
 credential provisioning and the pilot Start remain separate decisions. Intended
 delivery is a draft PR into `main`, after one reconciliation at its landing turn.
 
+Independent review of the published candidate found four defects. `361cddaa`
+lets an ordinary GitHub Begin preflight reach its first account lookup without
+loading the coordinator package, reads repository identity through the
+verifier, and lets only a missing recipe or a valid recipe without credentials
+select the ambient account login. `ceae4efb` states rollback as an explicit
+replacement with the prior valid recipe.
+
 ## Service qualification after restart
 
 A completed Deploy or Operate record identifies one service activation.
