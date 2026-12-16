@@ -27,6 +27,7 @@ from .toolchain import (
     UV_IMAGE,
     aggregate_command,
     artifact_name,
+    as_lane_user,
     base_environment,
     contract_command,
     dependency_check,
@@ -118,7 +119,8 @@ async def _lane(container: Container, command: list[str], environment: dict[str,
     As PID 1 a plain command never reaps exited children, and a partition filled the process
     slots with zombies. A cache volume holds the scratch, prepared and swept by root, so the
     gigabytes a partition writes never enter the layer the engine keeps. The tests themselves
-    run as an ordinary user, as on the hosted runner.
+    run as an ordinary user, as on the hosted runner: the lane exec starts as root, becomes
+    the user with every capability dropped, and refuses to start if that is not so.
     """
     for name, value in environment.items():
         container = container.with_env_variable(name, value)
@@ -132,11 +134,16 @@ async def _lane(container: Container, command: list[str], environment: dict[str,
         container, swept = await _exec(container, [*PREPARE, "sweep", sweep_key], privileged=privileged)
         if swept:
             raise CheckFailed(f"the preparation before the lane exited {swept}")
-    # The runtime changes only the uid: the user needs its own home to look like the hosted
-    # runner, and it runs in its own copy of the tree, which the preparation made.
-    lane = (container.with_workdir(SOURCE).with_user(LANE_USER).with_env_variable(LANE_HOME_ENV, LANE_HOME)
+    # The lane exec starts as root, never through with_user: under the capability mode the
+    # engine grants the whole capability set to whichever id it starts, and the evidence
+    # sandbox refuses a user that arrives with one (executor run 6, 2026-12-16). The entry
+    # becomes the user and drops every capability; the gate proves it before the first test,
+    # and, for a lane that runs with the capability, that the evidence sandbox opens.
+    # The user needs its own home to look like the hosted runner, and it runs in its own copy
+    # of the tree, which the preparation made.
+    lane = (container.with_workdir(SOURCE).with_env_variable(LANE_HOME_ENV, LANE_HOME)
             .with_env_variable("USER", LANE_USER).with_env_variable("LOGNAME", LANE_USER))
-    lane, exit_code = await _exec(lane, command, privileged=privileged)
+    lane, exit_code = await _exec(lane, as_lane_user(command, sandbox=privileged), privileged=privileged)
     stdout, stderr = await lane.stdout(), await lane.stderr()
     if scratch is not None:
         # Root sweeps: sandboxes leave files owned by other ids.

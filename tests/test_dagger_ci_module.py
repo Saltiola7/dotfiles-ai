@@ -339,7 +339,10 @@ def test_bubblewrap_is_built_from_one_verified_release(toolchain):
     order = [script.index(token) for token in (
         source["url"].format(version=toolchain.BUBBLEWRAP), source["sha256"], f'tar -xJf "{archive}"',
         "CFLAGS=-std=gnu17 meson setup", "ninja -C", "build\" install",
-        f'" = "bubblewrap {toolchain.BUBBLEWRAP}"', "/usr/bin/bwrap --unshare-user")]
+        f'" = "bubblewrap {toolchain.BUBBLEWRAP}"')]
+    assert toolchain.SANDBOX_PROBE.startswith("bwrap --unshare-user --disable-userns"), (
+        "the installed binary is the one the lane's gate opens: the build's own probe is gone, it "
+        "measured root in a filtered exec and was refused on the executor")
     assert order == sorted(order), "verify, then unpack, then build, then install, then probe"
     assert "-perm -4000" in script, "bwrap must stay non-setuid for the evidence sandbox"
     assert "CFLAGS=-std=gnu17 meson setup" in script, "the 0.9.0 sources are C17: typedef int bool"
@@ -375,20 +378,26 @@ def test_git_is_built_from_the_release_the_hosted_image_carries(toolchain):
 
 def test_the_lane_runs_its_tests_as_an_ordinary_user(staged, toolchain):
     """The hosted runner runs its tests as an ordinary user. As root, two tests of partition 3
-    never see the refusal they expect. Root stays for the toolchain and the sweeps; the exec
-    keeps its capabilities only so the evidence sandbox may create its user namespaces."""
+    never see the refusal they expect. Root stays for the toolchain and the sweeps. The exec
+    carries the capability only because its mode lifts the engine's syscall filter, under which
+    no id can create a user namespace; the same mode grants the whole capability set to
+    whichever id the engine starts, so the lane exec starts as root and becomes the user
+    itself (executor run 6, 2026-12-16: started through with_user, the user reached the
+    evidence sandbox with every capability and bwrap refused it)."""
     main, container, _, _ = staged
     stage = asyncio.run(main._stage())
     asyncio.run(main._partition(0, stage))
     calls = container.calls
     lane_at = next(i for i, (method, args, _) in enumerate(calls)
                    if method == "with_exec" and "ci_shard.py" in " ".join(args[0]))
-    assert [args[0] for method, args, _ in calls[:lane_at] if method == "with_user"] == [toolchain.LANE_USER]
+    identity = [stage["identity"][key] for key in (
+        "repository", "commit", "run_id", "attempt", "snapshot_sha256")]
+    assert [args[0] for method, args, _ in calls if method == "with_user"] == [], (
+        "the engine never switches the user: with the capability on the exec it hands the whole set to the id it starts")
     assert calls[lane_at][0] == "with_exec" and list(calls[lane_at][1][0]) == [
-        *toolchain.INIT_ARGS, *toolchain.partition_command(*[stage["identity"][key] for key in (
-            "repository", "commit", "run_id", "attempt", "snapshot_sha256")], 0)]
+        *toolchain.INIT_ARGS, *toolchain.as_lane_user(toolchain.partition_command(*identity, 0), sandbox=True)]
     assert ("with_env_variable", (toolchain.LANE_HOME_ENV, toolchain.LANE_HOME), {}) in calls[:lane_at], (
-        "a switched user needs its own home: the runtime only changes the uid")
+        "the user needs its own home: the entry changes the uid and its capabilities, nothing else")
     # The lifecycle helper refuses an adapter or a runtime file owned by another user, so the
     # lane user owns a copy of the verified tree, as the hosted runner owns its checkout. The
     # committed tree itself stays a read-only mount owned by root.
@@ -436,7 +445,9 @@ def test_toolchain_script_verifies_every_download_before_using_it(toolchain):
     for exact in (f'= "v{toolchain.NODE}"', f'= "{toolchain.BUN}"', f'= "wt v{toolchain.WORKTRUNK}"',
                   f'= "{toolchain.OPENCODE}"', f'= "bubblewrap {toolchain.BUBBLEWRAP}"'):
         assert exact in script, exact
-    assert "bubblewrap-unprivileged" in script, "The isolation probe is recorded for the census"
+    assert "bubblewrap-unprivileged" not in script and "/opt/census" not in script, (
+        "the build's own probe measured root in a filtered exec: refused on the executor, it said nothing "
+        "about the lane. The lane's gate measures the lane user in the lane's own exec")
     # The container forbids downloads by default; only the explicit install may fetch the interpreter.
     assert script.index("UV_PYTHON_DOWNLOADS=manual UV_PYTHON_INSTALL_DIR=") < script.index("uv python find")
     assert script.count("UV_PYTHON_DOWNLOADS=manual") == 1 and "UV_PYTHON_DOWNLOADS=never" not in script
@@ -549,6 +560,12 @@ def test_root_capabilities_are_requested_for_exactly_the_recorded_partitions(sta
     contracts = [kwargs["insecure_root_capabilities"] for method, args, kwargs in container.calls
                  if method == "with_exec" and toolchain.CONTRACT_TESTS[0] in " ".join(args[0])]
     assert contracts == ["contracts" in toolchain.PRIVILEGED_CHECKS]
+    # A lane promises an evidence sandbox exactly when it runs with the capability.
+    promises = ["/usr/bin/bwrap --unshare-user" in " ".join(args[0])
+                for method, args, kwargs in container.calls
+                if method == "with_exec" and ("ci_shard.py" in " ".join(args[0]) or toolchain.CONTRACT_TESTS[0] in " ".join(args[0]))]
+    assert promises == [shard in toolchain.PRIVILEGED_PARTITIONS for shard in range(toolchain.PARTITIONS)] + [
+        "contracts" in toolchain.PRIVILEGED_CHECKS]
 
 
 def test_the_lane_runs_under_an_init_and_keeps_its_scratch_off_the_layer(staged, toolchain):
@@ -560,8 +577,9 @@ def test_the_lane_runs_under_an_init_and_keeps_its_scratch_off_the_layer(staged,
     execs = [args[0] for method, args, _ in container.calls if method == "with_exec"]
     lane = [command for command in execs if "ci_shard.py" in " ".join(command)]
     init = list(toolchain.INIT_ARGS)
-    assert lane == [[*init, *toolchain.partition_command(*[stage["identity"][key] for key in (
-        "repository", "commit", "run_id", "attempt", "snapshot_sha256")], 2)]], "the lane command itself is unchanged"
+    assert lane == [[*init, *toolchain.as_lane_user(toolchain.partition_command(*[stage["identity"][key] for key in (
+        "repository", "commit", "run_id", "attempt", "snapshot_sha256")], 2), sandbox=True)]], (
+        "the lane command itself is unchanged, behind the entry that becomes the user")
     # The sweep before the lane carries the run's identity (run 7, attempt 1 in the stand-in):
     # with the same command in every run the engine would serve it from cache, and the scratch
     # of a run that was stopped would survive into the next one.
@@ -569,10 +587,59 @@ def test_the_lane_runs_under_an_init_and_keeps_its_scratch_off_the_layer(staged,
     # the ordinary user; root sweeps after it, because sandboxes leave files owned by other ids.
     assert execs[-3:] == [[*init, *toolchain.PREPARE, "sweep", "7-1"], lane[0], [*init, *toolchain.SWEEP]], (
         "the lane's three execs, prepare, lane and sweep, each under the init")
-    assert [args[0] for method, args, _ in container.calls if method == "with_user"] == [toolchain.LANE_USER]
+    assert [args[0] for method, args, _ in container.calls if method == "with_user"] == []
     scratch = [args for method, args, _ in container.calls if method == "with_mounted_cache" and args[0] == toolchain.SCRATCH]
     assert len(scratch) == 1 and scratch[0][1] in volumes and "shard-2" in scratch[0][1]
     # The failure report keeps the lane's own output, not the sweep's.
     _, _, stdout, _ = asyncio.run(main._lane(stage["container"], ["bash", "-c", "echo lane-marker; exit 3"], {},
                                              scratch="scratch-key", sweep_key="7-1"))
     assert "lane-marker" in stdout
+
+
+def test_the_lane_gate_refuses_a_user_that_holds_a_capability(toolchain, tmp_path):
+    """Executor run 6 (2026-12-16): the user reached the evidence sandbox with every capability
+    and bwrap refused it at the test that first opened it. The gate names the reason first.
+    A developer machine may carry an inheritable capability of its own, so the gate reads a
+    status file written here."""
+    status = tmp_path / "status"
+    gate = toolchain.LANE_GATE.replace("/proc/self/status", str(status))
+    bash = ["bash", "-ec", gate + '\nexec "$@"', "lane", "sh", "-c", "echo ran"]
+    ordinary = {"CapInh": "0" * 16, "CapPrm": "0" * 16, "CapEff": "0" * 16, "CapAmb": "0" * 16}
+    for held in (None, *ordinary):
+        values = dict(ordinary)
+        if held:
+            values[held] = "%016x" % (1 << 31)
+        status.write_text("Uid:\t1001\t1001\t1001\t1001\n" + "".join(f"{name}:\t{value}\n" for name, value in values.items()))
+        done = subprocess.run(bash, text=True, capture_output=True)
+        if held:
+            assert (done.returncode, done.stdout) == (3, ""), "a refused lane runs nothing"
+            assert done.stderr.strip() == (
+                f"lane refused: the lane user holds {held}={values[held]}; the tests run as an ordinary user")
+        else:
+            assert (done.returncode, done.stdout.strip(), done.stderr) == (0, "ran", ""), done.stderr
+    # An ordinary user is proven, never assumed: a status without the answer refuses too.
+    status.write_text("Uid:\t1001\t1001\t1001\t1001\n")
+    done = subprocess.run(bash, text=True, capture_output=True)
+    assert done.returncode == 3 and "lane refused: the lane user holds CapInh=" in done.stderr, done.stderr
+
+
+def test_the_entry_drops_every_capability_and_leaves_the_users_sudo_alone(toolchain):
+    """The entry clears the inheritable set as well, and leaves the bounding set alone: the lane
+    user's passwordless sudo raises what it needs from that set, as on the hosted runner."""
+    assert toolchain.LANE_ENTRY == ["setpriv", f"--reuid={toolchain.LANE_USER}", f"--regid={toolchain.LANE_USER}",
+                                    "--init-groups", "--inh-caps=-all"]
+    assert "--bounding-set" not in toolchain.LANE_ENTRY and "--no-new-privs" not in toolchain.LANE_ENTRY
+    plain, sandbox = (toolchain.as_lane_user(["uv", "run", "x"], sandbox=promised) for promised in (False, True))
+    assert plain == [*toolchain.LANE_ENTRY, "bash", "-ec", toolchain.LANE_GATE + '\nexec "$@"', "lane", "uv", "run", "x"]
+    assert sandbox == [*toolchain.LANE_ENTRY, "bash", "-ec",
+                       toolchain.LANE_GATE + "\n" + toolchain.SANDBOX_GATE + '\nexec "$@"', "lane", "uv", "run", "x"]
+    assert subprocess.run(["bash", "-n"], input=sandbox[len(toolchain.LANE_ENTRY) + 2], text=True).returncode == 0
+    script = sandbox[len(toolchain.LANE_ENTRY) + 2]
+    assert script.index("done\n") < script.index(toolchain.SANDBOX_PROBE), "the user is proven ordinary first"
+
+
+@pytest.mark.skipif(not Path("/usr/bin/bwrap").is_file(), reason="the evidence sandbox's backend is not installed here")
+def test_the_evidence_sandbox_opens_for_an_ordinary_user_here(toolchain):
+    """What a lane with the capability promises, run here, where this process is ordinary."""
+    done = subprocess.run(["bash", "-ec", toolchain.SANDBOX_GATE], text=True, capture_output=True)
+    assert (done.returncode, done.stdout, done.stderr) == (0, "", ""), done.stderr

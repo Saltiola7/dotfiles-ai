@@ -152,11 +152,34 @@ SCRATCH = "/tmp"
 SOURCE = f"{SCRATCH}/source"
 SWEEP = ["bash", "-c", "rm -rf -- /tmp/* /tmp/.[!.]* || true"]
 # The lane's tests run as an ordinary user, as on the hosted image (uid 1001, passwordless
-# sudo). Root is kept for the toolchain and the sweeps. The exec keeps its capabilities only
-# so that the evidence sandbox may create its user namespaces: in a plain container that fails.
+# sudo). Root is kept for the toolchain and the sweeps. The capability mode lifts the engine's
+# syscall filter, under which no id can create a user namespace, and it grants the whole
+# capability set to whichever id the engine starts: so the lane exec starts as root and becomes
+# its user itself (LANE_ENTRY), and LANE_GATE verifies what the lane promises before its first
+# test. The evidence sandbox, not setuid, refuses a user that arrives with a capability.
 LANE_USER = "runner"
 LANE_HOME = "/home/runner"
 LANE_HOME_ENV = "HOME"
+# How the lane becomes its user: permitted, effective, ambient and inheritable capabilities
+# are cleared, and the bounding set stays so that the user's sudo works, as on the hosted runner.
+LANE_ENTRY = ["setpriv", f"--reuid={LANE_USER}", f"--regid={LANE_USER}", "--init-groups", "--inh-caps=-all"]
+# The lane's own premise. A refused lane names the reason at once, before any test runs,
+# instead of at the test that first opens the evidence sandbox.
+LANE_GATE = r'''for name in CapInh CapPrm CapEff CapAmb; do
+  value=$(awk -v name="$name" '$1 == name ":" {print $2}' /proc/self/status)
+  if [ "$value" != 0000000000000000 ]; then
+    echo "lane refused: the lane user holds $name=$value; the tests run as an ordinary user" >&2
+    exit 3
+  fi
+done'''
+# Promised by a lane that runs with root capabilities on its exec: the evidence sandbox opens
+# for the lane user. bwrap's own message precedes the refusal.
+SANDBOX_PROBE = ("bwrap --unshare-user --disable-userns --unshare-pid --unshare-net --unshare-ipc"
+                 " --die-with-parent --cap-drop ALL --ro-bind / / --proc /proc --dev /dev -- /bin/true")
+SANDBOX_GATE = f"""if ! /usr/bin/{SANDBOX_PROBE}; then
+  echo "lane refused: the evidence sandbox does not open for the lane user" >&2
+  exit 3
+fi"""
 # Before a lane, as root: an empty, world-writable scratch, a results directory the lane user
 # owns, and the lane user's copy of the verified tree. Any failure fails the lane.
 PREPARE = ["bash", "-c", "set -e; " + SWEEP[2] + f"; chmod 1777 {SCRATCH}; mkdir -p {RESULTS};"
@@ -166,8 +189,10 @@ PARTITIONS = 4
 
 # A check runs with root capabilities on its exec only after the capability census showed
 # a need and the owner approved it. Each addition is a reviewed data change with an
-# escalation record in the contract, not new code. The tests themselves always run as the
-# ordinary user: the capability is what lets the evidence sandbox create its namespaces.
+# escalation record in the contract, not new code. The mode is what lifts the engine's
+# syscall filter, under which no id can create a user namespace; it also hands the whole
+# capability set to whichever id the engine starts, so the lane enters as root, drops to its
+# user inside the exec, and its gate refuses to start until the user holds no capability.
 # Partition 0: 2026-12-16, for one qualification run; partitions 1 to 3 and the contracts
 # check: 2026-12-16, on the census of the replica.
 PRIVILEGED_PARTITIONS: frozenset[int] = frozenset({0, 1, 2, 3})
@@ -298,7 +323,7 @@ def toolchain_script(arch: str = "arm64") -> str:
         "useradd --create-home --uid 1001 --user-group --shell /bin/bash runner",
         "printf 'runner ALL=(ALL) NOPASSWD:ALL\\n' > /etc/sudoers.d/runner && chmod 0440 /etc/sudoers.d/runner",
         f"mkdir -p {RESULTS} && chown {LANE_USER}:{LANE_USER} {RESULTS}",
-        f'mkdir -p {TOOLS}/node {TOOLS}/bun/bin {TOOLS}/chezmoi {TOOLS}/worktrunk {PYTHON_INSTALL_DIR} /opt/census',
+        f'mkdir -p {TOOLS}/node {TOOLS}/bun/bin {TOOLS}/chezmoi {TOOLS}/worktrunk {PYTHON_INSTALL_DIR}',
         "cd /tmp",
     ]
     script += _download("node", NODE, arch)
@@ -322,11 +347,6 @@ def toolchain_script(arch: str = "arm64") -> str:
         f'test "$({OPENCODE_EXECUTABLE} --version)" = "{OPENCODE}"',
         f'UV_PYTHON_DOWNLOADS=manual UV_PYTHON_INSTALL_DIR={PYTHON_INSTALL_DIR} uv python install {PYTHON}',
         f'test "$(UV_PYTHON_INSTALL_DIR={PYTHON_INSTALL_DIR} uv python find {PYTHON})" != ""',
-        # The same isolation probe the hosted runner performs. Its result is
-        # recorded for the capability census; the tests decide what it means.
-        "probe() { /usr/bin/bwrap --unshare-user --disable-userns --unshare-pid --unshare-net"
-        " --unshare-ipc --die-with-parent --cap-drop ALL --ro-bind / / --proc /proc --dev /dev -- /bin/true; }",
-        "if probe; then echo ok > /opt/census/bubblewrap-unprivileged; else echo refused > /opt/census/bubblewrap-unprivileged; fi",
         # The lane user reads the toolchain and owns its results directory. The environment
         # does not exist yet: lane_user_check proves the user can read it once it does.
         "chmod -R go+rX /opt/tools /opt/uv",
@@ -367,6 +387,18 @@ def dependency_check() -> list[str]:
     """Prove the installed interpreter is the exact stable CPython the lane names."""
     code = "import sys; print('.'.join(map(str, sys.version_info[:3])))"
     return ["bash", "-ec", f'test "$({PROJECT_ENVIRONMENT}/bin/python -I -B -c "{code}")" = "{PYTHON}"']
+
+
+def as_lane_user(command: list[str], *, sandbox: bool) -> list[str]:
+    """The lane's entry: become the ordinary user, prove the lane's premise, then run its command.
+
+    The lane exec starts as root, because under the capability mode the engine grants the
+    whole capability set to whichever id it starts (with_user would hand all of it to the
+    user). The entry drops every capability the user could hold, the gate refuses the lane
+    unless it holds none and, where the lane promises it, unless the evidence sandbox opens.
+    """
+    gate = LANE_GATE + (f"\n{SANDBOX_GATE}" if sandbox else "")
+    return [*LANE_ENTRY, "bash", "-ec", gate + '\nexec "$@"', "lane", *command]
 
 
 def lane_environment(snapshot_sha256: str, shard: int | None = None) -> dict[str, str]:
