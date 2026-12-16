@@ -842,7 +842,9 @@ def test_workflow_installs_the_pinned_worktrunk_lane_for_each_architecture(tmp_p
     workflow = (ROOT / ".github/workflows/test.yml").read_text()
     installer = (ROOT / "run_onchange_after_install-00-workstation-tools.sh.tmpl").read_text()
     # One axis per job, and the release the workstation installer pins.
-    version = re.search(r"(?m)^version=([0-9.]+)$", installer).group(1)
+    pinned = re.search(r"(?m)^version=([0-9.]+)$", installer)
+    assert pinned is not None, "the workstation installer pins one Worktrunk version"
+    version = pinned.group(1)
     axes = re.findall(r"(?m)^        worktrunk-version: (\[[^\n]*\])\s*$", workflow)
     assert len(axes) == 2 and all(json.loads(axis) == [version] for axis in axes)
     pins = dict(re.findall(

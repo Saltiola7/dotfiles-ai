@@ -24,14 +24,16 @@ stop and returns the partition's evidence. It installs nothing.
   is committed from Git or from the manifest, three tests use it or pass an
   explicit root, and one history-dependent test skips in the staged lane as a
   named census gap.
-- Validation: 76 new tests; the affected suites pass, including the
+- Validation: 77 new collected tests; the affected suites pass, including the
   publication and instruction contracts. The owner and CI sides are joined in
   one test through the exact `sudo` argument vector. `ty` is clean for every
   new Python file. The module type-checks and registers its seven checks under
   the real `dagger-io` 0.21.10. The whole suite was run on a staged tree on
-  the workstation with the pinned tools: 9,897 passed, 95 skipped and one
+  the workstation, with the pinned Python, Node, Bun, chezmoi, Worktrunk
+  and OpenCode and the host's other tools: 9,897 passed, 95 skipped and one
   failure that is specific to that host (a system `uv` under `/usr/bin`).
-  The toolchain script was executed end to end on the same host.
+  The toolchain script was executed on the same host with package
+  installation skipped and its paths remapped.
 - Deployment: none on the owner's machine. The first real `shard-0` run on the
   executor is the Deploy and Operate evidence and is performed by the owner.
 - Target: draft PR to `main`.
