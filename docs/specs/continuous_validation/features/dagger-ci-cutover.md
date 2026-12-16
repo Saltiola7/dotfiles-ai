@@ -21,7 +21,7 @@ Terms:
 
 ## Foundation
 
-`dagger-ci-foundation` (INT-001, 008, 019, 020, 022, 025, 032, 033).
+`dagger-ci-foundation` (INT-001, 008, 019, 020, 022, 025, 032, 033, 034).
 The first demonstration is the existing Python 3.14 partition **0** on
 native ARM64. Use the [managed executor](../../dotfiles_ai_distribution/features/ci-executor-bootstrap.md)
 and one expensive admission. F1–F3 can be investigated independently.
@@ -218,9 +218,10 @@ in partition 0 blocks Foundation; any unexplained loss blocks Parity.
 before the first engine run. Four tests asked the repository root for Git:
 the lifecycle helper finds its root with `git rev-parse --show-toplevel`,
 two tests asked whether documents are committed, and one validates citations
-against repository history. The operator chose to keep the design: a staged
-source carries no Git metadata and the manifest remains the record of what
-is committed. Three tests were adapted and one skips in the staged lane.
+against repository history. The operator chose to keep the design
+(INT-034): a staged source carries no Git metadata and the manifest
+remains the record of what is committed. Three tests were adapted and one
+skips in the staged lane.
 
 - `ci_shard.committed_paths(root)` answers "what is committed": Git's index
   in a checkout, the verified manifest in a staged tree. The publication
