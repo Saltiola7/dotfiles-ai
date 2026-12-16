@@ -1,5 +1,26 @@
 # OpenCode Control Plane Changelog
 
+## HANDOFF-RELAY-001 — Read-only handoff relay skill and command
+
+Add one managed skill and one thin command that find, compare and summarize
+work across sessions through the existing relay lookups and stop at a scoped
+preview. The Discovery contract stays canonical; `worker-permission` owns
+sending, the ordinary launch decision and ordinary routing. No permission
+changes, so Plan and General still deny the lookups and the skill reports the
+denial.
+
+Discovery import `506e2a18` on `aaa67ed5`; two Build Gate Commits for the
+specification and for the skill, command, route and tests, and one for this
+entry. Validation on the host: 125 passed with one opt-in native test skipped
+and three `bun`-dependent tests deselected because this host has no `bun`;
+required CI covers them. Gate evidence ran in the evidence sandbox, where the
+two nested-sandbox tests of the publication step cannot run; they passed on
+the host. The skill creator's validator accepts the skill once its `trigger`
+line is removed, as for the other command-backed skills. No exceptions or
+deployment. Intended delivery: draft PR to `main`, complete at verified
+merge. Installed catalog, selection and the second host's reader remain with
+the paired Linux rollout.
+
 ## HELPER-BASE-INSPECTION-REFRESH-001 — Validate the helper on the updated base
 
 Integrate the landed recipe and producer changes into the existing helper PR.
