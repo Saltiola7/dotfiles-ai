@@ -208,7 +208,8 @@ def _build_bubblewrap() -> list[str]:
         f'printf \'%s  %s\\n\' "{source["sha256"]}" "{archive}" | sha256sum --check --strict -',
         f'tar -xJf "{archive}"',
         # 0.9.0 declares `typedef int bool`, which C23 rejects: pin the standard it was written for.
-        f'CFLAGS=-std=gnu17 meson setup "{tree}/build" --prefix=/usr --buildtype=release -Dman=disabled'
+        # Build directory and source directory are both named: the script does not run inside the tree.
+        f'CFLAGS=-std=gnu17 meson setup "{tree}/build" "{tree}" --prefix=/usr --buildtype=release -Dman=disabled'
         ' -Dtests=false -Dbash_completion=disabled -Dzsh_completion=disabled -Dselinux=disabled',
         f'ninja -C "{tree}/build"',
         f'ninja -C "{tree}/build" install',

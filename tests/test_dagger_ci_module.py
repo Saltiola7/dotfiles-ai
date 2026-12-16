@@ -323,6 +323,11 @@ def test_bubblewrap_is_built_from_one_verified_release(toolchain):
     assert order == sorted(order), "verify, then unpack, then build, then install, then probe"
     assert "-perm -4000" in script, "bwrap must stay non-setuid for the evidence sandbox"
     assert "CFLAGS=-std=gnu17 meson setup" in script, "the 0.9.0 sources are C17: typedef int bool"
+    # The script runs from /tmp, where meson would read one positional path as the source directory.
+    tree = f"bubblewrap-{toolchain.BUBBLEWRAP}"
+    assert f'CFLAGS=-std=gnu17 meson setup "{tree}/build" "{tree}" --prefix=/usr' in script, (
+        "name the build directory and the source directory explicitly")
+    assert "cd /tmp\n" in script, "the build runs outside the source tree"
 
 
 def test_toolchain_script_verifies_every_download_before_using_it(toolchain):
