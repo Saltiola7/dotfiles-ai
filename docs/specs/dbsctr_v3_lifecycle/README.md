@@ -52,6 +52,17 @@ while delivery proof is pending. The coordinator consumes frozen publication
 rather than waiting for completion. A cycle uses it only when its approved plan
 binds the contract; v1 receipts remain the route for historical records.
 
+After two to 32 clean target updates on an original published GitHub draft,
+preview the actual merged PR head and merge with `complete-external --cycle-id`.
+The [refresh history table](features/draft-merge-completion.md#consecutive-clean-base-updates)
+shows how `base_refresh_chain` verifies each step against protected history
+and preserves the original Gate Commits. Qualify readers before recording
+this proof. If verification fails, retain the publication and pending state.
+When clean target refreshes alternate with linked follow-up source,
+`base_refresh_segments` verifies each refresh and each recorded follow-up
+under the [segment table](features/draft-merge-completion.md#refresh-and-follow-up-segments)
+instead.
+
 The same [Initiative handoff](../../initiatives/dbsctr-workflow-convergence/BUILD-HANDOFF.md#publication-and-evidence)
 sequences [isolated evidence commands](features/evidence-checkout-isolation.md),
 [section-scoped document authority](features/initiative-section-authority.md),
@@ -3029,7 +3040,7 @@ integrated, reconciliation makes no change.
 | Interaction | required: incident-capture, protected-delivery, and graph-promotion sequences | How do operational evidence, fixes, and one canonical graph reach protected delivery? | Incident, Development Kernel, Final Push, and Graphify Orchestration contracts | Lifecycle owner; incident, gate, graph, or delivery ordering changes |
 | State | required: gate and Incident state diagrams | Which gate and Incident transitions are legal? | Gate Ledger and Incident contracts | Lifecycle owner; gate or Incident transition changes |
 | Data/trust | required: context flowchart, incident and protected-delivery sequences, and Text Equivalents | Which state or credential is public, source-local private, or external? | Incident, Artifact Lifecycle, Evidence, and Final Push contracts | Lifecycle owner; persistence or trust boundary changes |
-| Schema | required: portable Cycle Record locator flowchart | How do schema-4 records resolve after a configured registry move while older records remain readable? | Cycle Record Interface | Lifecycle owner; locator or compatibility changes |
+| Schema | required: portable Cycle Record locator flowchart and [refresh history table](features/draft-merge-completion.md#consecutive-clean-base-updates) | How do moved records resolve and how do observations bind to frozen source? | Cycle Record Interface and verified merge contract | Lifecycle owner; locator or proof compatibility changes |
 | Dependency/deployment | not_applicable: module and deployment dependencies are explicit in the context flowchart and Gate Ledger | - | Module and Completion Gate contracts | Lifecycle owner |
 | Quantitative | not_applicable: no architectural decision in this specification depends on a comparative dataset | - | Engineering Profile and evidence records | Lifecycle owner; add a chart only with decision-grade data |
 

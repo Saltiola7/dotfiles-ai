@@ -45,6 +45,69 @@ tree. No gate exceptions,
 installation, provider call, live landing or publication. The hold persists
 nothing new; rollback restores the previous commit and no record is migrated.
 Intended delivery is a draft PR into `main`, with completion at verified merge.
+## BASE-REFRESH-CHAIN-001 — Verify consecutive clean target updates
+
+`2243a6f4` defines the [history proof](features/draft-merge-completion.md#consecutive-clean-base-updates).
+`b853de03` checks each of 2–32 refreshes and the direct union before crediting
+the frozen publication. Disposable Git tests cover changed intermediate trees,
+reverted edits, wrong parents, stale approvals and interrupted completion.
+Competing identical requests recorded one receipt. Older readers refused
+the new proof; qualify consumers before use and retain a compatible reader
+on rollback. Source only, no gate exceptions. Intended delivery: draft PR
+to `main` with completion at verified merge.
+
+Independent review of the first candidate found five defects. `fc803a04`
+binds completion to the stored observation whatever route is claimed, keeps
+a landing with another tree pending, stages observations outside receipt
+custody, limits the legacy `--post-delivery` retry to version 1 receipts and
+refuses an observation time outside its publication and recording. Version 1
+receipts keep their earlier writer.
+
+A second review found five more defects. `b287b174` checks a cited
+observation when present and validates the proof's commit count.
+It publishes observations by one atomic no-replace rename, repeats
+the directory sync on the exact retry, reports a landing with more parents as
+pending, and aligns the legacy status reader with the time check and frozen
+publication digest.
+
+Third review: `a0902fef` requires one ready v2 observation for every external
+publication completion. Both status views and recovery reject missing or
+conflicting evidence, a substituted v1 digest and out-of-order timestamps.
+All 18 existing external completions read back unchanged.
+
+Fourth review: `b69ab56c` exercises the enrolled policy through a durable
+append. `05ad5115` checks linked coordinator outcomes, rejects extra
+follow-up commits beyond the native head and preserves the frozen PR URL
+when GitHub returns different repository capitalization.
+
+Scope amendment, approved after the relay source landed. `7875df4f` adds
+`base_refresh_segments` for a line that mixes clean target refreshes with
+linked follow-up source, as when the provider refreshes a draft, a follow-up
+cycle records its correction on that refreshed head and the provider
+refreshes again. Git alone proves each refresh, and a head that a linked
+follow-up claims must be that follow-up's recorded source. The stored
+observation carries the
+[segment list](features/draft-merge-completion.md#refresh-and-follow-up-segments)
+and is validated offline. The four earlier proofs are unchanged.
+
+Reconciled with `main` (`0ef38004`) after #481, #482, #483, #484 and #485: both
+sides' entries are kept, and the benchmark helper fingerprint is regenerated
+from the merged CLI.
+
+Independent review of the published candidate found six defects in the
+segment proof and the follow-up walk. `7cfdc867` ties every imported base to
+the protected line the landing's first parent ends, requires each run of
+consecutive refreshes to equal its direct merge, keeps an unsupported landing
+and an unretained linked commit pending instead of erroring, ends the
+follow-up walk exactly at the pinned head within its budget and stops there,
+and counts follow-up commits offline. The claimed-head rule governs the
+segment proof alone.
+
+A second review found one remaining defect: the walk took a whole follow-up
+record after checking its bound only before, so a last record could cross
+1,024 commits and still end at the pinned head. `f2f3f747` takes a record only
+when it fits the remaining budget, and every append now checks a verified
+observation's commit count against its proof, on the historical route as well.
 
 ## Service qualification after restart
 
