@@ -318,10 +318,11 @@ def test_bubblewrap_is_built_from_one_verified_release(toolchain):
     archive = f"bubblewrap-{toolchain.BUBBLEWRAP}.tar.xz"
     order = [script.index(token) for token in (
         source["url"].format(version=toolchain.BUBBLEWRAP), source["sha256"], f'tar -xJf "{archive}"',
-        "meson setup", "ninja -C", "ninja install" if "ninja install" in script else "build\" install",
+        "CFLAGS=-std=gnu17 meson setup", "ninja -C", "build\" install",
         f'" = "bubblewrap {toolchain.BUBBLEWRAP}"', "/usr/bin/bwrap --unshare-user")]
     assert order == sorted(order), "verify, then unpack, then build, then install, then probe"
     assert "-perm -4000" in script, "bwrap must stay non-setuid for the evidence sandbox"
+    assert "CFLAGS=-std=gnu17 meson setup" in script, "the 0.9.0 sources are C17: typedef int bool"
 
 
 def test_toolchain_script_verifies_every_download_before_using_it(toolchain):
@@ -340,9 +341,15 @@ def test_toolchain_script_verifies_every_download_before_using_it(toolchain):
         assert fetch < check < use, f"{name} must be verified before extraction"
         assert spec["sha256"]["amd64"] not in script, "Another architecture's digest cannot be used here"
     for version, probe in ((toolchain.NODE, "node/bin/node --version"), (toolchain.BUN, "bun/bin/bun --version"),
-                           (toolchain.CHEZMOI, "chezmoi/chezmoi --version"), (toolchain.WORKTRUNK, "worktrunk/wt --version"),
+                           (toolchain.CHEZMOI, 'chezmoi/chezmoi" --version'), (toolchain.WORKTRUNK, "worktrunk/wt --version"),
                            (toolchain.OPENCODE, "bin/opencode --version"), (toolchain.PYTHON, "uv python find")):
         assert probe in script and version in script
+    # chezmoi prints its commit and build time after the version; test.yml matches with grep too.
+    assert f'--version | grep -q "chezmoi version v{toolchain.CHEZMOI}"' in script
+    assert f'= "chezmoi version v{toolchain.CHEZMOI}"' not in script
+    for exact in (f'= "v{toolchain.NODE}"', f'= "{toolchain.BUN}"', f'= "wt v{toolchain.WORKTRUNK}"',
+                  f'= "{toolchain.OPENCODE}"', f'= "bubblewrap {toolchain.BUBBLEWRAP}"'):
+        assert exact in script, exact
     assert "bubblewrap-unprivileged" in script, "The isolation probe is recorded for the census"
     # The container forbids downloads by default; only the explicit install may fetch the interpreter.
     assert script.index("UV_PYTHON_DOWNLOADS=manual UV_PYTHON_INSTALL_DIR=") < script.index("uv python find")

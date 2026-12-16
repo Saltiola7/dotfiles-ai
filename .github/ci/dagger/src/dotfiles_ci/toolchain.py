@@ -207,7 +207,8 @@ def _build_bubblewrap() -> list[str]:
         f'curl --fail --location --silent --show-error --retry 3 --proto "=https" --tlsv1.2 "{url}" --output "{archive}"',
         f'printf \'%s  %s\\n\' "{source["sha256"]}" "{archive}" | sha256sum --check --strict -',
         f'tar -xJf "{archive}"',
-        f'meson setup "{tree}/build" --prefix=/usr --buildtype=release -Dman=disabled'
+        # 0.9.0 declares `typedef int bool`, which C23 rejects: pin the standard it was written for.
+        f'CFLAGS=-std=gnu17 meson setup "{tree}/build" --prefix=/usr --buildtype=release -Dman=disabled'
         ' -Dtests=false -Dbash_completion=disabled -Dzsh_completion=disabled -Dselinux=disabled',
         f'ninja -C "{tree}/build"',
         f'ninja -C "{tree}/build" install',
@@ -235,7 +236,8 @@ def toolchain_script(arch: str = "arm64") -> str:
         f'test "$(BUN_INSTALL={TOOLS}/bun {TOOLS}/bun/bin/bun pm bin -g)" = "{TOOLS}/bun/bin"',
     ]
     script += _download("chezmoi", CHEZMOI, arch)
-    script += [f'test "$({TOOLS}/chezmoi/chezmoi --version)" = "chezmoi version v{CHEZMOI}"']
+    # The release binary also prints its commit, build time and builder, as test.yml knows.
+    script += [f'"{TOOLS}/chezmoi/chezmoi" --version | grep -q "chezmoi version v{CHEZMOI}"']
     script += _download("worktrunk", WORKTRUNK, arch)
     script += [f'test "$({TOOLS}/worktrunk/wt --version)" = "wt v{WORKTRUNK}"']
     script += _build_bubblewrap()

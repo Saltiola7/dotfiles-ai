@@ -352,9 +352,10 @@ class Sampler:
 
 
 def directory_bytes(path: Path) -> int | None:
+    """Allocated bytes below a directory; `du` still prints its total when some entries are unreadable."""
     result = subprocess.run(["du", "-sb", str(path)], capture_output=True, text=True, timeout=300)
     try:
-        return int(result.stdout.split()[0]) if result.returncode == 0 else None
+        return int(result.stdout.split()[0])
     except (ValueError, IndexError):
         return None
 
