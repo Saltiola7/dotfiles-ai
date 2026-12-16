@@ -263,6 +263,14 @@ nor receipt reuse.
    Verify no authorization on either path. Exercise v1 pending recovery,
    v1-only refusal of v2 and ordinary batch compatibility. Keep the existing
    interruption tests aimed at the intended durable writes.
+5. The first exact-head review of the first publication
+   (`shared-landing-004-r1`) added, for the follow-up: one raw Git view for
+   trial, checks, writer and recovery, with no replacement object and no
+   automatic maintenance; a content-hash identity check; refusal of unsafe
+   loose ref storage; a selection witness against a consistent replacement
+   of both halves; fail-closed record stores; an intent that is created and
+   never replaced; checks over every retained position; and the outage
+   response when the origin remote cannot be read.
 
 One Lifecycle writer owns the same Build paths, critical-risk gates and
 verified-merge plan above. Serialize shared edits and the final refresh

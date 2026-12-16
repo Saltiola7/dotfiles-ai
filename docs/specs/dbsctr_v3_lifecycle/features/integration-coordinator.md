@@ -254,14 +254,15 @@ since `start_count`, not a second independently writable counter.
 | Checkpoint (1 or 2) | `repository`, `common_dir`, `batch_id`, `worktree`, `landing_ref`, `reference_base`, `initial_tip`, `start_count`, `generation`, `members` (ordered `{ref, head}`), `policy_digest`, `plan_digest`, `preview_digest` |
 | Exclusive marker | `repository`, `ref`, `head`, `batch_id`, `generation`, `claim_digest` |
 | Candidate (v2 checkpoint only) | `claim_digest`, `generation`, `position`, `landing_ref`, `base`, `head`, `tested_oid`, `tested_tree`, `tested_parents`, `plan_digest`, `member_preview_digest` |
+| Selection witness (v2 checkpoint only) | `claim_digest`, `generation`, `position`, `tested_oid`, `tested_tree` |
 | Qualification | `claim_digest`, `generation`, `position`, `landing_ref`, `base`, `head`, `tested_oid`, `tested_parents`, `plan_digest`, `checks` (one `{check_id, definition_digest, producer, run_id, job_id, attempt, conclusion}` per obligation) |
 | Member authorization | `claim_digest`, `generation`, `position`, `candidate`, `member_preview_digest`, `qualification_digest`, `intent_digest` |
 | Resolution | `claim_digest`, `generation`, `position`, `outcome`, `tip`, `authorization_digest`, `reason` |
 
 **Text Equivalent:** One checkpoint binds an ordered list and its markers.
-For v2 each selected position has one retained candidate, which can be
-observed many times. Each authorized attempt binds one qualification and
-one proposed intent.
+For v2 each selected position has one selection witness and one retained
+candidate, which can be observed many times. Each authorized attempt binds
+one qualification and one proposed intent.
 Resolutions retain the authorization digest for `landed`, `not_issued` or `not_applied`;
 use null only for a pre-effect `failed` or `invalidated` close, with a
 bounded reason code. The last landed position closes a successful claim.
@@ -299,19 +300,34 @@ the commit from Git pruning.
    return `unavailable` before selecting anything. Check ownership, policy,
    plan, source eligibility, reference base, verified tip and Graphify
    admission. A failed fetch without confirmed drift returns
-   `unavailable / fetch_failed`; preserve any existing selection.
+   `unavailable / fetch_failed`; preserve any existing selection. An origin
+   remote that cannot be read is the same outage for either checkpoint
+   version: nothing is closed, and status reports `unavailable`.
 2. Key the selection by checkpoint digest and zero-based position. On first
-   selection only, build the one-member merge. Write the immutable candidate
-   under the batch claim's `candidates/<claim_digest>/<position>.json`, then
-   create the direct local ref `refs/dbsctr/batch-candidates/<claim_digest>/<position>`
-   at X only if absent. Read both back before the first observation. Neither
-   operation moves the landing ref. Never publish the retention ref.
-3. Verify the record against the checkpoint, current member, one-member
-   preview digest and predecessor. Require the exact direct ref target X,
-   actual commit, recorded tree and ordered parents `[predecessor, head]`.
-   A partial pair, including interruption between writes, conflicting or
-   unsafe state, or a missing object holds custody for investigation. Do
-   not replace a survivor or rebuild over evidence of prior selection.
+   selection only, build the one-member merge. In this durable order, write
+   the immutable selection witness under the batch claim's
+   `selections/<claim_digest>/<position>.json`, then the candidate under
+   `candidates/<claim_digest>/<position>.json`, then create the direct local
+   ref `refs/dbsctr/batch-candidates/<claim_digest>/<position>` at X only if
+   absent. Read all three back before the first observation. None of these
+   operations moves the landing ref. Never publish the retention ref.
+3. Verify the witness, the record and the ref against the checkpoint,
+   current member, one-member preview digest and predecessor. Require the
+   exact direct ref target X: a commit whose raw bytes hash to X in the
+   repository's object format, with the recorded tree and ordered parents
+   `[predecessor, head]`, and no Git replacement object for it. Trial merges,
+   these checks, the ref writer and recovery all use one raw Git view that
+   ignores replacement objects and runs no automatic maintenance, which
+   could rewrite the storage about to be inspected. Accept only owner-held
+   regular storage for the ref: no symlink, directory or extra link at its
+   loose path, and an unshared `packed-refs`. A partial or disagreeing set,
+   including interruption between writes, conflicting or unsafe state, or a
+   missing object holds custody for investigation. Evidence of a prior
+   selection is any surviving part, a candidate or selection directory that
+   already exists when a generation's first position is selected, or a
+   qualification or authorization at that position, settled or not; a store
+   that cannot be listed is never empty. Do not replace a survivor or
+   rebuild over such evidence.
 4. Pass the existing binding and plan to the injected gate once per call.
    Return `waiting` or `unavailable` promptly when evidence is pending,
    stale or unreadable. Release the lock between calls; retain X and all
@@ -323,10 +339,18 @@ the commit from Git pruning.
    intent against the selection for its **authorized position**, even if
    the batch record already advanced. A retained object never substitutes
    for current evidence, a new authorization or a matching drain seal.
+   Check again immediately before publishing the intent, and create it
+   without replacing any existing file.
 
-The fixture retains at most one pair per evaluated position per generation,
-including after closure. A later generation cannot adopt an old pair.
-On rollback preserve the records and refs for a compatible reader. The
+Every landed position keeps its complete set for exactly the merge that
+landed: each call verifies all earlier positions before the current one,
+and an unexposed generation with any trace at any position keeps its
+markers.
+
+The fixture retains at most one selection per evaluated position per
+generation, including after closure. A later generation cannot adopt an
+old selection. On rollback preserve the records and refs for a compatible
+reader. The
 validation owner decides whether executions can be reused under #453;
 this contract requires a fresh decision for X and works with reuse disabled.
 
@@ -359,6 +383,7 @@ proof to finish bookkeeping without dispatching another writer.
 | The claim is open | C arrives or its notification repeats | C waits once for the next claim, including across restart. A and B retain their positions. |
 | A's candidate X is retained | The gate returns pending or the caller exits during observation | The next call asks about X again. No qualification, authorization, intent or landing follows from the incomplete observation. B has no candidate yet. |
 | A is waiting on X | A reply names Y with the same tree and parents | Wait for X. Keep the original pair and landing tip unchanged. |
+| X is retained | Both halves are replaced with an equivalent Y, other bytes are stored under X's name, or a replacement object exists for X | Hold with custody unchanged: the witness still names X, the raw bytes do not hash to X, or the replacement is refused. Nothing is rebuilt. |
 | Authorization is durable but the intent was never published | Under lock, the old batch and tip are unchanged, with no pending intent, seal, result or other sign of issuance | Record `not_issued` once. A fresh attempt needs a fresh authorization. Contradictory or missing custody holds for investigation. |
 | A is next | The gate verifies the exact no-ff merge T1 with parents `[O, headA]` | Persist the reservation and pending intent before invoking the writer once. Fast-forward the owned landing ref only. Verify T1 and the recorded prefix before advancing. |
 | A's response was lost | Restart finds the exact sealed intent and T1 | Reconcile the old record (`reconciled`) or confirm the new one (`already_committed`). Recover the same cursor once, including a crash between record replacement and cursor acknowledgement. Do not invoke the writer again. |
