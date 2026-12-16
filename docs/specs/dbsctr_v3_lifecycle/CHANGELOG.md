@@ -9,7 +9,7 @@ or unreadable evidence leaves it available for a later poll. A different
 commit with the same tree and parents cannot qualify it.
 
 Recovery verifies the authorized position even after the batch record
-advanced. Incomplete retention holds custody. Keep both records and refs
+advanced. Incomplete retention holds custody. Keep these records and refs
 through fixture retirement, including on rollback: v1 readers reject v2,
 and historical v1 claims still recover without pins.
 
@@ -25,6 +25,14 @@ Reconciled once onto the protected base before publication.
 The fingerprint is regenerated from the reconciled CLI, and all
 eight gates were re-recorded over the merged helper, fingerprint and
 this entry.
+
+An exact-head review before the merge found seven gaps in that
+retention. A linked follow-up closes them: one raw Git view for trial,
+checks, writer and recovery; a content-hash identity check; refusal of
+unsafe loose ref storage; a selection witness against a consistent swap;
+fail-closed record stores; an intent that is created, never replaced;
+checks over every retained position; and the outage response when the
+origin remote cannot be read.
 
 ## TICKET-JIRA-TERMINAL-001 — Select a Jira terminal outcome by resolution
 
