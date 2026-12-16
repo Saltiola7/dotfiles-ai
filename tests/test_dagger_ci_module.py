@@ -375,7 +375,8 @@ def test_git_is_built_from_the_release_the_hosted_image_carries(toolchain):
 def script_setup_precedes(script):
     """The machine ID and the key location are set before the user manager starts."""
     order = [script.index(token) for token in ("systemd-machine-id-setup", "SYSTEMD_CREDENTIAL_SECRET=",
-                                              "/usr/lib/systemd/systemd --user &", '"$@"')]
+                                              "/usr/lib/systemd/systemd-journald", "/usr/lib/systemd/systemd --user &",
+                                              '"$@"')]
     return order == sorted(order)
 
 
@@ -396,6 +397,10 @@ def test_a_privileged_lane_opens_a_user_session_first(staged, toolchain):
     assert "XDG_RUNTIME_DIR=/run/user/0" in toolchain.LANE_SCRIPT
     # A fresh image has no machine ID, and encrypted credentials derive their keys from one.
     assert f"SYSTEMD_CREDENTIAL_SECRET={toolchain.SCRATCH}/" in toolchain.LANE_SCRIPT
+    # The session bus that `systemd-run --wait` needs logs to the journal and cannot start without one.
+    assert "/run/log/journal" in toolchain.LANE_SCRIPT and "/var/log/journal" not in toolchain.LANE_SCRIPT, (
+        "the journal is volatile: it must not grow the layer the engine keeps")
+    assert "pkill -x systemd-journald" in toolchain.LANE_SCRIPT, "the journal leaves with the lane"
     assert script_setup_precedes(toolchain.LANE_SCRIPT)
     script = toolchain.toolchain_script("arm64")
     assert script.index(toolchain.LANE_SCRIPT) < script.index(f"chmod 0755 {toolchain.LANE_ENTRY}")

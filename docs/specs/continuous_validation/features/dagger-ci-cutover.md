@@ -271,7 +271,9 @@ invisible on a VM and structural in a container.
   tests need. The hosted job already runs in one. Without root capabilities
   no user manager starts in the workload, so those tests skip there. The
   entry also writes the machine ID a fresh image lacks, which the keys of
-  encrypted credentials derive from; that key lives on the scratch volume.
+  encrypted credentials derive from, and runs a volatile journal: the session
+  bus that `systemd-run --wait` needs logs to it, and its launcher cannot
+  start without one. That key lives on the scratch volume.
 
 ### Foundation acceptance and rollback
 

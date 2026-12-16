@@ -57,7 +57,8 @@ stop and returns the partition's evidence. It installs nothing.
   toolchain now carries perl and patch, and a privileged lane opens a
   user session first. A second census of the partition passed 1,751 with
   no failure; its two remaining extra skips needed a machine ID for
-  credential encryption, which the entry now writes.
+  credential encryption and a session bus whose launcher needs a journal,
+  which the entry now provides.
 - Validation: 82 new collected tests; the affected suites pass, including the
   publication and instruction contracts. The owner and CI sides are joined in
   one test through the exact `sudo` argument vector. `ty` is clean for every
