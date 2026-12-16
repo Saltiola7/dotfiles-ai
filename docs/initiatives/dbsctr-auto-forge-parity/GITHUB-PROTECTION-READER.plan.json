@@ -1,0 +1,17 @@
+{
+  "profile": "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
+  "completion": {"schema_version": 1, "contract": "verified_merge"},
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {"applicability": "not_applicable", "reason": "The adapter ships with managed controller source, without an independent package release."},
+    "deploy": {"applicability": "not_applicable", "reason": "Distribution owns separately authorized paired Omarchy and RHEL installation."},
+    "operate": {"applicability": "not_applicable", "reason": "Controlled transports exercise guard and recovery behavior here. Paired host and GitHub pilot qualification own live evidence."},
+    "maintain_retire": {"applicability": "required"}
+  }
+}

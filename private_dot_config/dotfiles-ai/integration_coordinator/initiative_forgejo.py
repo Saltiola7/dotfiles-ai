@@ -157,12 +157,12 @@ class CredentialDirectory:
 
     __slots__ = ("path", "names", "_tokens")
 
-    def __init__(self, location: str) -> None:
+    def __init__(self, location: str, names: "frozenset[str] | tuple[str, ...]" = CREDENTIAL_NAMES) -> None:
         self._tokens: dict[str, str] = {}
-        self.path, self.names = self._bind(location)
+        self.path, self.names = self._bind(location, frozenset(names))
 
     @staticmethod
-    def _bind(location: object) -> tuple[Path, tuple[str, ...]]:
+    def _bind(location: object, expected: frozenset[str]) -> tuple[Path, tuple[str, ...]]:
         try:
             if not isinstance(location, str) or not 0 < len(location) <= 4096:
                 raise ValueError()
@@ -186,13 +186,13 @@ class CredentialDirectory:
                 os.close(descriptor)
         except (OSError, RuntimeError, ValueError, TypeError):
             raise ValueError(_DIRECTORY_INVALID) from None
-        if set(names) != CREDENTIAL_NAMES:
+        if not expected or set(names) != expected:
             raise ValueError(_DIRECTORY_INVALID)
         return path, names
 
     def token(self, name: str) -> str:
         """One token of this directory: read when first needed and then kept for this process."""
-        if name not in CREDENTIAL_NAMES:
+        if name not in self.names:
             raise ValueError("initiative_forgejo_credential_name_invalid")
         if name not in self._tokens:
             self._tokens[name] = self._read(name)
