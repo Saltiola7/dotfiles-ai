@@ -140,7 +140,8 @@ unordered inventory and an existing output. `run` and `verify` with
 `--snapshot` refuse a missing or mismatched trusted digest, a non-canonical
 manifest, a malformed inventory, a source that lacks, adds or alters a file
 or its executable bit, evidence written inside the source, and any file the
-tests leave behind other than `__pycache__` and `.pytest_cache`.
+tests leave behind other than the caches the test frameworks write at the
+project root: `__pycache__`, `.pytest_cache` and Hypothesis's `.hypothesis`.
 
 **Build finding for Parity.** The approved Foundation text had the existing
 runner control evaluation. That runner executes as the developer and cannot

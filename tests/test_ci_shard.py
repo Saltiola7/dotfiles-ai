@@ -1100,6 +1100,11 @@ def test_snapshot_run_tolerates_only_generated_caches_written_by_the_tests(nativ
         "    (root / 'tests/__pycache__/generated.pyc').write_bytes(b'cache')\n"
         "    (root / '.pytest_cache').mkdir(exist_ok=True)\n"
         "    (root / '.pytest_cache/generated').write_text('cache')\n"
+        # Hypothesis writes its example database at the project root and ignores it itself.
+        "    (root / '.hypothesis/constants').mkdir(parents=True, exist_ok=True)\n"
+        "    (root / '.hypothesis/constants/159c4e20').write_bytes(b'database')\n"
+        "    (root / '.hypothesis/examples').mkdir(parents=True, exist_ok=True)\n"
+        "    (root / '.hypothesis/examples/x').write_bytes(b'example')\n"
     )
     (repository / "tests/test_generated.py").write_text(
         "from pathlib import Path\n\n"

@@ -36,8 +36,9 @@ SNAPSHOT_MODES = {"100644": False, "100755": True}
 SNAPSHOT_FIELDS = {"schema_version", "repository", "commit", "tree", "parents", "base",
                    "base_tree", "files"}
 ENTRY_FIELDS = {"path", "mode", "size", "sha256"}
-# Written by the test process itself; anything else that appears is a changed input.
-GENERATED_DIRECTORIES = {"__pycache__", ".pytest_cache"}
+# Written by the test process itself at the project root; anything else that
+# appears is a changed input. Hypothesis ships a `.gitignore` for its database.
+GENERATED_DIRECTORIES = {"__pycache__", ".pytest_cache", ".hypothesis"}
 MAX_FILES = 20_000
 
 
