@@ -194,15 +194,16 @@ in partition 0 blocks Foundation; any unexplained loss blocks Parity.
 One row per reviewed escalation. A check joins `PRIVILEGED_PARTITIONS` or
 `PRIVILEGED_CHECKS` only through a row here, and the row is complete once
 the run is observed. The capability is on the exec; the tests always run as
-the ordinary user.
+the ordinary user. The replica results below are a local preview of the
+workload, not the executor: the executor's own runs complete the rows.
 
 | Partition | Failure observed unprivileged | Minimum extra capability | Approved execution class | Observed result |
 |---|---|---|---|---|
 | 0 | `run-04`, 2026-12-16: 73 tests passed, then `evidence isolation: checkout_isolation_unavailable`; bubblewrap cannot create a namespace in the workload container. Static lower bound of tests that reach `record-evidence`, partitions 0 to 3: 44, 91, 230, 156. | `insecure_root_capabilities`, the SDK's only switch in 0.21.10: all root capabilities; no finer set exists. The tests themselves run as an ordinary user; the capability is what lets the sandbox create its user namespaces | Owner material only, one qualification run; the engine stays rootless Podman. Owner decision of 2026-12-16 | Works. `run-05`: 408 tests passed, the evidence-sandbox tests among them that stopped `run-04`. The lane then stopped at a tool gap, Git (see F1), which is not a privilege gap. |
-| 1 | Unprivileged, the evidence sandbox cannot mount `/proc`; 91 tests reach `record-evidence` (static lower bound). | The same switch, for the same reason | Owner material only; the tests run as the ordinary user; the engine stays rootless Podman. Owner decision of 2026-12-16 | In the replica with the capability: 1,759 passed, 38 skipped; its sandbox tests run. |
+| 1 | Unprivileged, the evidence sandbox cannot mount `/proc`; 91 tests reach `record-evidence` (static lower bound). | The same switch, for the same reason | Owner material only; the tests run as the ordinary user; the engine stays rootless Podman. Owner decision of 2026-12-16 | In the replica with the capability: 1,760 passed, 38 skipped, none failed. |
 | 2 | The same failure; 230 tests reach `record-evidence`. | The same switch | The same class and decision. | 2,113 passed, 12 skipped, none failed: the host's numbers. |
 | 3 | The same failure; 156 tests reach `record-evidence`. | The same switch | The same class and decision. | 4,277 passed, 16 skipped, none failed: the host's numbers. |
-| contracts | The set includes the evidence-isolation tests, which need the sandbox. | The same switch | The same class and decision. | Pending its run in the replica. |
+| contracts | The set includes the evidence-isolation tests, which need the sandbox. | The same switch | The same class and decision. | In the replica with the capability: 102 passed, 1 skipped. |
 
 ### F3 — committed snapshot and shard contract
 

@@ -82,6 +82,13 @@ stop and returns the partition's evidence. It installs nothing.
   capability for partitions 1, 2, 3 and the `contracts` check, each on the
   census. The tests always run as the ordinary user; the capability is on
   the exec only. The rows are in the escalation table under F2.
+- Census of the four partitions and the contracts set in a replica of the
+  workload, in the final shape and as the ordinary user: partition 0
+  1,751 passed and 31 skipped, partition 1 1,760 and 38, partition 2 2,113
+  and 12, partition 3 4,277 and 16, none failed; contracts 102 passed and
+  1 skipped. The 97 skips are the host's 95 and the two of the accepted
+  gap. Partition 0 took 28 minutes there against 16 as root; the cause is
+  being measured before the executor runs.
 - Validation: 82 new collected tests; the affected suites pass, including the
   publication and instruction contracts. The owner and CI sides are joined in
   one test through the exact `sudo` argument vector. `ty` is clean for every
