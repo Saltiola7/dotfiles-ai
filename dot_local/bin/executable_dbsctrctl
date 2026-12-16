@@ -24217,9 +24217,9 @@ def validate_follow_up_lineage(root, record, target_head):
 
 
 def github_environment(account):
-    from integration_coordinator.initiative_service import GITHUB_CREDENTIAL_ROLES
     bound = GITHUB_SERVICE_CREDENTIALS.get()
     if bound is not None:
+        from integration_coordinator.initiative_service import GITHUB_CREDENTIAL_ROLES
         # A pilot controller authenticates with its non-administrative writer credential only.
         token = bound.token(GITHUB_CREDENTIAL_ROLES[0])
     else:
@@ -26898,15 +26898,22 @@ def integration_cycle_custody(root: Path, cycle_id: str) -> "tuple[dict, bytes, 
 def integration_pilot_credentials(root: Path):
     """The bound directory of a credential recipe's controller, or None when the pilot is not selected.
 
-    A recipe without service credentials keeps the lifecycle owner's existing authentication.
-    A recipe with them never falls back to the ambient account login: outside its transient
-    user service the controller is refused.
+    Only a missing recipe, or a valid recipe without service credentials, keeps the lifecycle
+    owner's existing authentication. A recipe that cannot be read, or that keeps a credentials
+    block, never falls back to the ambient account login: outside its transient user service
+    the controller is refused.
     """
-    from integration_coordinator.initiative_service import read_recipe
+    from integration_coordinator.initiative_service import read_recipe, selects_credentials
     store = integration_lifecycle_owner().Custody(common_git_dir(root).resolve())
     try:
         recipe = read_recipe(store)
-    except (OSError, ValueError):
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as error:
+        # A retained recipe that cannot be read may select the pilot, and one that keeps a
+        # credentials block did: neither may select the ambient account login.
+        if selects_credentials(store):
+            raise RuntimeError("integration_native_credential_source_unavailable") from error
         return None
     if recipe.credentials is None:
         return None

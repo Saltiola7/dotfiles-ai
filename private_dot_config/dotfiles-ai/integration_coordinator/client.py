@@ -104,10 +104,18 @@ class LocalClient:
         except g.ApiFailure:
             raise c.Unavailable("local_native_read_unavailable") from None
 
+    def _identity(self) -> dict[str, object]:
+        """The repository itself is a policy read: the verifier serves it whenever one is selected."""
+        transport = self.verifier if self.verifier is not None else self.transport
+        try:
+            return g._object(transport.request("GET", "repos/" + self.repository))
+        except g.ApiFailure:
+            raise c.Unavailable("local_native_read_unavailable") from None
+
     def configuration(self) -> tuple[h.HostedConfig, g.GitHub]:
         if self._loaded is not None:
             return self._loaded
-        repository = g._object(self._get(""))
+        repository = self._identity()
         default = g._text(repository.get("default_branch"), 256)
         if (repository.get("full_name") != self.repository or self.target_ref != "refs/heads/" + default
                 or self.control_ref in {self.target_ref, "refs/heads/main", "refs/heads/master"}):

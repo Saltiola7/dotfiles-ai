@@ -111,6 +111,19 @@ def read_recipe(custody: l.Custody) -> RuntimeRecipe:
     return parse_recipe(json.loads(raw, object_pairs_hook=l.no_duplicates))
 
 
+def selects_credentials(custody: l.Custody) -> bool:
+    """Whether the repository's recipe carries a service-credential selection, read without validating it.
+
+    A recipe that cannot be read may select the pilot, so it counts as one.
+    """
+    try:
+        document = json.loads(custody._read(custody.directory / "initiative-runtime.json"),
+                              object_pairs_hook=l.no_duplicates)
+    except (OSError, ValueError):
+        return True
+    return isinstance(document, dict) and "credentials" in document
+
+
 def parse_recipe(document: object) -> RuntimeRecipe:
     """Validate one decoded owner recipe or a draft-only recipe derived by the helper."""
     value = l.object_value(document)

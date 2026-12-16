@@ -4,13 +4,18 @@ Every value here is an inert sentinel. No test contacts GitHub, a service manage
 """
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
 
+from test_dbsctrctl import SCRIPT
 from test_forgejo_consumer_service import LOCATORS, auto as forgejo, helper  # noqa: F401 - `helper` is a fixture
+from test_initiative_local_launch import launch  # noqa: F401 - fixture
 from test_initiative_service import l, service
 from test_integration_github import BASE, PROBE, c, g
 
@@ -269,3 +274,110 @@ def test_reader_contracts_name_the_roles_routes_and_recipe_and_link_each_other()
         assert "github-protection-reader.md" in text
     assert "LoadCredentialEncrypted=github-verifier" in rollout and "credential_roles" in rollout
     assert "inert-writer-sentinel" not in feature and WRITER + ".cred" not in feature
+
+
+FRESH_INTERPRETER = r'''
+import os, runpy, subprocess, sys
+path, remote = sys.argv[1:3]
+sys.argv = [path, *sys.argv[3:]]
+entry = runpy.run_path(path)["main"]
+original = subprocess.run
+
+
+def synthetic(argv, *args, **options):
+    if argv[:3] == ["gh", "auth", "token"]:
+        return subprocess.CompletedProcess(argv, 0, "inert-writer\n", "")
+    if argv[:4] == ["git", "ls-remote", "--symref", "origin"]:
+        return subprocess.CompletedProcess(argv, 0, "ref: refs/heads/main\tHEAD\n", "")
+    if argv[0] == "git" and "fetch" in argv:
+        assert options["env"]["GH_TOKEN"] == "inert-writer"
+        argv = [remote if arg == "https://github.com/example/test.git" else arg for arg in argv]
+    return original(argv, *args, **options)
+
+
+def offline(event, args):
+    if event in ("socket.connect", "socket.getaddrinfo"):
+        raise AssertionError(event)
+    if event == "subprocess.Popen":
+        assert os.path.basename(str(args[0])) == "git" and "push" not in args[1]
+
+
+subprocess.run = synthetic
+sys.addaudithook(offline)
+sys.exit(entry())
+'''
+
+
+def test_an_ordinary_github_begin_preflight_starts_in_a_fresh_interpreter(launch) -> None:
+    """The legacy draft path reaches its first account lookup before any coordinator package is loaded."""
+    helper, fixture, _argv = launch
+    remote = helper.git(fixture.repo, "remote", "get-url", "origin").stdout.strip()
+    helper.git(fixture.repo, "remote", "set-url", "origin", "https://github.com/example/test.git")
+    environment = {key: value for key, value in os.environ.items() if key not in {"PYTHONPATH", "PYTEST_CURRENT_TEST"}}
+    result = subprocess.run([sys.executable, "-I", "-B", "-c", FRESH_INTERPRETER, str(SCRIPT), remote,
+                             *fixture.launch_argv, "--preflight"],
+                            env=environment, text=True, capture_output=True, cwd=fixture.native_task, timeout=120)
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert json.loads(result.stdout)["launch_digest"]
+
+
+class LegacySelected(Exception):
+    """Raised where the existing account login would be looked up."""
+
+
+def test_a_retained_credential_selection_never_becomes_the_ambient_login(helper, monkeypatch, tmp_path: Path) -> None:
+    """Only a missing recipe, or a valid one without credentials, selects the existing account login."""
+    monkeypatch.setattr(helper, "common_git_dir", lambda root: tmp_path)
+    monkeypatch.setattr(helper, "integration_lifecycle_owner", lambda: l)
+
+    def legacy(account: str) -> dict[str, str]:
+        raise LegacySelected(account)
+
+    monkeypatch.setattr(helper, "github_environment", legacy)
+    token = helper.GITHUB_SERVICE_CREDENTIALS.set(None)
+    try:
+        selected, record = {"coordinator": COORDINATOR}, RECORD
+
+        def native() -> object:
+            # The client is produced by a context manager that selects its credential before it yields.
+            with helper.integration_native_client(ROOT, selected, record) as client:
+                return client
+
+        # No recipe at all, and a valid recipe without credentials: the existing account login.
+        with pytest.raises(LegacySelected):
+            native()
+        legacy_recipe = pilot(tmp_path, schema_version=1)
+        del legacy_recipe["credentials"]
+        store(tmp_path, legacy_recipe)
+        assert helper.integration_pilot_credentials(ROOT) is None
+        with pytest.raises(LegacySelected):
+            native()
+        # A recipe that keeps its credentials is refused when a file is withdrawn...
+        withdrawn = pilot(tmp_path)
+        store(tmp_path, withdrawn)
+        credentials = withdrawn["credentials"]
+        assert isinstance(credentials, dict)
+        Path(str(credentials["verifier"])).unlink()
+        with pytest.raises(RuntimeError, match="^integration_native_credential_source_unavailable$"):
+            native()
+        # ...when it fails validation for another reason...
+        store(tmp_path, pilot(tmp_path, credentials=pilot(tmp_path)["credentials"], unexpected="field"))
+        with pytest.raises(RuntimeError, match="^integration_native_credential_source_unavailable$"):
+            native()
+        # ...and when it cannot be read at all.
+        unreadable = l.Custody(tmp_path).directory / "initiative-runtime.json"
+        unreadable.chmod(0o400)
+        try:
+            with pytest.raises(RuntimeError, match="^integration_native_credential_source_unavailable$"):
+                native()
+        finally:
+            unreadable.chmod(0o600)
+        # A recipe that is invalid for a reason of its own and carries no credentials is not a selection.
+        own = pilot(tmp_path, schema_version=1)
+        del own["credentials"]
+        own["unexpected"] = "field"
+        store(tmp_path, own)
+        with pytest.raises(LegacySelected):
+            native()
+    finally:
+        helper.GITHUB_SERVICE_CREDENTIALS.reset(token)

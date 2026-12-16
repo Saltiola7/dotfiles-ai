@@ -87,6 +87,24 @@ def test_the_local_client_hands_the_verifier_only_to_the_native_adapter() -> Non
     assert LocalClient(remote, remote.local_policy()).configuration()[1].verifier is None
 
 
+def test_repository_identity_is_read_through_the_verifier_and_contents_through_the_writer() -> None:
+    """Repository identity is a policy read, so the writer credential never serves it once a verifier is selected."""
+    identity = "repos/example/repo"
+    writer, reader = Remote(), Remote()
+    reader.config, reader.payload = writer.config, writer.payload
+    verifier = g.ReaderTransport(reader, "example/repo", ("main", "control"))
+    client = LocalClient(writer, writer.local_policy(), verifier=verifier)
+    client.configuration()
+    assert [path for _method, path, _body in reader.calls] == [identity]
+    assert identity not in [path for _method, path, _body in writer.calls]
+    assert all(method == "GET" for method, _path, _body in writer.calls)
+    assert [path for _method, path, _body in writer.calls][0] == identity + "/contents/.github/integration.json?ref=main"
+    # Without a verifier the single legacy transport still serves everything.
+    alone = Remote()
+    LocalClient(alone, alone.local_policy()).configuration()
+    assert [path for _method, path, _body in alone.calls][0] == identity
+
+
 @pytest.mark.parametrize("defect", ["remote_pin", "request_pin", "actor", "symlink", "foreign_target", "refresh_permission"])
 def test_unqualified_submission_never_dispatches(defect: str) -> None:
     remote = Remote()
