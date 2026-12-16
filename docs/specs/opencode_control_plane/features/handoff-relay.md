@@ -18,10 +18,11 @@ owns the lookups, the task projection and the transport. `worker-permission`
 later owns sending, the ordinary launch decision and ordinary routing.
 `swarm-primary` later owns the optional primary and the Herdr homes.
 
-The skill changes no permission. Build permits `dbsctrctl`. Plan and General
-deny it except listed read-only commands, and the relay lookups are not
-listed, so the skill reports the denial there and stops. Widening that
-boundary belongs to `worker-permission` with its own review.
+The skill changes no permission. Build permits `dbsctrctl`. Plan denies it
+except listed read-only commands, and the relay lookups are not listed;
+General denies every `dbsctrctl` call. So the skill reports the denial
+there and stops. Widening that boundary belongs to `worker-permission`
+with its own review.
 
 ## Behavior
 
