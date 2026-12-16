@@ -110,7 +110,7 @@ async def _exec(container: Container, command: list[str], *, privileged: bool = 
 
 
 async def _lane(container: Container, command: list[str], environment: dict[str, str],
-                *, privileged: bool = False, scratch: str | None = None
+                *, privileged: bool = False, scratch: str | None = None, sweep_key: str | None = None
                 ) -> tuple[Container, int, str, str]:
     """Run one lane under the init that reaps orphans, its temporary files off the kept layer.
 
@@ -121,8 +121,13 @@ async def _lane(container: Container, command: list[str], environment: dict[str,
     for name, value in environment.items():
         container = container.with_env_variable(name, value)
     if scratch is not None:
+        if not sweep_key:
+            raise ValueError("a lane with scratch needs the identity of its run")
         container = container.with_mounted_cache(SCRATCH, dag.cache_volume(scratch))
-        container, swept = await _exec(container, SWEEP, privileged=privileged)
+        # The sweep before the lane must execute in every run and never come from the cache of an
+        # earlier one: a run that was stopped leaves its scratch behind. The identity is an ignored
+        # positional argument of the sweep, so the lane command itself is unchanged.
+        container, swept = await _exec(container, [*SWEEP, "sweep", sweep_key], privileged=privileged)
         if swept:
             raise CheckFailed(f"the scratch sweep before the lane exited {swept}")
     container, exit_code = await _exec(container, command, privileged=privileged, session=privileged)
@@ -156,6 +161,7 @@ async def _partition(shard: int, stage: dict) -> Container:
     container, exit_code, stdout, stderr = await _lane(
         stage["container"], command, lane_environment(identity["snapshot_sha256"], shard),
         privileged=shard in PRIVILEGED_PARTITIONS, scratch=_scratch(stage["platform"], f"shard-{shard}"),
+        sweep_key=f"{identity['run_id']}-{identity['attempt']}",
     )
     await _require(f"shard-{shard}", exit_code, stdout, stderr)
     return container
@@ -166,6 +172,7 @@ async def _contracts(stage: dict) -> None:
     _, exit_code, stdout, stderr = await _lane(
         stage["container"], contract_command(), lane_environment(identity["snapshot_sha256"]),
         scratch=_scratch(stage["platform"], "contracts"),
+        sweep_key=f"{identity['run_id']}-{identity['attempt']}",
     )
     await _require("contracts", exit_code, stdout, stderr)
 
@@ -184,6 +191,7 @@ async def _aggregate(stage: dict) -> None:
                           identity["attempt"], identity["snapshot_sha256"]),
         lane_environment(identity["snapshot_sha256"]),
         scratch=_scratch(stage["platform"], "aggregate"),
+        sweep_key=f"{identity['run_id']}-{identity['attempt']}",
     )
     await _require("aggregate", exit_code, stdout, stderr)
 

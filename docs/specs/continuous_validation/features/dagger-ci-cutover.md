@@ -266,6 +266,9 @@ invisible on a VM and structural in a container.
   `/tmp` and emptied before and after the lane. The engine keeps every exec's
   filesystem as a layer: `run-05` left 3.4 GB there after 408 tests, and a
   partition in the replica 3.2 GB. The hosted runner discards its VM instead.
+  The sweep before the lane carries the run's identity, so the engine never
+  serves it from an earlier run's cache: a run that was stopped leaves its
+  scratch behind.
 - A privileged lane opens a user manager first, through a small entry script
   under the init. Without root capabilities none starts in the workload. The
   hosted job already runs in a login session.

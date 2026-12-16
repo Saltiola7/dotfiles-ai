@@ -113,8 +113,16 @@ LISTING = ("Name                    Description\n"
            "dotfiles-ci:shard-3     Partition 3 of the full suite on the committed tree.\n")
 
 
-def fake_runner(tool, *, check_exit=0, listing=LISTING,
-                log="#1 CACHED\n#2 DONE 12.3s\n"):
+# Step lines as the pinned CLI prints them; the first real run showed that the older
+# `#12 CACHED` form never appears, and the cache observation had counted nothing.
+PROGRESS_LOG = ("1   : load module: dotfiles-ci DONE [1.0s]\n"
+                "12  : \u2506 \u2506 ModuleSource.contextDirectory CACHED [0.0s]\n"
+                "\x1b[95m85  : \x1b[0m\x1b[90;2m\u2506 \u2506 \x1b[0m\x1b[1mContainer.\x1b[0m\x1b[1mwithExec\x1b[0m"
+                "\x1b[32m DONE\x1b[0m\x1b[90m [23.4s]\x1b[0m\n"
+                "3   : \u2506 DotfilesCi.shard-0 ERROR [24.7s]\n")
+
+
+def fake_runner(tool, *, check_exit=0, listing=LISTING, log=PROGRESS_LOG):
     calls = []
 
     def run(command, **options):
@@ -260,10 +268,10 @@ def test_ci_run_uses_the_frozen_lock_and_hands_back_the_evidence(tool, tmp_path,
     home = tmp_path / "home"
     result, evidence = tool.ci_run(options_for(tool, digest), archive.read_bytes(), probe=probe_pinned,
                                    run=run, user=tool.CI_USER, home=home)
-    log = "#1 CACHED\n#2 DONE 12.3s\n"
+    log = PROGRESS_LOG  # color codes included; an ERROR line counts as neither cached nor executed
     assert result["status"] == "completed" and result["check"] == "shard-0"
     assert result["check_result"] == {"exit_code": 0, "wall_seconds": result["check_result"]["wall_seconds"],
-                                      "cached_lines": 1, "executed_lines": 1, "log_bytes": len(log)}
+                                      "cached_lines": 1, "executed_lines": 2, "log_bytes": len(log.encode())}
     assert result["evidence"] == {"exit_code": 0, "files": result["evidence"]["files"]}
     assert sorted(result["evidence"]["files"]) == sorted([
         "ci-results/pytest-3.14-0.83.0-0/junit.xml", "ci-results/pytest-3.14-0.83.0-0/manifest.json",

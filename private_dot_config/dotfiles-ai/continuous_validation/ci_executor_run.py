@@ -455,9 +455,16 @@ def listed_check(listing: str, check: str) -> str:
 
 
 def cache_counts(log: str) -> dict:
-    """What the plain progress log says about reused steps (a count, not a claim)."""
-    return {"cached_lines": len(re.findall(r"^#\d+ CACHED", log, re.M)),
-            "executed_lines": len(re.findall(r"^#\d+ DONE", log, re.M)),
+    """What the plain progress log says about reused steps (a count, not a claim).
+
+    A step line reads `<number> : <tree> <name> CACHED|DONE|ERROR [duration]`, with color
+    codes around the words. The first real run showed that the older `#<number> CACHED`
+    form never appears; it is still counted where a CLI prints it.
+    """
+    text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", log)
+    step = r"(?m)^(?:\d+\s*:\s.*\s|#\d+\s+){}(?=\s|$)"
+    return {"cached_lines": len(re.findall(step.format("CACHED"), text)),
+            "executed_lines": len(re.findall(step.format("DONE"), text)),
             "log_bytes": len(log.encode())}
 
 

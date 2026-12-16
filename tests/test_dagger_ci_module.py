@@ -553,11 +553,14 @@ def test_the_lane_runs_under_an_init_and_keeps_its_scratch_off_the_layer(staged,
     init = list(toolchain.INIT_ARGS)
     assert lane == [[*init, *toolchain.partition_command(*[stage["identity"][key] for key in (
         "repository", "commit", "run_id", "attempt", "snapshot_sha256")], 2)]], "the lane command itself is unchanged"
-    assert execs[-3:] == [[*init, *toolchain.SWEEP], lane[0], [*init, *toolchain.SWEEP]], (
+    # The sweep before the lane carries the run's identity (run 7, attempt 1 in the stand-in):
+    # with the same command in every run the engine would serve it from cache, and the scratch
+    # of a run that was stopped would survive into the next one.
+    assert execs[-3:] == [[*init, *toolchain.SWEEP, "sweep", "7-1"], lane[0], [*init, *toolchain.SWEEP]], (
         "the lane's three execs, sweep, lane and sweep, each under the init")
     scratch = [args for method, args, _ in container.calls if method == "with_mounted_cache" and args[0] == toolchain.SCRATCH]
     assert len(scratch) == 1 and scratch[0][1] in volumes and "shard-2" in scratch[0][1]
     # The failure report keeps the lane's own output, not the sweep's.
     _, _, stdout, _ = asyncio.run(main._lane(stage["container"], ["bash", "-c", "echo lane-marker; exit 3"], {},
-                                             scratch="scratch-key"))
+                                             scratch="scratch-key", sweep_key="7-1"))
     assert "lane-marker" in stdout

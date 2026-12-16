@@ -61,6 +61,11 @@ stop and returns the partition's evidence. It installs nothing.
   machine ID, a journal and the session bus the unit runs, but the manager
   does not deliver its credentials there, so the entry stops at the user
   manager and the contract records the gap for an owner decision.
+- Build finding, executor command: its cache observation had counted nothing
+  in every run, because the pinned CLI prints step lines in another form than
+  the one the command read. It now counts the lines the CLI prints. The sweep
+  before a lane carries its run identity, so the engine never serves it from
+  an earlier run.
 - Validation: 82 new collected tests; the affected suites pass, including the
   publication and instruction contracts. The owner and CI sides are joined in
   one test through the exact `sudo` argument vector. `ty` is clean for every
