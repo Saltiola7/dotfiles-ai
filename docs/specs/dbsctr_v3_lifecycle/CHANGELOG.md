@@ -136,8 +136,9 @@ delivery is a draft PR into `main`, after one reconciliation at its landing turn
 Independent review of the published candidate found four defects. `361cddaa`
 lets an ordinary GitHub Begin preflight reach its first account lookup without
 loading the coordinator package, reads repository identity through the
-verifier, and lets only a missing recipe or a valid recipe without credentials
-select the ambient account login. `ceae4efb` states rollback as an explicit
+verifier, and lets only a missing recipe, a valid recipe without credentials,
+or a readable earlier-schema recipe with an unrelated validation error select
+the ambient account login; any schema 7 document is a retained selection. `ceae4efb` states rollback as an explicit
 replacement with the prior valid recipe.
 
 ## Service qualification after restart
