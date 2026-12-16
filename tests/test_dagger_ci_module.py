@@ -616,7 +616,8 @@ def test_the_lane_gate_refuses_a_user_that_holds_a_capability(toolchain, tmp_pat
             assert done.stderr.strip() == (
                 f"lane refused: the lane user holds {held}={values[held]}; the tests run as an ordinary user")
         else:
-            assert (done.returncode, done.stdout.strip(), done.stderr) == (0, "ran", ""), done.stderr
+            assert (done.returncode, done.stderr) == (0, ""), done.stderr
+            assert done.stdout.splitlines() == ["lane gate: the lane user holds no capability", "ran"], done.stdout
     # An ordinary user is proven, never assumed: a status without the answer refuses too.
     status.write_text("Uid:\t1001\t1001\t1001\t1001\n")
     done = subprocess.run(bash, text=True, capture_output=True)
@@ -642,4 +643,5 @@ def test_the_entry_drops_every_capability_and_leaves_the_users_sudo_alone(toolch
 def test_the_evidence_sandbox_opens_for_an_ordinary_user_here(toolchain):
     """What a lane with the capability promises, run here, where this process is ordinary."""
     done = subprocess.run(["bash", "-ec", toolchain.SANDBOX_GATE], text=True, capture_output=True)
-    assert (done.returncode, done.stdout, done.stderr) == (0, "", ""), done.stderr
+    assert (done.returncode, done.stderr) == (0, ""), done.stderr
+    assert done.stdout.splitlines() == ["lane gate: the evidence sandbox opens for the lane user"], done.stdout

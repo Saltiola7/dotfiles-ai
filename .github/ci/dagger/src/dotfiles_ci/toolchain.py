@@ -164,14 +164,16 @@ LANE_HOME_ENV = "HOME"
 # are cleared, and the bounding set stays so that the user's sudo works, as on the hosted runner.
 LANE_ENTRY = ["setpriv", f"--reuid={LANE_USER}", f"--regid={LANE_USER}", "--init-groups", "--inh-caps=-all"]
 # The lane's own premise. A refused lane names the reason at once, before any test runs,
-# instead of at the test that first opens the evidence sandbox.
+# instead of at the test that first opens the evidence sandbox; a passed gate says what it
+# verified, so every check log carries the lane's state.
 LANE_GATE = r'''for name in CapInh CapPrm CapEff CapAmb; do
   value=$(awk -v name="$name" '$1 == name ":" {print $2}' /proc/self/status)
   if [ "$value" != 0000000000000000 ]; then
     echo "lane refused: the lane user holds $name=$value; the tests run as an ordinary user" >&2
     exit 3
   fi
-done'''
+done
+echo "lane gate: the lane user holds no capability"'''
 # Promised by a lane that runs with root capabilities on its exec: the evidence sandbox opens
 # for the lane user. bwrap's own message precedes the refusal.
 SANDBOX_PROBE = ("bwrap --unshare-user --disable-userns --unshare-pid --unshare-net --unshare-ipc"
@@ -179,7 +181,8 @@ SANDBOX_PROBE = ("bwrap --unshare-user --disable-userns --unshare-pid --unshare-
 SANDBOX_GATE = f"""if ! /usr/bin/{SANDBOX_PROBE}; then
   echo "lane refused: the evidence sandbox does not open for the lane user" >&2
   exit 3
-fi"""
+fi
+echo 'lane gate: the evidence sandbox opens for the lane user'"""
 # Before a lane, as root: an empty, world-writable scratch, a results directory the lane user
 # owns, and the lane user's copy of the verified tree. Any failure fails the lane.
 PREPARE = ["bash", "-c", "set -e; " + SWEEP[2] + f"; chmod 1777 {SCRATCH}; mkdir -p {RESULTS};"
