@@ -136,7 +136,9 @@ def fake_runner(tool, *, check_exit=0, listing=LISTING, log=PROGRESS_LOG):
         if "check" in command:
             return SimpleNamespace(returncode=check_exit, stdout=log, stderr="")
         if "call" in command:
-            output = Path(command[command.index("--output") + 1]) / "pytest-3.14-0.83.0-0"
+            # The pinned CLI writes the directory's contents into --output and adds no directory
+            # of its own (engine census, 2026-12-17).
+            output = Path(command[command.index("--output") + 1])
             output.mkdir(parents=True)
             (output / "manifest.json").write_text('{"schema_version": 2}\n')
             (output / "junit.xml").write_text("<testsuites/>\n")
@@ -284,7 +286,8 @@ def test_ci_run_uses_the_frozen_lock_and_hands_back_the_evidence(tool, tmp_path,
     commands = [command for command, _ in calls]
     assert [command[1:4] for command in commands] == [["--lock=frozen", "--progress", "plain"]] * 3
     assert [command[-2:] for command in commands] == [
-        ["check", "--list"], ["check", "dotfiles-ci:shard-0"], ["--output", str(run_dir / "export/ci-results")]]
+        ["check", "--list"], ["check", "dotfiles-ci:shard-0"],
+        ["--output", str(run_dir / "export/ci-results/pytest-3.14-0.83.0-0")]]
     assert commands[2][4:6] == ["call", "partition"] and commands[2][6:8] == ["--shard", "0"]
     for command, options in calls:
         assert options["cwd"] == run_dir / "stage"

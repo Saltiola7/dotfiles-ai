@@ -37,6 +37,10 @@ CI_USER = "ci-executor"
 DAGGER_VERSION = "0.21.10"
 PLATFORM = "linux/arm64"
 LANE_PYTHON = "3.14"
+# The hosted lane's Worktrunk pin. With the Python pin it names each partition's evidence
+# directory, as the hosted artifact and the shard verifier's receipt search do;
+# tests/test_dagger_ci_module.py ties both to the module's pins.
+WORKTRUNK = "0.83.0"
 SYSTEM_PYTHON, SYSTEM_PATH = "/usr/bin/python3", "/usr/bin:/bin"
 # Paths inside the CI user's home directory; they are the installer's layout.
 STATE = PurePosixPath(".local/share/dagger-ci")
@@ -468,6 +472,18 @@ def cache_counts(log: str) -> dict:
             "log_bytes": len(log.encode())}
 
 
+def evidence_directory(export: Path, check: str) -> Path:
+    """Where a partition's evidence is written.
+
+    The pinned CLI writes a directory's contents into --output and adds no directory of its
+    own (engine census, 2026-12-17), so the artifact directory is named here: the layout the
+    hosted workflow uploads and tests/ci_shard.py's verifier reads.
+    """
+    if not re.fullmatch(r"shard-[0-3]", check):
+        raise Refused("invalid_request")
+    return export / "ci-results" / f"pytest-{LANE_PYTHON}-{WORKTRUNK}-{check.rsplit('-', 1)[1]}"
+
+
 def ci_run(options: dict, archive: bytes, *, probe=probe_engine, run=spawn,
            alive=os.path.exists, user: str | None = None,
            home: Path | None = None) -> tuple[dict, bytes]:
@@ -530,7 +546,8 @@ def ci_run(options: dict, archive: bytes, *, probe=probe_engine, run=spawn,
                     if (outcome.returncode == 0 and not _STOP.is_set()
                             and re.fullmatch(r"shard-[0-3]", check)):
                         export = run([*dagger, "call", "partition", "--shard", check.rsplit("-", 1)[1],
-                                      "--output", str(stage_dir / "export/ci-results")], cwd=workspace,
+                                      "--output", str(evidence_directory(stage_dir / "export", check))],
+                                     cwd=workspace,
                                      env=environment, timeout=CHECK_TIMEOUT)
                         (logs / "export.log").write_text((export.stdout + export.stderr)[-MAX_LOG:])
                         result["evidence"] = {

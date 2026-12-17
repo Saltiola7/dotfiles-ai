@@ -24,6 +24,7 @@ ROOT = Path(__file__).parents[1]
 MODULE = ROOT / ".github/ci/dagger"
 WORKFLOW = (ROOT / ".github/workflows/test.yml").read_text()
 RUNTIME = ROOT / "private_dot_config/dotfiles-ai/continuous_validation/dagger_runtime"
+RUNTIME_PARENT = RUNTIME.parent
 
 
 @pytest.fixture(scope="module")
@@ -699,3 +700,18 @@ def test_the_results_of_a_lane_are_in_the_container_it_hands_back(staged, toolch
     assert tail == [("with_exec", ([*toolchain.INIT_ARGS, *toolchain.SWEEP],)),
                     ("directory", (f"{toolchain.RESULTS}/{toolchain.artifact_name(0)}",))], (
         "the export reads the results from the chain that ends with the lane and its sweep")
+
+
+def test_the_executor_names_the_artifact_directory_of_each_partition(toolchain):
+    """The pinned CLI writes a directory's contents into --output and adds no directory of its
+    own (engine census, 2026-12-17), so the executor names it: the hosted workflow's artifact and
+    the shard verifier's receipt search both read pytest-<python>-<worktrunk>-<shard>."""
+    spec = importlib.util.spec_from_file_location("ci_executor_for_artifacts", ROOT / RUNTIME_PARENT / "ci_executor_run.py")
+    assert spec is not None and spec.loader is not None, "The executor command must load"
+    executor = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(executor)
+    for shard in range(toolchain.PARTITIONS):
+        assert executor.evidence_directory(Path("/run/export"), f"shard-{shard}") == (
+            Path("/run/export/ci-results") / toolchain.artifact_name(shard)), "one pin, one name, both sides"
+    with pytest.raises(executor.Refused):
+        executor.evidence_directory(Path("/run/export"), "contracts")
