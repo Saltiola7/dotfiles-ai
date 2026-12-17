@@ -1606,16 +1606,16 @@ def test_dispatch_allows_match_commands_and_report_unknown_shapes():
         "s16": saved("s16", "FOO=1 *"),
         "s17": saved("s17", "systemd-run *"),
         "s18": saved("s18", "git push *"),
-        # Shells wrap too, and an assignment word is remembered with the quotes it was typed with.
+        # Shells wrap too.
         "s19": saved("s19", "bash *"),
-        "s20": saved("s20", "'FOO=1' *"),
-        "s21": saved("s21", 'FOO"="1 *'),
-        "s22": saved("s22", 'FOO="a b" *'),
-        # These cannot start the command written after them, so their pattern is not claimed.
-        "s23": saved("s23", "go run *"),
-        "s24": saved("s24", "builtin *"),
-        "s25": saved("s25", "task -- *"),
-        "s26": saved("s26", "cargo run *"),
+        # These cannot start the command written after them, so their pattern is not claimed. A quoted
+        # assignment word is a command name, which starts nothing.
+        "s20": saved("s20", "go run *"),
+        "s21": saved("s21", "builtin *"),
+        "s22": saved("s22", "task -- *"),
+        "s23": saved("s23", "cargo run *"),
+        "s24": saved("s24", "pipx run *"),
+        "s25": saved("s25", "'FOO=1' *"),
         # Another tool's remembered permission is not a launch decision.
         "s8": {"id": "s8", "action": "edit", "resource": "*"},
         "s9": {"id": "s9", "action": "mcp__fixture__tool", "resource": "*"},
@@ -1625,8 +1625,23 @@ def test_dispatch_allows_match_commands_and_report_unknown_shapes():
 
     found = cli.dispatch_allows(view.Reader(service.client))
     assert [row["id"] for row in found["matched"]] == [
-        "s1", "s2", "s6", "s11", "s12", "s14", "s15", "s16", "s17", "s19", "s20", "s21", "s22"]
+        "s1", "s2", "s6", "s11", "s12", "s14", "s15", "s16", "s17", "s19"]
     assert found["unrecognized"] == [service.saved["s5"], service.saved["s10"]]
+
+
+def test_the_wrapper_list_is_pinned_by_a_literal_copy():
+    """The list itself: a wrapper removed from the helper fails here, and an addition is deliberate."""
+    from integration_coordinator import relay_cli as cli
+
+    assert cli.WRAPPERS == (
+        "", "env X=1 ", "sudo ", "timeout 60 ", "command ", "exec ", "nohup ", "nice ",
+        "setsid ", "time ", "xargs ", "strace ", "stdbuf -oL ", "ionice ", "chrt ",
+        "flock /tmp/fixture ", "script -qec ", "unbuffer ", "doas ", "pkexec ", "systemd-run ",
+        "dbus-run-session ", "sh -c ", "bash -c ", "zsh -c ", "dash -c ", "ksh -c ", "fish -c ",
+        "su -c ", "run0 ", "busybox ", "watch ", "chroot /mnt ", "chronic ",
+        "kubectl exec pod -- ", "docker run img ", "podman run img ", "toolbox ",
+        "distrobox enter ", "nix-shell --run ", "nix develop -c ", "uv run ", "conda run ",
+        "micromamba run ", "pipenv run ", "poetry run ", "direnv exec . ", "just -- ")
 
 
 def test_every_listed_wrapper_is_recognised_by_its_remembered_pattern():

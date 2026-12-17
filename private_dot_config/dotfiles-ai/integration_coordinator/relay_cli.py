@@ -144,11 +144,11 @@ WRAPPERS = ("", "env X=1 ", "sudo ", "timeout 60 ", "command ", "exec ", "nohup 
             "dbus-run-session ", "sh -c ", "bash -c ", "zsh -c ", "dash -c ", "ksh -c ", "fish -c ",
             "su -c ", "run0 ", "busybox ", "watch ", "chroot /mnt ", "chronic ",
             "kubectl exec pod -- ", "docker run img ", "podman run img ", "toolbox ",
-            "distrobox enter ", "nix-shell --run ", "nix develop -c ", "pipx run ", "uv run ",
-            "conda run ", "micromamba run ", "pipenv run ", "poetry run ",
-            "direnv exec . ", "just -- ")
-# An assignment word typed with quotes is the command word of the request, so the runtime remembers
-# it as a prefix. The names cannot be listed, so any assignment word counts.
+            "distrobox enter ", "nix-shell --run ", "nix develop -c ", "uv run ", "conda run ",
+            "micromamba run ", "pipenv run ", "poetry run ", "direnv exec . ", "just -- ")
+# A saved bare assignment prefix, VAR=value *, counts by its shape. The runtime remembers a real
+# assignment as the command's own name, dbsctrctl *, so this guards a runtime that remembers the
+# prefix instead.
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 SEND_LIMIT = 6144
 
@@ -194,11 +194,7 @@ def _saved_allows(client, commands: tuple[str, ...]) -> dict:
             continue
         pattern = " ".join(re.sub(r'[\[\]",]+', " ", resource).split())
         words = pattern.split(" ")
-        # The command word is remembered as it was typed, quotes included: `'FOO=1' *`, `FOO"="1 *`.
-        # The check runs once more without them.
-        typed = re.sub("""["']+""", "", resource).split()
-        assignment = ((len(words) == 2 and words[1] == "*" and ASSIGNMENT.match(words[0]) is not None)
-                      or (typed[-1:] == ["*"] and ASSIGNMENT.match(typed[0]) is not None))
+        assignment = len(words) == 2 and words[1] == "*" and ASSIGNMENT.match(words[0]) is not None
         samples = (wrapper + command + " --subject" for command in commands for wrapper in WRAPPERS)
         if assignment or any(fnmatch.fnmatchcase(sample, pattern) for sample in samples):
             matched.append({"id": ident, "action": action, "resource": resource})
