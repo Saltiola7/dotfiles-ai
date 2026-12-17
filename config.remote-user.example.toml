@@ -58,6 +58,10 @@ postgres_enabled = false
 [data.dotfiles_ai.codex]
 channel = "stable"
 
+[data.dotfiles_ai.validation]
+schema_version = 1
+default_target = "auto"
+
 [data.dotfiles_ai.opencode]
 # Setup records the user's tab-bar preference: auto, on, off; empty is unmanaged.
 # tab_bar_mode = "off"

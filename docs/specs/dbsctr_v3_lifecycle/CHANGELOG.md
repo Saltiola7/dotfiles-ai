@@ -14,6 +14,12 @@ allow by default. The OpenCode control plane owns the cycle and its
 evidence. Intended delivery: the slice's draft PR to `main`, complete at
 verified merge.
 
+## DBSCTR-STACKED-001 — Stacked cycle registration (`--stacked-on`) for GitHub `REBASE` Merge Queue and Forgejo `gitea-mq`
+
+- Added `dbsctrctl begin --stacked-on <parent_cycle>` (`resolve_stacked_parent`, `validate_stacked_on`, `stack_delivery_plan`) so a dependent slice starts immediately on its completed/published parent cycle's validated tip commit without idling `10–25 m` waiting for parent PR merge.
+- Records explicit `delivery["stacked_on"]` lineage (`parent_cycle_id`, `parent_slice_id`, `parent_branch`, `parent_head`, `protected_base_branch`, `parent_pull_number`), admits `depends_on` when satisfied by the verified parent cycle, targets `--base <parent_branch>` on GitHub while the parent PR is open (auto-retargeted to the protected base when GitHub Merge Queue lands via `REBASE`), and provides Forgejo + `gitea-mq` stack delivery metadata (`BATCH_MAX=1`, `REBASE`, cumulative protected-base target + `Depends-on: #<pr>` issue dependency, `delete_branch_after_merge: False`).
+- Updated `tests/benchmarks/fixtures/cli_workloads.json` `helper_sha256` and added `tests/test_stacked_cycles.py`. Intended delivery: draft PR to `main`.
+
 ## SHARED-LANDING-005 — Follow Git's ref file modes and fail closed on unreadable stores
 
 For #452, a second exact-head review of #489 left three corrections.
