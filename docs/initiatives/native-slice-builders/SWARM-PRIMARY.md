@@ -1,0 +1,145 @@
+# Swarm primary and its Herdr home
+
+**Discovery contract, awaiting operator acceptance.** Owner: OpenCode
+control plane with DBSCTR Lifecycle. Profile:
+`../../specs/opencode_control_plane/PROFILE.md`. Risk: `critical`. The slice
+changes which primaries are selectable, retires a profile with a broad shell
+permission and changes Plan's model route. This slice makes three things true
+for ordinary `/discovery` and `/dbsctr`:
+
+1. A `swarm` primary can be selected: thin, coordinating, and read-only on
+   the relay.
+2. The legacy `discovery-coordinator` profile is no longer offered to new
+   selections, and no conversation is switched.
+3. Each host has one Swarm home whose coordinator is opened once, by an
+   explicit command, and then only restored.
+
+It implements the
+[Swarm primary and Herdr home contract](HANDOFF-RELAY.md#optional-swarm-primary-and-herdr-home)
+and carries the two amendments below.
+
+## Decisions
+
+The operator decided these in two interview rounds.
+
+| # | Decision |
+| --- | --- |
+| D1 | One cycle delivers the `swarm` profile, the retirement and both homes. |
+| D2 | `swarm` is read-only on the relay, as Plan is. Only Build sends, so D5 of the [permission contract](WORKER-PERMISSION.md) is unchanged. |
+| D3 | `discovery-coordinator` is retired from new selections and from the role lists. This cycle changes managed source only. An installed copy is left where it is; the paired Linux rollout removes it after checking what still binds it. |
+| D4 | `swarm` uses Plan's model route and inherits the selected model. |
+| D5 | `swarm` has Plan's permission set plus edits under `docs/**`, and no other shell allow. It cannot implement, register or launch. |
+| D6 | `/swarm` is the explicit use of a home. It creates the home if it is absent and starts one `swarm` session in its pane. Nothing starts at installation, when Herdr starts, or from `/handoff-relay` used elsewhere. |
+| D7 | Plan's route becomes GPT-6.3 Astra Max, `openai/gpt-6.3-astra` with variant `max`. `swarm` follows it. The Build and Build-Claude routes do not change. |
+
+## Amendments carried by this pass
+
+**INT-010.** It names GPT-6.2 Astra Max for Plan. It is amended to
+GPT-6.3 Astra Max for Plan and for `swarm`. The Build, worker and
+Build-Claude routes in it are unchanged. The provider lists
+`openai/gpt-6.3-astra` on the development host.
+
+**The permission contract.** Two changes the operator chose earlier for
+the next amendment:
+
+1. Build asks before `opencode run`. The ask follows every allow of the
+   same agent, so a dispatch command the helper runs is not asked about
+   twice. Plan and General are unchanged.
+2. The four ask patterns are spelled as the code has them, with no
+   inner spaces, because the runtime matches the raw command text and
+   a double space must not skip an ask. The new `opencode run` ask is
+   spelled the same way.
+
+## What was found
+
+Read from the repository at `bbeb97cc` and from the development host:
+
+- No `swarm` agent exists. The managed agent files are the Build family,
+  `discovery-coordinator`, the discovery writers, the explore helpers,
+  `reviewer-openai` and the scout helpers.
+- `discovery-coordinator` is a primary of 52 lines. It allows edits under
+  `docs/**` and every shell command but some `dbsctrctl` forms. That is
+  the old unrestricted shell permission, which `swarm` must not copy.
+- Eight files name it: `CHILD-WRITER-READINESS.md`, `HANDOFF-RELAY.md`,
+  `MANIFEST.json`, one historical ticket, and four test files
+  (`test_dbsctr_lifecycle.py`, `test_native_helper_delegation.py`,
+  `test_native_opencode_permissions.py`, `test_opencode_control_plane.py`).
+- None of the newest 192 sessions on the development host uses that agent.
+  Older pages were not read. The rollout repeats that check before
+  removing an installed copy.
+- Herdr gives this repository workspaces, tabs and panes, and starts an
+  agent in a pane under native controls. Two helpers already create tabs
+  and restore panes. No Herdr home is tracked as static configuration.
+- Plan's route is `openai/gpt-6.2-astra` with variant `max` in the managed
+  template. Five files name the model routes: the template, the
+  delegation handoff reference, and three test files.
+
+## Behavior
+
+| Given | When | Then |
+| --- | --- | --- |
+| The managed configuration is applied | The agent list is read | `swarm` is a primary. `discovery-coordinator` is not offered. No existing conversation changes agent. |
+| A `swarm` session | It asks for a shell command outside Plan's set, or for a relay send | It is refused. It may edit `docs/**`. |
+| A `swarm` session | It asks for a relay lookup | It is allowed, as Plan is. |
+| A host with Herdr and no Swarm home | The operator runs `/swarm` | The home is created with one Coordinator tab and pane, and one `swarm` session starts in it, bound to that service, operator, role, pane and directory. |
+| A host with a Swarm home | The operator runs `/swarm` again | No second session or pane. The live one is reused, or its exact earlier session is reattached. |
+| A home whose label is ambiguous, or whose occupant is unexpected, or whose service is unavailable | `/swarm` runs | It holds and reports the gap. It injects no input, steals no focus and creates no identity. |
+| The managed configuration, any agent | The Plan and `swarm` routes are read | Both are `openai/gpt-6.3-astra` with variant `max`. Build and Build-Claude are as before. |
+
+## Parts
+
+| Part | Owner | Change |
+| --- | --- | --- |
+| Agent definitions | OpenCode control plane | Add `swarm`. Retire `discovery-coordinator` from selections and role lists. |
+| Managed template | OpenCode control plane | The `swarm` rules, the Plan route, and the `opencode run` ask for the Build family. |
+| `/swarm` command | OpenCode control plane with Dotfiles AI distribution | Create the home, start one session, reuse or reattach, hold on a gap. |
+| Discovery skill and role guidance | DBSCTR Lifecycle | Name `swarm` where the legacy profile was named. Update the readiness link. |
+| Tests | Each part | Rendered configuration, stock permission engine where selected, command behavior against Herdr doubles, and the model routes. |
+
+## Validation
+
+- **Rendered configuration:** the `swarm` rules and their order, the
+  absence of the legacy profile from selections, the Plan and `swarm`
+  routes, and the `opencode run` ask after every allow of its agent.
+- **Stock permission engine:** `swarm` against Plan's set, a `docs/**`
+  edit, a refused shell command and a refused send; Build asked before
+  `opencode run` with the spacing variants; the legacy profile refused.
+  They run only where the pinned core package is selected.
+- **Command, against Herdr and service doubles:** an absent home, a home
+  with a live coordinator, a home whose coordinator is restorable, each
+  held case, and that a second run creates nothing.
+- **Retirement:** a session bound to the legacy agent is not switched, and
+  an installed copy is not removed by this cycle.
+- **Not exercised here:** opening a real home on either host, and removal
+  of an installed legacy copy. Both belong to the paired Linux rollout.
+
+## Risks
+
+- **A changed Plan route.** Every Plan conversation moves to a new model at
+  the next service start. The operator chose it; the previous model stays
+  selectable by name.
+- **A home that cannot be verified in source.** The open-once and restore
+  rules are proven with doubles here and on the hosts in the rollout.
+- **An installed legacy copy outlives its selection.** A session that still
+  binds it keeps its agent until the rollout removes the copy.
+- **The `opencode run` ask.** Build is asked for a direct `opencode run`.
+  A helper's dispatch is asked about once, at its own command.
+
+## Visual Evidence
+
+| Concern | Decision | Review question |
+| --- | --- | --- |
+| Boundary | required: the Parts table | Which context owns each change? |
+| Interaction | required: the `/swarm` sequence, once | What does one run create, reuse or hold? |
+| State | required: the Behavior table | When is a home opened, reused or held? |
+| Data/trust | required: the permission rows | What may `swarm` do, and what is it refused? |
+| Schema | not_applicable: no new stored shape | - |
+| Dependency/deployment | required: the rollout boundary under Validation | What is proven here, and what waits for the rollout? |
+| Quantitative | not_applicable: no measured claim | - |
+
+**Text Equivalent.** `swarm` is a thin primary with Plan's permissions and
+route plus document edits. `/swarm` opens each host's coordinator once and
+only restores it afterwards. The legacy profile leaves new selections and
+keeps its installed copies until the rollout checks them. Owner: OpenCode
+control plane maintainer with the distribution owner. Change trigger: an
+agent rule, the `/swarm` command, a model route or a contract decision.
