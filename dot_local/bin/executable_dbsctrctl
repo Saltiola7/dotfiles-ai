@@ -25373,13 +25373,12 @@ def batch_claim_records(root, directory, rule, label):
 
 
 def batch_claim_markers(root):
-    """Every exclusive source marker in this Git common directory."""
+    """Every exclusive source marker in this Git common directory; a store that cannot be listed fails."""
     directory = cycle_dir(root) / "batches" / "claims" / "markers"
     if not os.path.lexists(directory):
         return []
-    managed_directory(root, directory)
-    return [batch_claim_load(root, path, CLAIM_MARKER, "marker")
-            for path in sorted(directory.glob("*.json"))]
+    return [batch_claim_load(root, directory / name, CLAIM_MARKER, "marker")
+            for name in batch_claim_names(root, directory, "marker")]
 
 
 def batch_claim_checkpoint(root, value):
@@ -25480,6 +25479,15 @@ def batch_claim_release_all(root, checkpoint, exposed=True):
         batch_claim_release(root, checkpoint, batch_claim_marker(checkpoint, member), exposed)
 
 
+def batch_claim_ref_file_unsafe(details):
+    """Git writes a ref file as 0666 less the caller's umask, so group write for the owner's own
+    group is its normal mode on a login shell. World write, a foreign owner or group, another
+    link, or anything but a regular file is not storage this owner accepts."""
+    return bool(not stat.S_ISREG(details.st_mode) or details.st_nlink != 1
+                or details.st_uid != os.getuid() or details.st_mode & 0o002
+                or details.st_mode & 0o020 and details.st_gid != os.getgid())
+
+
 def batch_claim_pin(root, ref):
     """Where a retention ref lives: 'absent', 'loose' or 'packed'. Unsafe storage fails.
 
@@ -25504,9 +25512,8 @@ def batch_claim_pin(root, ref):
         present = git(root, "show-ref", "--exists", ref, check=False).returncode != 2
     packed = common / "packed-refs"
     if present and loose is None and os.path.lexists(packed):
-        loose = packed.lstat()  # A packed ref is valid only in one owner-held, unshared file.
-    if loose is not None and (not stat.S_ISREG(loose.st_mode) or loose.st_nlink != 1
-                              or loose.st_uid != os.getuid() or loose.st_mode & 0o022):
+        loose = packed.lstat()  # A packed ref lives in one owner-held, unshared file.
+    if loose is not None and batch_claim_ref_file_unsafe(loose):
         fail("claim candidate ref storage is unsafe")
     return "absent" if not present else "loose" if os.path.lexists(common / ref) else "packed"
 
@@ -25548,14 +25555,22 @@ def batch_claim_unwind(root, value):
 def batch_claim_integrated(root):
     """Branches listed by any batch record. An unreadable record hides integrated work."""
     integrated = set()
-    for path in (cycle_dir(root) / "batches").glob("*.json"):
+    directory = cycle_dir(root) / "batches"
+    if not os.path.lexists(directory):
+        return integrated
+    try:
+        # A directory that cannot be listed is not empty: readiness must never infer that nothing landed.
+        names = sorted(name for name in os.listdir(directory) if name.endswith(".json"))
+    except OSError:
+        fail("batch record directory is unreadable; integrated sources are unknown")
+    for name in names:
         try:
             branches = [item["branch"] for item in json.loads(
-                amendment_read(root, path), object_pairs_hook=no_duplicate_keys)["sources"]]
+                amendment_read(root, directory / name), object_pairs_hook=no_duplicate_keys)["sources"]]
         except (ContinuationError, OSError, UnicodeDecodeError, ValueError, TypeError, KeyError,
                 RecursionError):
             fail("batch record is unreadable; integrated sources are unknown")
-        if not all(isinstance(name, str) for name in branches):
+        if not all(isinstance(branch, str) for branch in branches):
             fail("batch record is unreadable; integrated sources are unknown")
         integrated.update(branches)
     return integrated
@@ -26007,17 +26022,28 @@ def batch_claim_hold(identifier, position):
     return {"batch_id": identifier, "status": "unavailable", "position": position, "reason": "fetch_failed"}
 
 
+def batch_claim_position(root, value):
+    """The member position of an open claim, read from its checkpoint without the origin remote."""
+    checkpoint = batch_claim_load(root, batch_claim_root(root, value["batch_id"]) / "checkpoints"
+                                  / f"{value['generation']}.json", CLAIM_CHECKPOINT, "checkpoint")
+    return len(value["sources"]) - checkpoint["start_count"]
+
+
 def batch_claim_land(root, identifier, policy, plan, gate):
     """Settle any outstanding member, then land at most one exact tested merge.
 
     Every Git call runs under one raw view. An origin remote that cannot be read is an
-    outage, never a confirmed change: the same member waits, as the older helpers answer.
+    outage, never a confirmed change: the same member waits, as the older helpers answer,
+    and the answer names that member like every fetch-outage answer.
     """
     with batch_claim_git_context():
         try:
             return batch_claim_land_in_view(root, identifier, policy, plan, gate)
         except ClaimSourceUnavailable:
-            return {"batch_id": identifier, "status": "unavailable", "reason": "fetch_failed"}
+            try:
+                return batch_claim_hold(identifier, batch_claim_position(root, load_batch(root, identifier)[1]))
+            except RuntimeError:
+                return {"batch_id": identifier, "status": "unavailable", "reason": "fetch_failed"}
 
 
 def batch_claim_land_in_view(root, identifier, policy, plan, gate):
@@ -26172,13 +26198,17 @@ def batch_claim_status(root, identifier):
                 return {"batch_id": identifier, "status": "unclaimed"}
             checkpoint = batch_claim_checkpoint(root, value)
             report = {"batch_id": identifier, "generation": value["generation"],
-                      "claim_digest": value["claim_digest"],
-                      "position": len(value["sources"]) - checkpoint["start_count"]}
+                      "claim_digest": value["claim_digest"]}
             if batch_claim_unsettled(root, path, value):
-                return {**report, "status": "unsettled", "outcome": None, "reason": None}
+                return {**report, "position": len(value["sources"]) - checkpoint["start_count"],
+                        "status": "unsettled", "outcome": None, "reason": None}
             return {**report, **batch_claim_state(root, value, checkpoint)}
         except ClaimSourceUnavailable:
-            return {"batch_id": identifier, "status": "unavailable", "reason": "fetch_failed"}
+            try:
+                position = batch_claim_position(root, load_batch(root, identifier)[1])
+            except RuntimeError:
+                position = None
+            return {"batch_id": identifier, "status": "unavailable", "reason": "fetch_failed", "position": position}
 
 
 def batch_claim_require_settled(root, value):

@@ -302,7 +302,10 @@ the commit from Git pruning.
    admission. A failed fetch without confirmed drift returns
    `unavailable / fetch_failed`; preserve any existing selection. An origin
    remote that cannot be read is the same outage for either checkpoint
-   version: nothing is closed, and status reports `unavailable`.
+   version: nothing is closed, every land answer carries the member
+   position as that answer does, and status reports `unavailable`. A v1
+   sealed recovery without an origin is outside this rule and still
+   exits with an error.
 2. Key the selection by checkpoint digest and zero-based position. On first
    selection only, build the one-member merge. In this durable order, write
    the immutable selection witness under the batch claim's
@@ -320,13 +323,18 @@ the commit from Git pruning.
    ignores replacement objects and runs no automatic maintenance, which
    could rewrite the storage about to be inspected. Accept only owner-held
    regular storage for the ref: no symlink, directory or extra link at its
-   loose path, and an unshared `packed-refs`. A partial or disagreeing set,
+   loose path, no world write and no foreign owner or group, and an
+   unshared `packed-refs`. Git's own mode for a new ref, 0666 less the
+   caller's umask, is valid, so group write for the owner's own group
+   never holds a poll. A partial or disagreeing set,
    including interruption between writes, conflicting or unsafe state, or a
    missing object holds custody for investigation. Evidence of a prior
    selection is any surviving part, a candidate or selection directory that
    already exists when a generation's first position is selected, or a
    qualification or authorization at that position, settled or not; a store
-   that cannot be listed is never empty. Do not replace a survivor or
+   that cannot be listed is never empty, and this holds for every store:
+   claim records and checkpoints, exclusive markers, and the batch records
+   the readiness view reads. Do not replace a survivor or
    rebuild over such evidence.
 4. Pass the existing binding and plan to the injected gate once per call.
    Return `waiting` or `unavailable` promptly when evidence is pending,
