@@ -109,3 +109,33 @@ Update current README/operation guidance and context changelog, preserving
 historical evidence. No live restart or deployment is authorized by this slice.
 Targeted rollout owns private backup, installed-byte verification, loaded-watcher
 proof and operator-approved exact-session recovery qualification.
+
+## Linux Cancellation Follow-Up
+
+PACING-CANCEL-RACE-001 deferred cancellation across the macOS `shlock` child
+only. The Linux path creates the lock file and records ownership several
+statements later, so a cancel inside that window exits with the signal status
+and leaves the lock it created. Post-merge run 49904075227 on `main` failed
+`test_cancelled_pacing_releases_its_lock` this way once. A later start reclaims
+the lock of a dead owner, so admission was not blocked.
+
+**Follow-up of `PACING-CANCEL-RACE-001` · `session-recovery` ·
+`PACING-CANCEL-RACE-002` · INT-021.** The Startup Contract above already
+requires that interruption not weaken exclusion. This follow-up makes the
+Linux path meet the same Pacing cancellation contract as macOS.
+
+**Build acceptance, in addition to the cases above:**
+
+1. Start red on Linux: a deterministic test delivers SIGINT and SIGTERM after
+   the lock file exists and before the owner is recorded, and the file remains.
+   Green: the helper exits with the signal status, releases its own lock and
+   restores the signal mask. The real-process probe passes.
+2. A cancel that arrives while another owner holds the lock leaves that lock
+   intact.
+3. Extend the Pacing cancellation contract in the startup README to the Linux
+   path and record the repair in the context changelog. No live helper
+   activation or session restart.
+
+One Lifecycle writer owns the same Build paths, gates and verified-merge plan
+as the source slices: tests first with a recorded red run, one draft PR to
+`main`, Session B's exact-head review and the operator's merge approval.
