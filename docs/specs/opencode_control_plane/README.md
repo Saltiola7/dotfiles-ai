@@ -113,6 +113,15 @@ after OpenCode's prompt. A remembered allow ends with its grant, and supervised 
 refuses while one covers a dispatch command. The live prompt is exercised by the paired
 Linux rollout, not in source.
 
+**SWARM-PRIMARY:** The [Swarm primary specification](features/swarm-primary.md)
+adds a selectable `swarm` primary with Plan's shell rules and document edits,
+and no send, dispatch or implementation. Plan and `swarm` use GPT-6.3 Astra
+Max. Every Build-family agent asks before `opencode run`. The legacy
+`discovery-coordinator` profile leaves managed source; an installed copy
+stays until the paired Linux rollout removes it. `/swarm` opens one
+coordinator per host on explicit use and only restores it afterwards. A real
+home on either host is exercised by the rollout, not in source.
+
 **SSD-OPENCODE-PREFERENCES-1 completion evidence:** Managed native `cli.json`
 binds Tab/Shift+Tab to forward/reverse agent cycling. Chrome DevTools 1.10.1 and
 Playwright MCP 0.0.83 are declared disabled under `mcp.servers`, available through

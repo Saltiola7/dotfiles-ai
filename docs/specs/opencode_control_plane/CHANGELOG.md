@@ -1,5 +1,24 @@
 # OpenCode Control Plane Changelog
 
+## SWARM-PRIMARY-001 — Swarm primary, its Herdr home and two amendments
+
+Add a selectable `swarm` primary with Plan's shell rules and edits under
+`docs/**`, read-only on the relay. Move Plan and `swarm` to GPT-6.3 Astra
+Max. Ask before `opencode run` in every Build-family agent, and spell the
+asks without inner spaces. Retire `discovery-coordinator` from managed
+source while an installed copy stays where it is. Add `/swarm` and the
+`swarm-home` helper: one run creates the home if it is absent, starts one
+`swarm` session, reuses or reattaches it, or holds and reports a gap.
+
+Discovery import `001865b3` on `bbeb97cc`; Build Gate Commits for the
+specification, for the rules, command, helper and tests, and for this entry.
+Validation on the host is recorded with the last Gate Commit. The
+stock-engine cases for the new rules run only where the pinned core is
+selected, so required CI is their first execution. Opening a real home, and
+removing an installed legacy copy, belong to the paired Linux rollout. No
+deployment. Intended delivery: draft PR to `main`, complete at verified
+merge.
+
 ## WORKER-PERMISSION-001 — Launch decision, remembered allows and ordinary send
 
 Set the three dispatch commands and `session-relay send` to `ask` in every
