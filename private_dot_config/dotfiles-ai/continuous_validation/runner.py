@@ -2269,6 +2269,12 @@ def main(argv=None):
     command.add_argument("--confirm", required=True)
     for name in ("generation-install", "generation-verify", "generation-retire"):
         commands.choices[name].add_argument("--scratch")
+    command = commands.add_parser("resolve-target")
+    command.add_argument("--config")
+    command.add_argument("--repository")
+    command.add_argument("--decision", default="selected")
+    command.add_argument("--host-arch")
+    command.add_argument("--vm-runner-available", action="store_true")
     args = parser.parse_args(argv)
     try:
         if args.operation == "enroll":
@@ -2301,6 +2307,16 @@ def main(argv=None):
                     result = generation.verify(args.id)
                 else:
                     result = generation.retire(args.id, confirm_id=args.confirm)
+        elif args.operation == "resolve-target":
+            from . import target_routing
+            cfg = target_routing.load_routing_config(Path(args.config)) if args.config else None
+            result = target_routing.resolve_target(
+                cfg,
+                repository=args.repository,
+                decision=args.decision,
+                host_arch=args.host_arch,
+                vm_runner_available=args.vm_runner_available,
+            )
         elif not args.enrollment:
             result = {"schema_version": 1, "status": "disabled", "enabled": False}
         elif args.operation == "status":
@@ -2314,7 +2330,7 @@ def main(argv=None):
             write_private(Path(args.enrollment), value)
             result = {"schema_version": 1, "status": "disabled", "enabled": False, "cancellation_requested": True}
         print(json.dumps(result, sort_keys=True))
-        return 0 if result.get("status") in {"disabled", "stopped", "enrolled", "passed", "not_selected", "annotated", "unchanged", "restored", "installed", "verified", "retired"} or args.operation == "compare" else 1 if result.get("status") == "failed" else 2
+        return 0 if result.get("status") in {"disabled", "stopped", "enrolled", "passed", "not_selected", "annotated", "unchanged", "restored", "installed", "verified", "retired", "resolved"} or args.operation == "compare" else 1 if result.get("status") == "failed" else 2
     except (ValidationError, OSError, ValueError) as error:
         code = str(error) if isinstance(error, ValidationError) else "input_unavailable"
         print(json.dumps({"schema_version": 1, "status": "unavailable", "error_code": code, "advisory": True}))
