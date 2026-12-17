@@ -134,6 +134,9 @@ def preview(offset: int) -> dict:
 DISPATCH_COMMANDS = ("dbsctrctl draft-worker-batch build", "dbsctrctl initiative-auto start",
                      "dbsctrctl initiative-auto resume")
 SEND_COMMANDS = ("dbsctrctl session-relay send",)
+# The wrappers the runtime resolves to the same command. A saved pattern matches if it covers
+# one of the commands, plain or behind one of these.
+WRAPPERS = ("", "env X=1 ", "sudo ", "timeout 60 ", "command ")
 SEND_LIMIT = 6144
 
 
@@ -153,11 +156,13 @@ def _connected(reader: view.Reader | None):
 
 
 def _saved_allows(client, commands: tuple[str, ...]) -> dict:
-    """Saved allows whose pattern covers one of the commands.
+    """Saved shell allows whose pattern covers one of the commands, plain or wrapped.
 
     The runtime remembers a prompt as a command prefix, `dbsctrctl *` for any
-    dbsctrctl command, so a pattern matches when it covers the command text.
-    An entry without id, action and resource is reported under unrecognized, never ignored.
+    dbsctrctl command, and applies a remembered wrapper such as `env *` to a
+    wrapped command. A remembered permission of another tool is not a launch
+    decision and is left alone. An entry without id, action and resource is
+    reported under unrecognized, never ignored.
     """
     response = client.transport.request("GET", wire.SAVED_ROUTE)
     client.transport.qualification()
@@ -166,13 +171,17 @@ def _saved_allows(client, commands: tuple[str, ...]) -> dict:
         raise core.Invalid("relay_saved_permissions")
     matched, unrecognized = [], []
     for row in data:
-        ident, action, resource = row.get("id"), row.get("action"), row.get("resource")
+        action = row.get("action")
+        if isinstance(action, str) and action != "shell":
+            continue
+        ident, resource = row.get("id"), row.get("resource")
         if not (isinstance(ident, str) and re.fullmatch(wire.SAVED_ID, ident)
                 and isinstance(action, str) and isinstance(resource, str)):
             unrecognized.append(row)
             continue
         pattern = " ".join(re.sub(r'[\[\]",]+', " ", resource).split())
-        if any(fnmatch.fnmatchcase(command + " --subject", pattern) for command in commands):
+        samples = (wrapper + command + " --subject" for command in commands for wrapper in WRAPPERS)
+        if any(fnmatch.fnmatchcase(sample, pattern) for sample in samples):
             matched.append({"id": ident, "action": action, "resource": resource})
     return {"matched": matched, "unrecognized": unrecognized}
 

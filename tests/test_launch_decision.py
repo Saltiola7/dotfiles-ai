@@ -92,7 +92,10 @@ def test_status_finished_needs_every_slice_delivered_or_an_authority_stop(helper
     assert helper.status_finished({**running, "delivered_total": 2})
     for reason in ("grant_revoked", "grant_expired"):
         assert helper.status_finished({**running, "slices": [{"reason": reason}, {"reason": reason}]})
-    assert not helper.status_finished({**running, "slices": [{"reason": "grant_revoked"}, {"reason": None}]})
+        # A revoked or expired grant is over even when a slice was delivered first.
+        assert helper.status_finished({**running, "slices": [{"reason": None, "state": "delivered"}, {"reason": reason}]})
+        assert helper.status_finished({**running, "slices": [{"reason": reason}, {"reason": None}]})
+    assert not helper.status_finished({**running, "slices": [{"reason": None}, {"reason": "waiting_ci"}]})
 
 
 def test_a_grant_that_has_not_ended_leaves_remembered_allows_alone(helper, monkeypatch):

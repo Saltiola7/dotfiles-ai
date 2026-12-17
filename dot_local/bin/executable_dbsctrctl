@@ -28468,7 +28468,7 @@ def status_finished(report):
     slices = report.get("slices") or []
     return bool(slices) and (
         report.get("delivered_total") == report.get("selected_total")
-        or all(row.get("reason") in {"grant_revoked", "grant_expired"} for row in slices))
+        or any(row.get("reason") in {"grant_revoked", "grant_expired"} for row in slices))
 
 
 def command_draft_worker_batch(args):

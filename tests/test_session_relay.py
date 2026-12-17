@@ -1541,7 +1541,7 @@ def test_ordinary_send_refuses_a_fork_and_a_remembered_allow(monkeypatch):
     with pytest.raises(core.Invalid, match="relay_top_level"):
         ordinary_send(monkeypatch, service, "fork")
     del service.sessions[A]["fork"]
-    for resource in ("dbsctrctl session-relay send *", "dbsctrctl *"):
+    for resource in ("dbsctrctl session-relay send *", "dbsctrctl *", "env *"):
         service.saved["s1"] = saved("s1", resource)
         with pytest.raises(cli.Refused, match="relay_send_remembered") as refused:
             ordinary_send(monkeypatch, service, "remembered")
@@ -1553,6 +1553,7 @@ def test_ordinary_send_refuses_a_fork_and_a_remembered_allow(monkeypatch):
 def test_an_unrelated_remembered_allow_does_not_block_a_send(monkeypatch):
     service = RememberingService()
     service.saved["s7"] = saved("s7", "wt remove *")
+    service.saved["s8"] = {"id": "s8", "action": "edit", "resource": "*"}
     _, report = ordinary_send(monkeypatch, service, "not covered")
     assert report["status"] == "sent"
 
@@ -1596,12 +1597,20 @@ def test_dispatch_allows_match_commands_and_report_unknown_shapes():
         # The runtime remembers a prompt as a command prefix, so this is what "always" saves.
         "s6": saved("s6", "dbsctrctl *"),
         "s7": saved("s7", "wt remove *"),
+        # The runtime applies a remembered wrapper to a wrapped command.
+        "s11": saved("s11", "env *"),
+        "s12": saved("s12", "timeout *"),
+        "s13": saved("s13", "git *"),
+        # Another tool's remembered permission is not a launch decision.
+        "s8": {"id": "s8", "action": "edit", "resource": "*"},
+        "s9": {"id": "s9", "action": "mcp__fixture__tool", "resource": "*"},
+        "s10": {"id": "s10", "action": ["shell"], "resource": "dbsctrctl *"},
     })
     from integration_coordinator import relay_cli as cli
 
     found = cli.dispatch_allows(view.Reader(service.client))
-    assert [row["id"] for row in found["matched"]] == ["s1", "s2", "s6"]
-    assert found["unrecognized"] == [service.saved["s5"]]
+    assert [row["id"] for row in found["matched"]] == ["s1", "s2", "s6", "s11", "s12"]
+    assert found["unrecognized"] == [service.saved["s5"], service.saved["s10"]]
 
 
 def test_forget_dispatch_allows_removes_each_match_and_reports_failures(monkeypatch):
@@ -1612,6 +1621,8 @@ def test_forget_dispatch_allows_removes_each_match_and_reports_failures(monkeypa
         "s1": saved("s1", "dbsctrctl draft-worker-batch build *"),
         "s2": saved("s2", '["dbsctrctl", "initiative-auto", "resume", "*"]'),
         "s3": saved("s3", "dbsctrctl initiative-auto status *"),
+        "s8": {"id": "s8", "action": "edit", "resource": "*"},
+        "s11": saved("s11", "env *"),
     })
 
     original = RememberingService.request
@@ -1624,10 +1635,11 @@ def test_forget_dispatch_allows_removes_each_match_and_reports_failures(monkeypa
 
     monkeypatch.setattr(RememberingService, "request", failing)
     report = cli.forget_dispatch_allows(view.Reader(service.client))
-    assert [row["id"] for row in report["removed"]] == ["s1"]
+    assert [row["id"] for row in report["removed"]] == ["s1", "s11"]
     assert [(row["id"], row["status"]) for row in report["failed"]] == [("s2", 500)]
     assert [row["id"] for row in report["remaining"]] == ["s2"]
-    assert sorted(service.saved) == ["s2", "s3"] and service.posts == []
+    # Another tool's permission is never removed.
+    assert sorted(service.saved) == ["s2", "s3", "s8"] and service.posts == []
 
 
 def test_saved_permission_routes_are_list_and_remove_only(monkeypatch):
