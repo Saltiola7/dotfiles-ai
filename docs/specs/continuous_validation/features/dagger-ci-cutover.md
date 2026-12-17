@@ -77,9 +77,15 @@ statuses.
   module lock's revision (operator decision, 2026-12-15). Its build backend
   is constrained to `uv_build` 0.8.24, so no module load resolves from an
   open range. The SDK interpreter is independent of the selected test
-  Python. The hosted empty pytest option/plugin environment and isolation
-  probe are preserved; the probe's result is recorded for the census rather
-  than failing the build.
+  Python. The hosted empty pytest option/plugin environment is preserved.
+  The isolation probe no longer runs in the build: as root in a filtered
+  exec it was refused on the executor and said nothing about the lane. The
+  lane's gate runs it as the lane user, in the lane's own exec, before the
+  first test (see "What a container asks of the lane"). The dependency
+  cache volume is mounted at `/opt/uv-cache` and named for the dependency
+  step alone: under `/root` the lane user could not stat it, lsof warned,
+  and the workspace removal checker refused its own inventory in the
+  container.
 
 ### Interfaces delivered in Foundation
 
@@ -193,17 +199,25 @@ in partition 0 blocks Foundation; any unexplained loss blocks Parity.
 
 One row per reviewed escalation. A check joins `PRIVILEGED_PARTITIONS` or
 `PRIVILEGED_CHECKS` only through a row here, and the row is complete once
-the run is observed. The capability is on the exec; the tests always run as
-the ordinary user. The replica results below are a local preview of the
-workload, not the executor: the executor's own runs complete the rows.
+the run is observed. What the switch does, measured on the pinned engine
+(2026-12-16): its mode lifts the engine's syscall filter, under which no id
+can create a user namespace, root included; and it grants the whole
+capability set, as ambient capabilities, to whichever id the engine starts.
+The lane therefore enters as root and becomes the ordinary user itself,
+clearing permitted, effective, ambient and inheritable capabilities, and its
+gate refuses to run until the user holds none and the evidence sandbox
+opens. A user that arrives with a capability cannot open the sandbox at all.
+The results below are the real module in a real engine, the pinned image
+under rootless Podman, at heads `211ea2f2` and `25529700` as
+each row states; the executor's own runs complete the rows.
 
 | Partition | Failure observed unprivileged | Minimum extra capability | Approved execution class | Observed result |
 |---|---|---|---|---|
-| 0 | `run-04`, 2026-12-16: 73 tests passed, then `evidence isolation: checkout_isolation_unavailable`; bubblewrap cannot create a namespace in the workload container. Static lower bound of tests that reach `record-evidence`, partitions 0 to 3: 44, 91, 230, 156. | `insecure_root_capabilities`, the SDK's only switch in 0.21.10: all root capabilities; no finer set exists. The tests themselves run as an ordinary user; the capability is what lets the sandbox create its user namespaces | Owner material only, one qualification run; the engine stays rootless Podman. Owner decision of 2026-12-16 | Works. `run-05`: 408 tests passed, the evidence-sandbox tests among them that stopped `run-04`. The lane then stopped at a tool gap, Git (see F1), which is not a privilege gap. |
-| 1 | Unprivileged, the evidence sandbox cannot mount `/proc`; 91 tests reach `record-evidence` (static lower bound). | The same switch, for the same reason | Owner material only; the tests run as the ordinary user; the engine stays rootless Podman. Owner decision of 2026-12-16 | In the replica with the capability: 1,760 passed, 38 skipped, none failed. |
-| 2 | The same failure; 230 tests reach `record-evidence`. | The same switch | The same class and decision. | 2,113 passed, 12 skipped, none failed: the host's numbers. |
-| 3 | The same failure; 156 tests reach `record-evidence`. | The same switch | The same class and decision. | 4,277 passed, 16 skipped, none failed: the host's numbers. |
-| contracts | The set includes the evidence-isolation tests, which need the sandbox. | The same switch | The same class and decision. | In the replica with the capability: 102 passed, 1 skipped. |
+| 0 | `run-04`, 2026-12-16: 73 tests passed, then `evidence isolation: checkout_isolation_unavailable`; no id can create a user namespace under the engine's filter. `run-06`, 2026-12-16: the same 73 and the same verdict for the opposite reason; started through the runtime's user switch, the user kept the engine's whole capability set and bwrap refused it. Static lower bound of tests that reach `record-evidence`, partitions 0 to 3: 44, 91, 230, 156. | `insecure_root_capabilities`, the SDK's only switch in 0.21.10: no finer set exists. Its mode lifts the filter and grants the whole capability set to the id the engine starts; the lane needs the first and undoes the second for its user before the first test | Owner material only, one qualification run; the engine stays rootless Podman. Owner decision of 2026-12-16 | As root, `run-05`: 408 tests passed, then a tool gap, Git (see F1), not a privilege gap. Real lane in the engine, head `211ea2f2`: 1,751 passed, 31 skipped, none failed, 27m33s; the gate reported an ordinary user and an open sandbox at 0.1 s. |
+| 1 | Unprivileged, the evidence sandbox cannot mount `/proc`; 91 tests reach `record-evidence` (static lower bound). | The same switch, for the same reason | Owner material only; the tests run as the ordinary user; the engine stays rootless Podman. Owner decision of 2026-12-16 | Real lane in the engine, head `211ea2f2`: 1,763 passed, 38 skipped, none failed, 16m38s. |
+| 2 | The same failure; 230 tests reach `record-evidence`. | The same switch | The same class and decision. | Real lane in the engine, head `25529700`: 2,113 passed, 12 skipped, none failed, 14m08s. |
+| 3 | The same failure; 156 tests reach `record-evidence`. | The same switch | The same class and decision. | Real lane in the engine, head `211ea2f2`: 4,277 passed, 16 skipped, none failed, 16m13s. |
+| contracts | The set includes the evidence-isolation tests, which need the sandbox. | The same switch | The same class and decision. | Real lane in the engine, head `25529700`: 102 passed, 1 skipped, 6.75s. |
 
 ### F3 — committed snapshot and shard contract
 
@@ -279,13 +293,22 @@ invisible on a VM and structural in a container.
   scratch behind.
 - The tests run as an ordinary user, `runner` (uid 1001, passwordless sudo),
   as on the hosted image. Root is kept for the toolchain and the sweeps; as
-  root, two tests of partition 3 never see the refusal they expect. The exec
-  keeps its capabilities only so that the evidence sandbox may create its
-  user namespaces: in a plain container that fails at mounting `/proc`. The
-  tests themselves hold none. The lane user owns a copy of the verified tree
-  on the scratch volume, as the hosted runner owns its checkout: the
-  lifecycle helper refuses an adapter or a runtime file owned by another
-  user. The committed tree itself stays a read-only mount owned by root.
+  root, two tests of partition 3 never see the refusal they expect. **Finding,
+  2026-12-16 (`run-06`).** The lane exec carries the capability mode because
+  its mode lifts the engine's syscall filter, under which no id can create a
+  user namespace, so the evidence sandbox cannot mount `/proc`. The same mode
+  grants the whole capability set to whichever id the engine starts: started
+  through the runtime's user switch, `runner` reached the sandbox with every
+  capability, and bwrap, not setuid, refused it. The exec now starts as root
+  and becomes the user itself, clearing permitted, effective, ambient and
+  inheritable capabilities and keeping the bounding set for the user's sudo.
+  A gate before the first test refuses the lane, naming the reason, if the
+  user holds a capability or the sandbox does not open; a passed gate prints
+  both facts, so every check log carries the lane's state. The lane user owns
+  a copy of the verified tree on the scratch volume, as the hosted runner
+  owns its checkout: the lifecycle helper refuses an adapter or a runtime
+  file owned by another user. The committed tree itself stays a read-only
+  mount owned by root.
 - The image gets a machine ID, as every real system has, because nine tests
   of partition 1 read it through evidence bindings; `jq`; and Podman, whose
   Quadlet generator one test of partition 1 dry-runs against the executor's
@@ -307,6 +330,7 @@ invisible on a VM and structural in a container.
 |---|---|---|
 | Clean committed source, pinned executor | Run the publication, instruction and isolation contracts and real partition 0 | Verified nonempty selection, expected collection and outcomes, JUnit and manifest; actual native success |
 | Isolated fixture commit with a deliberate defect in one selected test | Run the same check | Nonzero check and caller exit, correct failing node and diagnostic; no success |
+| A fixture whose lane user arrives holding a capability, or whose evidence sandbox does not open | Run the same check | The lane refuses before its first test with a named reason and no test runs; the next lane runs unchanged |
 | A live fixture run | Explicitly stop that run | Cancellation recorded, owned processes and transient resources settled before admission release, persistent engine and unrelated work intact |
 | Identical source and toolchain | Repeat with a fresh attempt | Observe actual cached steps and verify the new result; never replay a previous attempt as new evidence |
 | Tampered inventory, stale attempt, wrong pins or changed inputs | Qualify the result | Refusal or fresh execution as appropriate, never a cache-derived pass |

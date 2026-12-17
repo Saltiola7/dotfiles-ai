@@ -89,6 +89,54 @@ stop and returns the partition's evidence. It installs nothing.
   1 skipped. The 97 skips are the host's 95 and the two of the accepted
   gap. Partition 0 took 28 minutes there against 16 as root; the cause is
   being measured before the executor runs.
+- Executor finding, `run-06`, 2026-12-16: the first run in the final shape
+  with the capability passed 73 tests and stopped at the first test that
+  opens the evidence sandbox. Reproduced with the real module in a real
+  engine, the pinned image under rootless Podman: the lane had started
+  `runner` through the runtime's user switch; the switch's mode grants the
+  whole capability set to whichever id the engine starts; and bwrap, not
+  setuid, refuses a user that arrives with a capability. The lane had never
+  been what the two privilege decisions above describe: its tests held every
+  capability. The local replica had hidden it, because its own `su` dropped
+  them. The lane exec now starts as root and becomes the user itself,
+  clearing permitted, effective, ambient and inheritable capabilities and
+  keeping the bounding set for the user's sudo. A gate before the first test
+  refuses the lane, naming the reason, if the user holds a capability or the
+  sandbox does not open, and prints both facts when it passes. The build's
+  own probe is gone: as root in a filtered exec it was refused on the
+  executor and said nothing about the lane.
+- Correction to the two privilege decisions: the tests did not always run as
+  the ordinary user, and the capability is not what lets the sandbox create
+  its namespaces. The switch lifts the engine's syscall filter, under which
+  no id can create one; that is what the lane needs from it. The owner
+  reviews the corrected escalation rows with this slice's amendment.
+- Engine finding, dependency cache: the first engine census had one test
+  of partition 2 skip where it passes on the host (2,112 passed, 13
+  skipped). lsof warns about a mounted file system it cannot stat, and the
+  workspace removal checker then refuses to trust its inventory inside a
+  container, by design. The module's dependency cache volume sat under
+  `/root`, which the lane user cannot search, and stays mounted in every
+  later exec; the hosted runner mounts nothing there. The cache now sits at
+  `/opt/uv-cache` and is named for the dependency step alone, so the lane's
+  own uv keeps its default cache.
+- Census of the real module in a real engine, the pinned image under
+  rootless Podman: partition 0 1,751 passed and 31 skipped in 27m33s,
+  partition 1 1,763 passed and 38 skipped in 16m38s, partition 2 2,113
+  passed and 12 skipped in 14m08s, partition 3 4,277 passed and 16 skipped
+  in 16m13s; contracts 102 passed and 1 skipped. None failed. Partitions 0,
+  1 and 3 were measured at `211ea2f2`, partition 2 and the contracts set at
+  `25529700`; for partitions 0, 1 and 3 the two heads differ only in the
+  path of the dependency cache mount and an environment variable on the
+  dependency step. The replica census above is superseded. The slowdown of
+  the ordinary user against root is measured and not isolated: fourfold on
+  six sandbox-heavy tests, with CPU, file I/O, interpreter and sandbox start
+  and process count ruled out; Parity owns it.
+- Rehearsed in the same engine at `25529700`: a run stopped with SIGINT 8%
+  into its tests ends within a second and leaves no container; the defect
+  fixture run right after it passes its gate and fails on its one node; and
+  a fixture whose entry leaves the inheritable capabilities in place is
+  refused before any test, `lane refused: the lane user holds
+  CapInh=...`, the check exiting 3.
 - Validation: 82 new collected tests; the affected suites pass, including the
   publication and instruction contracts. The owner and CI sides are joined in
   one test through the exact `sudo` argument vector. `ty` is clean for every
