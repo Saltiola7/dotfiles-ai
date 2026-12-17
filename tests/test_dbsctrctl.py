@@ -9684,6 +9684,104 @@ os.execv(shutil.which("git", path=os.pathsep.join(rest)), sys.argv)
         self.assertIn("candidate", tools.freeze("orphan", tools.selection("d"), ok=False).stderr)
         self.assertEqual(len(tools.markers()), 2)
 
+    def test_batch_claim_pin_storage_follows_git_file_modes(self):
+        fixture = self.batch_claim_fixture("a", "b", "c", "d")
+        tools = self.batch_claim_tools(fixture)
+        waiting = {"0": {"echo": True, "check": {"linux/test": {"conclusion": "pending"}}}}
+        success = {"0": {"echo": True}}
+
+        def selected(batch, member):
+            tools.create(batch)
+            frozen = tools.freeze(batch, tools.selection(member))
+            self.assertEqual(tools.land(batch, waiting)["status"], "waiting")
+            return frozen, tools.pair(batch, frozen)[1], tools.requests()[-1]["tested_oid"]
+
+        # Git creates a loose ref, and packed-refs, as 0666 less the caller's umask. Under the 002
+        # of a login shell the ref is group-writable and must still land X on the next poll.
+        previous = os.umask(0)
+        try:
+            for batch, member, packed in (("group", "a", False), ("packed", "b", True)):
+                with self.subTest(batch=batch):
+                    os.umask(0o002)
+                    try:
+                        tools.create(batch)
+                        frozen = tools.freeze(batch, tools.selection(member))
+                        self.assertEqual(tools.land(batch, waiting)["status"], "waiting")
+                        x = tools.requests()[-1]["tested_oid"]
+                        _record, pin = tools.pair(batch, frozen)
+                        loose = tools.loose(pin)
+                        stored = loose
+                        if packed:
+                            tools.git(batch, "pack-refs", "--all")
+                            stored = self.repo / ".git/packed-refs"
+                        self.assertEqual(stored.stat().st_mode & 0o777, 0o664)
+                        self.assertEqual(tools.land(batch, success)["tip"], x)
+                    finally:
+                        os.umask(0)
+        finally:
+            os.umask(previous)
+
+        # World write and an extra link are still refused; each lands after repair.
+        _frozen, pin, x = selected("world", "c")
+        loose = tools.loose(pin)
+        loose.chmod(0o666)
+        self.assertIn("candidate", tools.land("world", success, ok=False).stderr)
+        self.assertEqual(tools.moves("world"), [])
+        loose.chmod(0o644)
+        self.assertEqual(tools.land("world", success)["tip"], x)
+
+        # A foreign owner or group is still refused. Moving a file into another group needs a
+        # privilege an evidence sandbox does not have, so the rule is checked on recorded file facts.
+        def facts(mode, nlink=1, uid=None, gid=None):
+            return os.stat_result((mode, 1, 1, nlink, os.getuid() if uid is None else uid,
+                                   os.getgid() if gid is None else gid, 0, 0, 0, 0))
+
+        unsafe = runpy.run_path(str(SCRIPT))["batch_claim_ref_file_unsafe"]
+        self.assertEqual([unsafe(facts(mode)) for mode in (0o100644, 0o100664)], [False, False])
+        self.assertEqual([unsafe(facts(0o100664, gid=os.getgid() + 1)), unsafe(facts(0o100644, uid=os.getuid() + 1)),
+                         unsafe(facts(0o100646)), unsafe(facts(0o100644, nlink=2))], [True] * 4)
+
+        _frozen, pin, x = selected("linked", "d")
+        loose = tools.loose(pin)
+        (fixture.sandbox / "alias").hardlink_to(loose)
+        self.assertIn("candidate", tools.land("linked", success, ok=False).stderr)
+        self.assertEqual(tools.moves("linked"), [])
+        (fixture.sandbox / "alias").unlink()
+        self.assertEqual(tools.land("linked", success)["tip"], x)
+
+    def test_batch_claim_readiness_fails_closed_on_unlistable_stores(self):
+        fixture = self.batch_claim_fixture("a", "b")
+        tools = self.batch_claim_tools(fixture)
+        tools.create("frozen")
+        tools.freeze("frozen", tools.selection("a"))
+        self.assertEqual(tools.view(), tools.selection("b"))
+
+        # An execute-only markers directory is not an empty one: the frozen source is not ready.
+        markers = fixture.claims / "markers"
+        markers.chmod(0o100)
+        try:
+            refused = self.batch_claim(fixture, {"op": "view"}, ok=False)
+            self.assertEqual(refused.returncode, 1)
+            self.assertIn("marker", refused.stderr)
+        finally:
+            markers.chmod(0o700)
+
+        # The batch records that say what is integrated are read the same way.
+        tools.create("later")
+        records = fixture.claims.parent
+        records.chmod(0o100)
+        try:
+            refused = self.batch_claim(fixture, {"op": "view"}, ok=False)
+            self.assertEqual((refused.returncode, refused.stderr.strip()), (
+                1, "dbsctrctl: batch record directory is unreadable; integrated sources are unknown"))
+            refused = tools.freeze("later", tools.selection("b"), ok=False)
+            self.assertEqual((refused.returncode, refused.stderr.strip()), (
+                1, "dbsctrctl: batch record directory is unreadable; integrated sources are unknown"))
+        finally:
+            records.chmod(0o700)
+        self.assertEqual(tools.view(), tools.selection("b"))
+        self.assertEqual(tools.freeze("later", tools.selection("b"))["generation"], 1)
+
     def test_batch_claim_outage_without_origin_keeps_the_outage_response(self):
         fixture = self.batch_claim_fixture("old", "new")
         tools = self.batch_claim_tools(fixture)
@@ -9698,13 +9796,13 @@ os.execv(shutil.which("git", path=os.pathsep.join(rest)), sys.argv)
         subprocess.run(["git", "remote", "rename", "origin", "parked"], cwd=self.repo, check=True,
                        capture_output=True)
         try:
-            # Both schema versions answer an unreadable origin as they answer an unreadable remote.
-            self.assertEqual(tools.land("outage", success),
-                             {"batch_id": "outage", "position": 0, "reason": "fetch_failed", "status": "unavailable"})
-            outage = {"batch_id": "v2", "reason": "fetch_failed", "status": "unavailable"}
+            # Both schema versions answer an unreadable origin as they answer an unreadable remote,
+            # with the member position, for a land answer with or without a gate and for status.
+            outage = {"batch_id": "v2", "position": 0, "reason": "fetch_failed", "status": "unavailable"}
+            self.assertEqual(tools.land("outage", success), outage | {"batch_id": "outage"})
             self.assertEqual(tools.land("v2", None), outage)
             self.assertEqual(tools.land("v2", success), outage)
-            self.assertEqual(tools.status("v2")["status"], "unavailable")
+            self.assertEqual(tools.status("v2"), outage)
         finally:
             subprocess.run(["git", "remote", "rename", "parked", "origin"], cwd=self.repo, check=True,
                            capture_output=True)
