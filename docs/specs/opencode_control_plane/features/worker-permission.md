@@ -31,7 +31,7 @@ decisions. No custom permission key, new credential or listener is introduced.
 | A Build-family agent, YOLO | A dispatch command runs | The helper adds no check. The prompt decides between `once` and `always`. |
 | A draft batch | Every worker is `delivered`, `stopped` or `superseded`, or the grant is inactive or revoked | Every saved allow matching a dispatch command is removed, and each removal is reported. |
 | Initiative Auto | A resume tick reports `complete`, or the grant is inactive or revoked | The same removal and report. |
-| Any grant | `initiative-auto status` finds every slice delivered, or every slice stopped by a revoked or expired grant | The same removal and report, on standard error. |
+| Any grant | `initiative-auto status` finds every slice delivered, or any slice stopped by a revoked or expired grant | The same removal and report, on standard error. |
 | A grant ends | Removal fails or cannot run | Reported with the ID or an error. Never described as removed. |
 | A Build-family agent | `session-relay send` names one idle top-level session, and no saved allow covers the command | One post, then an exact read-back. One JSON receipt. |
 | A Build-family agent | The recipient is a fork, busy or queued, the request key was used, or a saved allow covers the command | Refused. Nothing is sent. |
@@ -57,11 +57,16 @@ decisions. No custom permission key, new credential or listener is introduced.
   spells them `*dbsctrctl <command>*`; that spelling can be skipped by a
   double space, and should be corrected at the next Discovery amendment. A
   `dbsctrctl` command whose text merely contains both words also asks.
-- **Matching a saved allow.** A saved pattern matches when it covers one of
-  the commands, as a shell pattern. The runtime remembers an answer as a
-  command prefix, `dbsctrctl *` for any `dbsctrctl` command, so that pattern
+- **Matching a saved allow.** A saved shell pattern matches when it covers
+  one of the commands, as a shell pattern. The runtime remembers an answer as
+  a command prefix, `dbsctrctl *` for any `dbsctrctl` command, so that pattern
   covers every dispatch command and the send. A plain pattern and a JSON list
-  of words are both read.
+  of words are both read. The pattern is also tested behind the wrappers the
+  runtime resolves to the same command: `env`, `sudo`, `timeout` and
+  `command`.
+- **Only shell permissions are launch decisions.** A remembered permission of
+  another tool is left alone, whatever its pattern, and is never removed. An
+  entry whose action is not text is reported as unrecognized.
 - **Unrecognized entries.** A saved permission without an ID, an action and a
   resource is never ignored. It blocks a supervised launch and every send.
 - **Rollback.** Revert the slice's commits. A saved allow left behind is inert
@@ -86,7 +91,8 @@ decisions. No custom permission key, new credential or listener is introduced.
   the check, the grant-end conditions, the status rule, the removal report and
   its failure, the command's receipt and refusal through the real parser, and
   the structure of the helper: each dispatch command consults the launch
-  decision before it steps.
+  decision before it steps. A remembered permission of another tool is shown
+  to block nothing and to survive the removal.
 - **Not exercised here.** The prompt's `once` and `always` on a real service,
   and the exact pattern the runtime saves for a command, belong to the paired
   Linux rollout.
@@ -115,6 +121,8 @@ decisions. No custom permission key, new credential or listener is introduced.
 - **`opencode run` is outside these rules.** Build may still start a session
   directly with it. Whether that needs a prompt is a decision for the
   contract, not for this slice.
+- **Wrappers beyond the four.** An allow remembered for another wrapper, or
+  for a script that hides the command, is not recognised.
 - **Two requests.** The availability check and the post are separate. A
   recipient that turns busy in between is still posted to, once.
 - **Pinned core.** The stock-engine test runs on core 2.0.21. The installed

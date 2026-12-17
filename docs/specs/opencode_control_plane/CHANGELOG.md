@@ -22,8 +22,13 @@ The correction matches a saved pattern when it covers the command, adds the
 asks to `build-rnd`, `build-gpt` and `build-claude`, lets the status command
 forget a revoked or expired grant's allow, spells the four patterns without
 inner spaces so that spacing cannot skip the ask, and pins each call site in
-the helper's structure. The correction was checked by 479 tests across the
-affected modules and the benchmark tests.
+the helper's structure. The second round added three corrections: only a
+shell permission counts as a launch decision, so a remembered permission of
+another tool blocks nothing and is never removed; an allow remembered for
+`env`, `sudo`, `timeout` or `command` is recognised behind the wrapper; and
+a revoked or expired grant counts as ended even when a slice was delivered
+first. The corrections were checked by 479 tests across the affected modules
+and the benchmark tests, and by the relay and helper tests after each one.
 Validation on the host: the full suite in four shards, 9965 passed and 96
 skipped. Nine failures were environmental. Six need `bun`, one expects `uv`
 to be absent and two follow a umask of `077`; the first seven fail the same
