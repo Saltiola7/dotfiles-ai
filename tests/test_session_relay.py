@@ -1541,7 +1541,7 @@ def test_ordinary_send_refuses_a_fork_and_a_remembered_allow(monkeypatch):
     with pytest.raises(core.Invalid, match="relay_top_level"):
         ordinary_send(monkeypatch, service, "fork")
     del service.sessions[A]["fork"]
-    for resource in ("dbsctrctl session-relay send *", "dbsctrctl *", "env *"):
+    for resource in ("dbsctrctl session-relay send *", "dbsctrctl *", "env *", "xargs *", "BAR=2 *"):
         service.saved["s1"] = saved("s1", resource)
         with pytest.raises(cli.Refused, match="relay_send_remembered") as refused:
             ordinary_send(monkeypatch, service, "remembered")
@@ -1601,6 +1601,11 @@ def test_dispatch_allows_match_commands_and_report_unknown_shapes():
         "s11": saved("s11", "env *"),
         "s12": saved("s12", "timeout *"),
         "s13": saved("s13", "git *"),
+        "s14": saved("s14", "nohup *"),
+        "s15": saved("s15", "uv *"),
+        "s16": saved("s16", "FOO=1 *"),
+        "s17": saved("s17", "systemd-run *"),
+        "s18": saved("s18", "git push *"),
         # Another tool's remembered permission is not a launch decision.
         "s8": {"id": "s8", "action": "edit", "resource": "*"},
         "s9": {"id": "s9", "action": "mcp__fixture__tool", "resource": "*"},
@@ -1609,7 +1614,7 @@ def test_dispatch_allows_match_commands_and_report_unknown_shapes():
     from integration_coordinator import relay_cli as cli
 
     found = cli.dispatch_allows(view.Reader(service.client))
-    assert [row["id"] for row in found["matched"]] == ["s1", "s2", "s6", "s11", "s12"]
+    assert [row["id"] for row in found["matched"]] == ["s1", "s2", "s6", "s11", "s12", "s14", "s15", "s16", "s17"]
     assert found["unrecognized"] == [service.saved["s5"], service.saved["s10"]]
 
 

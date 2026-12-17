@@ -135,8 +135,15 @@ DISPATCH_COMMANDS = ("dbsctrctl draft-worker-batch build", "dbsctrctl initiative
                      "dbsctrctl initiative-auto resume")
 SEND_COMMANDS = ("dbsctrctl session-relay send",)
 # The wrappers the runtime resolves to the same command. A saved pattern matches if it covers
-# one of the commands, plain or behind one of these.
-WRAPPERS = ("", "env X=1 ", "sudo ", "timeout 60 ", "command ")
+# one of the commands, plain or behind one of these. The runtime remembers a prompt as its first
+# word and a star, so the first word of each wrapper is what such a pattern holds.
+WRAPPERS = ("", "env X=1 ", "sudo ", "timeout 60 ", "command ", "exec ", "builtin ", "nohup ",
+            "nice ", "setsid ", "time ", "xargs ", "strace ", "stdbuf -oL ", "ionice ", "chrt ",
+            "flock /tmp/fixture ", "script -qec ", "unbuffer ", "doas ", "pkexec ", "systemd-run ",
+            "dbus-run-session ", "uv run ", "conda run ", "micromamba run ", "pipenv run ",
+            "poetry run ", "go run ", "cargo run ", "direnv exec . ", "nix develop -c ", "task -- ", "just -- ")
+# An assignment prefix, VAR=value, wraps a command too, and its names cannot be listed.
+ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 SEND_LIMIT = 6144
 
 
@@ -180,8 +187,10 @@ def _saved_allows(client, commands: tuple[str, ...]) -> dict:
             unrecognized.append(row)
             continue
         pattern = " ".join(re.sub(r'[\[\]",]+', " ", resource).split())
+        words = pattern.split(" ")
+        assignment = len(words) == 2 and words[1] == "*" and ASSIGNMENT.match(words[0]) is not None
         samples = (wrapper + command + " --subject" for command in commands for wrapper in WRAPPERS)
-        if any(fnmatch.fnmatchcase(sample, pattern) for sample in samples):
+        if assignment or any(fnmatch.fnmatchcase(sample, pattern) for sample in samples):
             matched.append({"id": ident, "action": action, "resource": resource})
     return {"matched": matched, "unrecognized": unrecognized}
 
