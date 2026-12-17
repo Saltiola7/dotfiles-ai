@@ -178,10 +178,10 @@
           "*dbsctrctl phase-span*": "allow",
           "*dbsctrctl execution-benchmark*": "allow",
           "*dbsctrctl execution-dag*": "allow",
-          "*dbsctrctl draft-worker-batch build*": "ask",
-          "*dbsctrctl initiative-auto start*": "ask",
-          "*dbsctrctl initiative-auto resume*": "ask",
-          "*dbsctrctl session-relay send*": "ask"
+          "*dbsctrctl*draft-worker-batch*build*": "ask",
+          "*dbsctrctl*initiative-auto*start*": "ask",
+          "*dbsctrctl*initiative-auto*resume*": "ask",
+          "*dbsctrctl*session-relay*send*": "ask"
         },
         "1password_*": "ask",
         "task": { "*": "deny", "general": "allow", "explore": "allow", "scout": "allow", "discovery-writer": "allow" }
@@ -197,7 +197,11 @@
           "*dbsctrctl reconcile-target*": "allow",
           "*dbsctrctl phase-span*": "allow",
           "*dbsctrctl execution-benchmark*": "allow",
-          "*dbsctrctl execution-dag*": "allow"
+          "*dbsctrctl execution-dag*": "allow",
+          "*dbsctrctl*draft-worker-batch*build*": "ask",
+          "*dbsctrctl*initiative-auto*start*": "ask",
+          "*dbsctrctl*initiative-auto*resume*": "ask",
+          "*dbsctrctl*session-relay*send*": "ask"
         },
         "task": { "*": "deny", "general": "allow", "explore": "allow", "scout": "allow", "discovery-writer": "allow" }
       }

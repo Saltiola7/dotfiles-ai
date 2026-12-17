@@ -59,6 +59,11 @@ def test_stock_permission_engine_respects_native_role_boundaries(tmp_path, proje
         ["build", "dbsctrctl initiative-auto start --grant fixture", ["ask"]],
         ["build", "dbsctrctl initiative-auto resume --grant fixture", ["ask"]],
         ["build", "dbsctrctl initiative-auto status --grant fixture", ["allow"]],
+        # The runtime matches the raw command text, so spacing between words must not skip the ask.
+        ["build", "dbsctrctl initiative-auto  start --grant fixture", ["ask"]],
+        ["build", "dbsctrctl session-relay\tsend --to ses_fixture --request r1 --purpose fixture", ["ask"]],
+        ["build", "dbsctrctl  draft-worker-batch   build --grant fixture", ["ask"]],
+        ["build-claude", "dbsctrctl initiative-auto\tresume --grant fixture", ["ask"]],
         ["build", "dbsctrctl session-relay send --to ses_fixture --request r1 --purpose fixture", ["ask"]],
         ["build", "dbsctrctl session-relay search relay", ["allow"]],
         ["plan", "dbsctrctl session-relay search relay", ["allow"]],
@@ -71,6 +76,13 @@ def test_stock_permission_engine_respects_native_role_boundaries(tmp_path, proje
         ["plan", "dbsctrctl session-relay search relay && dbsctrctl start --cycle-id fixture", ["allow", "deny"]],
         ["general", "dbsctrctl session-relay search relay", ["deny"]],
         ["general", "dbsctrctl session-relay send --to ses_fixture", ["deny"]],
+        ["build-rnd", "dbsctrctl draft-worker-batch build --grant fixture", ["ask"]],
+        ["build-rnd", "dbsctrctl session-relay send --to ses_fixture --request r1 --purpose fixture", ["ask"]],
+        ["build-gpt", "dbsctrctl initiative-auto start --grant fixture", ["ask"]],
+        ["build-gpt", "dbsctrctl initiative-auto resume --grant fixture", ["ask"]],
+        ["build-claude", "dbsctrctl initiative-auto start --grant fixture", ["ask"]],
+        ["build-claude", "dbsctrctl session-relay send --to ses_fixture --request r1 --purpose fixture", ["ask"]],
+        ["build-claude", "dbsctrctl session-relay search relay", ["allow"]],
     ]
     config = rendered_config()
     if projected:

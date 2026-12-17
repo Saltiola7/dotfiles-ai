@@ -577,10 +577,10 @@ def test_worker_permission_rules():
     config = rendered_config()
     build = config["agent"]["build"]["permission"]["bash"]
     plan = config["agent"]["plan"]["permission"]["bash"]
-    dispatch = ("*dbsctrctl draft-worker-batch build*", "*dbsctrctl initiative-auto start*",
-                "*dbsctrctl initiative-auto resume*")
+    dispatch = ("*dbsctrctl*draft-worker-batch*build*", "*dbsctrctl*initiative-auto*start*",
+                "*dbsctrctl*initiative-auto*resume*")
     # A later rule wins, so each ask must follow every allow it could shadow.
-    for rule in (*dispatch, "*dbsctrctl session-relay send*"):
+    for rule in (*dispatch, "*dbsctrctl*session-relay*send*"):
         assert build[rule] == "ask" and list(build).index(rule) > list(build).index("*dbsctrctl begin*")
         assert rule not in plan
     lookups = ("*dbsctrctl session-relay search*", "*dbsctrctl session-relay task*",
@@ -590,6 +590,15 @@ def test_worker_permission_rules():
     assert not any(rule.startswith("*dbsctrctl session-relay ") and rule not in lookups for rule in plan)
     general = config["agent"]["general"]["permission"]["bash"]
     assert general["*dbsctrctl*"] == "deny" and not any("session-relay" in rule for rule in general)
+    # Every Build-family primary asks, not only the default one.
+    asked = (*dispatch, "*dbsctrctl*session-relay*send*")
+    rules = config["agent"]["build-rnd"]["permission"]["bash"]
+    for rule in asked:
+        assert rules[rule] == "ask" and list(rules).index(rule) > list(rules).index("*dbsctrctl begin*")
+    for name in ("build-gpt.md", "build-claude.md"):
+        lines = (OC / "agents" / name).read_text().splitlines()
+        for rule in asked:
+            assert lines.index(f'    "{rule}": ask') > lines.index('    "*dbsctrctl execution-dag*": allow')
 
 
 @pytest.mark.parametrize("name", [
@@ -650,9 +659,9 @@ def test_primary_external_access_preserves_lifecycle_permissions():
     assert config["agent"]["build"]["permission"] == {
         "bash": {**{f"*dbsctrctl {command}*": "allow" for command in
                   ("begin", "start", "reconcile-target", "phase-span", "execution-benchmark", "execution-dag")},
-                 **{f"*dbsctrctl {command}*": "ask" for command in
-                    ("draft-worker-batch build", "initiative-auto start", "initiative-auto resume",
-                     "session-relay send")}},
+                 **{command: "ask" for command in
+                    ("*dbsctrctl*draft-worker-batch*build*", "*dbsctrctl*initiative-auto*start*",
+                     "*dbsctrctl*initiative-auto*resume*", "*dbsctrctl*session-relay*send*")}},
         "1password_*": "ask", "task": {"*": "deny", "general": "allow", "explore": "allow",
                                           "scout": "allow", "discovery-writer": "allow"}}
     centralized = json.loads(json.dumps(DATA))

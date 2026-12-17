@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import hashlib
 from pathlib import Path
 import platform
@@ -152,8 +153,10 @@ def _connected(reader: view.Reader | None):
 
 
 def _saved_allows(client, commands: tuple[str, ...]) -> dict:
-    """Saved allows whose resource is one of the commands.
+    """Saved allows whose pattern covers one of the commands.
 
+    The runtime remembers a prompt as a command prefix, `dbsctrctl *` for any
+    dbsctrctl command, so a pattern matches when it covers the command text.
     An entry without id, action and resource is reported under unrecognized, never ignored.
     """
     response = client.transport.request("GET", wire.SAVED_ROUTE)
@@ -168,8 +171,8 @@ def _saved_allows(client, commands: tuple[str, ...]) -> dict:
                 and isinstance(action, str) and isinstance(resource, str)):
             unrecognized.append(row)
             continue
-        words = " ".join(re.sub(r'[\[\]",]+', " ", resource).split())
-        if any(words == command or words.startswith(command + " ") for command in commands):
+        pattern = " ".join(re.sub(r'[\[\]",]+', " ", resource).split())
+        if any(fnmatch.fnmatchcase(command + " --subject", pattern) for command in commands):
             matched.append({"id": ident, "action": action, "resource": resource})
     return {"matched": matched, "unrecognized": unrecognized}
 

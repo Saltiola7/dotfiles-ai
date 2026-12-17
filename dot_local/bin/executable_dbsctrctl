@@ -28463,6 +28463,14 @@ def end_launch_decision(finished):
                 "error": "remembered launch permission could not be removed; remove it by id"}
 
 
+def status_finished(report):
+    """A status report whose grant can no longer launch: every slice delivered, or its authority stopped."""
+    slices = report.get("slices") or []
+    return bool(slices) and (
+        report.get("delivered_total") == report.get("selected_total")
+        or all(row.get("reason") in {"grant_revoked", "grant_expired"} for row in slices))
+
+
 def command_draft_worker_batch(args):
     request, selection = None, None
     if args.action in {"preview", "accept"}:
@@ -28921,6 +28929,9 @@ def command_initiative_auto(args):
             report = read_status(owner.Custody(common_git_dir(root_dir()).resolve()), args.grant, clock=now)
         except (OSError, ValueError, RuntimeError):
             fail("Initiative status is unavailable from the existing private journal")
+        forgotten = end_launch_decision(status_finished(report))
+        if forgotten is not None:
+            print("remembered allows: " + json.dumps(forgotten, sort_keys=True), file=sys.stderr)
         print(json.dumps(report, sort_keys=True) if args.json else render_text(report))
         return
     service, operator_identity = initiative_managed_service(root_dir())

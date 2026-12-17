@@ -84,6 +84,17 @@ def test_grant_finished_needs_terminal_workers_or_an_ended_grant(helper):
         assert helper.grant_finished({"a": {"state": "uncertain", "reason": reason}})
 
 
+def test_status_finished_needs_every_slice_delivered_or_an_authority_stop(helper):
+    assert not helper.status_finished({"slices": [], "selected_total": 0, "delivered_total": 0})
+    running = {"selected_total": 2, "delivered_total": 1,
+               "slices": [{"reason": None}, {"reason": "waiting_ci"}]}
+    assert not helper.status_finished(running)
+    assert helper.status_finished({**running, "delivered_total": 2})
+    for reason in ("grant_revoked", "grant_expired"):
+        assert helper.status_finished({**running, "slices": [{"reason": reason}, {"reason": reason}]})
+    assert not helper.status_finished({**running, "slices": [{"reason": "grant_revoked"}, {"reason": None}]})
+
+
 def test_a_grant_that_has_not_ended_leaves_remembered_allows_alone(helper, monkeypatch):
     def unexpected(reader=None):
         pytest.fail("a grant that is still running must keep its remembered allow")
@@ -130,3 +141,24 @@ def test_send_command_refusal_keeps_its_reason(helper, monkeypatch, capsys):
     with pytest.raises(RuntimeError, match=r"send refused: relay_send_unavailable .*busy\": true"):
         helper.command_session_relay(args)
     assert service.posts == [] and capsys.readouterr().out == ""
+
+
+def test_each_dispatch_command_consults_the_launch_decision_before_it_steps(helper):
+    """Read the helper's own structure: a removed or relocated call fails here."""
+    import ast
+
+    functions = {node.name: node for node in ast.parse(harness.SCRIPT.read_text()).body
+                 if isinstance(node, ast.FunctionDef)}
+
+    def calls(name):
+        nodes = sorted((node for node in ast.walk(functions[name]) if isinstance(node, ast.Call)),
+                       key=lambda node: (node.lineno, node.col_offset))
+        return [node.func.id if isinstance(node.func, ast.Name) else node.func.attr for node in nodes]
+
+    build = calls("command_draft_worker_batch")
+    assert build.index("require_fresh_launch_decision") < build.index("build") < build.index("end_launch_decision")
+    auto = calls("command_initiative_auto")
+    first, last = auto.index("require_fresh_launch_decision"), len(auto) - 1 - auto[::-1].index("require_fresh_launch_decision")
+    confirm, resume = auto.index("confirm"), auto.index("resume")
+    assert auto.index("end_launch_decision") < confirm, "a revoked or expired status must forget the allow"
+    assert first < confirm < last < resume < len(auto) - 1 - auto[::-1].index("end_launch_decision")

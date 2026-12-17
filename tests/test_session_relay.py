@@ -1541,11 +1541,20 @@ def test_ordinary_send_refuses_a_fork_and_a_remembered_allow(monkeypatch):
     with pytest.raises(core.Invalid, match="relay_top_level"):
         ordinary_send(monkeypatch, service, "fork")
     del service.sessions[A]["fork"]
-    service.saved["s1"] = saved("s1", "dbsctrctl session-relay send *")
-    with pytest.raises(cli.Refused, match="relay_send_remembered") as refused:
-        ordinary_send(monkeypatch, service, "remembered")
-    assert [row["id"] for row in refused.value.detail["matched"]] == ["s1"]
+    for resource in ("dbsctrctl session-relay send *", "dbsctrctl *"):
+        service.saved["s1"] = saved("s1", resource)
+        with pytest.raises(cli.Refused, match="relay_send_remembered") as refused:
+            ordinary_send(monkeypatch, service, "remembered")
+        assert [row["id"] for row in refused.value.detail["matched"]] == ["s1"]
+        del service.saved["s1"]
     assert service.posts == []
+
+
+def test_an_unrelated_remembered_allow_does_not_block_a_send(monkeypatch):
+    service = RememberingService()
+    service.saved["s7"] = saved("s7", "wt remove *")
+    _, report = ordinary_send(monkeypatch, service, "not covered")
+    assert report["status"] == "sent"
 
 
 def test_ordinary_send_reports_a_read_back_that_differs(monkeypatch):
@@ -1584,11 +1593,14 @@ def test_dispatch_allows_match_commands_and_report_unknown_shapes():
         "s3": saved("s3", "dbsctrctl initiative-auto status *"),
         "s4": saved("s4", "dbsctrctl session-relay send *"),
         "s5": {"action": "shell", "resource": "dbsctrctl draft-worker-batch build *"},
+        # The runtime remembers a prompt as a command prefix, so this is what "always" saves.
+        "s6": saved("s6", "dbsctrctl *"),
+        "s7": saved("s7", "wt remove *"),
     })
     from integration_coordinator import relay_cli as cli
 
     found = cli.dispatch_allows(view.Reader(service.client))
-    assert [row["id"] for row in found["matched"]] == ["s1", "s2"]
+    assert [row["id"] for row in found["matched"]] == ["s1", "s2", "s6"]
     assert found["unrecognized"] == [service.saved["s5"]]
 
 
