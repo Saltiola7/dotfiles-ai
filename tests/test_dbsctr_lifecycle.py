@@ -185,7 +185,8 @@ def test_retired_identity_hooks_remain_absent():
 def test_public_lifecycle_commands_are_unversioned_and_thin():
     expected = {"discovery": "discovery", "dbsctr": "dbsctr", "qa": "qa",
                 "dbsctr-review": "dbsctr-review", "incident": "dbsctr-incident",
-                "dbsctr-performance-audit": "dbsctr-performance-audit"}
+                "dbsctr-performance-audit": "dbsctr-performance-audit",
+                "handoff-relay": "handoff-relay"}
     for command, skill in expected.items():
         body = text(COMMANDS / f"{command}.md")
         assert f"skill tool to load `{skill}`" in body
