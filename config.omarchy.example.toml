@@ -39,3 +39,7 @@ enabled = false
 
 [data.dotfiles_ai.remote_user_environment]
 enabled = false
+
+[data.dotfiles_ai.validation]
+schema_version = 1
+default_target = "local-podman"
