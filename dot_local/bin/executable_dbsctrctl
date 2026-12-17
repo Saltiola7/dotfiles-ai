@@ -3357,6 +3357,8 @@ def read_cycle_record(root, path, label="Cycle Record", *, historical=False, max
     validate_record_evidence_bindings(root, record)
     if isinstance(record.get("delivery"), dict) and "follow_up" in record["delivery"]:
         validate_follow_up(root, record)
+    if isinstance(record.get("delivery"), dict) and "stacked_on" in record["delivery"]:
+        validate_stacked_on(root, record)
     return record
 
 
@@ -5437,6 +5439,96 @@ def validate_follow_up(root, record):
     return binding
 
 
+STACKED_ON_FIELDS = {
+    "schema_version", "parent_cycle_id", "parent_slice_id", "parent_branch",
+    "parent_head", "protected_base_branch", "parent_pull_number",
+}
+
+
+def stack_delivery_plan(provider, stacked_on):
+    """Return forge-specific stacked PR landing parameters (GitHub Merge Queue vs Forgejo gitea-mq)."""
+    if provider == "github":
+        return {
+            "provider": "github",
+            "merge_method": "REBASE",
+            "pr_base_branch": stacked_on["parent_branch"],
+            "auto_retarget": True,
+            "proof": "rebased_commits",
+        }
+    if provider == "forgejo":
+        parent_pr = stacked_on.get("parent_pull_number")
+        return {
+            "provider": "forgejo",
+            "queue_engine": "gitea-mq",
+            "batch_max": 1,
+            "merge_method": "REBASE",
+            "pr_base_branch": stacked_on["protected_base_branch"],
+            "dependency_pr": parent_pr,
+            "depends_on_trailer": f"Depends-on: #{parent_pr}" if parent_pr else None,
+            "delete_branch_after_merge": False,
+            "proof": "rebased_commits",
+        }
+    fail(f"unsupported stack forge provider: {provider}")
+
+
+def resolve_stacked_parent(root, parent_cycle_id, protected_base_branch):
+    """Verify parent cycle is completed/published and child checkout starts on parent's tip commit."""
+    if not isinstance(parent_cycle_id, str) or not OPAQUE_ID.fullmatch(parent_cycle_id):
+        fail("invalid --stacked-on parent cycle ID")
+    parent_path = cycle_dir(root) / "cycles" / f"{parent_cycle_id}.json"
+    if not parent_path.is_file():
+        fail(f"stacked parent cycle record is missing: {parent_cycle_id}")
+    parent = read_cycle_record(root, parent_path, historical=True)
+    if parent.get("state") not in {"completed", "awaiting_merge"}:
+        fail(f"stacked parent cycle is not completed or published: {parent_cycle_id}")
+    commits = parent.get("commits") or []
+    if not commits or not isinstance(commits[-1].get("id"), str):
+        fail(f"stacked parent cycle has no recorded commits: {parent_cycle_id}")
+    parent_head = commits[-1]["id"]
+    parent_branch = (parent.get("worktree") or {}).get("branch")
+    if (not isinstance(parent_branch, str) or not parent_branch
+            or parent_branch == protected_base_branch or parent_branch == branch(root)):
+        fail("stacked parent branch must be distinct from the protected base and child branch")
+    if git(root, "rev-parse", "HEAD").stdout.strip() != parent_head:
+        fail("stacked child checkout HEAD must equal the parent cycle's tip commit")
+    parent_pr = ((parent.get("delivery") or {}).get("pull_request") or {}).get("number")
+    if parent_pr is not None and (type(parent_pr) is not int or parent_pr < 1):
+        parent_pr = None
+    parent_slice = (parent.get("initiative") or {}).get("slice_id")
+    return {
+        "schema_version": 1,
+        "parent_cycle_id": parent_cycle_id,
+        "parent_slice_id": parent_slice if isinstance(parent_slice, str) else None,
+        "parent_branch": parent_branch,
+        "parent_head": parent_head,
+        "protected_base_branch": protected_base_branch,
+        "parent_pull_number": parent_pr,
+    }
+
+
+def validate_stacked_on(root, record):
+    """Validate optional stacked-PR lineage metadata locally."""
+    delivery = record.get("delivery", {})
+    binding = delivery.get("stacked_on")
+    if "stacked_on" not in delivery:
+        return None
+    if (not isinstance(binding, dict) or set(binding) != STACKED_ON_FIELDS
+            or type(binding.get("schema_version")) is not int or binding["schema_version"] != 1
+            or not isinstance(binding.get("parent_cycle_id"), str)
+            or not OPAQUE_ID.fullmatch(binding["parent_cycle_id"])
+            or (binding["parent_slice_id"] is not None
+                and (not isinstance(binding["parent_slice_id"], str) or not binding["parent_slice_id"]))
+            or not isinstance(binding.get("parent_branch"), str) or not binding["parent_branch"]
+            or not isinstance(binding.get("parent_head"), str)
+            or not re.fullmatch(r"[0-9a-f]{40}", binding["parent_head"])
+            or binding.get("protected_base_branch") != delivery.get("base_branch")
+            or binding["parent_branch"] in {delivery.get("branch"), delivery.get("base_branch")}
+            or (binding["parent_pull_number"] is not None
+                and (type(binding["parent_pull_number"]) is not int or binding["parent_pull_number"] < 1))):
+        fail("invalid stacked_on binding")
+    return binding
+
+
 def initiative_acyclic(dependencies, label):
     visiting = set()
     visited = set()
@@ -5456,7 +5548,7 @@ def initiative_acyclic(dependencies, label):
         visit(node)
 
 
-def read_initiative_manifest(source, *, raw=None, auto_waiting=False):
+def read_initiative_manifest(source, *, raw=None, auto_waiting=False, stacked_parent_slice=None):
     try:
         raw = Path(source).read_bytes() if raw is None else raw
         if len(raw) > 1024 * 1024:
@@ -5593,7 +5685,9 @@ def read_initiative_manifest(source, *, raw=None, auto_waiting=False):
         if item["state"] != "ready":
             continue
         for dependency in item["depends_on"]:
-            if slices[dependency]["state"] != "delivered" and not auto_waiting:
+            stacked_ready = (stacked_parent_slice is not None and dependency == stacked_parent_slice
+                             and slices[dependency]["state"] in {"ready", "building", "delivered"})
+            if slices[dependency]["state"] != "delivered" and not auto_waiting and not stacked_ready:
                 fail(f"ready slice {identifier} dependency is not delivered: {dependency}")
         for dependency in contexts[item["context"]]["depends_on"]:
             if contexts[dependency]["status"] not in {"ready", "building", "delivered"}:
@@ -5883,10 +5977,10 @@ def initiative_deferred_selectors(identifier, item, statements, contexts, slices
     return sorted(documents, key=lambda entry: entry["path"])
 
 
-def initiative_receipt(source, slice_id, root=None, *, committed=None, auto_waiting=False):
+def initiative_receipt(source, slice_id, root=None, *, committed=None, auto_waiting=False, stacked_parent_slice=None):
     raw = git(root, "show", f"{committed}:{source}").stdout.encode() if committed is not None else None
     value, statements, contexts, slices, release_groups, digest = read_initiative_manifest(
-        source, raw=raw, auto_waiting=auto_waiting)
+        source, raw=raw, auto_waiting=auto_waiting, stacked_parent_slice=stacked_parent_slice)
     item = slices.get(slice_id)
     if item is None:
         fail(f"unknown Initiative slice: {slice_id}")
@@ -8374,7 +8468,7 @@ def registration_lock(root, args):
 
 
 def start_cycle(root, args, plan, git_env=None, discovery_import=None, initiative=None, initiative_approval=None,
-                follow_up=None, auto_base=None, approved_comparison=None):
+                follow_up=None, auto_base=None, approved_comparison=None, stacked_on=None):
     require_native_checkout(root, args)
     forge = forgejo_selection(args)
     if forge is not None:
@@ -8419,7 +8513,7 @@ def start_cycle(root, args, plan, git_env=None, discovery_import=None, initiativ
         if pre_cycle_ahead != [discovery_import["commit"]]:
             fail("Discovery import is not the exact initial cycle commit")
         pre_cycle_ahead = []
-    elif pre_cycle_ahead and args.delivery_intent != "draft_pr":
+    elif pre_cycle_ahead and args.delivery_intent != "draft_pr" and stacked_on is None:
         fail("unknown commits are ahead of upstream; reconcile them before registration")
     protected_base_branch = args.base_branch
     if git(root, "check-ref-format", "--branch", protected_base_branch, check=False).returncode:
@@ -8480,13 +8574,14 @@ def start_cycle(root, args, plan, git_env=None, discovery_import=None, initiativ
                 protected_base_branch, follow_up["published_head"])
             if current != follow_up:
                 fail("follow-up native identity changed after import")
-        if pre_cycle_ahead and (not published_head or published_head[0] != git(root, "rev-parse", "HEAD").stdout.strip()):
+        if pre_cycle_ahead and stacked_on is None and (not published_head or published_head[0] != git(root, "rev-parse", "HEAD").stdout.strip()):
             fail("pre-cycle commits are not published on the feature branch")
         delivery = {
             "upstream": current_upstream, "remote": delivery_remote,
             "branch": current_branch, "base_branch": protected_base_branch, "base_head": base_head,
             **({"published_feature_head": published_head[0]} if published_head else {}),
             **({"follow_up": follow_up} if follow_up is not None else {}),
+            **({"stacked_on": stacked_on} if stacked_on is not None else {}),
             "github": {"host": "github.com", "account": account, "repository": repository},
             "lock_id": delivery_lock_id(
                 (remote_destination(root, current_upstream).get("push_url")
@@ -8495,12 +8590,15 @@ def start_cycle(root, args, plan, git_env=None, discovery_import=None, initiativ
             ),
         }
     else:
-        if delivery_branch == protected_base_branch:
+        if delivery_branch == protected_base_branch and stacked_on is None:
             fail("direct delivery to the protected base branch requires draft_pr")
         delivery = {"upstream": current_upstream, "remote": delivery_remote,
-                    "branch": delivery_branch, "protected_base_branch": protected_base_branch,
+                    "branch": current_branch if stacked_on is not None else delivery_branch,
+                    "protected_base_branch": protected_base_branch,
+                    **({"base_branch": protected_base_branch, "stacked_on": stacked_on} if stacked_on is not None else {}),
                     "lock_id": delivery_lock_id(
-            remote_destination(root, current_upstream).get("push_url"), remote_branch=delivery_branch
+            remote_destination(root, current_upstream).get("push_url"),
+            remote_branch=current_branch if stacked_on is not None else delivery_branch
         )}
     schema_version = 6 if forge is not None else 5
     worktree_details = {"id": worktree_id(root), "locator": {"root": "cycle_worktree", "path": "."},
@@ -8716,7 +8814,7 @@ def verify_discovery_import(root, record):
                 fail("Discovery import blob identity changed")
 
 
-def initiative_launch_plan(source, authority, receipt, plan, target, args, follow_up=None):
+def initiative_launch_plan(source, authority, receipt, plan, target, args, follow_up=None, stacked_on=None):
     result = initiative_import_plan(source, authority, receipt, plan, target, args)
     if getattr(args, "integration_mode", "inherit") != "inherit":
         result["integration_mode"] = args.integration_mode
@@ -8730,6 +8828,9 @@ def initiative_launch_plan(source, authority, receipt, plan, target, args, follo
     result["delivery_digest"] = initiative_delivery_digest(source, target, args, receipt)
     if follow_up is not None:
         result["follow_up"] = follow_up
+    if stacked_on is not None:
+        result["stacked_on"] = stacked_on
+        result["base_head"] = stacked_on["parent_head"]
     return result
 
 
@@ -9009,22 +9110,24 @@ def command_begin(args, *, auto_launch=None):
         return begin_registration(args, auto_launch=auto_launch)
 
 
-def begin_upstream(root, args, *, comparison_remote=None):
+def begin_upstream(root, args, *, comparison_remote=None, stacked_on=None):
     """Diagnose tracking without changing it or guessing a remote."""
     target = upstream(root)
     remote, remote_branch = configured_upstream(root)
     follow_up = args.follow_up_pr is not None
     expected_branch = branch(root) if follow_up else args.base_branch
+    allowed_branches = ({args.base_branch, stacked_on["parent_branch"]}
+                        if stacked_on is not None and not follow_up else {expected_branch})
     role = "published feature" if follow_up else "comparison base"
     expected_remote = comparison_remote or (remote if remote and remote != "." else None)
     expected = f"{expected_remote}/{expected_branch}" if expected_remote else f"a verified remote's {expected_branch} branch"
     remedy = "; verify the remote and set the task branch upstream before retrying"
     if not target or not remote or not remote_branch or remote == ".":
         fail(f"missing {role} upstream; expected {expected}{remedy}")
-    if ((comparison_remote is not None and (remote, remote_branch) != (comparison_remote, expected_branch))
+    if ((comparison_remote is not None and (remote != comparison_remote or remote_branch not in allowed_branches))
             or (follow_up and (remote_branch != expected_branch or remote_branch == args.base_branch))
             or (not follow_up and (args.delivery_intent == "draft_pr" or forgejo_selection(args) is not None)
-                and remote_branch != expected_branch)):
+                and remote_branch not in allowed_branches)):
         fail(f"wrong {role} upstream; expected {expected}{remedy}")
     return target, remote, remote_branch
 
@@ -9096,6 +9199,10 @@ def begin_registration(args, *, auto_launch=None):
         fail("context must be a simple bounded-context name")
     initiative_values = (args.initiative_manifest, args.initiative_slice, args.initiative_digest)
     follow_up_number = getattr(args, "follow_up_pr", None)
+    stacked_parent_id = getattr(args, "stacked_on", None)
+    if stacked_parent_id is not None and (follow_up_number is not None or auto_launch is not None):
+        fail("--stacked-on cannot be combined with --follow-up-pr or Initiative Auto")
+    stacked_on = resolve_stacked_parent(source, stacked_parent_id, args.base_branch) if stacked_parent_id is not None else None
     discovery_reuse = getattr(args, "discovery_approval", None)
     review_discovery = getattr(args, "review_discovery", False)
     if review_discovery or discovery_reuse is not None:
@@ -9166,7 +9273,8 @@ def begin_registration(args, *, auto_launch=None):
         initiative_source = repo_root(args.initiative_source) if args.initiative_source else source
         initiative = initiative_receipt(
             initiative_source / args.initiative_manifest, args.initiative_slice, initiative_source,
-            auto_waiting=auto_launch is not None or review_discovery)
+            auto_waiting=auto_launch is not None or review_discovery,
+            stacked_parent_slice=stacked_on["parent_slice_id"] if stacked_on is not None else None)
         initiative["manifest_path"] = args.initiative_manifest
         if initiative["manifest_digest"] != args.initiative_digest:
             fail("Initiative manifest changed after approval")
@@ -9236,7 +9344,7 @@ def begin_registration(args, *, auto_launch=None):
         if git(source, "check-ref-format", "--branch", args.base_branch, check=False).returncode:
             fail("invalid protected base branch")
         comparison_remote = "origin"
-    target, remote, remote_branch = begin_upstream(source, args, comparison_remote=comparison_remote)
+    target, remote, remote_branch = begin_upstream(source, args, comparison_remote=comparison_remote, stacked_on=stacked_on)
     normalize_begin_delivery(source, args, remote_branch)
     if plain_follow_up and not repository_equal(args.github_repository, args.expected_repository):
         fail("follow-up expected repository does not match the configured GitHub repository")
@@ -9268,7 +9376,7 @@ def begin_registration(args, *, auto_launch=None):
     discovery_scope = None
     auto_proof = None
     if initiative is not None:
-        launch_plan = initiative_launch_plan(source, initiative_source, initiative, plan, target, args, follow_up)
+        launch_plan = initiative_launch_plan(source, initiative_source, initiative, plan, target, args, follow_up, stacked_on)
         if auto_launch is not None:
             launch_plan["initiative_grant_digest"] = integration_lifecycle_owner().hex_value(auto_launch.grant_digest)
         if review_discovery or discovery_reuse is not None:
@@ -9295,7 +9403,7 @@ def begin_registration(args, *, auto_launch=None):
             auto_proof = auto_launch.verify_registration(source, launch_plan, launch_digest)
     elif getattr(args, "preflight", False) and follow_up is None:
         fail("launch preflight requires an Initiative")
-    elif ahead(source, target):
+    elif ahead(source, target) and stacked_on is None:
         fail("unknown commits are ahead of upstream; reconcile them before begin")
     elif getattr(args, "preflight", False):
         print(json.dumps(plain_follow_up_report(source, args, remote_branch, follow_up), sort_keys=True))
@@ -9355,7 +9463,8 @@ def begin_registration(args, *, auto_launch=None):
     worktree = source.resolve()
     if resolved_active_path(worktree, bindings=False).exists():
         fail("an active cycle already exists; inspect its native checkout before registration")
-    if git(source, "rev-parse", "HEAD").stdout.strip() != git(source, "rev-parse", target).stdout.strip():
+    expected_base = stacked_on["parent_head"] if stacked_on is not None else git(source, "rev-parse", target).stdout.strip()
+    if git(source, "rev-parse", "HEAD").stdout.strip() != expected_base:
         fail("registration requires a checkout at the configured upstream base")
     initiative_approval = None
     approved_comparison = None
@@ -9398,7 +9507,9 @@ def begin_registration(args, *, auto_launch=None):
         fresh_plan = read_plan(args.plan, args.expected_plan_digest)
         require_native_checkout(source, args)
         current = initiative_receipt(initiative_source / args.initiative_manifest,
-                                     args.initiative_slice, initiative_source, auto_waiting=auto_launch is not None)
+                                     args.initiative_slice, initiative_source,
+                                     auto_waiting=auto_launch is not None,
+                                     stacked_parent_slice=stacked_on["parent_slice_id"] if stacked_on is not None else None)
         current["manifest_path"] = args.initiative_manifest
         require_repository_home(source, initiative["repository"])
         require_repository_home(initiative_source, initiative["coordinator_repository"])
@@ -9423,7 +9534,7 @@ def begin_registration(args, *, auto_launch=None):
             fetch_github_branch(source, remote, current_url, args.base_branch, delivery_env)
             if git(source, "rev-parse", f"refs/remotes/{remote}/{args.base_branch}").stdout.strip() != fresh_follow_up["observed_base"]:
                 fail("follow-up default changed during confirmation")
-        fresh_launch = initiative_launch_plan(source, initiative_source, current, fresh_plan, target, args, fresh_follow_up)
+        fresh_launch = initiative_launch_plan(source, initiative_source, current, fresh_plan, target, args, fresh_follow_up, stacked_on)
         if auto_launch is not None:
             auto_launch.verify_scope(source, initiative_source, args.initiative_manifest, current, args.base_branch)
             fresh_launch["initiative_grant_digest"] = integration_lifecycle_owner().hex_value(auto_launch.grant_digest)
@@ -9484,7 +9595,7 @@ def begin_registration(args, *, auto_launch=None):
                           discovery_import=discovery_import, initiative=initiative,
                           initiative_approval=initiative_approval, follow_up=follow_up,
                           auto_base=launch_plan["base_head"] if auto_launch is not None else None,
-                          approved_comparison=approved_comparison)
+                          approved_comparison=approved_comparison, stacked_on=stacked_on)
     print(json.dumps({
         "cycle_id": record["cycle_id"], "branch": branch_name,
         "worktree": str(worktree), "upstream": target,
@@ -24379,6 +24490,15 @@ def deliver_draft_pr(root, record, env=None, publication=None):
     github = delivery["github"]
     env = env or github_environment(github["account"])
     follow_up = validate_follow_up(root, record)
+    stacked_on = validate_stacked_on(root, record)
+    pr_base_branch = delivery["base_branch"]
+    if stacked_on is not None and delivery.get("upstream") == f"{delivery['remote']}/{stacked_on['parent_branch']}":
+        parent_open = github_json(
+            root, env, "pr", "list", "--repo", github["repository"],
+            "--head", stacked_on["parent_branch"], "--state", "open", "--limit", "5", "--json", "number",
+        )
+        if isinstance(parent_open, list) and parent_open:
+            pr_base_branch = stacked_on["parent_branch"]
     mode = publication.mode if publication else integration_publication_mode(root, record)
     ready = mode in {"pr", "ordinary", "admin"}
     if follow_up is not None:
@@ -24416,7 +24536,7 @@ def deliver_draft_pr(root, record, env=None, publication=None):
         title = f"{record['cycle_id']}: {record['context']} improvement"
         body = "Automated DBSCTR improvement. Human review and merge are required."
         command = ["gh", "pr", "create", "--repo", github["repository"],
-            "--base", delivery["base_branch"], "--head", head, "--title", title, "--body", body]
+            "--base", pr_base_branch, "--head", head, "--title", title, "--body", body]
         if not ready:
             command.append("--draft")
         with publication.claim("create") if publication else contextlib.nullcontext() as before_issue:
@@ -24439,7 +24559,7 @@ def deliver_draft_pr(root, record, env=None, publication=None):
                 or pull_request.get("url") != f"https://github.com/{github['repository']}/pull/{pull_request.get('number')}"):
             fail("publication pull request has a different repository, identity or head")
     if (not isinstance(pull_request, dict) or pull_request.get("state") != "OPEN"
-            or pull_request.get("baseRefName") != delivery["base_branch"]
+            or pull_request.get("baseRefName") not in {pr_base_branch, delivery["base_branch"]}
             or pull_request.get("headRefName") != delivery["branch"]
             or not isinstance(pull_request.get("headRepositoryOwner"), dict)
             or pull_request["headRepositoryOwner"].get("login") != owner
@@ -33340,6 +33460,8 @@ def parser():
     begin.add_argument("--github-repository")
     begin.add_argument("--follow-up-pr", type=int,
                        help="explicit existing same-repository GitHub Initiative PR follow-up")
+    begin.add_argument("--stacked-on",
+                       help="completed or published parent cycle ID on whose tip this dependent cycle stacks")
     begin.add_argument("--forge-provider")
     begin.add_argument("--forge-origin")
     begin.add_argument("--forge-repository")
