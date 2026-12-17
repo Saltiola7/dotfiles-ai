@@ -64,6 +64,16 @@ def test_stock_permission_engine_respects_native_role_boundaries(tmp_path, proje
         ["build", "dbsctrctl session-relay\tsend --to ses_fixture --request r1 --purpose fixture", ["ask"]],
         ["build", "dbsctrctl  draft-worker-batch   build --grant fixture", ["ask"]],
         ["build-claude", "dbsctrctl initiative-auto\tresume --grant fixture", ["ask"]],
+        # The opencode run ask, with the spacing variants, for each family the template rules reach.
+        ["build", "opencode run --agent build", ["ask"]],
+        ["build", "opencode  run --agent build", ["ask"]],
+        ["build-claude", "opencode run --agent build", ["ask"]],
+        # swarm answers as Plan does for every command Plan already has a case for.
+        ["swarm", "dbsctrctl status --json", ["allow"]],
+        ["swarm", "dbsctrctl session-relay search relay", ["allow"]],
+        ["swarm", "dbsctrctl session-relay send --to ses_fixture --request r1 --purpose fixture", ["deny"]],
+        ["swarm", "dbsctrctl start --cycle-id fixture", ["deny"]],
+        ["swarm", "dbsctrctl draft-worker-batch build --grant fixture", ["deny"]],
         ["build", "dbsctrctl session-relay send --to ses_fixture --request r1 --purpose fixture", ["ask"]],
         ["build", "dbsctrctl session-relay search relay", ["allow"]],
         ["plan", "dbsctrctl session-relay search relay", ["allow"]],

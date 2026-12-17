@@ -99,8 +99,9 @@ configuration, one shell-backed helper and their tests.
 
 - **The model changes for every Plan conversation** at the next service
   start. The previous model stays selectable by name.
-- **`swarm` cannot delegate.** It holds no helper rules. Coordinating means
-  preparing documents and handing them to a session that may act.
+- **`swarm` cannot delegate writing.** It holds Plan's helper rules and no
+  discovery-writer rule. Coordinating means preparing documents and handing
+  them to a session that may act.
 - **A home needs Herdr.** Without it the command reports references only.
 - **An installed legacy copy outlives its selection** until the rollout
   removes it, after checking which sessions bind it.

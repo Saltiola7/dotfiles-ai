@@ -65,7 +65,7 @@
     },
 {{- /* RHEL target without personal AI (INT-097): OpenAI defaults become Vertex Claude when Vertex is configured. */ -}}
 {{- $vertexOnly := and .dotfiles_ai.remote_user_environment.enabled (not .dotfiles_ai.personal_ai.enabled) $vertex.binding.project }}
-{{- $buildModel := "openai/gpt-6.2-sol" }}{{ $rndModel := "openai/gpt-6.2-astra" }}
+{{- $buildModel := "openai/gpt-6.2-sol" }}{{ $rndModel := "openai/gpt-6.3-astra" }}
 {{- $defaultModel := .dotfiles_ai.opencode.default_model }}{{ $smallModel := .dotfiles_ai.opencode.small_model }}
 {{- if $vertexOnly }}
 {{- $buildModel = "google-vertex/claude-opus-5-5@default" }}{{ $rndModel = "google-vertex/claude-opus-5-5@default" }}
@@ -181,7 +181,8 @@
           "*dbsctrctl*draft-worker-batch*build*": "ask",
           "*dbsctrctl*initiative-auto*start*": "ask",
           "*dbsctrctl*initiative-auto*resume*": "ask",
-          "*dbsctrctl*session-relay*send*": "ask"
+          "*dbsctrctl*session-relay*send*": "ask",
+          "*opencode*run*": "ask"
         },
         "1password_*": "ask",
         "task": { "*": "deny", "general": "allow", "explore": "allow", "scout": "allow", "discovery-writer": "allow" }
@@ -201,7 +202,8 @@
           "*dbsctrctl*draft-worker-batch*build*": "ask",
           "*dbsctrctl*initiative-auto*start*": "ask",
           "*dbsctrctl*initiative-auto*resume*": "ask",
-          "*dbsctrctl*session-relay*send*": "ask"
+          "*dbsctrctl*session-relay*send*": "ask",
+          "*opencode*run*": "ask"
         },
         "task": { "*": "deny", "general": "allow", "explore": "allow", "scout": "allow", "discovery-writer": "allow" }
       }
@@ -211,6 +213,76 @@
       "variant": "max",
       "permission": {
         "edit": "deny",
+        "bash": {
+          "*": "ask",
+          "*dbsctrctl *": "deny",
+          "*dbsctr-rnd*": "deny",
+          "*dbsctrctl status*": "allow",
+          "*dbsctrctl audit*": "allow",
+          "*dbsctrctl inspect*": "allow",
+          "*dbsctrctl initiative-check*": "allow",
+          "*dbsctrctl initiative-receipt*": "allow",
+          "dbsctrctl draft-worker-batch preview *": "allow",
+          "*dbsctrctl workspace-remove-check*": "allow",
+          "*dbsctrctl session-relay search*": "allow",
+          "*dbsctrctl session-relay task*": "allow",
+          "*dbsctrctl session-relay status*": "allow",
+          "*wt *": "deny",
+          "*wt list*": "allow",
+          "*wt *--config*": "deny",
+          "*wt *--no-hooks*": "deny",
+          "*wt *--force*": "deny",
+          "*wt *--clobber*": "deny",
+          "dbsctrctl attach-runtime*": "deny",
+          "*/dbsctrctl attach-runtime*": "deny",
+          "env *dbsctrctl attach-runtime*": "deny",
+          "command *dbsctrctl attach-runtime*": "deny",
+          "dbsctrctl phase-span*": "deny",
+          "*/dbsctrctl phase-span*": "deny",
+          "env *dbsctrctl phase-span*": "deny",
+          "command *dbsctrctl phase-span*": "deny",
+          "dbsctrctl execution-benchmark*": "deny",
+          "*/dbsctrctl execution-benchmark*": "deny",
+          "env *dbsctrctl execution-benchmark*": "deny",
+          "command *dbsctrctl execution-benchmark*": "deny",
+          "dbsctrctl execution-dag*": "deny",
+          "*/dbsctrctl execution-dag*": "deny",
+          "env *dbsctrctl execution-dag*": "deny",
+          "command *dbsctrctl execution-dag*": "deny",
+          "dbsctrctl reconcile-target*": "deny",
+          "*/dbsctrctl reconcile-target*": "deny",
+          "env *dbsctrctl reconcile-target*": "deny",
+          "command *dbsctrctl reconcile-target*": "deny",
+          "acli *": "deny",
+          "*/acli *": "deny",
+          "env *acli *": "deny",
+          "command *acli *": "deny",
+          "acli jira auth status*": "allow",
+          "acli jira workitem view *": "allow",
+          "acli jira workitem search *": "ask",
+          "acli jira workitem comment list *": "allow",
+          "acli *&*": "deny",
+          "acli *;*": "deny",
+          "acli *|*": "deny",
+          "acli *>*": "deny",
+          "acli *<*": "deny",
+          "acli *$(*": "deny",
+          "acli *`*": "deny",
+          "acli *\n*": "deny",
+          "acli jira workitem search *--paginate*": "deny",
+          "acli jira workitem search *--web*": "deny",
+          "acli jira workitem search -w*": "deny",
+          "acli jira workitem search * -w*": "deny",
+          "acli jira workitem search *--filter*": "deny"
+        },
+        "task": { "*": "deny", "explore": "allow", "scout": "allow" }
+      }
+    },
+    "swarm": {
+      "model": {{ $rndModel | toJson }},
+      "variant": "max",
+      "permission": {
+        "edit": { "*": "deny", "docs/**": "allow" },
         "bash": {
           "*": "ask",
           "*dbsctrctl *": "deny",

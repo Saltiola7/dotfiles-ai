@@ -15,6 +15,7 @@ permission:
     "*dbsctrctl*initiative-auto*start*": ask
     "*dbsctrctl*initiative-auto*resume*": ask
     "*dbsctrctl*session-relay*send*": ask
+    "*opencode*run*": ask
   task:
     "*": deny
     explore-openai: allow

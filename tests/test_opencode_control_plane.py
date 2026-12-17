@@ -502,9 +502,27 @@ def test_provider_and_primary_contracts():
     assert config["model"] == "openai/gpt-6-astra"
     assert config["agent"]["build"]["model"] == "openai/gpt-6.2-sol"
     assert config["agent"]["build"]["variant"] == "medium"
-    assert config["agent"]["plan"]["model"] == "openai/gpt-6.2-astra"
+    assert config["agent"]["plan"]["model"] == "openai/gpt-6.3-astra"
     assert config["agent"]["plan"]["variant"] == "max" and config["small_model"] == "openai/gpt-6-luna"
     assert {"effect": "deny", "action": "provider.use", "resource": "anthropic"} in config["experimental"]["policies"]
+
+
+def test_swarm_primary_mirrors_plan_and_build_asks_before_opencode_run():
+    config = rendered_config()
+    agents = config["agent"]
+    swarm, plan = agents["swarm"], agents["plan"]
+    assert swarm["model"] == plan["model"] == "openai/gpt-6.3-astra"
+    assert swarm["variant"] == plan["variant"] == "max"
+    assert swarm["permission"]["edit"] == {"*": "deny", "docs/**": "allow"}
+    assert swarm["permission"]["bash"] == plan["permission"]["bash"]
+    assert swarm["permission"]["task"] == plan["permission"]["task"]
+    for name in ("build", "build-rnd"):
+        rules = agents[name]["permission"]["bash"]
+        assert rules["*opencode*run*"] == "ask"
+        assert list(rules).index("*opencode*run*") > list(rules).index("*dbsctrctl*session-relay*send*")
+    for name in ("build-gpt.md", "build-claude.md"):
+        text = (OC / "agents" / name).read_text()
+        assert text.index('"*opencode*run*": ask') > text.index('"*dbsctrctl*session-relay*send*": ask')
 
 
 def test_managed_compaction_preserves_recent_context():
@@ -661,7 +679,7 @@ def test_primary_external_access_preserves_lifecycle_permissions():
                   ("begin", "start", "reconcile-target", "phase-span", "execution-benchmark", "execution-dag")},
                  **{command: "ask" for command in
                     ("*dbsctrctl*draft-worker-batch*build*", "*dbsctrctl*initiative-auto*start*",
-                     "*dbsctrctl*initiative-auto*resume*", "*dbsctrctl*session-relay*send*")}},
+                     "*dbsctrctl*initiative-auto*resume*", "*dbsctrctl*session-relay*send*", "*opencode*run*")}},
         "1password_*": "ask", "task": {"*": "deny", "general": "allow", "explore": "allow",
                                           "scout": "allow", "discovery-writer": "allow"}}
     centralized = json.loads(json.dumps(DATA))
