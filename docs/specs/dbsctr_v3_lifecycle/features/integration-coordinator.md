@@ -303,7 +303,10 @@ the commit from Git pruning.
    `unavailable / fetch_failed`; preserve any existing selection. An origin
    remote that cannot be read is the same outage for either checkpoint
    version: nothing is closed, every land answer carries the member
-   position as that answer does, and status reports `unavailable`. A v1
+   position as that answer does, read while the batch lock is still held so
+   that no later landing can change it, and status reports `unavailable`.
+   For a closed claim that position is the cursor past the last member, as
+   the closed state answer gives, and it names no waiting member. A v1
    sealed recovery without an origin is outside this rule and still
    exits with an error.
 2. Key the selection by checkpoint digest and zero-based position. On first
