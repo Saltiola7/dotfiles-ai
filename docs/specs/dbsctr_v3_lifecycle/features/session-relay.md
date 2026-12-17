@@ -86,6 +86,24 @@ retained activation and its named scope. A legacy grant gains no route.
 Use the same service step for authorized delivery and reconnect; never
 translate a preview, digest, model response or command line into consent.
 
+`session-relay send --to SESSION --request KEY --purpose NAME [--from SESSION]`
+sends one message from standard input to one verified top-level session, and
+only in Build after OpenCode's permission prompt. It refuses a fork, a busy
+or queued recipient, a used request key, a saved allow for the command
+itself, and a read-back that differs from what was posted. It posts once and
+returns one receipt. Its metadata carries authority `none`. The sender is
+caller-supplied and unauthenticated. The
+[permission contract](../../../initiatives/native-slice-builders/WORKER-PERMISSION.md)
+owns the rules; the [control-plane specification](../../opencode_control_plane/features/worker-permission.md)
+states the implementation.
+
+An operator answer of `always` is saved by the runtime for the whole
+repository project, across its worktrees. The helper lists saved permissions
+and removes one by ID through two admitted routes, and does nothing else
+with them. A dispatch command in supervised mode refuses while a saved
+allow matches it. The end of a grant removes every matching one and reports
+each outcome; a failure is reported and never described as removed.
+
 ## Visual Evidence
 
 **What survives a disconnected conversation?** Lifecycle maintains this
@@ -98,8 +116,11 @@ table with the native and private journal contracts.
 | Claimed → queued → consumed | Check explicit session and message IDs, user type, delivery, `payload.text` and metadata in the inbox. After departure require the exact session-scoped message GET, matching ID, top-level text and metadata. A conflicting session fails. A POST alone proves neither step. |
 | Consumed → zero or more updates → one terminal | Require a completed, explicitly correlated producer response from its exact session at the right revision. Store evidence by reference. Coalesce progress, retain questions and blockers, and fence conflicting sequences or terminal outcomes transactionally. |
 | Exchange → at most one digest | Summarize results and omissions privately, reserve and verify the origin delivery like a request. Reconnect reads current facts. Never answer an acknowledgement. |
+| Ordinary send → one receipt | One verified top-level recipient, idle with an empty inbox, a never-used request key and no saved allow for the command. One post, then an exact read-back of text and metadata. Creates no journal, grant or reservation. |
 
-**Text Equivalent.** A private reservation precedes every send. Read native
+**Text Equivalent.** A private reservation precedes every managed send. An
+ordinary send has none: the operator's answer to OpenCode's prompt is its
+whole authority, and it carries none forward. Read native
 pages newest first until the request or the previous scan boundary. Keep
 candidate message IDs by the decoded JSON `request` field. An evidence
 reference to another request cannot answer it. Verify exact replies oldest

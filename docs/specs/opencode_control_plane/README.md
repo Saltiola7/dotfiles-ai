@@ -105,6 +105,14 @@ through the existing relay and preview one scoped question without sending. The
 stays canonical; `worker-permission` owns sending and ordinary routing, and no
 permission changes here.
 
+**WORKER-PERMISSION:** The [worker permission specification](features/worker-permission.md)
+sets the commands that create worker sessions, and the ordinary send, to `ask` in
+Build, and lets Plan run the three read-only relay lookups. The helper command
+`dbsctrctl session-relay send` delivers one scoped message to one verified session
+after OpenCode's prompt. A remembered allow ends with its grant, and supervised mode
+refuses while one matches. The live prompt is exercised by the paired Linux
+rollout, not in source.
+
 **SSD-OPENCODE-PREFERENCES-1 completion evidence:** Managed native `cli.json`
 binds Tab/Shift+Tab to forward/reverse agent cycling. Chrome DevTools 1.10.1 and
 Playwright MCP 0.0.83 are declared disabled under `mcp.servers`, available through
