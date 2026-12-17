@@ -153,11 +153,13 @@ async def _lane(container: Container, command: list[str], environment: dict[str,
     lane, exit_code = await _exec(lane, as_lane_user(command, sandbox=privileged), privileged=privileged)
     stdout, stderr = await lane.stdout(), await lane.stderr()
     if scratch is not None:
-        # Root sweeps: sandboxes leave files owned by other ids.
-        container, swept = await _exec(container, SWEEP, privileged=privileged)
+        # Root sweeps: sandboxes leave files owned by other ids. The sweep is chained on the lane's
+        # own container, so the container returned here carries what the lane wrote (executor
+        # run 7, 2026-12-17: the check passed and the evidence export found no results).
+        lane, swept = await _exec(lane, SWEEP, privileged=privileged)
         if swept and not exit_code:
             raise CheckFailed(f"the scratch sweep after the lane exited {swept}")
-    return container, exit_code, stdout, stderr
+    return lane, exit_code, stdout, stderr
 
 
 async def _require(name: str, exit_code: int, stdout: str, stderr: str) -> None:

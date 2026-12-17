@@ -502,16 +502,26 @@ def staged(monkeypatch):
             return Tree(f"{self.path}/{name}".lstrip("/"))
 
     class Flow:
-        """A Container: every chained call is recorded and returns the same stand-in."""
+        """A Container: every chained call is recorded once, in one shared log, and returns a new
+        stand-in that remembers the call that made it, so a test can follow one chain. A flat log
+        shows that a call happened, never what it was chained on."""
 
-        def __init__(self):
-            self.calls = []
+        def __init__(self, calls, made_by=None, parent=None):
+            self.calls, self.made_by, self.parent = calls, made_by, parent
 
         def __getattr__(self, method):
             def call(*args, **kwargs):
                 self.calls.append((method, args, kwargs))
-                return self
+                return Flow(self.calls, (method, args, kwargs), self)
             return call
+
+        def chain(self):
+            """The calls that led here, from the root."""
+            calls, node = [], self
+            while node.made_by is not None:
+                calls.append(node.made_by)
+                node = node.parent
+            return calls[::-1]
 
         @staticmethod
         async def exit_code():
@@ -522,7 +532,7 @@ def staged(monkeypatch):
 
         stderr = stdout
 
-    container = Flow()
+    container = Flow([])
     volumes = []
 
     async def default_platform():
@@ -668,3 +678,24 @@ def test_the_dependency_cache_is_mounted_where_the_lane_user_can_stat_it(staged,
     environments = [*toolchain.base_environment().values(), *toolchain.base_environment(),
                     *toolchain.lane_environment("a" * 64, 0)]
     assert toolchain.UV_CACHE_ENV not in environments and toolchain.UV_CACHE not in environments
+
+
+def test_the_results_of_a_lane_are_in_the_container_it_hands_back(staged, toolchain):
+    """Executor run 7 (2026-12-17): the check passed and the evidence export found no results. The
+    sweep after the lane had been chained on the container from before the lane, and that earlier
+    container was what the lane returned. The results a lane writes must be in the container the
+    lane hands back, and the export must read from that chain."""
+    main, container, _, _ = staged
+    stage = asyncio.run(main._stage())
+    lane_command = toolchain.as_lane_user(toolchain.partition_command(*[stage["identity"][key] for key in (
+        "repository", "commit", "run_id", "attempt", "snapshot_sha256")], 0), sandbox=True)
+    returned = asyncio.run(main._partition(0, stage))
+    execs = [list(args[0]) for method, args, _ in returned.chain() if method == "with_exec"]
+    assert execs[-3:] == [[*toolchain.INIT_ARGS, *toolchain.PREPARE, "sweep", "7-1"],
+                          [*toolchain.INIT_ARGS, *lane_command], [*toolchain.INIT_ARGS, *toolchain.SWEEP]], (
+        "on the chain the lane returns: the preparation, the lane, then the sweep")
+    exported = asyncio.run(main.DotfilesCi().partition(0))
+    tail = [(method, args) for method, args, _ in exported.chain()][-2:]
+    assert tail == [("with_exec", ([*toolchain.INIT_ARGS, *toolchain.SWEEP],)),
+                    ("directory", (f"{toolchain.RESULTS}/{toolchain.artifact_name(0)}",))], (
+        "the export reads the results from the chain that ends with the lane and its sweep")
