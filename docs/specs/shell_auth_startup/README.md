@@ -118,7 +118,8 @@ and exact live restoration remain separate operation evidence.
 
 ## Pacing cancellation contract
 
-Given a paced launch acquiring the shared native `shlock`, when SIGINT or
+Given a paced launch acquiring the shared native startup lock, through `shlock`
+on macOS or the in-process `flock` of the same lock file on Linux, when SIGINT or
 SIGTERM arrives after lock creation but before acquisition returns, cancellation
 is deferred until the helper records whether it owns the lock. The existing
 owner-checked cleanup must release its own lock before returning the signal exit

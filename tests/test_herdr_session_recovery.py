@@ -1,3 +1,4 @@
+import fcntl
 import json
 import os
 import runpy
@@ -570,6 +571,43 @@ def test_pacing_cancellation_during_lock_acquisition(tmp_path, monkeypatch, sign
         assert signal.pthread_sigmask(signal.SIG_BLOCK, []) == original_mask
         if acquired:
             assert not lock.exists(), "cancelled acquisition retained owned lock"
+        else:
+            assert lock.read_text() == "other-owner"
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+        signal.pthread_sigmask(signal.SIG_SETMASK, original_mask)
+
+
+@pytest.mark.skipif(sys.platform == "darwin",
+                    reason="the native flock path is the Linux acquisition boundary; darwin is covered above")
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+@pytest.mark.parametrize("acquired", [True, False])
+def test_pacing_cancellation_during_native_lock_acquisition(tmp_path, monkeypatch, signum, acquired):
+    script = runpy.run_path(str(SCRIPT))
+    monkeypatch.setenv("DOTFILES_AI_STATE_ROOT", str(tmp_path))
+    lock = tmp_path / "herdr/opencode-startup.lock"
+    previous = {number: signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM)}
+    original_mask = signal.pthread_sigmask(signal.SIG_BLOCK, [])
+    real_flock = fcntl.flock
+
+    def flock(*args, **kwargs):
+        # Model a cancel arriving after the lock file exists and before this owner is recorded.
+        assert lock.exists()
+        lock.write_text(str(os.getpid()) if acquired else "other-owner")
+        os.kill(os.getpid(), signum)
+        if not acquired:
+            raise BlockingIOError()
+        return real_flock(*args, **kwargs)
+
+    monkeypatch.setattr(fcntl, "flock", flock)
+    try:
+        with pytest.raises(SystemExit) as caught:
+            script["pace_start"](["must-not-launch"])
+        assert caught.value.code == 128 + signum
+        assert signal.pthread_sigmask(signal.SIG_BLOCK, []) == original_mask
+        if acquired:
+            assert not lock.exists(), "cancelled acquisition retained the lock it created"
         else:
             assert lock.read_text() == "other-owner"
     finally:
