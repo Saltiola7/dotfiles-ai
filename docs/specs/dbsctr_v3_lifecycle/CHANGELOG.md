@@ -1,5 +1,19 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## WORKER-PERMISSION-001 — Relay send and the launch decision
+
+For the control-plane `worker-permission` slice, the helper gains
+`session-relay send` and two launch-decision hooks. A supervised dispatch
+refuses while a saved allow matches `draft-worker-batch build`,
+`initiative-auto start` or `initiative-auto resume`, and the end of a grant
+removes every matching saved allow, reporting each outcome. The
+service-local transport admits exactly two more routes: list saved
+permissions, and remove one by ID. The benchmark fingerprint carries the new
+helper digest. Test fixtures without a native service read no remembered
+allow by default. The OpenCode control plane owns the cycle and its
+evidence. Intended delivery: the slice's draft PR to `main`, complete at
+verified merge.
+
 ## SHARED-LANDING-005 — Follow Git's ref file modes and fail closed on unreadable stores
 
 For #452, a second exact-head review of #489 left three corrections.

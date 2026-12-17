@@ -1,5 +1,28 @@
 # OpenCode Control Plane Changelog
 
+## WORKER-PERMISSION-001 — Launch decision, remembered allows and ordinary send
+
+Set the three dispatch commands and `session-relay send` to `ask` in Build,
+allow the three read-only relay lookups in Plan, and leave General denied.
+Add `dbsctrctl session-relay send`: one message from standard input to one
+verified top-level session, one post, an exact read-back and one receipt. A
+supervised launch refuses while a saved allow matches a dispatch command,
+and the end of a grant removes every matching one, reporting each outcome.
+The skill and its command now say that Plan and General read and preview,
+and that Build sends after the prompt.
+
+Discovery import `2c719316` on `a56a437c`; Build Gate Commits for the
+specification, for the rules, command, hooks and tests, and for this entry.
+Validation on the host: the full suite in four shards, 9965 passed and 96
+skipped. Nine failures were environmental. Six need `bun`, one expects `uv`
+to be absent and two follow a umask of `077`; the first seven fail the same
+way on an untouched checkout and the last two pass with the usual umask.
+Three `bun`-dependent tests were deselected as on every run here. The
+sixteen stock-engine cases for the new rules run only where the pinned core
+is selected, so required CI is their first execution. The live prompt is left
+to the paired Linux rollout. No exceptions or deployment. Intended delivery:
+draft PR to `main`, complete at verified merge.
+
 ## HANDOFF-RELAY-001 — Read-only handoff relay skill and command
 
 Add one managed skill and one thin command that find, compare and summarize
@@ -26,8 +49,9 @@ so any later edit updates the digest deliberately; they also forbid
 with one opt-in native test skipped and three `bun`-dependent tests
 deselected because this host has no `bun`; required CI covers them. Gate
 evidence ran in the evidence sandbox, where the two nested-sandbox tests of
-the publication step cannot run; they passed on the host. The skill creator's validator accepts the skill once its `trigger`
-line is removed, as for the other command-backed skills. No exceptions or
+the publication step cannot run; they passed on the host. The skill creator's
+validator accepts the skill once its `trigger` line is removed, as for the
+other command-backed skills. No exceptions or
 deployment. Intended delivery: draft PR to `main`, complete at verified
 merge. Installed catalog, selection and the second host's reader remain with
 the paired Linux rollout.
