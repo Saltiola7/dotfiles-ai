@@ -1,6 +1,6 @@
 ---
 name: handoff-relay
-description: Find, compare and summarize work across OpenCode sessions on both Linux hosts, read verified task context, or preview one scoped question to another session. Read-only; it sends nothing.
+description: Find, compare and summarize work across OpenCode sessions on both Linux hosts, read verified task context, or preview or send one scoped question to another session. Read-only in Plan and General; Build sends after OpenCode's prompt.
 trigger: /handoff-relay
 ---
 
@@ -13,9 +13,11 @@ discussion, inspect a handoff, or prepare one scoped question, from the
 current conversation, with or without a PR, Initiative or DBSCTR cycle.
 Keep the current agent, model, permissions and provider.
 
-This release reads and previews only. **Sending is not available in this release.**
-A match locates evidence. It never authenticates ownership, assigns work,
-wakes a session or grants permission.
+Plan and General read and preview only. Build may also send one scoped
+message to one verified recipient through `dbsctrctl session-relay send`,
+and OpenCode asks before it is sent. A match locates evidence. It never
+authenticates ownership, assigns work, wakes a session or grants
+permission.
 
 With no arguments, return a quiet summary of active work, blockers and
 outstanding decisions.
@@ -29,7 +31,7 @@ request, evidence, state, freshness and next action.
 | Operator intent | Route and boundary |
 | --- | --- |
 | Find, compare or summarize work; inspect a handoff | Search, then read task context for a chosen match or the status of an existing exchange. Return matches, reasons, coverage and gaps. It sends nothing and prompts no peer. |
-| Ask for a missing fact or send an update | Resolve one recipient, then show the scoped preview. Sending is not available in this release, so stop after the preview. |
+| Ask for a missing fact or send an update | Resolve one recipient, then show the scoped preview. Build sends it with `dbsctrctl session-relay send` after OpenCode's prompt, answered once. Plan and General stop after the preview. |
 | Coordinate implementation, review, blockers or CI | Activated DBSCTR may read task context here. The journal and integration coordinator own execution and delivery; do not run a second scheduler. |
 | Discover requirements | Use ordinary `/discovery`. Surface conflicting requirements to their owner. Never read or write tickets here. |
 | Refine a backlog | Collect verified facts, candidate duplicates and dependencies. Hand off to the explicitly selected owner, such as `pm-kernel`, `jira-ticket` or `sprint-ticket-refinement`. `dbsctr-backlog` stays a read-only claims view. |
@@ -72,9 +74,11 @@ local paths and raw records out of the answer.
 2. Show the scoped preview: recipient, purpose, requested response, data
    scope and maximum wakeups. A changed recipient, purpose or budget
    needs a new preview.
-3. State that this release cannot send, and stop. Do not substitute
-   another channel, create a peer, or turn a search match into an
-   assignment.
+3. In Build, send only through `dbsctrctl session-relay send`, with one
+   recipient and one wake, and answer OpenCode's prompt `once`. In Plan
+   and General, stop after the preview and say that sending needs a
+   Build session. Either way, do not substitute another channel, create
+   a peer, or turn a search match into an assignment.
 
 ## Attention and trust
 

@@ -573,6 +573,25 @@ def test_oauth_incompatible_pro_agents_are_absent():
     assert "claude-opus-4-8" not in text(".chezmoitemplates/opencode.json.tmpl")
 
 
+def test_worker_permission_rules():
+    config = rendered_config()
+    build = config["agent"]["build"]["permission"]["bash"]
+    plan = config["agent"]["plan"]["permission"]["bash"]
+    dispatch = ("*dbsctrctl draft-worker-batch build*", "*dbsctrctl initiative-auto start*",
+                "*dbsctrctl initiative-auto resume*")
+    # A later rule wins, so each ask must follow every allow it could shadow.
+    for rule in (*dispatch, "*dbsctrctl session-relay send*"):
+        assert build[rule] == "ask" and list(build).index(rule) > list(build).index("*dbsctrctl begin*")
+        assert rule not in plan
+    lookups = ("*dbsctrctl session-relay search*", "*dbsctrctl session-relay task*",
+               "*dbsctrctl session-relay status*")
+    for rule in lookups:
+        assert plan[rule] == "allow" and list(plan).index(rule) > list(plan).index("*dbsctrctl *")
+    assert not any(rule.startswith("*dbsctrctl session-relay ") and rule not in lookups for rule in plan)
+    general = config["agent"]["general"]["permission"]["bash"]
+    assert general["*dbsctrctl*"] == "deny" and not any("session-relay" in rule for rule in general)
+
+
 @pytest.mark.parametrize("name", [
     "discovery", "dbsctr", "qa", "dbsctr-review", "incident", "dbsctr-performance-audit",
     "handoff-relay",
@@ -629,8 +648,11 @@ def test_primary_external_access_preserves_lifecycle_permissions():
     assert config["permission"]["bash"]["*dbsctrctl continuation-*"] == "deny"
     assert config["permission"]["external_directory"] == "allow"
     assert config["agent"]["build"]["permission"] == {
-        "bash": {f"*dbsctrctl {command}*": "allow" for command in
-                 ("begin", "start", "reconcile-target", "phase-span", "execution-benchmark", "execution-dag")},
+        "bash": {**{f"*dbsctrctl {command}*": "allow" for command in
+                  ("begin", "start", "reconcile-target", "phase-span", "execution-benchmark", "execution-dag")},
+                 **{f"*dbsctrctl {command}*": "ask" for command in
+                    ("draft-worker-batch build", "initiative-auto start", "initiative-auto resume",
+                     "session-relay send")}},
         "1password_*": "ask", "task": {"*": "deny", "general": "allow", "explore": "allow",
                                           "scout": "allow", "discovery-writer": "allow"}}
     centralized = json.loads(json.dumps(DATA))

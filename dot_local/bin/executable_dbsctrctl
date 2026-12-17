@@ -28416,6 +28416,53 @@ def draft_batch_request(args):
             "github_account": args.github_account, "writer_agent": args.writer_agent}
 
 
+GRANT_ENDED = {"initiative_grant_inactive", "initiative_grant_revoked"}
+
+
+def require_fresh_launch_decision(root):
+    """Supervised mode never inherits a remembered allow for a dispatch command."""
+    from integration_coordinator import relay_cli
+
+    try:
+        policy = activated_workflow_policy(root)
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        fail("launch preference is unreadable; no session was started")
+    if policy is not None and workflow_policy_yolo(policy):
+        return
+    try:
+        remembered = relay_cli.dispatch_allows()
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, ImportError, sqlite3.Error,
+            subprocess.SubprocessError):
+        fail("remembered launch permission is unreadable; no session was started in supervised mode")
+    blocked = remembered["matched"] + remembered["unrecognized"]
+    if blocked:
+        fail("supervised launch is blocked by a remembered allow for a dispatch command: "
+             + ", ".join(str(row.get("id", "unrecognized")) for row in blocked)
+             + "; remove it with: opencode api permission.saved.remove --param id=<id>")
+
+
+def grant_finished(rows):
+    """Draft batch rows that leave nothing to launch: every worker terminal, or the grant ended."""
+    values = list(rows.values()) if isinstance(rows, dict) else list(rows)
+    return bool(values) and (
+        all(row.get("state") in {"delivered", "stopped", "superseded"} for row in values)
+        or any(row.get("reason") in GRANT_ENDED for row in values))
+
+
+def end_launch_decision(finished):
+    """When a grant ends, remove remembered allows for dispatch commands. Outcomes are reported, never assumed."""
+    if not finished:
+        return None
+    from integration_coordinator import relay_cli
+
+    try:
+        return relay_cli.forget_dispatch_allows()
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, ImportError, sqlite3.Error,
+            subprocess.SubprocessError):
+        return {"removed": [], "failed": [], "remaining": [], "unrecognized": [],
+                "error": "remembered launch permission could not be removed; remove it by id"}
+
+
 def command_draft_worker_batch(args):
     request, selection = None, None
     if args.action in {"preview", "accept"}:
@@ -28436,7 +28483,11 @@ def command_draft_worker_batch(args):
 
     try:
         if args.action == "build":
+            require_fresh_launch_decision(root_dir())
             result = batch.build(runtime, args.grant, now)
+            forgotten = end_launch_decision(grant_finished(result))
+            if forgotten is not None:
+                print("remembered allows: " + json.dumps(forgotten, sort_keys=True), file=sys.stderr)
         elif args.action == "scope":
             _, record = load(root_dir())
             auth = runtime.custody.read("initiative_begin", record["initiative_approval"]["authorization_digest"])
@@ -28811,6 +28862,20 @@ def relay_checkout(root, record):
 
 
 def command_session_relay(args):
+    if args.relay_action == "send":
+        # A refusal must reach the operator with its reason, not the generic read diagnostic.
+        from integration_coordinator import relay_cli
+
+        try:
+            report = relay_cli.send(args)
+        except relay_cli.Refused as refused:
+            fail("session relay send refused: " + refused.code + " "
+                 + json.dumps(refused.detail, sort_keys=True)[:400])
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, ImportError, sqlite3.Error,
+                subprocess.SubprocessError) as error:
+            fail("session relay send unavailable: " + str(error)[:200])
+        relay_cli.emit(report)
+        return
     try:
         owner = integration_lifecycle_owner()
         from integration_coordinator import relay_cli
@@ -28873,14 +28938,19 @@ def command_initiative_auto(args):
             fail("managed Initiative Start requires interactive exact approval")
         print(json.dumps(preview.review, sort_keys=True) + "\nType " + preview.confirmation,
               file=sys.stderr, flush=True)
+        require_fresh_launch_decision(root_dir())
         grant = service.confirm(preview, sys.stdin.readline(512).strip())
         print(json.dumps({"grant_digest": grant, "status": "authorized"}))
         return
+    require_fresh_launch_decision(root_dir())
     previous = None
     wakeup = args.wakeup
     while True:
         result = service.resume(args.grant, **({"wakeup": True} if wakeup else {}))
         wakeup = False
+        forgotten = end_launch_decision(result.state == "complete" or result.reason in GRANT_ENDED)
+        if forgotten is not None:
+            print("remembered allows: " + json.dumps(forgotten, sort_keys=True), file=sys.stderr)
         value = {"state": result.state, "slice_id": result.slice_id,
                  "activation_id": result.activation_id, "reason": result.reason}
         next_recheck = getattr(result, "next_recheck_at", None)
@@ -33798,6 +33868,12 @@ def parser():
     relay_status.add_argument("--draft", nargs=2, metavar=("GRANT", "SLICE"))
     relay_preview = relay_actions.add_parser("preview", help="inspect an exchange plan from stdin; grants no authority")
     relay_preview.add_argument("--offset", type=int, default=0)
+    relay_send = relay_actions.add_parser(
+        "send", help="send one scoped message from stdin to one verified top-level session; OpenCode asks first")
+    relay_send.add_argument("--to", required=True, help="exact ID of the receiving top-level session")
+    relay_send.add_argument("--request", required=True, help="never-used request key; it derives the message ID")
+    relay_send.add_argument("--purpose", required=True, help="short lowercase label recorded with the message")
+    relay_send.add_argument("--from", dest="sender", help="sending session ID; supplied by the caller, not authenticated")
     draft = commands.add_parser("draft-worker-batch", help="review and launch disjoint draft-only workers")
     draft_actions = draft.add_subparsers(dest="action", required=True)
     for action in ("preview", "accept"):

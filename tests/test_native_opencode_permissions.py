@@ -55,6 +55,22 @@ def test_stock_permission_engine_respects_native_role_boundaries(tmp_path, proje
         ["builder-openai", "dksctl export", ["deny"]],
         ["reviewer-openai", "dbsctrctl status", ["deny"]],
         ["plan", "dbsctrctl status --json; dbsctrctl start --cycle-id fixture", ["allow", "deny"]],
+        ["build", "dbsctrctl draft-worker-batch build --grant fixture", ["ask"]],
+        ["build", "dbsctrctl initiative-auto start --grant fixture", ["ask"]],
+        ["build", "dbsctrctl initiative-auto resume --grant fixture", ["ask"]],
+        ["build", "dbsctrctl initiative-auto status --grant fixture", ["allow"]],
+        ["build", "dbsctrctl session-relay send --to ses_fixture --request r1 --purpose fixture", ["ask"]],
+        ["build", "dbsctrctl session-relay search relay", ["allow"]],
+        ["plan", "dbsctrctl session-relay search relay", ["allow"]],
+        ["plan", "dbsctrctl session-relay task", ["allow"]],
+        ["plan", "dbsctrctl session-relay status msg_fixture", ["allow"]],
+        ["plan", "dbsctrctl session-relay preview", ["deny"]],
+        ["plan", "dbsctrctl session-relay send --to ses_fixture --request r1 --purpose fixture", ["deny"]],
+        ["plan", "dbsctrctl draft-worker-batch build --grant fixture", ["deny"]],
+        ["plan", "dbsctrctl initiative-auto start --grant fixture", ["deny"]],
+        ["plan", "dbsctrctl session-relay search relay && dbsctrctl start --cycle-id fixture", ["allow", "deny"]],
+        ["general", "dbsctrctl session-relay search relay", ["deny"]],
+        ["general", "dbsctrctl session-relay send --to ses_fixture", ["deny"]],
     ]
     config = rendered_config()
     if projected:
