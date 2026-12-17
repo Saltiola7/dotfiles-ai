@@ -139,3 +139,39 @@ Linux path meet the same Pacing cancellation contract as macOS.
 One Lifecycle writer owns the same Build paths, gates and verified-merge plan
 as the source slices: tests first with a recorded red run, one draft PR to
 `main`, Session B's exact-head review and the operator's merge approval.
+
+## Admission And Hang-Up Follow-Up
+
+The drain test asserted the instant at which each wrapper hands over to the
+session. Pacing spaces admissions: a holder writes the timestamp under the lock
+and the next holder sleeps from that write. Between the write and the handover
+there is no lock, so a wrapper delayed there makes the next handover look early.
+Post-merge run 49928416586 on `main` failed
+`test_eighty_concurrent_resumes_drain_with_spacing` once this way: one handover
+came about 3.5 seconds late. On the host, 80 real wrappers under 240 busy loops
+and under 48 write-sync-delete loops kept admissions and handovers 5.0 to 6.0
+seconds apart; the late handover was not reproduced. Session B's second review
+of PR #492 also noted that SIGHUP and SIGQUIT keep their default action.
+
+**Follow-up of `PACING-CANCEL-RACE-002-R1` · `session-recovery` ·
+`PACING-ADMISSION-SIGNALS-001` · INT-022, INT-023.**
+
+**Build acceptance, in addition to the cases above:**
+
+1. Start red: with one handover held back 3.5 seconds among four resumed
+   sessions, the current assertion on handover markers fails. Green: the test
+   observes the write of the pacing timestamp and asserts admissions at least
+   4.8 seconds apart, reporting the held handover; the 80-resume test asserts
+   admissions the same way. No wrapper change.
+2. Start red: a paced start cancelled with SIGHUP or SIGQUIT during acquisition
+   exits by the signal and keeps its lock. Green: the signal stays pending until
+   ownership is recorded, the helper exits with 128 plus the signal, releases
+   its own lock and leaves another owner's intact, on Linux and on macOS; the
+   real-process probe covers all four signals.
+3. Extend the Pacing cancellation contract in the startup README to the four
+   signals and record the repair in the context changelog. No live helper
+   activation or session restart.
+
+One Lifecycle writer owns the same Build paths, gates and verified-merge plan
+as the follow-ups above: tests first with a recorded red run, one draft PR to
+`main`, Session B's exact-head review and the operator's merge approval.
