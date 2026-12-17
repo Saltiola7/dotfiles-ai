@@ -18,6 +18,20 @@ against baseline, performance and publication contracts. No exceptions or
 deployment. Intended delivery: supervised draft PR to `main`, complete at
 verified merge.
 
+## WORKER-PERMISSION-001 — Relay send and the launch decision
+
+For the control-plane `worker-permission` slice, the helper gains
+`session-relay send` and two launch-decision hooks. A supervised dispatch
+refuses while a saved allow matches `draft-worker-batch build`,
+`initiative-auto start` or `initiative-auto resume`, and the end of a grant
+removes every matching saved allow, reporting each outcome. The
+service-local transport admits exactly two more routes: list saved
+permissions, and remove one by ID. The benchmark fingerprint carries the new
+helper digest. Test fixtures without a native service read no remembered
+allow by default. The OpenCode control plane owns the cycle and its
+evidence. Intended delivery: the slice's draft PR to `main`, complete at
+verified merge.
+
 ## DBSCTR-STACKED-001 — Stacked cycle registration (`--stacked-on`) for GitHub `REBASE` Merge Queue and Forgejo `gitea-mq`
 
 - Added `dbsctrctl begin --stacked-on <parent_cycle>` (`resolve_stacked_parent`, `validate_stacked_on`, `stack_delivery_plan`) so a dependent slice starts immediately on its completed/published parent cycle's validated tip commit without idling `10–25 m` waiting for parent PR merge.

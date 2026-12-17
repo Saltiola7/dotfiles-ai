@@ -40,7 +40,10 @@ and keep the journal, claims and receipts for a compatible reader.
 
 Use [`dbsctrctl session-relay`](features/session-relay.md) to search
 authorized session metadata, inspect a task, preview an exchange or read
-its private status. Search and status never wake a peer. One verified
+its private status. In Build, `send` delivers one scoped message from
+standard input to one verified top-level session after OpenCode's
+permission prompt, and is never remembered. Search and status never wake a
+peer. One verified
 request can receive progress, blockers and one terminal result. A native
 message is data; only the owning authority can resolve a decision. The
 OpenCode permission and paired Linux rollout slices own activation.

@@ -1,5 +1,87 @@
 # OpenCode Control Plane Changelog
 
+## WORKER-PERMISSION-001 — Launch decision, remembered allows and ordinary send
+
+Set the three dispatch commands and `session-relay send` to `ask` in every
+Build-family agent, allow the three read-only relay lookups in Plan, and
+leave General denied. Add `dbsctrctl session-relay send`: one message from
+standard input to one verified top-level session, one post, an exact
+read-back and one receipt. A supervised launch refuses while a saved allow
+covers a dispatch command, and the end of a grant, seen by a dispatch, resume
+or status command, removes every matching one, reporting each outcome. The
+skill and its command now say that Plan and General read and preview, and
+that Build sends after the prompt.
+
+Discovery import `2c719316` on `a56a437c`; Build Gate Commits for the
+specification, for the rules, command, hooks and tests, and for this entry,
+and one correction after independent review. The review of `49f19f03` found
+that the runtime remembers an answer as a command prefix, `dbsctrctl *` for
+any `dbsctrctl` command, which the matcher did not treat as covering the
+dispatch commands, and that three Build-family agents had none of the asks.
+The correction matches a saved pattern when it covers the command, adds the
+asks to `build-rnd`, `build-gpt` and `build-claude`, lets the status command
+forget a revoked or expired grant's allow, spells the four patterns without
+inner spaces so that spacing cannot skip the ask, and pins each call site in
+the helper's structure. The second round added three corrections: only a
+shell permission counts as a launch decision, so a remembered permission of
+another tool blocks nothing and is never removed; an allow remembered for a
+wrapper is recognised behind it, for `env`, `sudo`, `timeout` and `command`
+as verified against the installed runtime, for the further wrappers the
+review named, and for any assignment prefix; and a revoked or expired grant
+counts as ended even when a slice was delivered first. The corrections were
+checked by 479 tests across the affected modules and the benchmark tests,
+and by the relay and helper tests after each one.
+
+The third round found no blocker. The fourth found none either. It named
+the wrappers the list lacked and three entries that cannot start a
+command. The list takes the six shells and the other wrappers named, and
+`builtin`, `task --`, `go run` and `cargo run` leave it, the last after a
+check on the host. One test checks each listed wrapper alone. Seventeen
+installed wrappers were run on the host, and each started the command.
+The fifth round found no blocker and left three corrections. `pipx run`
+leaves the list: it runs an app from a package, as `go run` does, and the
+runtime writes `pipx *` for every pipx command. `just --` stays, on its
+documentation, which has `just --command` run a command. A second shape
+check, added for an assignment word typed with quotes, is withdrawn; the
+fourth round's statement behind it was wrong. A quoted assignment word is
+a command name, which starts nothing, and the runtime remembers a real
+assignment as the command's own name. The first check stays as a guard
+for a runtime that remembers the prefix. The list is pinned by a literal
+copy in its test, because a test that reads the list passes for any list:
+twenty-one single removals had survived the suite, and each of the
+forty-seven now fails.
+
+The sixth round found no blocker. It confirmed the first check, which it
+could not settle for the pinned stock-engine core either, and left two
+sentences of the specification to make exact. A double-quoted assignment
+word counts as the bare shape, because the normalisation turns its quotes
+into spaces; the single-quoted and split-quoted forms do not. A Build
+session is offered `always` for anything that asks, not only a Plan
+session for an ordinary command. Each shape now has its row in the test.
+
+The branch was reconciled with `main` three times: at `7a39c8d5` after
+PR #492, at `16046854` after PR #493 and PR #494, and at `66a5619b` after
+PR #495, which shares no path with this cycle and leaves the helper as it
+was. The inherited paths are `main`'s own content. The lifecycle changelog
+keeps both entries, and the benchmark fingerprint carries the digest of
+the merged helper. Validation on the host, on the tree merged at
+`16046854`: the suite in four shards, 9973 passed and 96 skipped, with the
+two test modules `main` had just gained run separately in the gate
+evidence. Eight failures were environmental. Six need `bun`, one expects
+`uv` to be absent, and one compares a projected file's mode with a source
+that this checkout wrote under a umask of `077`; this cycle does not touch
+it. After the last correction the affected modules and the benchmark tests
+passed again, 331 tests. On the tree merged at `66a5619b`, the tests of the
+six inherited paths and of this cycle's modules pass, 443 tests. Nine benchmark
+tests cannot pass in the evidence sandbox, whose user namespace leaves
+`/tmp` with an owner the evidence module cannot vouch for, so the gate
+evidence covers the other modules. Three `bun`-dependent tests were
+deselected as on every run here. The twenty-seven stock-engine cases for
+the new rules run only where the pinned core is selected, so required CI
+is their first execution. The live prompt is left to the paired Linux
+rollout. No exceptions or deployment. Intended delivery: draft PR to
+`main`, complete at verified merge.
+
 ## HANDOFF-RELAY-001 — Read-only handoff relay skill and command
 
 Add one managed skill and one thin command that find, compare and summarize
@@ -26,8 +108,9 @@ so any later edit updates the digest deliberately; they also forbid
 with one opt-in native test skipped and three `bun`-dependent tests
 deselected because this host has no `bun`; required CI covers them. Gate
 evidence ran in the evidence sandbox, where the two nested-sandbox tests of
-the publication step cannot run; they passed on the host. The skill creator's validator accepts the skill once its `trigger`
-line is removed, as for the other command-backed skills. No exceptions or
+the publication step cannot run; they passed on the host. The skill creator's
+validator accepts the skill once its `trigger` line is removed, as for the
+other command-backed skills. No exceptions or
 deployment. Intended delivery: draft PR to `main`, complete at verified
 merge. Installed catalog, selection and the second host's reader remain with
 the paired Linux rollout.

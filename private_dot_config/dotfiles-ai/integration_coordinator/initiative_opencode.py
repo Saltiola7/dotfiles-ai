@@ -29,6 +29,10 @@ _MESSAGE_ROUTE = _SESSION_ROUTE + "/message/" + _MESSAGE_ID
 _PAGE = r"\?limit=16(?:&cursor=[A-Za-z0-9_=-]{1,512})?"
 _INVENTORY_ROUTE = r"/api/session" + _PAGE + r"(?:&archived=true)?"
 _ANSWERS_ROUTE = _SESSION_ROUTE + "/message" + _PAGE
+# Permissions an operator answered "always" for. Listing and removal are the only effects here.
+SAVED_ROUTE = "/api/permission/saved"
+SAVED_ID = r"[A-Za-z0-9_-]{1,128}"
+_SAVED_MEMBER_ROUTE = SAVED_ROUTE + "/" + SAVED_ID
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,13 +113,16 @@ class LoopbackTransport:
 
     def request(self, method: str, path: str, payload: dict[str, object] | None = None) -> Response:
         if method == "GET":
-            core._require(payload is None and (path in {"/api/info", _MODEL_ROUTE, _ACTIVE_ROUTE}
+            core._require(payload is None and (path in {"/api/info", _MODEL_ROUTE, _ACTIVE_ROUTE, SAVED_ROUTE}
                           or any(re.fullmatch(route, path) is not None
                                  for route in (_SESSION_ROUTE, _INBOX_ROUTE, _MESSAGE_ROUTE,
                                                _INVENTORY_ROUTE, _ANSWERS_ROUTE))), "opencode_writer_route")
         elif method == "PATCH":
             core._require(payload == {"delivery": "steer"}
                           and re.fullmatch(_INBOX_ROUTE + "/" + _MESSAGE_ID, path) is not None,
+                          "opencode_writer_route")
+        elif method == "DELETE":
+            core._require(payload is None and re.fullmatch(_SAVED_MEMBER_ROUTE, path) is not None,
                           "opencode_writer_route")
         else:
             core._require(method == "POST" and isinstance(payload, dict) and (path == "/api/session"

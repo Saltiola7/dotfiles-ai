@@ -110,8 +110,11 @@ before acting; the summary never reserves work.
 
 ## Sending from an ordinary conversation
 
-Delivered by `worker-permission`. Until it lands, `handoff-relay` resolves
-the recipient and returns the preview below without sending.
+`worker-permission` delivers this section under its
+[contract](WORKER-PERMISSION.md). Until it lands, `handoff-relay` resolves
+the recipient and returns the preview below without sending. Only Build may
+send, every send asks through OpenCode's permission prompt, and a send is
+always answered `once`.
 
 Search and comparison never send. Outside an existing grant, a direct
 operator request to ask **one** verified recipient permits that scoped

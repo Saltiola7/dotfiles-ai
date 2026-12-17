@@ -1,10 +1,12 @@
-"""Read-only session-relay CLI. Native effect permissions are not shell arguments."""
+"""Session-relay CLI: bounded reads, and one scoped send after native permission."""
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import hashlib
 from pathlib import Path
 import platform
+import re
 import runpy
 import sqlite3
 import subprocess
@@ -126,6 +128,127 @@ def preview(offset: int) -> dict:
     raw = sys.stdin.buffer.read(core.RECORD_LIMIT + 1)
     core._require(len(raw) <= core.RECORD_LIMIT, "relay_input_size")
     return relay.parse_plan(wire._json(raw)).preview(offset)
+
+
+# Commands whose permission prompt is the launch decision, and the one command an ordinary send uses.
+DISPATCH_COMMANDS = ("dbsctrctl draft-worker-batch build", "dbsctrctl initiative-auto start",
+                     "dbsctrctl initiative-auto resume")
+SEND_COMMANDS = ("dbsctrctl session-relay send",)
+# The wrappers the runtime resolves to the same command. A saved pattern matches if it covers
+# one of the commands, plain or behind one of these. The runtime remembers a prompt as its first
+# word and a star, so the first word of each wrapper is what such a pattern holds. A list cannot
+# finish this class; the specification records what remains outside it.
+WRAPPERS = ("", "env X=1 ", "sudo ", "timeout 60 ", "command ", "exec ", "nohup ", "nice ",
+            "setsid ", "time ", "xargs ", "strace ", "stdbuf -oL ", "ionice ", "chrt ",
+            "flock /tmp/fixture ", "script -qec ", "unbuffer ", "doas ", "pkexec ", "systemd-run ",
+            "dbus-run-session ", "sh -c ", "bash -c ", "zsh -c ", "dash -c ", "ksh -c ", "fish -c ",
+            "su -c ", "run0 ", "busybox ", "watch ", "chroot /mnt ", "chronic ",
+            "kubectl exec pod -- ", "docker run img ", "podman run img ", "toolbox ",
+            "distrobox enter ", "nix-shell --run ", "nix develop -c ", "uv run ", "conda run ",
+            "micromamba run ", "pipenv run ", "poetry run ", "direnv exec . ", "just -- ")
+# A saved bare assignment prefix, VAR=value *, counts by its shape, and so does a double-quoted command
+# word, "VAR=value" *, whose quotes the pattern normalisation turns into spaces. The runtime remembers
+# a real assignment as the command's own name, dbsctrctl *, so this guards a runtime that remembers
+# the prefix instead.
+ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+SEND_LIMIT = 6144
+
+
+class Refused(ValueError):
+    """A send that must not proceed. The code and detail are safe to show the operator."""
+
+    def __init__(self, code: str, detail: dict | None = None) -> None:
+        super().__init__(code)
+        self.code, self.detail = code, detail
+
+
+def _connected(reader: view.Reader | None):
+    """The native client of a reader, after one service identity check."""
+    client = (reader or _local_reader()).client
+    client.transport.qualification()
+    return client
+
+
+def _saved_allows(client, commands: tuple[str, ...]) -> dict:
+    """Saved shell allows whose pattern covers one of the commands, plain or wrapped.
+
+    The runtime remembers a prompt as a command prefix, `dbsctrctl *` for any
+    dbsctrctl command, and applies a remembered wrapper such as `env *` to a
+    wrapped command. A remembered permission of another tool is not a launch
+    decision and is left alone. An entry without id, action and resource is
+    reported under unrecognized, never ignored.
+    """
+    response = client.transport.request("GET", wire.SAVED_ROUTE)
+    client.transport.qualification()
+    data = response.value.get("data") if response.status == 200 and isinstance(response.value, dict) else None
+    if not isinstance(data, list) or not all(isinstance(row, dict) for row in data):
+        raise core.Invalid("relay_saved_permissions")
+    matched, unrecognized = [], []
+    for row in data:
+        action = row.get("action")
+        if isinstance(action, str) and action != "shell":
+            continue
+        ident, resource = row.get("id"), row.get("resource")
+        if not (isinstance(ident, str) and re.fullmatch(wire.SAVED_ID, ident)
+                and isinstance(action, str) and isinstance(resource, str)):
+            unrecognized.append(row)
+            continue
+        pattern = " ".join(re.sub(r'[\[\]",]+', " ", resource).split())
+        words = pattern.split(" ")
+        assignment = len(words) == 2 and words[1] == "*" and ASSIGNMENT.match(words[0]) is not None
+        samples = (wrapper + command + " --subject" for command in commands for wrapper in WRAPPERS)
+        if assignment or any(fnmatch.fnmatchcase(sample, pattern) for sample in samples):
+            matched.append({"id": ident, "action": action, "resource": resource})
+    return {"matched": matched, "unrecognized": unrecognized}
+
+
+def dispatch_allows(reader: view.Reader | None = None) -> dict:
+    """Saved allows that match a dispatch command."""
+    return _saved_allows(_connected(reader), DISPATCH_COMMANDS)
+
+
+def forget_dispatch_allows(reader: view.Reader | None = None) -> dict:
+    """Remove every saved allow that matches a dispatch command. Each outcome is reported."""
+    client = _connected(reader)
+    removed, failed = [], []
+    for row in _saved_allows(client, DISPATCH_COMMANDS)["matched"]:
+        client.transport.qualification()
+        response = client.transport.request("DELETE", wire.SAVED_ROUTE + "/" + row["id"])
+        client.transport.qualification()
+        (removed if response.status in (200, 204) else failed).append({**row, "status": response.status})
+    left = _saved_allows(client, DISPATCH_COMMANDS)
+    return {"removed": removed, "failed": failed, "remaining": left["matched"],
+            "unrecognized": left["unrecognized"]}
+
+
+def send(args: argparse.Namespace, reader: view.Reader | None = None) -> dict:
+    """One scoped message to one verified top-level session, after native permission. One post only."""
+    raw = sys.stdin.buffer.read(SEND_LIMIT + 1)
+    core._require(len(raw) <= SEND_LIMIT, "relay_send_size")
+    text = raw.decode("utf-8").strip("\n")
+    core._require(text and not any(ord(char) < 32 and char not in "\n\t" for char in text),
+                  "relay_send_text")
+    core._require(re.fullmatch(wire._SESSION_ID, args.to)
+                  and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", args.request)
+                  and re.fullmatch(r"[a-z][a-z-]{0,39}", args.purpose)
+                  and (args.sender is None or re.fullmatch(wire._SESSION_ID, args.sender)),
+                  "relay_send_selection")
+    client = _connected(reader)
+    remembered = _saved_allows(client, SEND_COMMANDS)
+    if remembered["matched"] or remembered["unrecognized"]:
+        raise Refused("relay_send_remembered", remembered)
+    route = client.route(args.to)
+    meta = {"schema_version": 1, "authority": "none", "purpose": args.purpose, "request": args.request,
+            "sender": args.sender, "recipient": args.to, "sequence": 1, "payload_digest": l.digest(text)}
+    prompt = {"id": "msg_" + hashlib.sha256(("msg_" + args.request).encode()).hexdigest(),
+              "delivery": "queue", "resume": True, "text": text, "metadata": meta}
+    if not client.available(route, prompt["id"]):
+        raise Refused("relay_send_unavailable", {"session": args.to, "busy": route.session in client.activity()})
+    client.post(route, prompt)
+    result = client.observe(route, prompt)
+    return {"schema_version": 1, "status": "sent", "session": args.to, "agent": route.agent,
+            "message": prompt["id"], "delivery": "queued" if result is None else "consumed",
+            "request": args.request, "purpose": args.purpose}
 
 
 def emit(report: dict) -> None:
