@@ -1,5 +1,18 @@
 # Shell Auth Startup Changelog
 
+## 2026-12-17 — PACING-ADMISSION-SIGNALS-001
+
+- Judge pacing spacing at admission. The 80-resume test asserts the write of
+  the pacing timestamp, which the next start spaces from, and reports the
+  handover instead of asserting it; a new test holds one handover back 3.5
+  seconds to show why. Post-merge run 49928416586 on `main` failed the old
+  assertion once on a handover about 3.5 seconds late, not reproduced on the
+  host under CPU or I/O load. No wrapper change for spacing.
+- Defer SIGHUP and SIGQUIT across the native lock acquisition like SIGINT and
+  SIGTERM, on Linux and macOS, with the same owner-checked cleanup and signal
+  exit status. The real-process probe and the deterministic cases cover all
+  four signals.
+
 ## 2026-12-16 — PACING-CANCEL-RACE-002
 
 - Defer SIGINT and SIGTERM across the Linux native lock acquisition, from
