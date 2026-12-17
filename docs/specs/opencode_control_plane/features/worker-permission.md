@@ -78,8 +78,11 @@ decisions. No custom permission key, new credential or listener is introduced.
   installed runtime remembers a real one as the command's own name,
   `dbsctrctl *`, which already covers every dispatch command, so the shape
   costs one refusal and guards a runtime that remembers the prefix instead.
-  A quoted assignment word is a command name, which starts nothing, and is
-  not recognised.
+  An assignment word typed with quotes is a command name, which starts
+  nothing. A double-quoted one counts as the bare shape, because the
+  normalisation turns its quotes into spaces, so `"VAR=value" *` reads
+  `VAR=value *`. The single-quoted and split-quoted forms, `'VAR=value' *`
+  and `VAR"="value *`, are not recognised.
 - **Only shell permissions are launch decisions.** A remembered permission of
   another tool is left alone, whatever its pattern, and is never removed. An
   entry whose action is not text is reported as unrecognized.
@@ -104,8 +107,9 @@ decisions. No custom permission key, new credential or listener is introduced.
   remembered-allow refusal, the text and selection bounds, listing, removal,
   a failed removal, and the two admitted routes against every refused shape.
   The list against a literal copy of itself, each listed wrapper alone
-  against its remembered pattern, and the five wrappers that do not start a
-  command and the quoted assignment word, which are not claimed.
+  against its remembered pattern, the five wrappers that do not start a
+  command and the single-quoted and split-quoted assignment words, which are
+  not claimed, and the double-quoted assignment word, which is.
 - **Helper:** the supervised refusal and its unreadable case, YOLO skipping
   the check, the grant-end conditions, the status rule, the removal report and
   its failure, the command's receipt and refusal through the real parser, and
@@ -147,10 +151,12 @@ decisions. No custom permission key, new credential or listener is introduced.
   its path before the command, so it is not listed. `just --` is listed on
   its documentation, which has `just --command` run a command; it was not
   run, because `just` is not installed on the build host.
-- **Listing the shells has a cost.** The independent review observed that,
-  in this profile, only a Plan session is offered `always`. `bash *` and
-  `sh *` are therefore the likeliest remembered patterns in a project. While
-  one is remembered, a supervised launch and the send refuse, and the status
+- **Listing the shells has a cost.** `bash *` and `sh *` are the likeliest
+  remembered patterns in a project. The independent review observed that, in
+  this profile, a Plan session is offered `always` for an ordinary command
+  such as a shell script, and a Build session is offered `always` for
+  anything that asks, including a wrapped dispatch typed directly. While one
+  is remembered, a supervised launch and the send refuse, and the status
   command after the last grant removes it.
 - **Two requests.** The availability check and the post are separate. A
   recipient that turns busy in between is still posted to, once.

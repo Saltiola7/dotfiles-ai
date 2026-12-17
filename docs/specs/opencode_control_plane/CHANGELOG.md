@@ -51,6 +51,14 @@ copy in its test, because a test that reads the list passes for any list:
 twenty-one single removals had survived the suite, and each of the
 forty-seven now fails.
 
+The sixth round found no blocker. It confirmed the first check, which it
+could not settle for the pinned stock-engine core either, and left two
+sentences of the specification to make exact. A double-quoted assignment
+word counts as the bare shape, because the normalisation turns its quotes
+into spaces; the single-quoted and split-quoted forms do not. A Build
+session is offered `always` for anything that asks, not only a Plan
+session for an ordinary command. Each shape now has its row in the test.
+
 The branch was reconciled with `main` twice, at `7a39c8d5` after PR #492
 and at `16046854` after PR #493 and PR #494. The inherited paths are
 `main`'s own content. The lifecycle changelog keeps both entries, and the
