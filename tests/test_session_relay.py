@@ -1608,14 +1608,17 @@ def test_dispatch_allows_match_commands_and_report_unknown_shapes():
         "s18": saved("s18", "git push *"),
         # Shells wrap too.
         "s19": saved("s19", "bash *"),
-        # These cannot start the command written after them, so their pattern is not claimed. A quoted
-        # assignment word is a command name, which starts nothing.
-        "s20": saved("s20", "go run *"),
-        "s21": saved("s21", "builtin *"),
-        "s22": saved("s22", "task -- *"),
-        "s23": saved("s23", "cargo run *"),
-        "s24": saved("s24", "pipx run *"),
-        "s25": saved("s25", "'FOO=1' *"),
+        # An assignment word typed with quotes is a command name, which starts nothing. A double-quoted
+        # one is still claimed, because its quotes become spaces when the list form is read.
+        "s20": saved("s20", '"FOO=1" *'),
+        # These cannot start the command written after them, so their pattern is not claimed.
+        "s21": saved("s21", "go run *"),
+        "s22": saved("s22", "builtin *"),
+        "s23": saved("s23", "task -- *"),
+        "s24": saved("s24", "cargo run *"),
+        "s25": saved("s25", "pipx run *"),
+        "s26": saved("s26", "'FOO=1' *"),
+        "s27": saved("s27", 'FOO"="1 *'),
         # Another tool's remembered permission is not a launch decision.
         "s8": {"id": "s8", "action": "edit", "resource": "*"},
         "s9": {"id": "s9", "action": "mcp__fixture__tool", "resource": "*"},
@@ -1625,7 +1628,7 @@ def test_dispatch_allows_match_commands_and_report_unknown_shapes():
 
     found = cli.dispatch_allows(view.Reader(service.client))
     assert [row["id"] for row in found["matched"]] == [
-        "s1", "s2", "s6", "s11", "s12", "s14", "s15", "s16", "s17", "s19"]
+        "s1", "s2", "s6", "s11", "s12", "s14", "s15", "s16", "s17", "s19", "s20"]
     assert found["unrecognized"] == [service.saved["s5"], service.saved["s10"]]
 
 

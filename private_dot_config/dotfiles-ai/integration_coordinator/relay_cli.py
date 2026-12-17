@@ -146,9 +146,10 @@ WRAPPERS = ("", "env X=1 ", "sudo ", "timeout 60 ", "command ", "exec ", "nohup 
             "kubectl exec pod -- ", "docker run img ", "podman run img ", "toolbox ",
             "distrobox enter ", "nix-shell --run ", "nix develop -c ", "uv run ", "conda run ",
             "micromamba run ", "pipenv run ", "poetry run ", "direnv exec . ", "just -- ")
-# A saved bare assignment prefix, VAR=value *, counts by its shape. The runtime remembers a real
-# assignment as the command's own name, dbsctrctl *, so this guards a runtime that remembers the
-# prefix instead.
+# A saved bare assignment prefix, VAR=value *, counts by its shape, and so does a double-quoted command
+# word, "VAR=value" *, whose quotes the pattern normalisation turns into spaces. The runtime remembers
+# a real assignment as the command's own name, dbsctrctl *, so this guards a runtime that remembers
+# the prefix instead.
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 SEND_LIMIT = 6144
 
