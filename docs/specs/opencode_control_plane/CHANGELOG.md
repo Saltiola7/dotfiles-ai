@@ -2,17 +2,28 @@
 
 ## WORKER-PERMISSION-001 — Launch decision, remembered allows and ordinary send
 
-Set the three dispatch commands and `session-relay send` to `ask` in Build,
-allow the three read-only relay lookups in Plan, and leave General denied.
-Add `dbsctrctl session-relay send`: one message from standard input to one
-verified top-level session, one post, an exact read-back and one receipt. A
-supervised launch refuses while a saved allow matches a dispatch command,
-and the end of a grant removes every matching one, reporting each outcome.
-The skill and its command now say that Plan and General read and preview,
-and that Build sends after the prompt.
+Set the three dispatch commands and `session-relay send` to `ask` in every
+Build-family agent, allow the three read-only relay lookups in Plan, and
+leave General denied. Add `dbsctrctl session-relay send`: one message from
+standard input to one verified top-level session, one post, an exact
+read-back and one receipt. A supervised launch refuses while a saved allow
+covers a dispatch command, and the end of a grant, seen by a dispatch, resume
+or status command, removes every matching one, reporting each outcome. The
+skill and its command now say that Plan and General read and preview, and
+that Build sends after the prompt.
 
 Discovery import `2c719316` on `a56a437c`; Build Gate Commits for the
-specification, for the rules, command, hooks and tests, and for this entry.
+specification, for the rules, command, hooks and tests, and for this entry,
+and one correction after independent review. The review of `49f19f03` found
+that the runtime remembers an answer as a command prefix, `dbsctrctl *` for
+any `dbsctrctl` command, which the matcher did not treat as covering the
+dispatch commands, and that three Build-family agents had none of the asks.
+The correction matches a saved pattern when it covers the command, adds the
+asks to `build-rnd`, `build-gpt` and `build-claude`, lets the status command
+forget a revoked or expired grant's allow, spells the four patterns without
+inner spaces so that spacing cannot skip the ask, and pins each call site in
+the helper's structure. The correction was checked by 479 tests across the
+affected modules and the benchmark tests.
 Validation on the host: the full suite in four shards, 9965 passed and 96
 skipped. Nine failures were environmental. Six need `bun`, one expects `uv`
 to be absent and two follow a umask of `077`; the first seven fail the same

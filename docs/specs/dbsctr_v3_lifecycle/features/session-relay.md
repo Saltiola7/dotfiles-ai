@@ -98,11 +98,14 @@ owns the rules; the [control-plane specification](../../opencode_control_plane/f
 states the implementation.
 
 An operator answer of `always` is saved by the runtime for the whole
-repository project, across its worktrees. The helper lists saved permissions
-and removes one by ID through two admitted routes, and does nothing else
-with them. A dispatch command in supervised mode refuses while a saved
-allow matches it. The end of a grant removes every matching one and reports
-each outcome; a failure is reported and never described as removed.
+repository project, across its worktrees, as a command prefix: `dbsctrctl *`
+for any `dbsctrctl` command. The helper treats a saved pattern as matching
+when it covers the command. It lists saved permissions and removes one by ID
+through two admitted routes, and does nothing else with them. A dispatch
+command in supervised mode refuses while a saved allow covers it. The end of
+a grant, seen by a dispatch, resume or status command, removes every matching
+one and reports each outcome; a failure is reported and never described as
+removed.
 
 ## Visual Evidence
 
