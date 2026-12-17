@@ -304,6 +304,25 @@ verified-merge plan as the candidate persistence follow-up: tests first
 with a recorded red run, one draft PR to `main`, Session B's exact-head
 review and the operator's merge approval.
 
+#### Outage position follow-up
+
+**#452 · `shared-landing-offline` · `SHARED-LANDING-006` · INT-134, INT-135.**
+Session B's exact-head review of PR #491 (`shared-landing-005-r1`) found no
+blocker and left two notes on the origin-outage answer. Both are settled
+here in the same Git owner.
+
+**Build acceptance, in addition to the cases above:**
+
+1. Start red: with the origin unreadable and a later read that reports
+   another position, `land` answers with that later position. Green: `land`
+   answers with the position read under the batch lock, the member that
+   waited when the origin failed, so a landing by another poller afterwards
+   cannot change the answer. `status` already reads under its lock and does
+   not change.
+2. The retention contract says what a closed claim's outage position is: the
+   cursor past the last member, as the closed state answer gives, naming no
+   waiting member. No helper change.
+
 One Lifecycle writer owns the same Build paths, critical-risk gates and
 verified-merge plan above. Serialize shared edits and the final refresh
 with the other landing owners. Regenerate the fingerprint from the final
