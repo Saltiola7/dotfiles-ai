@@ -1606,6 +1606,16 @@ def test_dispatch_allows_match_commands_and_report_unknown_shapes():
         "s16": saved("s16", "FOO=1 *"),
         "s17": saved("s17", "systemd-run *"),
         "s18": saved("s18", "git push *"),
+        # Shells wrap too, and an assignment word is remembered with the quotes it was typed with.
+        "s19": saved("s19", "bash *"),
+        "s20": saved("s20", "'FOO=1' *"),
+        "s21": saved("s21", 'FOO"="1 *'),
+        "s22": saved("s22", 'FOO="a b" *'),
+        # These cannot start the command written after them, so their pattern is not claimed.
+        "s23": saved("s23", "go run *"),
+        "s24": saved("s24", "builtin *"),
+        "s25": saved("s25", "task -- *"),
+        "s26": saved("s26", "cargo run *"),
         # Another tool's remembered permission is not a launch decision.
         "s8": {"id": "s8", "action": "edit", "resource": "*"},
         "s9": {"id": "s9", "action": "mcp__fixture__tool", "resource": "*"},
@@ -1614,8 +1624,23 @@ def test_dispatch_allows_match_commands_and_report_unknown_shapes():
     from integration_coordinator import relay_cli as cli
 
     found = cli.dispatch_allows(view.Reader(service.client))
-    assert [row["id"] for row in found["matched"]] == ["s1", "s2", "s6", "s11", "s12", "s14", "s15", "s16", "s17"]
+    assert [row["id"] for row in found["matched"]] == [
+        "s1", "s2", "s6", "s11", "s12", "s14", "s15", "s16", "s17", "s19", "s20", "s21", "s22"]
     assert found["unrecognized"] == [service.saved["s5"], service.saved["s10"]]
+
+
+def test_every_listed_wrapper_is_recognised_by_its_remembered_pattern():
+    """Each wrapper is checked alone, so a failure names the one the matcher does not know."""
+    from integration_coordinator import relay_cli as cli
+
+    for wrapper in cli.WRAPPERS:
+        if not wrapper:
+            continue
+        service = RememberingService()
+        service.saved["w"] = saved("w", wrapper.split(" ")[0] + " *")
+        for commands in (cli.DISPATCH_COMMANDS, cli.SEND_COMMANDS):
+            found = cli._saved_allows(service.client, commands)
+            assert [row["id"] for row in found["matched"]] == ["w"], (wrapper, commands)
 
 
 def test_forget_dispatch_allows_removes_each_match_and_reports_failures(monkeypatch):

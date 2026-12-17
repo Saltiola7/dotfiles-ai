@@ -136,13 +136,19 @@ DISPATCH_COMMANDS = ("dbsctrctl draft-worker-batch build", "dbsctrctl initiative
 SEND_COMMANDS = ("dbsctrctl session-relay send",)
 # The wrappers the runtime resolves to the same command. A saved pattern matches if it covers
 # one of the commands, plain or behind one of these. The runtime remembers a prompt as its first
-# word and a star, so the first word of each wrapper is what such a pattern holds.
-WRAPPERS = ("", "env X=1 ", "sudo ", "timeout 60 ", "command ", "exec ", "builtin ", "nohup ",
-            "nice ", "setsid ", "time ", "xargs ", "strace ", "stdbuf -oL ", "ionice ", "chrt ",
+# word and a star, so the first word of each wrapper is what such a pattern holds. A list cannot
+# finish this class; the specification records what remains outside it.
+WRAPPERS = ("", "env X=1 ", "sudo ", "timeout 60 ", "command ", "exec ", "nohup ", "nice ",
+            "setsid ", "time ", "xargs ", "strace ", "stdbuf -oL ", "ionice ", "chrt ",
             "flock /tmp/fixture ", "script -qec ", "unbuffer ", "doas ", "pkexec ", "systemd-run ",
-            "dbus-run-session ", "uv run ", "conda run ", "micromamba run ", "pipenv run ",
-            "poetry run ", "go run ", "cargo run ", "direnv exec . ", "nix develop -c ", "task -- ", "just -- ")
-# An assignment prefix, VAR=value, wraps a command too, and its names cannot be listed.
+            "dbus-run-session ", "sh -c ", "bash -c ", "zsh -c ", "dash -c ", "ksh -c ", "fish -c ",
+            "su -c ", "run0 ", "busybox ", "watch ", "chroot /mnt ", "chronic ",
+            "kubectl exec pod -- ", "docker run img ", "podman run img ", "toolbox ",
+            "distrobox enter ", "nix-shell --run ", "nix develop -c ", "pipx run ", "uv run ",
+            "conda run ", "micromamba run ", "pipenv run ", "poetry run ",
+            "direnv exec . ", "just -- ")
+# An assignment word typed with quotes is the command word of the request, so the runtime remembers
+# it as a prefix. The names cannot be listed, so any assignment word counts.
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 SEND_LIMIT = 6144
 
@@ -188,7 +194,11 @@ def _saved_allows(client, commands: tuple[str, ...]) -> dict:
             continue
         pattern = " ".join(re.sub(r'[\[\]",]+', " ", resource).split())
         words = pattern.split(" ")
-        assignment = len(words) == 2 and words[1] == "*" and ASSIGNMENT.match(words[0]) is not None
+        # The command word is remembered as it was typed, quotes included: `'FOO=1' *`, `FOO"="1 *`.
+        # The check runs once more without them.
+        typed = re.sub("""["']+""", "", resource).split()
+        assignment = ((len(words) == 2 and words[1] == "*" and ASSIGNMENT.match(words[0]) is not None)
+                      or (typed[-1:] == ["*"] and ASSIGNMENT.match(typed[0]) is not None))
         samples = (wrapper + command + " --subject" for command in commands for wrapper in WRAPPERS)
         if assignment or any(fnmatch.fnmatchcase(sample, pattern) for sample in samples):
             matched.append({"id": ident, "action": action, "resource": resource})
