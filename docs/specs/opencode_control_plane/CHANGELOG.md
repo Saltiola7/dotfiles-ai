@@ -25,19 +25,41 @@ inner spaces so that spacing cannot skip the ask, and pins each call site in
 the helper's structure. The second round added three corrections: only a
 shell permission counts as a launch decision, so a remembered permission of
 another tool blocks nothing and is never removed; an allow remembered for a
-wrapper is recognised behind it, for the wrappers verified against the
-installed runtime and for any assignment prefix; and a revoked or expired grant counts as ended
-even when a slice was delivered first. The corrections were checked by 479 tests across the affected modules
-and the benchmark tests, and by the relay and helper tests after each one.
-Validation on the host: the full suite in four shards, 9965 passed and 96
-skipped. Nine failures were environmental. Six need `bun`, one expects `uv`
-to be absent and two follow a umask of `077`; the first seven fail the same
-way on an untouched checkout and the last two pass with the usual umask.
-Three `bun`-dependent tests were deselected as on every run here. The
-sixteen stock-engine cases for the new rules run only where the pinned core
-is selected, so required CI is their first execution. The live prompt is left
-to the paired Linux rollout. No exceptions or deployment. Intended delivery:
-draft PR to `main`, complete at verified merge.
+wrapper is recognised behind it, for `env`, `sudo`, `timeout` and `command`
+as verified against the installed runtime, for the further wrappers the
+review named, and for any assignment prefix; and a revoked or expired grant
+counts as ended even when a slice was delivered first. The corrections were
+checked by 479 tests across the affected modules and the benchmark tests,
+and by the relay and helper tests after each one.
+
+The third round found no blocker. The fourth found none either. It named
+the wrappers the list lacked, three entries that cannot start a command,
+and an assignment word typed with quotes. The list takes the six shells
+and the other wrappers named; `builtin`, `task --`, `go run` and
+`cargo run` leave it, the last after a check on the host; and the shape
+check runs once more without quotes, so nothing that matched before stops
+matching. One test checks each listed wrapper alone. Seventeen installed
+wrappers were run on the host, and each started the command. `just --` and
+`pipx run` stay on the review's finding; neither is installed here.
+
+The branch was reconciled with `main` twice, at `7a39c8d5` after PR #492
+and at `16046854` after PR #493 and PR #494. The inherited paths are
+`main`'s own content. The lifecycle changelog keeps both entries, and the
+benchmark fingerprint carries the digest of the merged helper. Validation
+on the host, on the tree merged at `16046854`: the full suite in four
+shards, 9973 passed and 96 skipped. Eight failures were environmental. Six
+need `bun`, one expects `uv` to be absent, and one compares a projected
+file's mode with a source that this checkout wrote under a umask of `077`;
+this cycle does not touch it. After the last correction the affected
+modules and the benchmark tests passed again, 330 tests. Nine benchmark
+tests cannot pass in the evidence sandbox, whose user namespace leaves
+`/tmp` with an owner the evidence module cannot vouch for, so the gate
+evidence covers the other modules. Three `bun`-dependent tests were
+deselected as on every run here. The twenty-seven stock-engine cases for
+the new rules run only where the pinned core is selected, so required CI
+is their first execution. The live prompt is left to the paired Linux
+rollout. No exceptions or deployment. Intended delivery: draft PR to
+`main`, complete at verified merge.
 
 ## HANDOFF-RELAY-001 — Read-only handoff relay skill and command
 

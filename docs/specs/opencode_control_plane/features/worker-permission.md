@@ -61,15 +61,22 @@ decisions. No custom permission key, new credential or listener is introduced.
   one of the commands, as a shell pattern. The runtime remembers an answer as
   a command prefix, `dbsctrctl *` for any `dbsctrctl` command, so that pattern
   covers every dispatch command and the send. A plain pattern and a JSON list
-  of words are both read. The pattern is also tested behind the wrappers
-  verified, against the installed runtime, to resolve to the same command: `env`,
-  `sudo`, `timeout`, `command`, `exec`, `builtin`, `nohup`, `nice`, `setsid`,
-  `time`, `xargs`, `strace`, `stdbuf`, `ionice`, `chrt`, `flock`, `script`,
-  `unbuffer`, `doas`, `pkexec`, `systemd-run`, `dbus-run-session`, the
-  run-style launchers of `uv`, `conda`, `micromamba`, `pipenv`, `poetry`,
-  `go`, `cargo`, `direnv`, `nix`, `task` and `just`. An assignment prefix,
-  `VAR=value *`, is recognised by its shape, because its names cannot be
-  listed.
+  of words are both read. The pattern is also tested behind each wrapper in
+  the helper's list that can start the command written after it: `env`,
+  `sudo`, `timeout` and `command`, verified against the installed runtime;
+  `exec`, `nohup`, `nice`, `setsid`, `time`, `xargs`, `strace`, `stdbuf`,
+  `ionice`, `chrt`, `flock`, `script`, `unbuffer`, `doas`, `pkexec`,
+  `systemd-run` and `dbus-run-session`; the shells `sh`, `bash`, `zsh`, `dash`,
+  `ksh` and `fish` with `-c`; `su`, `run0`, `busybox`, `watch`, `chroot`,
+  `chronic`, `kubectl exec`, `docker run`, `podman run`, `toolbox` and
+  `distrobox`; and the run-style launchers of `uv`, `conda`, `micromamba`,
+  `pipenv`, `poetry`, `pipx`, `direnv`, `nix`, `nix-shell` and `just`. On the
+  build host, seventeen of those installed were run, and each started the
+  command. The privileged and container wrappers were not run. `builtin`,
+  `task --`, `go run` and `cargo run` do not start one and are not listed.
+  An assignment word is recognised by its shape, because its names cannot be
+  listed, with or without the quotes it was typed with: `VAR=value *`,
+  `'VAR=value' *` and `VAR"="value *`.
 - **Only shell permissions are launch decisions.** A remembered permission of
   another tool is left alone, whatever its pattern, and is never removed. An
   entry whose action is not text is reported as unrecognized.
@@ -93,6 +100,9 @@ decisions. No custom permission key, new credential or listener is introduced.
   recipient, a queued item, a reused key, a fork, a differing read-back, the
   remembered-allow refusal, the text and selection bounds, listing, removal,
   a failed removal, and the two admitted routes against every refused shape.
+  Each listed wrapper alone against its remembered pattern, an assignment
+  word with each kind of quote, and the four wrappers that do not start a
+  command, which are not claimed.
 - **Helper:** the supervised refusal and its unreadable case, YOLO skipping
   the check, the grant-end conditions, the status rule, the removal report and
   its failure, the command's receipt and refusal through the real parser, and
@@ -130,6 +140,11 @@ decisions. No custom permission key, new credential or listener is introduced.
 - **Wrappers beyond the list, and other spellings.** An allow remembered
   for a wrapper outside that list, for a wrapper typed by a path the samples
   do not use, or for a script that hides the command, is not recognised.
+  `find -exec` takes its path before the command, so it is not listed.
+  `just --` and `pipx run` are listed on the independent review's finding and
+  were not run, because neither is installed on the build host. If either
+  does not start the command, a remembered allow for it refuses a launch
+  that no remembered allow covers.
 - **Two requests.** The availability check and the post are separate. A
   recipient that turns busy in between is still posted to, once.
 - **Pinned core.** The stock-engine test runs on core 2.0.21. The installed
