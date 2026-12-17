@@ -61,9 +61,15 @@ decisions. No custom permission key, new credential or listener is introduced.
   one of the commands, as a shell pattern. The runtime remembers an answer as
   a command prefix, `dbsctrctl *` for any `dbsctrctl` command, so that pattern
   covers every dispatch command and the send. A plain pattern and a JSON list
-  of words are both read. The pattern is also tested behind the wrappers the
-  runtime resolves to the same command: `env`, `sudo`, `timeout` and
-  `command`.
+  of words are both read. The pattern is also tested behind the wrappers
+  verified, against the installed runtime, to resolve to the same command: `env`,
+  `sudo`, `timeout`, `command`, `exec`, `builtin`, `nohup`, `nice`, `setsid`,
+  `time`, `xargs`, `strace`, `stdbuf`, `ionice`, `chrt`, `flock`, `script`,
+  `unbuffer`, `doas`, `pkexec`, `systemd-run`, `dbus-run-session`, the
+  run-style launchers of `uv`, `conda`, `micromamba`, `pipenv`, `poetry`,
+  `go`, `cargo`, `direnv`, `nix`, `task` and `just`. An assignment prefix,
+  `VAR=value *`, is recognised by its shape, because its names cannot be
+  listed.
 - **Only shell permissions are launch decisions.** A remembered permission of
   another tool is left alone, whatever its pattern, and is never removed. An
   entry whose action is not text is reported as unrecognized.
@@ -121,8 +127,9 @@ decisions. No custom permission key, new credential or listener is introduced.
 - **`opencode run` is outside these rules.** Build may still start a session
   directly with it. Whether that needs a prompt is a decision for the
   contract, not for this slice.
-- **Wrappers beyond the four.** An allow remembered for another wrapper, or
-  for a script that hides the command, is not recognised.
+- **Wrappers beyond the list, and other spellings.** An allow remembered
+  for a wrapper outside that list, for a wrapper typed by a path the samples
+  do not use, or for a script that hides the command, is not recognised.
 - **Two requests.** The availability check and the post are separate. A
   recipient that turns busy in between is still posted to, once.
 - **Pinned core.** The stock-engine test runs on core 2.0.21. The installed
