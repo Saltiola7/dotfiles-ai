@@ -11,6 +11,10 @@ permission:
     "*dbsctrctl phase-span*": allow
     "*dbsctrctl execution-benchmark*": allow
     "*dbsctrctl execution-dag*": allow
+    "*dbsctrctl*draft-worker-batch*build*": ask
+    "*dbsctrctl*initiative-auto*start*": ask
+    "*dbsctrctl*initiative-auto*resume*": ask
+    "*dbsctrctl*session-relay*send*": ask
   task:
     "*": deny
     explore-openai: allow
