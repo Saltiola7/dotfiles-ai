@@ -13,6 +13,10 @@
 - Found by post-merge run 49904075227 on `main`, which failed the real-process
   probe once. A later start reclaims a dead owner's lock, so admission was not
   blocked. Source-only repair: no live helper activation or session restart.
+- Follow-up cycle PACING-CANCEL-RACE-002-R1 (2026-12-17) reconciled this change
+  with `main` at `a56a437c` after PR #491 landed. A base update only: no
+  conflict and no source change; all eight gates are re-recorded on the merged
+  tree.
 
 ## 2026-10-17 — HERDR-ABSOLUTE-PROGRAM-SOURCE
 
