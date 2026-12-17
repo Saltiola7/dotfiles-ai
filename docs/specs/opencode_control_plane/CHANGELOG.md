@@ -59,16 +59,20 @@ into spaces; the single-quoted and split-quoted forms do not. A Build
 session is offered `always` for anything that asks, not only a Plan
 session for an ordinary command. Each shape now has its row in the test.
 
-The branch was reconciled with `main` twice, at `7a39c8d5` after PR #492
-and at `16046854` after PR #493 and PR #494. The inherited paths are
-`main`'s own content. The lifecycle changelog keeps both entries, and the
-benchmark fingerprint carries the digest of the merged helper. Validation
-on the host, on the tree merged at `16046854`: the full suite in four
-shards, 9973 passed and 96 skipped. Eight failures were environmental. Six
-need `bun`, one expects `uv` to be absent, and one compares a projected
-file's mode with a source that this checkout wrote under a umask of `077`;
-this cycle does not touch it. After the last correction the affected
-modules and the benchmark tests passed again, 331 tests. Nine benchmark
+The branch was reconciled with `main` three times: at `7a39c8d5` after
+PR #492, at `16046854` after PR #493 and PR #494, and at `66a5619b` after
+PR #495, which shares no path with this cycle and leaves the helper as it
+was. The inherited paths are `main`'s own content. The lifecycle changelog
+keeps both entries, and the benchmark fingerprint carries the digest of
+the merged helper. Validation on the host, on the tree merged at
+`16046854`: the suite in four shards, 9973 passed and 96 skipped, with the
+two test modules `main` had just gained run separately in the gate
+evidence. Eight failures were environmental. Six need `bun`, one expects
+`uv` to be absent, and one compares a projected file's mode with a source
+that this checkout wrote under a umask of `077`; this cycle does not touch
+it. After the last correction the affected modules and the benchmark tests
+passed again, 331 tests. On the tree merged at `66a5619b`, the tests of the
+six inherited paths and of this cycle's modules pass, 443 tests. Nine benchmark
 tests cannot pass in the evidence sandbox, whose user namespace leaves
 `/tmp` with an owner the evidence module cannot vouch for, so the gate
 evidence covers the other modules. Three `bun`-dependent tests were
