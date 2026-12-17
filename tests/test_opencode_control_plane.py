@@ -575,6 +575,7 @@ def test_oauth_incompatible_pro_agents_are_absent():
 
 @pytest.mark.parametrize("name", [
     "discovery", "dbsctr", "qa", "dbsctr-review", "incident", "dbsctr-performance-audit",
+    "handoff-relay",
 ])
 def test_commands_inherit_current_agent(name):
     body = (OC / f"commands/{name}.md").read_text()

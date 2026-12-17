@@ -98,6 +98,13 @@ is deferred. Fixed Build-Claude/Build-GPT defaults and helper allowlists preserv
 Vertex/OpenAI routing under the operator's no-manual-cross-provider-override usage.
 Native controls inherit the selected model. Reviewer configuration is retained.
 
+**HANDOFF-RELAY:** The [`/handoff-relay` contract](features/handoff-relay.md)
+ships one managed skill and one thin command. They read session and task facts
+through the existing relay and preview one scoped question without sending. The
+[relay contract](../../initiatives/native-slice-builders/HANDOFF-RELAY.md)
+stays canonical; `worker-permission` owns sending and ordinary routing, and no
+permission changes here.
+
 **SSD-OPENCODE-PREFERENCES-1 completion evidence:** Managed native `cli.json`
 binds Tab/Shift+Tab to forward/reverse agent cycling. Chrome DevTools 1.10.1 and
 Playwright MCP 0.0.83 are declared disabled under `mcp.servers`, available through

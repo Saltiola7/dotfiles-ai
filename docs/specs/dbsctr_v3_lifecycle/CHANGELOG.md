@@ -1,5 +1,13 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## HANDOFF-RELAY-001 — Route session questions to the relay
+
+For the control-plane `handoff-relay` slice, the DBSCTR delegation handoff
+names `/handoff-relay` as the read-only route for session questions. No
+lifecycle source, CLI, Cycle Record or authority changes. The OpenCode
+control plane owns the cycle and its evidence. Intended delivery: the
+slice's draft PR to `main`, complete at verified merge.
+
 ## SHARED-LANDING-004 — Keep the tested merge across polls and restarts
 
 For #452, new offline claims use checkpoint v2. Before the first check,

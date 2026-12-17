@@ -1,0 +1,17 @@
+{
+  "profile": "docs/specs/opencode_control_plane/PROFILE.md",
+  "completion": {"schema_version": 1, "contract": "verified_merge"},
+  "gates": {
+    "domain": {"applicability":"required"},
+    "behavior": {"applicability":"required"},
+    "spec": {"applicability":"required"},
+    "contract": {"applicability":"required"},
+    "test_driven_implementation": {"applicability":"required"},
+    "refactor": {"applicability":"required"},
+    "review_integrate": {"applicability":"required"},
+    "release": {"applicability":"not_applicable","reason":"The optional primary and the Herdr homes ship with managed source."},
+    "deploy": {"applicability":"not_applicable","reason":"Native tests use isolated roots. The paired rollout owns installation and keeps an installed legacy copy that a live or restorable session still needs."},
+    "operate": {"applicability":"not_applicable","reason":"The rollout verifies open-once and restore behavior for both homes on the two Linux targets."},
+    "maintain_retire": {"applicability":"required"}
+  }
+}
