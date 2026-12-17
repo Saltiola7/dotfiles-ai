@@ -70,13 +70,16 @@ decisions. No custom permission key, new credential or listener is introduced.
   `ksh` and `fish` with `-c`; `su`, `run0`, `busybox`, `watch`, `chroot`,
   `chronic`, `kubectl exec`, `docker run`, `podman run`, `toolbox` and
   `distrobox`; and the run-style launchers of `uv`, `conda`, `micromamba`,
-  `pipenv`, `poetry`, `pipx`, `direnv`, `nix`, `nix-shell` and `just`. On the
-  build host, seventeen of those installed were run, and each started the
-  command. The privileged and container wrappers were not run. `builtin`,
-  `task --`, `go run` and `cargo run` do not start one and are not listed.
-  An assignment word is recognised by its shape, because its names cannot be
-  listed, with or without the quotes it was typed with: `VAR=value *`,
-  `'VAR=value' *` and `VAR"="value *`.
+  `pipenv`, `poetry`, `direnv`, `nix`, `nix-shell` and `just`. On the build
+  host, seventeen of those installed were run, and each started the command.
+  The privileged and container wrappers were not run. `builtin`, `task --`,
+  `go run`, `cargo run` and `pipx run` do not start one and are not listed.
+  A bare assignment prefix, `VAR=value *`, is recognised by its shape. The
+  installed runtime remembers a real one as the command's own name,
+  `dbsctrctl *`, which already covers every dispatch command, so the shape
+  costs one refusal and guards a runtime that remembers the prefix instead.
+  A quoted assignment word is a command name, which starts nothing, and is
+  not recognised.
 - **Only shell permissions are launch decisions.** A remembered permission of
   another tool is left alone, whatever its pattern, and is never removed. An
   entry whose action is not text is reported as unrecognized.
@@ -100,9 +103,9 @@ decisions. No custom permission key, new credential or listener is introduced.
   recipient, a queued item, a reused key, a fork, a differing read-back, the
   remembered-allow refusal, the text and selection bounds, listing, removal,
   a failed removal, and the two admitted routes against every refused shape.
-  Each listed wrapper alone against its remembered pattern, an assignment
-  word with each kind of quote, and the four wrappers that do not start a
-  command, which are not claimed.
+  The list against a literal copy of itself, each listed wrapper alone
+  against its remembered pattern, and the five wrappers that do not start a
+  command and the quoted assignment word, which are not claimed.
 - **Helper:** the supervised refusal and its unreadable case, YOLO skipping
   the check, the grant-end conditions, the status rule, the removal report and
   its failure, the command's receipt and refusal through the real parser, and
@@ -138,13 +141,17 @@ decisions. No custom permission key, new credential or listener is introduced.
   directly with it. Whether that needs a prompt is a decision for the
   contract, not for this slice.
 - **Wrappers beyond the list, and other spellings.** An allow remembered
-  for a wrapper outside that list, for a wrapper typed by a path the samples
-  do not use, or for a script that hides the command, is not recognised.
-  `find -exec` takes its path before the command, so it is not listed.
-  `just --` and `pipx run` are listed on the independent review's finding and
-  were not run, because neither is installed on the build host. If either
-  does not start the command, a remembered allow for it refuses a launch
-  that no remembered allow covers.
+  for a wrapper outside that list, for a two-word name such as
+  `docker exec`, for a wrapper typed by a path the samples do not use, or
+  for a script that hides the command, is not recognised. `find -exec` takes
+  its path before the command, so it is not listed. `just --` is listed on
+  its documentation, which has `just --command` run a command; it was not
+  run, because `just` is not installed on the build host.
+- **Listing the shells has a cost.** The independent review observed that,
+  in this profile, only a Plan session is offered `always`. `bash *` and
+  `sh *` are therefore the likeliest remembered patterns in a project. While
+  one is remembered, a supervised launch and the send refuse, and the status
+  command after the last grant removes it.
 - **Two requests.** The availability check and the post are separate. A
   recipient that turns busy in between is still posted to, once.
 - **Pinned core.** The stock-engine test runs on core 2.0.21. The installed

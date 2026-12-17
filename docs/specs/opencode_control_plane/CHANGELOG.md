@@ -33,14 +33,23 @@ checked by 479 tests across the affected modules and the benchmark tests,
 and by the relay and helper tests after each one.
 
 The third round found no blocker. The fourth found none either. It named
-the wrappers the list lacked, three entries that cannot start a command,
-and an assignment word typed with quotes. The list takes the six shells
-and the other wrappers named; `builtin`, `task --`, `go run` and
-`cargo run` leave it, the last after a check on the host; and the shape
-check runs once more without quotes, so nothing that matched before stops
-matching. One test checks each listed wrapper alone. Seventeen installed
-wrappers were run on the host, and each started the command. `just --` and
-`pipx run` stay on the review's finding; neither is installed here.
+the wrappers the list lacked and three entries that cannot start a
+command. The list takes the six shells and the other wrappers named, and
+`builtin`, `task --`, `go run` and `cargo run` leave it, the last after a
+check on the host. One test checks each listed wrapper alone. Seventeen
+installed wrappers were run on the host, and each started the command.
+The fifth round found no blocker and left three corrections. `pipx run`
+leaves the list: it runs an app from a package, as `go run` does, and the
+runtime writes `pipx *` for every pipx command. `just --` stays, on its
+documentation, which has `just --command` run a command. A second shape
+check, added for an assignment word typed with quotes, is withdrawn; the
+fourth round's statement behind it was wrong. A quoted assignment word is
+a command name, which starts nothing, and the runtime remembers a real
+assignment as the command's own name. The first check stays as a guard
+for a runtime that remembers the prefix. The list is pinned by a literal
+copy in its test, because a test that reads the list passes for any list:
+twenty-one single removals had survived the suite, and each of the
+forty-seven now fails.
 
 The branch was reconciled with `main` twice, at `7a39c8d5` after PR #492
 and at `16046854` after PR #493 and PR #494. The inherited paths are
@@ -51,7 +60,7 @@ shards, 9973 passed and 96 skipped. Eight failures were environmental. Six
 need `bun`, one expects `uv` to be absent, and one compares a projected
 file's mode with a source that this checkout wrote under a umask of `077`;
 this cycle does not touch it. After the last correction the affected
-modules and the benchmark tests passed again, 330 tests. Nine benchmark
+modules and the benchmark tests passed again, 331 tests. Nine benchmark
 tests cannot pass in the evidence sandbox, whose user namespace leaves
 `/tmp` with an owner the evidence module cannot vouch for, so the gate
 evidence covers the other modules. Three `bun`-dependent tests were
