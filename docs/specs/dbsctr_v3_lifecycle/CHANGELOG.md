@@ -1,5 +1,23 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## SHARED-LANDING-006 — Decide the origin-outage position within the attempt
+
+For #452, Session B's exact-head review of PR #491 left two notes on the
+origin-outage answer. `land` answered an unreadable origin after releasing
+the batch lock, reading the position again, so a landing by another poller
+in between made the answer name the next member. The answer is now decided
+while the lock is held, from the batch record the attempt loaded. The
+retention contract says what a closed claim's outage position is: the
+cursor past the last member, as the closed state answer gives.
+
+Discovery import `96a80e2e` on `16046854`; one Build Gate Commit for the
+helper, its test, the fingerprint and this entry. Validation covers a
+landing by another poller right after a failed attempt, the earlier outage
+answers, compatibility of the earlier helpers, compilation, scoped typing
+against baseline, performance and publication contracts. No exceptions or
+deployment. Intended delivery: supervised draft PR to `main`, complete at
+verified merge.
+
 ## DBSCTR-STACKED-001 — Stacked cycle registration (`--stacked-on`) for GitHub `REBASE` Merge Queue and Forgejo `gitea-mq`
 
 - Added `dbsctrctl begin --stacked-on <parent_cycle>` (`resolve_stacked_parent`, `validate_stacked_on`, `stack_delivery_plan`) so a dependent slice starts immediately on its completed/published parent cycle's validated tip commit without idling `10–25 m` waiting for parent PR merge.

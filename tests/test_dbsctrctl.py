@@ -1013,6 +1013,25 @@ def crash(name, nth):
 for name, nth in spec.get("crash_after", []):
     crash(name, nth)
 
+if spec.get("landing_after_attempt"):
+    # Another poller lands one member as soon as this attempt releases the batch lock: every read of the
+    # batch record after the origin failed sees one more landed source.
+    load, preview, failed = space["load_batch"], space["batch_claim_preview"], []
+
+    def unreachable(root, value, base, tip, sources):
+        try:
+            return preview(root, value, base, tip, sources)
+        except Exception:
+            failed.append(1)
+            raise
+
+    def advanced(root, identifier):
+        path, value = load(root, identifier)
+        landed = {"branch": "refs/heads/landed", "sha": "0" * 40, "merge": "0" * 40}
+        return path, ({**value, "sources": [*value["sources"], landed]} if failed else value)
+
+    space["batch_claim_preview"], space["load_batch"] = unreachable, advanced
+
 
 if spec.get("v1_only"):
     # The historical reader accepted exactly version 1, even for an otherwise valid checkpoint.
@@ -9808,6 +9827,27 @@ os.execv(shutil.which("git", path=os.pathsep.join(rest)), sys.argv)
                            capture_output=True)
         self.assertEqual(tools.land("v2", {"0": {"echo": True, "binding": request}})["tip"], request["tested_oid"])
         self.assertEqual(tools.land("outage", success)["status"], "landed")
+
+    def test_batch_claim_outage_position_is_decided_within_the_attempt(self):
+        fixture = self.batch_claim_fixture("old", "new")
+        tools = self.batch_claim_tools(fixture)
+        tools.create("v2")
+        tools.freeze("v2", tools.selection("new"))
+        tools.create("v1")
+        tools.freeze("v1", tools.selection("old"), v1_only=True)
+        subprocess.run(["git", "remote", "rename", "origin", "parked"], cwd=self.repo, check=True,
+                       capture_output=True)
+        try:
+            # The member that waited when the origin failed is named even when another poller lands one
+            # right after the attempt: the answer is decided under the batch lock, from the record that
+            # attempt loaded, never from a later read.
+            gate = {"0": {"echo": True}}
+            for batch, policy in (("v2", None), ("v2", gate), ("v1", gate)):
+                answer = {"batch_id": batch, "position": 0, "reason": "fetch_failed", "status": "unavailable"}
+                self.assertEqual(tools.land(batch, policy, landing_after_attempt=True), answer)
+        finally:
+            subprocess.run(["git", "remote", "rename", "parked", "origin"], cwd=self.repo, check=True,
+                           capture_output=True)
 
     def test_batch_claim_checkpoint_compatibility(self):
         fixture = self.batch_claim_fixture("old", "new")
