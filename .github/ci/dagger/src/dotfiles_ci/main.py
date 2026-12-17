@@ -24,6 +24,8 @@ from .toolchain import (
     STAGED,
     SWEEP,
     UBI_IMAGE,
+    UV_CACHE,
+    UV_CACHE_ENV,
     UV_IMAGE,
     aggregate_command,
     artifact_name,
@@ -92,8 +94,13 @@ async def _stage() -> dict:
         base.with_workdir("/deps")
         .with_file("/deps/pyproject.toml", tree.file("pyproject.toml"))
         .with_file("/deps/uv.lock", tree.file("uv.lock"))
-        .with_mounted_cache("/root/.cache/uv", dag.cache_volume("dotfiles-ci-uv-" + platform.replace("/", "-")))
+        # The dependency cache sits where the lane user can stat it, and is named for this
+        # step only (toolchain.UV_CACHE): one more mount under /root made lsof warn and the
+        # workspace removal checker refuse its own inventory inside the container.
+        .with_mounted_cache(UV_CACHE, dag.cache_volume("dotfiles-ci-uv-" + platform.replace("/", "-")))
+        .with_env_variable(UV_CACHE_ENV, UV_CACHE)
         .with_exec(dependency_command())
+        .without_env_variable(UV_CACHE_ENV)
         .with_exec(dependency_check())
         .with_exec(lane_user_check())
     )

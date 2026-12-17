@@ -142,6 +142,12 @@ PYTHON_INSTALL_DIR = "/opt/uv/python"
 STAGED = "/src"
 SNAPSHOT = "/snapshot"
 RESULTS = "/ci-results"
+# The dependency step's cache volume. It is mounted where the lane user can stat it, and it is
+# named only for that step: lsof warns about a mounted file system it cannot stat, and the
+# workspace removal checker then refuses to trust its inventory inside a container (one test of
+# partition 2 skipped in the executor census while the cache sat under /root).
+UV_CACHE = "/opt/uv-cache"
+UV_CACHE_ENV = "UV_CACHE_DIR"
 # The lane runs under UBI's container init: as PID 1 a plain command never reaps exited children.
 INIT_ARGS = ("/usr/libexec/catatonit/catatonit", "--")
 # Test temporary files live on a cache volume at this path, emptied before and after each lane.

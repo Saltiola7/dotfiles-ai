@@ -645,3 +645,26 @@ def test_the_evidence_sandbox_opens_for_an_ordinary_user_here(toolchain):
     done = subprocess.run(["bash", "-ec", toolchain.SANDBOX_GATE], text=True, capture_output=True)
     assert (done.returncode, done.stderr) == (0, ""), done.stderr
     assert done.stdout.splitlines() == ["lane gate: the evidence sandbox opens for the lane user"], done.stdout
+
+
+def test_the_dependency_cache_is_mounted_where_the_lane_user_can_stat_it(staged, toolchain):
+    """Executor census, 2026-12-16: lsof warns about a mounted file system it cannot stat, and the
+    workspace removal checker then refuses to trust its inventory inside a container. The cache sat
+    under /root, which the lane user cannot search, and one test of partition 2 skipped."""
+    main, container, _, _ = staged
+    asyncio.run(main._stage())
+    calls = container.calls
+    mounts = [args[0] for method, args, _ in calls if method == "with_mounted_cache"]
+    assert toolchain.UV_CACHE in mounts and not any(path.startswith("/root") for path in mounts), (
+        "a mount under /root is invisible to the lane user")
+    sync = next(i for i, (method, args, _) in enumerate(calls)
+                if method == "with_exec" and list(args[0]) == toolchain.dependency_command())
+    named = [i for i, (method, args, _) in enumerate(calls)
+             if method == "with_env_variable" and tuple(args) == (toolchain.UV_CACHE_ENV, toolchain.UV_CACHE)]
+    assert len(named) == 1 and named[0] < sync, "uv uses the cache for the dependency step"
+    after = calls[sync + 1]
+    assert after[0] == "without_env_variable" and tuple(after[1]) == (toolchain.UV_CACHE_ENV,), (
+        "and is unnamed right after it: the lane's own uv keeps its default cache")
+    environments = [*toolchain.base_environment().values(), *toolchain.base_environment(),
+                    *toolchain.lane_environment("a" * 64, 0)]
+    assert toolchain.UV_CACHE_ENV not in environments and toolchain.UV_CACHE not in environments
