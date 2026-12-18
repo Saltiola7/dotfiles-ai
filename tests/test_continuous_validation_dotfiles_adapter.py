@@ -122,10 +122,18 @@ def test_shipped_table_maps_adapter_and_lifecycle_components(adapter):
 def test_repository_keeps_no_second_ownership_table(adapter):
     root = SOURCE.parents[1]
     shipped = {component["id"]: component["owned_path_patterns"] for component in adapter._ownership()["components"]}
-    tracked = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard",
-                              "--", "*.json"], capture_output=True, check=True).stdout.split(b"\0")
+    if os.environ.get("CI_SNAPSHOT_MANIFEST"):
+        # A staged tree is one commit and has no untracked files: its manifest is the inventory.
+        spec = importlib.util.spec_from_file_location("ci_shard_committed", root / "tests/ci_shard.py")
+        assert spec is not None and spec.loader is not None, "CI helper must have an executable module spec"
+        shard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(shard)
+        names = [name.encode() for name in shard.committed_paths(root) if name.endswith(".json")]
+    else:
+        names = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+                                 "--", "*.json"], capture_output=True, check=True).stdout.split(b"\0")
     tables = []
-    for raw in tracked:
+    for raw in names:
         path = root / raw.decode()
         if not raw or path.stat().st_size > 1024 * 1024:
             continue

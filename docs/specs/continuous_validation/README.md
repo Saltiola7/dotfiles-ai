@@ -8,9 +8,36 @@ workers. Discovery readiness does not establish collected resource measurements.
 **Retired execution path (2026-11-18):** the lima-backed local execution
 environment (`local_engine.py`, `engine/lima.yaml`) retired with the macOS
 workstation ([macos-workstation-retirement](../../initiatives/macos-workstation-retirement/README.md)).
-Continuous validation is a new experimental feature; its VM-native development
-(dagger backend against the local podman socket on the Try Omarchy VM)
-proceeds as a separate effort and is not gated by this retirement.
+The managed [Linux executor](../dotfiles_ai_distribution/features/ci-executor-bootstrap.md)
+now runs under a dedicated user on the ARM64 workstation VM.
+
+**Dagger CI pilot:** the [cutover Initiative](../../initiatives/dagger-ci-cutover/README.md)
+and [producer contract](features/dagger-ci-cutover.md) define the follow-on
+for committed CI. Foundation qualifies one native partition, Parity covers
+the hosted obligations and Publication qualifies per-check reuse. Hosted
+checks remain required through independent coordinator verification and the
+owner's protection change. The following shadow contracts govern edit
+feedback; an advisory observation cannot satisfy CI.
+
+### Native checks
+
+[`.github/ci/dagger`](../../../.github/ci/dagger/dagger.json) is the
+repository's Dagger module: `contracts`, `shard-0` to `shard-3`, `aggregate`
+and `full`, each argument-free and defined once. Its workspace lock pins the
+UBI 10 and uv image tags by digest; `dagger --lock=frozen` refuses anything
+else. A check never reads a working copy. It runs against a staged snapshot
+of one commit, produced by `tests/ci_shard.py snapshot`, whose manifest the
+shard runner and the publication check verify before and after the tests.
+A test that needs to know what is committed asks `committed_paths` there:
+Git in a checkout, the manifest in a staged tree. One test that needs
+repository history skips in the staged lane and is a named gap.
+
+`continuous_validation/ci_executor_run.py` stages that workspace and runs
+one check on the managed executor as the CI user. It proves the checkout,
+admits one run at a time, requires the pinned CLI, SDK and engine, and
+returns the result with the partition's evidence. It installs nothing.
+The repository adapter and runner are unchanged: the shadow still serves
+edit feedback, and its handoff to the executor is the Parity slice's work.
 
 **Status:** implemented default-off local advisory shadow with explicit checkpoint
 hooks, complete test-identity receipts, typed Codex/OpenCode CLI feedback and
