@@ -105,8 +105,9 @@ builder rule rows repeat the same 14 forms; the distinct commands are 5,985.
 The carrier row and the review-command row are measurements of the review
 harness, not committed fixtures. The no-less-strict property holds for every
 command because the rules of `main` keep their exact relative order and the
-only added rules are the 71 ask twins ahead of every one of them and the 38
-refuse twins directly after their rules.
+only added rules are the 71 ask twins ahead of every one of them, and the
+refuse twins directly after their rules: 38 in the global block, 5 in
+`general` and 55 in each builder.
 
 ## Behavior
 
