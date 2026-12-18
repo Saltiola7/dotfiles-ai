@@ -58,7 +58,7 @@ Related initiatives, deliberately not duplicated here:
 | INT-016 | decision | UBI 10 is the only lane image (owner decision 2026-11-24). An earlier draft named UBI 9, which disagreed with the cross-repository RHEL remote-workspace decision and with the image the merged remote-user workflow runs. |
 | INT-017 | decision | The aarch64 parity lane reports without failing the pull request until the owner adds it to the required contexts. |
 | INT-018 | decision | The lanes live in their own workflow files; the full-suite workflow and its five required contexts stay as the cutover left them. |
-| INT-019 | decision | The receipt verifier accepts a partition receipt from an earlier attempt of the same run, still bound by commit, tree, run and source-authority digests, so a re-run of only the failed jobs can satisfy the summary (operator decision 2026-12-17). Replaces the rerun clause of INT-002. |
+| INT-019 | decision | The receipt verifier accepts a partition receipt from an earlier attempt of the same run, still bound by commit, tree, run and source-authority digests, so a re-run of only the failed jobs can satisfy the summary (operator decision 2026-12-17). Replaces both halves of INT-002, its same-attempt rule and its rerun clause. |
 | INT-020 | requirement | Receipts of one run whose attempts differ pass when each attempt is positive and not greater than the verifying attempt; a greater, zero-padded or non-numeric attempt is refused as a wrong run or commit is. |
 
 ## Partial re-run follow-up
