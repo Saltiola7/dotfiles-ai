@@ -123,10 +123,16 @@ python3 -I <checkout>/private_dot_config/dotfiles-ai/continuous_validation/ci_ex
   check must appear in `check --list` exactly once and the run then targets
   the listed name. A run ends after six hours. The answer is one JSON
   line and, when the run completed, an evidence archive with the partition's
-  files and the full logs. Nothing stays on the executor unless `--keep`
-  is given.
-- Exit status: `0` the check passed, `1` it failed and its evidence was
-  kept, `2` the owner side refused before any handoff.
+  files and the full logs: `ci-results/pytest-<python>-<worktrunk>-<shard>/`
+  holding `junit.xml` and `manifest.json`, as the hosted workflow uploads
+  them, and `logs/`. The pinned CLI writes a directory's contents into
+  `--output` and adds no directory of its own (executor census, 2026-12-17),
+  so the command names that directory itself. Nothing stays on the executor
+  unless `--keep` is given.
+- Exit status: `0` the check passed; `1` it did not pass, because it failed,
+  its lane refused it or it was stopped and the stop was recorded, the
+  record's `cancelled` saying which; `2` the owner side refused before any
+  handoff.
 
 **Refusals.** Each names one condition and stops the run.
 
@@ -139,8 +145,12 @@ python3 -I <checkout>/private_dot_config/dotfiles-ai/continuous_validation/ci_ex
 | Run | `check_not_discovered`, `check_timed_out`, `evidence_too_large` |
 | Stop a run | `cancelled`, `cancellation_unsettled` |
 
-An explicit stop is `SIGTERM`, `SIGINT` or `SIGHUP` to the CI side. Each
-child runs in its own process group, so a stop terminates exactly that run,
+An explicit stop is `SIGTERM`, `SIGINT` or `SIGHUP` to the owner command. The
+owner records the request, forwards it to the CI side and stays for its
+answer, so the stop is recorded (`run-14`, 2026-12-17; until then the owner
+died first and nothing was recorded); a second request keeps the signal's
+default meaning. Each child of the CI side runs in its own process group,
+so a stop terminates exactly that run,
 waits until the group is gone and kills a child that ignores the request
 after a twenty-second grace. The result records the signal, the cleanup
 still runs, and the engine is never signalled. Holding admission also means
@@ -208,16 +218,16 @@ clearing permitted, effective, ambient and inheritable capabilities, and its
 gate refuses to run until the user holds none and the evidence sandbox
 opens. A user that arrives with a capability cannot open the sandbox at all.
 The results below are the real module in a real engine, the pinned image
-under rootless Podman, at heads `211ea2f2` and `25529700` as
-each row states; the executor's own runs complete the rows.
+under rootless Podman, at `545f2c11`, the final code head of this
+slice, and the executor's own runs complete the rows.
 
 | Partition | Failure observed unprivileged | Minimum extra capability | Approved execution class | Observed result |
 |---|---|---|---|---|
-| 0 | `run-04`, 2026-12-16: 73 tests passed, then `evidence isolation: checkout_isolation_unavailable`; no id can create a user namespace under the engine's filter. `run-06`, 2026-12-16: the same 73 and the same verdict for the opposite reason; started through the runtime's user switch, the user kept the engine's whole capability set and bwrap refused it. Static lower bound of tests that reach `record-evidence`, partitions 0 to 3: 44, 91, 230, 156. | `insecure_root_capabilities`, the SDK's only switch in 0.21.10: no finer set exists. Its mode lifts the filter and grants the whole capability set to the id the engine starts; the lane needs the first and undoes the second for its user before the first test | Owner material only, one qualification run; the engine stays rootless Podman. Owner decision of 2026-12-16 | As root, `run-05`: 408 tests passed, then a tool gap, Git (see F1), not a privilege gap. Real lane in the engine, head `211ea2f2`: 1,751 passed, 31 skipped, none failed, 27m33s; the gate reported an ordinary user and an open sandbox at 0.1 s. |
-| 1 | Unprivileged, the evidence sandbox cannot mount `/proc`; 91 tests reach `record-evidence` (static lower bound). | The same switch, for the same reason | Owner material only; the tests run as the ordinary user; the engine stays rootless Podman. Owner decision of 2026-12-16 | Real lane in the engine, head `211ea2f2`: 1,763 passed, 38 skipped, none failed, 16m38s. |
-| 2 | The same failure; 230 tests reach `record-evidence`. | The same switch | The same class and decision. | Real lane in the engine, head `25529700`: 2,113 passed, 12 skipped, none failed, 14m08s. |
-| 3 | The same failure; 156 tests reach `record-evidence`. | The same switch | The same class and decision. | Real lane in the engine, head `211ea2f2`: 4,277 passed, 16 skipped, none failed, 16m13s. |
-| contracts | The set includes the evidence-isolation tests, which need the sandbox. | The same switch | The same class and decision. | Real lane in the engine, head `25529700`: 102 passed, 1 skipped, 6.75s. |
+| 0 | `run-04`, 2026-12-16: 73 tests passed, then `evidence isolation: checkout_isolation_unavailable`; no id can create a user namespace under the engine's filter. `run-06`, 2026-12-16: the same 73 and the same verdict for the opposite reason; started through the runtime's user switch, the user kept the engine's whole capability set and bwrap refused it. Static lower bound of tests that reach `record-evidence`, partitions 0 to 3: 44, 91, 230, 156. | `insecure_root_capabilities`, the SDK's only switch in 0.21.10: no finer set exists. Its mode lifts the filter and grants the whole capability set to the id the engine starts; the lane needs the first and undoes the second for its user before the first test | Owner material only, one qualification run; the engine stays rootless Podman. Owner decision of 2026-12-16 | As root, `run-05`: 408 tests passed, then a tool gap, Git (see F1), not a privilege gap. On the executor: `run-08` and `run-09` (at `ab583c7e`, attempts 1 and 2) 1,751 passed, 31 skipped, none failed, in 27m53s and 27m51s, the evidence exported; `run-13` (at `545f2c11`, attempt 4) 1,753 passed, 31 skipped, none failed, in 29m29s. The gate reported an ordinary user and an open sandbox at 0.1 s in every one. |
+| 1 | Unprivileged, the evidence sandbox cannot mount `/proc`; 91 tests reach `record-evidence` (static lower bound). | The same switch, for the same reason | Owner material only; the tests run as the ordinary user; the engine stays rootless Podman. Owner decision of 2026-12-16 | Real lane in the engine, head `545f2c11`: 1,766 passed, 38 skipped, none failed, 17m20s. |
+| 2 | The same failure; 230 tests reach `record-evidence`. | The same switch | The same class and decision. | Real lane in the engine, head `545f2c11`: 2,113 passed, 12 skipped, none failed, 12m57s. |
+| 3 | The same failure; 156 tests reach `record-evidence`. | The same switch | The same class and decision. | Real lane in the engine, head `545f2c11`: 4,277 passed, 16 skipped, none failed, 15m01s. |
+| contracts | The set includes the evidence-isolation tests, which need the sandbox. | The same switch | The same class and decision. | On the executor, `run-10` (at `ab583c7e`): 102 passed, 1 skipped in 6.12s. Real lane in the engine, head `545f2c11`: 102 passed, 1 skipped in 7.23s. |
 
 ### F3 — committed snapshot and shard contract
 
@@ -291,6 +301,10 @@ invisible on a VM and structural in a container.
   The sweep before the lane carries the run's identity, so the engine never
   serves it from an earlier run's cache: a run that was stopped leaves its
   scratch behind.
+- The container a lane returns is the lane's own, with the sweep after it.
+  The evidence export reads the results from it (`run-07`, 2026-12-17: the
+  sweep had been chained on the container from before the lane; the check
+  passed and the export found nothing).
 - The tests run as an ordinary user, `runner` (uid 1001, passwordless sudo),
   as on the hosted image. Root is kept for the toolchain and the sweeps; as
   root, two tests of partition 3 never see the refusal they expect. **Finding,

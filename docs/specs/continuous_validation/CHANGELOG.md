@@ -137,7 +137,37 @@ stop and returns the partition's evidence. It installs nothing.
   a fixture whose entry leaves the inheritable capabilities in place is
   refused before any test, `lane refused: the lane user holds
   CapInh=...`, the check exiting 3.
-- Validation: 82 new collected tests; the affected suites pass, including the
+- Executor finding, `run-07`, 2026-12-17: the check passed on the executor
+  (1,751 passed, 31 skipped, 31m34s) and the evidence export found no
+  results. The sweep after the lane had been chained on the container from
+  before the lane, and that earlier container was what the lane returned.
+  The sweep is now chained on the lane's own container; the module's
+  stand-in remembers lineage and a test pins the chain the export reads
+  from. No export had run on a real engine before, and the local replica
+  collected its results through its own volume.
+- Executor finding, evidence directory: the pinned CLI writes a directory's
+  contents into `--output` and adds no directory of its own, so the
+  executor's `ci-results` alone would have placed a partition's evidence
+  one level above the directory the hosted workflow uploads and the shard
+  verifier reads. The executor now names it with the lane's Python and
+  Worktrunk pins, and a test ties that name to the module's for every
+  partition; the executor test's stand-in for the CLI had modelled a
+  directory the CLI never writes.
+- Executor finding, explicit stop: under Ctrl-C the owner command died
+  with a KeyboardInterrupt before the CI side's answer arrived, so a stop
+  was never recorded. Found by simulation before the first live stop: the
+  real owner code against a stand-in for `sudo`, signalled as a terminal
+  signals a foreground job. The owner now forwards the first request, stays
+  for the answer and writes the record; a second request keeps the signal's
+  default. A test sends a real signal while the owner waits.
+- Closing census at `545f2c11`, the final code head, in the same engine:
+  partition 1 1,766 passed and 38 skipped in 17m20s, partition 2 2,113
+  passed and 12 skipped in 12m57s, partition 3 4,277 passed and 16 skipped
+  in 15m01s, none failed; contracts 102 passed and 1 skipped in 7.23s.
+  Partition 0 on this head is the executor's own `run-13`.
+- Validation: 82 new collected tests at the first delivery, eight more
+  during the executor runs (10,006 collected at `545f2c11`); the affected
+  suites pass, including the
   publication and instruction contracts. The owner and CI sides are joined in
   one test through the exact `sudo` argument vector. `ty` is clean for every
   new Python file. The module type-checks and registers its seven checks under
@@ -147,8 +177,16 @@ stop and returns the partition's evidence. It installs nothing.
   failure that is specific to that host (a system `uv` under `/usr/bin`).
   The toolchain script was executed on the same host with package
   installation skipped and its paths remapped.
-- Deployment: none on the owner's machine. The first real `shard-0` run on the
-  executor is the Deploy and Operate evidence and is performed by the owner.
+- Deployment and operation, 2026-12-17, by the owner on the executor:
+  `run-08`, `shard-0`, 1,751 passed and 31 skipped in 27m53s with its
+  evidence exported; `run-09`, the same commit as a fresh attempt, the same
+  result in 27m51s, the toolchain and dependencies reused, 139 MiB of
+  storage growth; `run-10`, `contracts`, 102 passed and 1 skipped; `run-11`,
+  a deliberate defect named with its diagnostic; `run-12`, a lane refused
+  before its first test; `run-13`, `shard-0` at `545f2c11`, 1,753 passed and
+  31 skipped in 29m29s; `run-14`, a live run stopped with one Ctrl-C, the
+  stop recorded after 61.6 s and nothing left running. The executor's slice
+  peaked at 2.6 GiB; 1.4 GiB of host memory was available at the lowest.
 - Target: draft PR to `main`.
 
 ## 2026-12-11 — CV-OTLP-UNIX-001: translate client OTLP unix socket for otel-go gRPC
