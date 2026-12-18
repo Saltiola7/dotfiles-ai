@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Open once, or reuse or reattach, the one Swarm home's coordinator on this host.
+
+Grants nothing. Herdr is driven through HERDR_BIN, default `herdr`.
+Output is one JSON object on stdout. A gap exits 3.
+"""
+import argparse
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+LABEL = "Swarm"
+TAB = "Coordinator"
+AGENT = "coordinator"
+HERDR = os.environ.get("HERDR_BIN", "herdr")
+STATE = Path(os.environ.get("SWARM_HOME_STATE") or (
+    Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "dbsctr/swarm-home.json"))
+
+
+class Gap(Exception):
+    pass
+
+
+def call(*args):
+    try:
+        done = subprocess.run([HERDR, *args], capture_output=True, text=True, timeout=120)
+    except OSError:
+        raise Gap("herdr_absent")
+    if done.returncode:
+        raise Gap("herdr_" + args[0] + "_failed")
+    try:
+        value = json.loads(done.stdout)
+    except json.JSONDecodeError:
+        raise Gap("herdr_unreadable")
+    result = value.get("result") if isinstance(value, dict) else None
+    if not isinstance(result, dict):
+        raise Gap("herdr_unreadable")
+    return result
+
+
+def workspaces():
+    return call("workspace", "list").get("workspaces") or []
+
+
+def tabs(workspace):
+    return call("tab", "list", "--workspace", workspace).get("tabs") or []
+
+
+def panes(workspace):
+    return call("pane", "list", "--workspace", workspace).get("panes") or []
+
+
+def load():
+    try:
+        value = json.loads(STATE.read_text())
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def save(record):
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    temporary = STATE.with_suffix(".tmp")
+    temporary.write_text(json.dumps(record, sort_keys=True) + "\n")
+    temporary.replace(STATE)
+
+
+def pane_session(pane):
+    stamp = (pane or {}).get("agent_session") or {}
+    return stamp.get("value") if isinstance(stamp, dict) and stamp.get("kind") == "id" else None
+
+
+def agent_row(pane_id):
+    agents = call("agent", "list").get("agents") or []
+    found = [a for a in agents if a.get("name") == AGENT and a.get("pane_id") == pane_id]
+    if len(found) != 1:
+        raise Gap("agent_not_readable")
+    return found[0]
+
+
+def start(pane_id, session, cwd):
+    args = [AGENT, "--kind", "opencode", "--pane", pane_id, "--timeout", "120000", "--", "--agent", "swarm"]
+    if session:
+        args += ["--session", session]
+    call("agent", "start", *args)
+    row = agent_row(pane_id)
+    actual = pane_session(row) or ((row.get("agent_session") or {}).get("value"))
+    if not actual or (session and actual != session):
+        raise Gap("binding_session_mismatch")
+    directory = row.get("cwd") or pane_row(pane_id).get("cwd")
+    if directory and Path(directory) != Path(cwd):
+        raise Gap("binding_directory_mismatch")
+    return actual
+
+
+def pane_row(pane_id, workspace=None):
+    rows = panes(workspace) if workspace else []
+    found = [p for p in rows if p.get("pane_id") == pane_id]
+    return found[0] if len(found) == 1 else {}
+
+
+def open_home():
+    host = socket.gethostname()
+    cwd = str(Path.home())
+    record = load()
+    if record.get("host") not in (None, host):
+        record = {}
+    if not shutil.which(HERDR):
+        if record.get("session"):
+            return 0, {"status": "references", "reason": "herdr_absent", "session": record["session"],
+                       "pane": record.get("pane")}
+        return 0, {"status": "no_coordinator", "reason": "herdr_absent"}
+    try:
+        homes = [w for w in workspaces() if w.get("label") == LABEL]
+        if len(homes) > 1:
+            raise Gap("multiple_homes")
+        if not homes:
+            call("workspace", "create", "--label", LABEL, "--cwd", cwd)
+            homes = [w for w in workspaces() if w.get("label") == LABEL]
+            if len(homes) != 1:
+                raise Gap("home_create_unreadable")
+        workspace = homes[0]["workspace_id"]
+        if record.get("workspace") and record["workspace"] != workspace:
+            raise Gap("home_changed")
+        named = [t for t in tabs(workspace) if t.get("label") == TAB]
+        if len(named) > 1:
+            raise Gap("multiple_coordinator_tabs")
+        if named:
+            tab = named[0]["tab_id"]
+        else:
+            home_tabs = tabs(workspace)
+            if len(home_tabs) == 1:
+                tab = home_tabs[0]["tab_id"]
+                call("tab", "rename", tab, TAB)
+            elif not home_tabs:
+                call("tab", "create", "--workspace", workspace, "--label", TAB, "--cwd", cwd)
+                created = [t for t in tabs(workspace) if t.get("label") == TAB]
+                if len(created) != 1:
+                    raise Gap("tab_create_unreadable")
+                tab = created[0]["tab_id"]
+            else:
+                raise Gap("home_shape_unexpected")
+        rows = panes(workspace)
+        here = [p for p in rows if p.get("tab_id") in (None, tab)]
+        if record.get("session"):
+            carrying = [p for p in rows if pane_session(p) == record["session"]]
+            if len(carrying) > 1:
+                raise Gap("multiple_occupants")
+            if carrying:
+                pane = carrying[0]["pane_id"]
+                moved = pane != record.get("pane")
+                save({**record, "host": host, "workspace": workspace, "tab": tab, "pane": pane,
+                      "updated": int(time.time())})
+                return 0, {"status": "reattached" if moved else "reused", "session": record["session"],
+                           "pane": pane, "workspace": workspace}
+        elif record.get("pane") and len(here) == 1 and pane_session(here[0]):
+            save({**record, "host": host, "workspace": workspace, "tab": tab, "pane": here[0]["pane_id"],
+                  "updated": int(time.time())})
+            return 0, {"status": "reused", "session": pane_session(here[0]), "pane": here[0]["pane_id"],
+                       "workspace": workspace}
+        if len(here) != 1:
+            raise Gap("home_shape_unexpected")
+        pane = here[0]["pane_id"]
+        occupant = pane_session(here[0])
+        if occupant and occupant != record.get("session"):
+            raise Gap("occupant_mismatch")
+        session = start(pane, record.get("session"), cwd)
+        save({"host": host, "workspace": workspace, "tab": tab, "pane": pane, "agent": AGENT,
+              "session": session, "updated": int(time.time())})
+        return 0, {"status": "reattached" if record.get("session") else "opened", "session": session,
+                   "pane": pane, "workspace": workspace}
+    except Gap as gap:
+        return 3, {"status": "held", "reason": str(gap), "record": record or None}
+
+
+def status():
+    record = load()
+    report = {"record": record or None, "herdr": bool(shutil.which(HERDR))}
+    if report["herdr"] and record.get("workspace"):
+        try:
+            report["panes"] = [{"pane_id": p.get("pane_id"), "session": pane_session(p)}
+                               for p in panes(record["workspace"])]
+        except Gap as gap:
+            report["reason"] = str(gap)
+    return 0, report
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="swarm-home")
+    parser.add_argument("command", choices=("open", "status"))
+    args = parser.parse_args()
+    code, report = open_home() if args.command == "open" else status()
+    print(json.dumps(report, sort_keys=True))
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
