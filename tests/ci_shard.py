@@ -255,6 +255,17 @@ def check_junit(path: Path, selected: list[str], skip_counts: dict[str, int],
         raise ValueError("JUnit collection skip mismatch")
 
 
+def same_execution(identity: dict, expected: dict) -> bool:
+    """One run and source; the attempt may be earlier, as after a re-run of only the failed jobs."""
+    try:
+        check_identity(identity)
+    except ValueError:
+        return False
+    return ({key: value for key, value in identity.items() if key != "attempt"}
+            == {key: value for key, value in expected.items() if key != "attempt"}
+            and int(identity["attempt"]) <= int(expected["attempt"]))
+
+
 def verify(root: Path, expected: dict, workers_result: str) -> dict:
     """Fail closed on native job failures or incomplete/unrelated evidence."""
     check_identity(expected)
@@ -278,7 +289,8 @@ def verify(root: Path, expected: dict, workers_result: str) -> dict:
         if (not isinstance(receipt, dict) or set(receipt) != RECEIPT_FIELDS
                 or type(receipt["schema_version"]) is not int or receipt["schema_version"] != 2
                 or type(receipt["shard"]) is not int or receipt["shard"] != shard
-                or receipt["identity"] != expected or receipt["collection_complete"] is not True
+                or not same_execution(receipt["identity"], expected)
+                or receipt["collection_complete"] is not True
                 or type(receipt["exit_code"]) is not int or receipt["exit_code"] != 0
                 or not isinstance(receipt["python_full"], str)
                 or not re.fullmatch(re.escape(expected["python_version"]) + r"\.[0-9]+", receipt["python_full"])):

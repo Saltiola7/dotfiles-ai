@@ -149,6 +149,20 @@
       "text": "Discovery decision 2026-11-24: the two lanes live in their own workflow files. The full-suite workflow and its five required contexts stay exactly as the cutover left them, because the surface lane runs only on affected paths while the parity lane runs on every pull request.",
       "disposition": "ready",
       "artifacts": ["docs/initiatives/linux-ci-cutover/README.md"]
+    },
+    {
+      "id": "INT-019",
+      "kind": "decision",
+      "text": "Operator decision 2026-12-17: the receipt verifier accepts a partition receipt from an earlier attempt of the same workflow run, still bound by commit, tree, run and source-authority digests, so that a re-run of only the failed jobs can satisfy the summary. Every other check is unchanged: each partition appears exactly once and is complete, terminal and successful. This replaces both halves of INT-002, its same-attempt rule and its rerun clause, and is not a weakening of the verifier under INT-013.",
+      "disposition": "ready",
+      "artifacts": ["docs/initiatives/linux-ci-cutover/README.md"]
+    },
+    {
+      "id": "INT-020",
+      "kind": "requirement",
+      "text": "Given the partition receipts of one run whose attempts differ, the verifier passes when each receipt's attempt is positive and not greater than the verifying attempt, and refuses a receipt whose attempt is greater, zero-padded or not a number, as it refuses a wrong run or commit.",
+      "disposition": "ready",
+      "artifacts": ["tests/test_ci_shard.py", "docs/specs/dotfiles_ai_distribution/features/linux-ci-summary.md"]
     }
   ],
   "slices": [
@@ -198,12 +212,28 @@
         "docs/specs/dotfiles_ai_distribution/PROFILE.md",
         "docs/specs/dotfiles_ai_distribution/features/rhel-surface-lanes.md"
       ]
+    },
+    {
+      "id": "summary-partial-rerun",
+      "context": "dbsctr_v3_lifecycle",
+      "state": "ready",
+      "execution_owner": "build",
+      "requirements": ["INT-002", "INT-013", "INT-019", "INT-020"],
+      "depends_on": ["linux-matrix-rewrite"],
+      "release_group": "cutover",
+      "artifacts": [
+        "tests/ci_shard.py",
+        "tests/test_ci_shard.py",
+        "docs/specs/dotfiles_ai_distribution/features/linux-ci-summary.md",
+        "docs/initiatives/linux-ci-cutover/README.md",
+        "docs/initiatives/linux-ci-cutover/MANIFEST.json"
+      ]
     }
   ],
   "release_groups": [
     {
       "id": "cutover",
-      "members": ["linux-matrix-rewrite", "qualification-fixes-fold", "rhel-surface-lanes"],
+      "members": ["linux-matrix-rewrite", "qualification-fixes-fold", "rhel-surface-lanes", "summary-partial-rerun"],
       "state": "ready"
     }
   ]
