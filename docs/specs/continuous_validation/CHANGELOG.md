@@ -7,6 +7,207 @@
 - Declared `[data.dotfiles_ai.validation]` defaults in `config.omarchy.example.toml`, `config.omarchy-try.example.toml`, `config.remote-user.example.toml`, and `config.example.toml`.
 - Validation: `tests/test_continuous_validation_target_routing.py`, `tests/test_omarchy_try_distribution.py`, `tests/test_remote_worktree_activation.py`, and `tests/test_portable_distribution.py` passed. Target: draft PR to `main`.
 
+## 2026-12-15 — DAGGER-CI-CUTOVER-002: native Dagger checks and a committed-tree snapshot
+
+Initiative `dagger-ci-cutover`, slice `dagger-ci-foundation`. The repository
+now owns one Dagger module, [`.github/ci/dagger`](../../.github/ci/dagger/dagger.json),
+with the checks `contracts`, `shard-0` to `shard-3`, `aggregate` and `full`.
+Its workspace lock pins UBI 10 and uv 0.13.15 by digest, and every Dagger call
+runs `--lock=frozen`. `tests/ci_shard.py` gained a `snapshot` mode: a committed
+tree exported from Git objects with a manifest that the shard runner and the
+publication check verify before and after the tests, with no Git checkout. The
+hosted invocation and the receipt schema are unchanged.
+`continuous_validation/ci_executor_run.py` stages that workspace and runs one
+check on the managed executor as the CI user: it proves the checkout, admits
+one run at a time, requires the pinned CLI, SDK and engine, settles an explicit
+stop and returns the partition's evidence. It installs nothing.
+
+- Build finding: the repository adapter and runner are unchanged, because the
+  runner executes as the developer and cannot reach the CI user's private
+  socket. Their handoff to the executor is Parity's scheduling work.
+- Build finding, staged sources: run on a staged tree, four tests asked the
+  repository root for Git. The owner kept the design that a staged source
+  carries no Git metadata (INT-034): `ci_shard.committed_paths` answers what
+  is committed from Git or from the manifest, three tests use it or pass an
+  explicit root, and one history-dependent test skips in the staged lane as a
+  named census gap.
+- Build finding, executor: in the first run of a partition on the real
+  executor the toolchain was built (bubblewrap 0.9.0, OpenCode 1.19.4,
+  CPython 3.14.10) and the lane then exited before any test, because the
+  dependency layer read this module's own `pyproject.toml` and `uv.lock`,
+  which define no test group. It now reads the committed tree's two files,
+  and a test drives the staging code. The same run showed that bubblewrap
+  cannot create a user namespace in the executor's container; the toolchain
+  records that for the capability census. No partition was privileged in it.
+- Privilege decision, 2026-12-16: `run-04` passed 73 tests in the real
+  container and then stopped at a test that needs the evidence sandbox,
+  which the unprivileged workload cannot provide; a static lower bound
+  finds such tests in all four partitions. The owner approved partition 0
+  with root capabilities for one qualification run, the engine staying
+  rootless. The record is the escalation table under F2 of the contract.
+  A second executor run with that capability passed 408 tests, the
+  evidence-sandbox tests among them.
+- Toolchain finding, executor: that run then stopped at the Forgejo
+  transport's Git requirement, version 2.56.0 or newer with
+  `git credential capability`. UBI 10 ships 2.52.1 and the hosted image
+  carries 2.56.1, so the toolchain now builds Git 2.56.1 from its signed
+  release into `/usr/local`, without its optional Rust parts.
+- Build finding, container runtime: the engine kept 3.4 GB of test
+  temporary files after that run, and a local replica of the workload
+  filled its process slots with about 4,100 unreaped `git` and `bwrap`
+  children. The lane now runs under `catatonit` and keeps its scratch on
+  a cache volume per check, emptied before and after.
+- Replica census of partition 0 after those fixes: 1,748 passed, 3 failed
+  and 31 skipped of 1,782 in 15 minutes. The failures were a missing
+  `patch` and a missing `perl`, which a helper's timeout wrapper needs;
+  two of the skips were tests that start transient user services. The
+  toolchain now carries perl and patch, and a privileged lane opens a
+  user manager first. A second census of the partition passed 1,751 with
+  no failure and 31 skips. Two of those skips are a named gap: tests that
+  start a transient user service holding decrypted credentials. With a
+  machine ID, a journal and the session bus the unit runs, but the manager
+  does not deliver its credentials there, so the entry stops at the user
+  manager and the contract records the gap. The owner accepted it for
+  Foundation on 2026-12-16; the Parity slice owns the cause.
+- Build finding, executor command: its cache observation had counted nothing
+  in every run, because the pinned CLI prints step lines in another form than
+  the one the command read. It now counts the lines the CLI prints. The sweep
+  before a lane carries its run identity, so the engine never serves it from
+  an earlier run.
+- Census of the four partitions in a local replica of the workload:
+  partition 2 passed as it was. Partitions 1 and 3 showed what the image
+  lacked: a machine ID, read by nine tests through evidence bindings; `jq`;
+  Podman for its Quadlet generator; and an ordinary user to run the tests
+  as, because as root two tests never see the refusal they expect. The
+  toolchain now provides them, the lane runs its tests as `runner` as on the
+  hosted image, and the user manager is gone, since it never delivered
+  credentials. Root remains for the toolchain and the sweeps. The lane user
+  owns a copy of the verified tree, because the lifecycle helper refuses an
+  adapter or a runtime file owned by another user; one test in each of
+  partitions 0 and 1 showed it.
+- Privilege decision, 2026-12-16, second: the owner approved the same
+  capability for partitions 1, 2, 3 and the `contracts` check, each on the
+  census. The tests always run as the ordinary user; the capability is on
+  the exec only. The rows are in the escalation table under F2.
+- Census of the four partitions and the contracts set in a replica of the
+  workload, in the final shape and as the ordinary user: partition 0
+  1,751 passed and 31 skipped, partition 1 1,760 and 38, partition 2 2,113
+  and 12, partition 3 4,277 and 16, none failed; contracts 102 passed and
+  1 skipped. The 97 skips are the host's 95 and the two of the accepted
+  gap. Partition 0 took 28 minutes there against 16 as root; the cause is
+  being measured before the executor runs.
+- Executor finding, `run-06`, 2026-12-16: the first run in the final shape
+  with the capability passed 73 tests and stopped at the first test that
+  opens the evidence sandbox. Reproduced with the real module in a real
+  engine, the pinned image under rootless Podman: the lane had started
+  `runner` through the runtime's user switch; the switch's mode grants the
+  whole capability set to whichever id the engine starts; and bwrap, not
+  setuid, refuses a user that arrives with a capability. The lane had never
+  been what the two privilege decisions above describe: its tests held every
+  capability. The local replica had hidden it, because its own `su` dropped
+  them. The lane exec now starts as root and becomes the user itself,
+  clearing permitted, effective, ambient and inheritable capabilities and
+  keeping the bounding set for the user's sudo. A gate before the first test
+  refuses the lane, naming the reason, if the user holds a capability or the
+  sandbox does not open, and prints both facts when it passes. The build's
+  own probe is gone: as root in a filtered exec it was refused on the
+  executor and said nothing about the lane.
+- Correction to the two privilege decisions: the tests did not always run as
+  the ordinary user, and the capability is not what lets the sandbox create
+  its namespaces. The switch lifts the engine's syscall filter, under which
+  no id can create one; that is what the lane needs from it. The owner
+  reviews the corrected escalation rows with this slice's amendment.
+- Engine finding, dependency cache: the first engine census had one test
+  of partition 2 skip where it passes on the host (2,112 passed, 13
+  skipped). lsof warns about a mounted file system it cannot stat, and the
+  workspace removal checker then refuses to trust its inventory inside a
+  container, by design. The module's dependency cache volume sat under
+  `/root`, which the lane user cannot search, and stays mounted in every
+  later exec; the hosted runner mounts nothing there. The cache now sits at
+  `/opt/uv-cache` and is named for the dependency step alone, so the lane's
+  own uv keeps its default cache.
+- Census of the real module in a real engine, the pinned image under
+  rootless Podman: partition 0 1,751 passed and 31 skipped in 27m33s,
+  partition 1 1,763 passed and 38 skipped in 16m38s, partition 2 2,113
+  passed and 12 skipped in 14m08s, partition 3 4,277 passed and 16 skipped
+  in 16m13s; contracts 102 passed and 1 skipped. None failed. Partitions 0,
+  1 and 3 were measured at `211ea2f2`, partition 2 and the contracts set at
+  `25529700`; for partitions 0, 1 and 3 the two heads differ only in the
+  path of the dependency cache mount and an environment variable on the
+  dependency step. The replica census above is superseded. The slowdown of
+  the ordinary user against root is measured and not isolated: fourfold on
+  six sandbox-heavy tests, with CPU, file I/O, interpreter and sandbox start
+  and process count ruled out; Parity owns it.
+- Rehearsed in the same engine at `25529700`: a run stopped with SIGINT 8%
+  into its tests ends within a second and leaves no container; the defect
+  fixture run right after it passes its gate and fails on its one node; and
+  a fixture whose entry leaves the inheritable capabilities in place is
+  refused before any test, `lane refused: the lane user holds
+  CapInh=...`, the check exiting 3.
+- Executor finding, `run-07`, 2026-12-17: the check passed on the executor
+  (1,751 passed, 31 skipped, 31m34s) and the evidence export found no
+  results. The sweep after the lane had been chained on the container from
+  before the lane, and that earlier container was what the lane returned.
+  The sweep is now chained on the lane's own container; the module's
+  stand-in remembers lineage and a test pins the chain the export reads
+  from. No export had run on a real engine before, and the local replica
+  collected its results through its own volume.
+- Executor finding, evidence directory: the pinned CLI writes a directory's
+  contents into `--output` and adds no directory of its own, so the
+  executor's `ci-results` alone would have placed a partition's evidence
+  one level above the directory the hosted workflow uploads and the shard
+  verifier reads. The executor now names it with the lane's Python and
+  Worktrunk pins, and a test ties that name to the module's for every
+  partition; the executor test's stand-in for the CLI had modelled a
+  directory the CLI never writes.
+- Executor finding, explicit stop: under Ctrl-C the owner command died
+  with a KeyboardInterrupt before the CI side's answer arrived, so a stop
+  was never recorded. Found by simulation before the first live stop: the
+  real owner code against a stand-in for `sudo`, signalled as a terminal
+  signals a foreground job. The owner now forwards the first request, stays
+  for the answer and writes the record; a second request keeps the signal's
+  default. A test sends a real signal while the owner waits.
+- Closing census at `545f2c11`, the final code head, in the same engine:
+  partition 1 1,766 passed and 38 skipped in 17m20s, partition 2 2,113
+  passed and 12 skipped in 12m57s, partition 3 4,277 passed and 16 skipped
+  in 15m01s, none failed; contracts 102 passed and 1 skipped in 7.23s.
+  Partition 0 on this head is the executor's own `run-13`.
+- Reconciliation with main at cc3afea4 (2026-12-17), in the lifecycle's
+  merge commit: one conflict, this changelog, with main's CV-ROUTING-001
+  section above this slice's; three files were changed by both sides, each
+  exactly the base minus what either side removed plus what either side
+  added. Two findings for the later slices. CV-ROUTING-001 refuses to
+  substitute `arm64` container execution for an `amd64`-pinned validation
+  target (`validation_target_arch_mismatch`); this module is qualified for
+  `linux/arm64` only and refuses other platforms, so Parity's scheduling
+  must route through that guard. CI-SUMMARY-RERUN-001 lets the hosted
+  summary accept receipts from earlier attempts of the same run; it lands
+  after this slice and merges cleanly, and the Dagger `aggregate` runs its
+  four partitions under one identity, so it needs nothing from that rule.
+- Validation: 82 new collected tests at the first delivery, eight more
+  during the executor runs (10,006 collected at `545f2c11`); the affected
+  suites pass, including the
+  publication and instruction contracts. The owner and CI sides are joined in
+  one test through the exact `sudo` argument vector. `ty` is clean for every
+  new Python file. The module type-checks and registers its seven checks under
+  the real `dagger-io` 0.21.10. The whole suite was run on a staged tree on
+  the workstation, with the pinned Python, Node, Bun, chezmoi, Worktrunk
+  and OpenCode and the host's other tools: 9,897 passed, 95 skipped and one
+  failure that is specific to that host (a system `uv` under `/usr/bin`).
+  The toolchain script was executed on the same host with package
+  installation skipped and its paths remapped.
+- Deployment and operation, 2026-12-17, by the owner on the executor:
+  `run-08`, `shard-0`, 1,751 passed and 31 skipped in 27m53s with its
+  evidence exported; `run-09`, the same commit as a fresh attempt, the same
+  result in 27m51s, the toolchain and dependencies reused, 139 MiB of
+  storage growth; `run-10`, `contracts`, 102 passed and 1 skipped; `run-11`,
+  a deliberate defect named with its diagnostic; `run-12`, a lane refused
+  before its first test; `run-13`, `shard-0` at `545f2c11`, 1,753 passed and
+  31 skipped in 29m29s; `run-14`, a live run stopped with one Ctrl-C, the
+  stop recorded after 61.6 s and nothing left running. The executor's slice
+  peaked at 2.6 GiB; 1.4 GiB of host memory was available at the lowest.
+- Target: draft PR to `main`.
+
 ## 2026-12-11 — CV-OTLP-UNIX-001: translate client OTLP unix socket for otel-go gRPC
 
 - Fixed `_telemetry_environment()` in `continuous_validation/dagger_backend.py`

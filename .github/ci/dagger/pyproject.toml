@@ -1,0 +1,19 @@
+[project]
+name = "dotfiles-ci"
+version = "0.1.0"
+description = "Native CI checks for the Dotfiles AI repository"
+requires-python = ">=3.14"
+dependencies = ["dagger-io==0.21.10"]
+
+[build-system]
+requires = ["uv_build>=0.8.4,<0.9.0"]
+build-backend = "uv_build"
+
+[tool.uv]
+# The module runtime runs `uv lock` and `uv sync --no-dev` on every load.
+# Nothing in that path may resolve from an open range.
+build-constraint-dependencies = ["uv_build==0.8.24"]
+
+[tool.dagger]
+# The SDK's bundled uv 0.10.3 predates this lockfile's revision.
+uv-version = "0.13.15"
