@@ -268,7 +268,10 @@ def test_progress_does_not_remove_total_admission_deadline(monkeypatch, tmp_path
     stamp = root / "opencode-startup.timestamp"
     stamp.write_text("0")
     clock = [0]
+    calls = [0]
     def sleep(_):
+        calls[0] += 1
+        assert calls[0] <= 1000, "the admission deadline did not stop the wait"
         clock[0] += 10
         stamp.write_text(str(clock[0]))
     monkeypatch.setenv("DOTFILES_AI_STATE_ROOT", str(tmp_path))
@@ -602,6 +605,8 @@ def test_pacing_cancellation_during_native_lock_acquisition(tmp_path, monkeypatc
     def flock(*args, **kwargs):
         # Model a cancel arriving after the lock file exists and before this owner is recorded.
         assert lock.exists()
+        blocked = signal.pthread_sigmask(signal.SIG_BLOCK, set())
+        assert set(PACE_SIGNALS) <= blocked, "signals are not deferred across the acquisition"
         lock.write_text(str(os.getpid()) if acquired else "other-owner")
         assert signal.getsignal(signum) is not signal.SIG_DFL, f"no handler for signal {signum}"
         os.kill(os.getpid(), signum)
@@ -624,6 +629,70 @@ def test_pacing_cancellation_during_native_lock_acquisition(tmp_path, monkeypatc
         for number, handler in previous.items():
             signal.signal(number, handler)
         signal.pthread_sigmask(signal.SIG_SETMASK, original_mask)
+
+
+def test_future_handover_timestamp_waits_as_recent(tmp_path):
+    wrapper, state, env = wrapper_fixture(tmp_path)
+    state.mkdir()
+    (state / "opencode-startup.timestamp").write_text(str(int(time.time()) + 3600) + "\n")
+    began = time.monotonic()
+    result = subprocess.run([wrapper, "--session", "ses_future"], env=env,
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr[-300:]
+    admit = float(next(line.removeprefix("pacing-admit:") for line in result.stderr.splitlines()
+                       if line.startswith("pacing-admit:")))
+    # A step back of the clock leaves a timestamp ahead of it: the next start waits as for a recent one.
+    assert admit - began >= 5.5, admit - began
+
+
+def test_old_handover_timestamp_hands_over_at_once(tmp_path):
+    wrapper, state, env = wrapper_fixture(tmp_path)
+    state.mkdir()
+    (state / "opencode-startup.timestamp").write_text(str(int(time.time()) - 3600) + "\n")
+    began = time.monotonic()
+    result = subprocess.run([wrapper, "--session", "ses_old"], env=env,
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr[-300:]
+    admit = float(next(line.removeprefix("pacing-admit:") for line in result.stderr.splitlines()
+                       if line.startswith("pacing-admit:")))
+    assert 0 <= admit - began < 3, admit - began
+
+
+def test_lock_file_is_never_written(tmp_path):
+    wrapper, state, env = wrapper_fixture(tmp_path)
+    state.mkdir()
+    (state / "opencode-startup.timestamp").write_text(str(int(time.time()) - 3600) + "\n")
+    result = subprocess.run([wrapper, "--session", "ses_lock"], env=env,
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr[-300:]
+    lock = state / "opencode-startup.lock"
+    assert lock.is_file() and lock.read_bytes() == b""
+
+
+def test_lock_replaced_during_the_wait_queues_again(tmp_path):
+    wrapper, state, env = wrapper_fixture(tmp_path)
+    state.mkdir()
+    (state / "opencode-startup.timestamp").write_text(str(int(time.time())) + "\n")
+    lock = state / "opencode-startup.lock"
+    began = time.monotonic()
+    process = subprocess.Popen([wrapper, "--session", "ses_relock"], env=env,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        deadline = time.monotonic() + 5
+        while not lock.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert lock.exists(), "the start did not take the lock"
+        lock.unlink()  # an older wrapper removes the lock file while this start waits
+        _, err = process.communicate(timeout=40)
+        assert process.returncode == 0, err[-300:]
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+    admit = float(next(line.removeprefix("pacing-admit:") for line in err.splitlines()
+                       if line.startswith("pacing-admit:")))
+    # The unlinked lock is no longer the path's: the start queues again on the new file and waits again.
+    assert admit - began >= 11, admit - began
 
 
 def test_capture_retains_missing_observed_as_uncertain(monkeypatch, tmp_path):

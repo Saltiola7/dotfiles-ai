@@ -123,11 +123,12 @@ lock file and holds it until the handover: the descriptor closes at `exec`,
 so no later start is admitted before the earlier session has been handed
 over. The lock file stays in place, the `flock` is the only arbiter, and a
 start that finds the path no longer names its open lock queues again. A
-start that finds a handover recorded within the last minute waits six
-seconds from its own admission; with an older or missing record it hands
-over at once. Given SIGINT, SIGTERM, SIGHUP or SIGQUIT arriving after lock
-creation but before acquisition returns, cancellation is deferred until the
-helper records whether it owns the lock. The helper releases its own lock
+start that finds a handover recorded within the last minute, or a record
+ahead of the clock, waits six seconds from its own admission; with an older
+or missing record it hands over at once. The lock file is never written.
+Given SIGINT, SIGTERM, SIGHUP or SIGQUIT arriving after lock creation but
+before acquisition returns, cancellation is deferred until the helper
+records whether it owns the lock. The helper releases its own lock
 before returning the signal exit status and never removes or rewrites the
 lock file, so another owner's lock remains intact. The queue deadlines and
 the exec argument boundary are unchanged. macOS is not supported and its
