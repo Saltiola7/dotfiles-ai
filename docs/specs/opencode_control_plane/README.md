@@ -117,8 +117,9 @@ Linux rollout, not in source.
 adds a selectable `swarm` primary with Plan's shell rules and document edits; a relay
 send, a dispatch, a registration and `opencode run` are refused in any form. Plan and
 `swarm` use GPT-6.3 Astra Max. Every Build-family agent asks before `opencode run`. In
-Plan and `swarm` a read allow starts at the command, so a command that carries a read's
-text is refused and a read run by path is no longer allowed. The legacy
+Plan, `swarm` and the Build family an allow starts at the command, so a command
+that carries its text is refused or asked and a read run by path is no longer
+allowed. Plan and `swarm` refuse every redirection. The legacy
 `discovery-coordinator` profile leaves managed source; an installed copy stays until
 the paired Linux rollout removes it. `/swarm` opens one coordinator per host on explicit
 use, reads its binding back, and only reuses or reattaches it afterwards. A real home on

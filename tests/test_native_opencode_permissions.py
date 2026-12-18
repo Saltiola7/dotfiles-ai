@@ -112,6 +112,17 @@ def test_stock_permission_engine_respects_native_role_boundaries(tmp_path, proje
         ["swarm", "docs/specs/x.md", ["allow"], "edit"],
         ["swarm", "src/app.py", ["deny"], "edit"],
         ["plan", "docs/x.md", ["deny"], "edit"],
+        # Build's allows start at the command too: a carried verb no longer skips the operator's ask.
+        ["build", 'git push "dbsctrctl begin"', ["ask"]],
+        ["build", 'rm -rf build "dbsctrctl start"', ["ask"]],
+        ["build", "python3 -B dot_local/bin/executable_dbsctrctl begin --plan fixture.json", ["allow"]],
+        ["build-gpt", 'git push "dbsctrctl begin"', ["ask"]],
+        ["build-claude", 'git push "dbsctrctl begin"', ["ask"]],
+        # Plan and swarm refuse every redirection: an allowed read must not write anywhere.
+        ["plan", "dbsctrctl status > /tmp/out", ["deny"]],
+        ["plan", "ls 2>/dev/null", ["deny"]],
+        ["swarm", "dbsctrctl audit HEAD >> /tmp/out", ["deny"]],
+        ["swarm", "dbsctrctl status < /tmp/in", ["deny"]],
     ]
     config = rendered_config()
     if projected:

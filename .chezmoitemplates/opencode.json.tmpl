@@ -172,12 +172,12 @@
       "variant": "medium",
       "permission": {
         "bash": {
-          "*dbsctrctl begin*": "allow",
-          "*dbsctrctl start*": "allow",
-          "*dbsctrctl reconcile-target*": "allow",
-          "*dbsctrctl phase-span*": "allow",
-          "*dbsctrctl execution-benchmark*": "allow",
-          "*dbsctrctl execution-dag*": "allow",
+          "dbsctrctl begin*": "allow",
+          "dbsctrctl start*": "allow",
+          "dbsctrctl reconcile-target*": "allow",
+          "dbsctrctl phase-span*": "allow",
+          "dbsctrctl execution-benchmark*": "allow",
+          "dbsctrctl execution-dag*": "allow",
           "*dbsctrctl*draft-worker-batch*build*": "ask",
           "*dbsctrctl*initiative-auto*start*": "ask",
           "*dbsctrctl*initiative-auto*resume*": "ask",
@@ -193,12 +193,12 @@
       "mode": "primary",
       "permission": {
         "bash": {
-          "*dbsctrctl begin*": "allow",
-          "*dbsctrctl start*": "allow",
-          "*dbsctrctl reconcile-target*": "allow",
-          "*dbsctrctl phase-span*": "allow",
-          "*dbsctrctl execution-benchmark*": "allow",
-          "*dbsctrctl execution-dag*": "allow",
+          "dbsctrctl begin*": "allow",
+          "dbsctrctl start*": "allow",
+          "dbsctrctl reconcile-target*": "allow",
+          "dbsctrctl phase-span*": "allow",
+          "dbsctrctl execution-benchmark*": "allow",
+          "dbsctrctl execution-dag*": "allow",
           "*dbsctrctl*draft-worker-batch*build*": "ask",
           "*dbsctrctl*initiative-auto*start*": "ask",
           "*dbsctrctl*initiative-auto*resume*": "ask",
@@ -276,7 +276,11 @@
           "acli jira workitem search *--web*": "deny",
           "acli jira workitem search -w*": "deny",
           "acli jira workitem search * -w*": "deny",
-          "acli jira workitem search *--filter*": "deny"
+          "acli jira workitem search *--filter*": "deny",
+          "*>*": "deny",
+          "*<&*": "deny",
+          "*<*": "deny",
+          "*>(*": "deny"
         },
         "task": { "*": "deny", "explore": "allow", "scout": "allow" }
       }
@@ -348,7 +352,11 @@
           "acli jira workitem search * -w*": "deny",
           "acli jira workitem search *--filter*": "deny",
           "*opencode*run*": "deny",
-          "*swarm-home*": "deny"
+          "*swarm-home*": "deny",
+          "*>*": "deny",
+          "*<&*": "deny",
+          "*<*": "deny",
+          "*>(*": "deny"
         },
         "task": { "*": "deny", "explore": "allow", "scout": "allow" }
       }

@@ -20,7 +20,8 @@ and carries the amendments below.
 
 ## Decisions
 
-The operator decided D1 to D7 in two interview rounds, and D8 to D10 at the first Build review.
+The operator decided D1 to D7 in two interview rounds, D8 to D10 at the first Build review,
+and D11 and D12 at the second.
 
 | # | Decision |
 | --- | --- |
@@ -34,6 +35,8 @@ The operator decided D1 to D7 in two interview rounds, and D8 to D10 at the firs
 | D8 | Outside Plan's read set, `swarm` asks as Plan does. A relay send, a dispatch, a registration, `opencode run` and `swarm-home` are refused in any form. |
 | D9 | Plan's read allows are fixed in this cycle. The relay contract already promises that Plan cannot send. |
 | D10 | A read allow starts at the command. A read run by path or through a wrapper is refused in Plan and `swarm`. |
+| D11 | The Build family follows. Its six wildcard-led allows start at the command, so a carried helper verb no longer skips an operator ask. |
+| D12 | Plan and `swarm` refuse every redirection. An allowed read must not write anywhere. |
 
 ## Amendments carried by this pass
 
@@ -62,6 +65,24 @@ one-liner. Found at the first Build review on the installed runtime,
 No read run by name changes. A read run by path, or through `env` or
 `timeout`, is refused. The skills instruct sessions to call the helper
 by name.
+
+**Build's allows.** The same class let a Build-family agent skip an operator ask:
+`git push "dbsctrctl begin"` was allowed where `git push` is asked, and
+`rm -rf build "dbsctrctl start"` where `rm -rf build` is asked. Found at the
+second Build review. Each of the six allows now starts at the command in
+`build`, `build-rnd`, `build-gpt` and `build-claude`. A helper call by name,
+by path through an interpreter, or through `env` or `timeout`, answers as
+before. The helper by absolute path, through `env` or through `command`,
+for `reconcile-target`, `phase-span`, `execution-benchmark` and
+`execution-dag` is refused: the global rules and the two agent files
+already refuse those forms, and `build` and `build-rnd` overrode that by
+position.
+
+**Redirections.** The runtime asks nothing about a redirection target, so
+an allowed read wrote its output anywhere without a prompt in Plan and
+`swarm`, whose edits are refused. Four trailing denies in each block
+refuse every redirection. A redirected command is refused where it was
+asked.
 
 ## What was found
 
@@ -96,7 +117,10 @@ Read from the repository at `bbeb97cc` and from the development host:
 | A `swarm` session | It asks for any other shell command outside Plan's read set | It is asked, as Plan is. |
 | A `swarm` session | It asks for a relay lookup | It is allowed, as Plan is. |
 | A Plan or `swarm` session | It runs a read by name | It is allowed. |
-| A Plan or `swarm` session | It runs the same read by path or through a wrapper, or any command that carries a read's text | It is refused. |
+| A Plan or `swarm` session | It runs the same read by path or through a wrapper, or any command that carries a read's text | It is refused, or asked where no rule names it. Never allowed without a prompt. |
+| A Build-family agent | It runs `git push`, `rm`, `wt remove` or another asked command that carries the text of a helper verb | Asked, as the command itself is. |
+| A Build-family agent | It runs a helper verb by name, by path through an interpreter, or through `env` or `timeout` | Allowed, as before. |
+| A Plan or `swarm` session | It runs any command with a redirection, including an allowed read | Refused. |
 | A host with Herdr and no Swarm home | The operator runs `/swarm` | The home is created with one Coordinator tab and pane, and one `swarm` session starts in it, bound to that service, operator, role, pane and directory. |
 | A host with a Swarm home | The operator runs `/swarm` again | No second session or pane. The live one is reused, or its exact earlier session is reattached. |
 | A home whose label is ambiguous, or whose occupant is unexpected, or whose service is unavailable | `/swarm` runs | It holds and reports the gap. It injects no input, steals no focus and creates no identity. |
@@ -107,7 +131,7 @@ Read from the repository at `bbeb97cc` and from the development host:
 | Part | Owner | Change |
 | --- | --- | --- |
 | Agent definitions | OpenCode control plane | Add `swarm`. Retire `discovery-coordinator` from selections and role lists. |
-| Managed template | OpenCode control plane | The `swarm` rules, the Plan route, read allows that start at the command in Plan and `swarm`, and the `opencode run` ask for the Build family. |
+| Managed template | OpenCode control plane | The `swarm` rules, the Plan route, read allows that start at the command in Plan, `swarm` and the Build family, the redirection refusals in Plan and `swarm`, and the `opencode run` ask for the Build family. |
 | `/swarm` command | OpenCode control plane with Dotfiles AI distribution | Create the home, start one session, reuse or reattach, hold on a gap. |
 | Discovery skill and role guidance | DBSCTR Lifecycle | Name `swarm` where the legacy profile was named. Update the readiness link. |
 | Tests | Each part | Rendered configuration, stock permission engine where selected, command behavior against Herdr doubles, and the model routes. |
@@ -128,8 +152,11 @@ Read from the repository at `bbeb97cc` and from the development host:
   runtime's own code in review.
 - **Command, against Herdr and service doubles:** an absent home, a home
   with a live coordinator, a coordinator reattached through the restore
-  owner, a lost acknowledgement, each held case, a slow Herdr call, a
-  concurrent open, and that a second run creates nothing.
+  owner, a lost acknowledgement, a slow Herdr call, a concurrent open,
+  and that a second run creates nothing. The tests hold on 38 of the 39
+  reasons the helper names. The last, `herdr_absent` as a hold, cannot
+  follow the presence check, which answers `references` or
+  `no_coordinator`.
 - **Retirement:** a session bound to the legacy agent is not switched, and
   an installed copy is not removed by this cycle.
 - **Not exercised here:** opening a real home on either host, and removal
@@ -137,6 +164,12 @@ Read from the repository at `bbeb97cc` and from the development host:
 
 ## Risks
 
+- **Build refuses some wrapped helper calls.** The helper by absolute path,
+  through `env` or through `command`, for four verbs is refused in every
+  Build-family agent, as the global rules already asked. A session that
+  used one of those forms calls the verb by name.
+- **A redirected command is refused in Plan and `swarm`.** `git diff > patch`
+  and `ls 2>/dev/null` are refused where they were asked.
 - **A read run by path is refused.** Every Plan conversation that ran the
   helper by path, or through `env` or `timeout`, is refused at the next
   service start and must call it by name. The operator chose it over a

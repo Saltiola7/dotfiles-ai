@@ -1,11 +1,13 @@
 # OpenCode Control Plane Changelog
 
-## SWARM-PRIMARY-001 — Swarm primary, its Herdr home and three amendments
+## SWARM-PRIMARY-001 — Swarm primary, its Herdr home and five amendments
 
 Add a selectable `swarm` primary with Plan's shell rules in Plan's order,
 two more refusals and edits under `docs/**`. A relay send, a dispatch, a
 registration, `opencode run` and `swarm-home` are refused in any form;
-every other command is asked as Plan asks it. Move Plan and `swarm` to
+every other command is asked as Plan asks it. Plan and `swarm` refuse every
+redirection. In Plan, `swarm` and the Build family an allow starts at the
+command, so a command that carries its text is refused or asked. Move Plan and `swarm` to
 GPT-6.3 Astra Max. Ask before `opencode run` in every Build-family agent,
 and spell the asks without inner spaces. Retire `discovery-coordinator`
 from managed source while an installed copy stays where it is. Add `/swarm`
@@ -26,17 +28,34 @@ or a lost-acknowledgement path, and tests that compared rules as mappings,
 which ignores order. The operator decided the three contract changes at
 that review (D8 to D10).
 
+**Second review, no blocker.** Two findings outside D8 to D10, both
+decided by the operator (D11, D12). Each Build-family agent kept six
+allows with a leading wildcard, so `git push "dbsctrctl begin"` was
+allowed where `git push` is asked; they now start at the command, and a
+helper verb wrapped in a path, `env` or `command` is refused for four
+verbs as the global rules already asked. An allowed read could write its
+output anywhere in Plan and `swarm`; four trailing denies refuse every
+redirection there. The helper now checks its own location before it
+changes anything, answers a missing relay package and any unexpected
+error with a held report instead of a traceback, keeps a reason the
+restore owner raises, and records a created home from Herdr's answer
+when the list cannot be read back. The tests hold on 38 of the 39 reasons
+the helper names and on the conditions the review's mutations found
+untested: a shared lock, two foreground processes, a session's source and
+kind, a renamed Coordinator tab, a start confirmed without its launch
+name, and the helper's own reattach confirmation.
+
 Discovery import `001865b3` on `bbeb97cc`; two reconciliations with `main`,
 at `60ea2ec4` after PR #497 and at `cc3afea4` after PR #498; Build Gate
 Commits for the specification, the
 rules, the legacy retirement, the command and helper, this entry, and the
-first-review corrections. Validation on the host on the merged tree: the
-seven affected modules pass; 7 cases are skipped (native V2 binary, host smoke,
+first-review corrections, and the second-review corrections. Validation on
+the host on the merged tree: the seven affected modules pass; 7 cases are skipped (native V2 binary, host smoke,
 helper resolution and stock core unselected) and three `bun`-dependent cases
 are deselected. The
 stock-engine cases run only where the pinned core is selected, and nothing
 in required CI selects it: they are not qualification evidence there. All
-81 cases in the file were checked against the installed 2.5.1 engine text
+90 cases in the file were checked against the installed 2.5.1 engine text
 in review; the file pins 2.0.21. Opening a real home, and removing an
 installed legacy copy, belong to the paired Linux rollout. No deployment.
 Intended delivery: draft PR to `main`, complete at verified merge.

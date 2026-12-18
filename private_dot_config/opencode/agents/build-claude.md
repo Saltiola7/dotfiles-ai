@@ -5,12 +5,12 @@ model: google-vertex/claude-opus-5-5@default
 variant: high
 permission:
   bash:
-    "*dbsctrctl begin*": allow
-    "*dbsctrctl start*": allow
-    "*dbsctrctl reconcile-target*": allow
-    "*dbsctrctl phase-span*": allow
-    "*dbsctrctl execution-benchmark*": allow
-    "*dbsctrctl execution-dag*": allow
+    "dbsctrctl begin*": allow
+    "dbsctrctl start*": allow
+    "dbsctrctl reconcile-target*": allow
+    "dbsctrctl phase-span*": allow
+    "dbsctrctl execution-benchmark*": allow
+    "dbsctrctl execution-dag*": allow
     "*dbsctrctl*draft-worker-batch*build*": ask
     "*dbsctrctl*initiative-auto*start*": ask
     "*dbsctrctl*initiative-auto*resume*": ask

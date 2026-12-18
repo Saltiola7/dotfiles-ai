@@ -520,7 +520,11 @@ def test_swarm_primary_mirrors_plan_and_build_asks_before_opencode_run():
     assert list(swarm["permission"]["edit"]) == ["*", "docs/**"]
     assert swarm["permission"]["edit"]["docs/**"] == "allow"
     swarm_rules, plan_rules = swarm["permission"]["bash"], plan["permission"]["bash"]
-    assert list(swarm_rules) == [*plan_rules, "*opencode*run*", "*swarm-home*"]
+    # Both end by refusing every redirection: an allowed read must not write anywhere.
+    redirects = ["*>*", "*<&*", "*<*", "*>(*"]
+    order = list(plan_rules)
+    assert order[-4:] == redirects
+    assert list(swarm_rules) == [*order[:-4], "*opencode*run*", "*swarm-home*", *redirects]
     assert swarm_rules["*opencode*run*"] == swarm_rules["*swarm-home*"] == "deny"
     assert list(swarm["permission"]["task"]) == list(plan["permission"]["task"])
     for name in ("build", "build-rnd"):
@@ -530,6 +534,21 @@ def test_swarm_primary_mirrors_plan_and_build_asks_before_opencode_run():
     for name in ("build-gpt.md", "build-claude.md"):
         text = (OC / "agents" / name).read_text()
         assert text.index('"*opencode*run*": ask') > text.index('"*dbsctrctl*session-relay*send*": ask')
+
+
+def test_build_family_allows_start_at_the_command():
+    """A wildcard-led allow passes any command carrying the text, so a carried helper verb skipped
+    the operator's ask for git push or rm. Each Build-family allow starts at the command."""
+    verbs = ("begin", "start", "reconcile-target", "phase-span", "execution-benchmark", "execution-dag")
+    rules = {name: rendered_config()["agent"][name]["permission"]["bash"] for name in ("build", "build-rnd")}
+    for name in ("build-gpt.md", "build-claude.md"):
+        rules[name] = dict(re.findall(r'^    "([^"]+)": (allow|ask|deny)$', (OC / "agents" / name).read_text(), re.M))
+    for name, block in rules.items():
+        allowed = [rule for rule, effect in block.items() if effect == "allow"]
+        assert allowed and not [rule for rule in allowed if rule.startswith("*")], name
+        for verb in verbs:
+            assert block[f"dbsctrctl {verb}*"] == "allow", (name, verb)
+        assert list(block).index("*dbsctrctl*draft-worker-batch*build*") > list(block).index("dbsctrctl begin*")
 
 
 def test_read_allows_are_anchored_in_the_read_only_primaries():
@@ -631,7 +650,7 @@ def test_worker_permission_rules():
                 "*dbsctrctl*initiative-auto*resume*")
     # A later rule wins, so each ask must follow every allow it could shadow.
     for rule in (*dispatch, "*dbsctrctl*session-relay*send*"):
-        assert build[rule] == "ask" and list(build).index(rule) > list(build).index("*dbsctrctl begin*")
+        assert build[rule] == "ask" and list(build).index(rule) > list(build).index("dbsctrctl begin*")
         assert rule not in plan
     lookups = ("dbsctrctl session-relay search*", "dbsctrctl session-relay task*",
                "dbsctrctl session-relay status*")
@@ -644,11 +663,11 @@ def test_worker_permission_rules():
     asked = (*dispatch, "*dbsctrctl*session-relay*send*")
     rules = config["agent"]["build-rnd"]["permission"]["bash"]
     for rule in asked:
-        assert rules[rule] == "ask" and list(rules).index(rule) > list(rules).index("*dbsctrctl begin*")
+        assert rules[rule] == "ask" and list(rules).index(rule) > list(rules).index("dbsctrctl begin*")
     for name in ("build-gpt.md", "build-claude.md"):
         lines = (OC / "agents" / name).read_text().splitlines()
         for rule in asked:
-            assert lines.index(f'    "{rule}": ask') > lines.index('    "*dbsctrctl execution-dag*": allow')
+            assert lines.index(f'    "{rule}": ask') > lines.index('    "dbsctrctl execution-dag*": allow')
 
 
 @pytest.mark.parametrize("name", [
@@ -705,7 +724,7 @@ def test_primary_external_access_preserves_lifecycle_permissions():
     assert config["permission"]["bash"]["*dbsctrctl continuation-*"] == "deny"
     assert config["permission"]["external_directory"] == "allow"
     assert config["agent"]["build"]["permission"] == {
-        "bash": {**{f"*dbsctrctl {command}*": "allow" for command in
+        "bash": {**{f"dbsctrctl {command}*": "allow" for command in
                   ("begin", "start", "reconcile-target", "phase-span", "execution-benchmark", "execution-dag")},
                  **{command: "ask" for command in
                     ("*dbsctrctl*draft-worker-batch*build*", "*dbsctrctl*initiative-auto*start*",
@@ -723,7 +742,7 @@ def test_primary_external_access_preserves_lifecycle_permissions():
         if agent.name in {"build-gpt.md", "build-claude.md"}:
             assert "mode: primary" in body and "external_directory:" not in body
             for command in ("begin", "start", "reconcile-target", "phase-span", "execution-benchmark", "execution-dag"):
-                assert f'"*dbsctrctl {command}*": allow' in body
+                assert f'"dbsctrctl {command}*": allow' in body
         else:
             assert "mode: subagent" in body
             assert "~/.local/state/dbsctr/worktrees/**" not in body and "~/.config/dotfiles-ai/**" not in body

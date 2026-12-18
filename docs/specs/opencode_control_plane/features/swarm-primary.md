@@ -15,7 +15,8 @@ configuration, one shell-backed helper and their tests.
 | Part | Decision | Where |
 | --- | --- | --- |
 | `swarm` primary | A selectable primary with Plan's shell rules in Plan's order, two more refusals, and edits under `docs/**`. It cannot send, dispatch, register or run a session. | Managed template, beside `plan` |
-| Read allows | In Plan and `swarm` a read allow starts at the command. A read run by name is allowed; the same read by path or through a wrapper, and any command carrying a read's text, is refused. | Managed template |
+| Read allows | In Plan, `swarm` and the Build family an allow starts at the command. A read run by name is allowed; the same read by path or through a wrapper, and any command carrying a read's text, is refused or asked, never allowed without a prompt. |
+| Redirections | Plan and `swarm` refuse every redirection. An allowed read must not write anywhere. | Managed template |
 | Model route | Plan and `swarm` use `openai/gpt-6.3-astra` with variant `max`. Build and Build-Claude are unchanged. | Managed template |
 | `opencode run` | Build, `build-rnd`, `build-gpt` and `build-claude` ask before `opencode run`, after every allow of the same agent. `swarm` refuses it. | Managed template |
 | Legacy profile | `discovery-coordinator` leaves managed source. New selections cannot pick it. An installed copy stays where it is. | Agent source, ignore rules |
@@ -28,7 +29,10 @@ configuration, one shell-backed helper and their tests.
 | --- | --- | --- |
 | The managed configuration is applied | The agent list is read | `swarm` is a primary. `discovery-coordinator` is not offered. No existing conversation changes agent. |
 | A Plan or `swarm` session | It runs a read by name, such as `dbsctrctl status --json` or `wt list` | Allowed. |
-| A Plan or `swarm` session | It runs a read by path, or through `env` or `timeout`, or any command that carries a read's text: a refused verb, `bash -c`, `eval`, `rm`, `make` | Refused. |
+| A Plan or `swarm` session | It runs a read by path, or through `env` or `timeout`, or any command that carries a read's text: a refused verb, `bash -c`, `eval`, `rm`, `make` | Refused, or asked where no rule names it. Never allowed without a prompt. |
+| A Plan or `swarm` session | It runs any command with a redirection, including an allowed read | Refused. |
+| A Build-family agent | It runs an asked command that carries a helper verb's text, such as `git push "dbsctrctl begin"` | Asked, as the command itself is. |
+| A Build-family agent | It runs a helper verb by name, by path through an interpreter, or through `env` or `timeout` | Allowed, as before. |
 | A `swarm` session | It runs a relay send, a dispatch, a registration, `opencode run` or `swarm-home`, plain, carried or wrapped | Refused. |
 | A `swarm` session | It asks for any other shell command | Asked, as Plan is. |
 | A `swarm` session | It edits a file under `docs/**` | Allowed. Any other edit is refused. |
@@ -38,7 +42,8 @@ configuration, one shell-backed helper and their tests.
 | A host whose coordinator session has ended | The operator runs `/swarm` | That exact session is reattached by the host's restore owner. Nothing else is restored. |
 | A launch whose acknowledgement is lost | The operator runs `/swarm` | The launch is found by the name it was given before anything started. No second session starts. |
 | Two opens at once | Both run | One holds with `home_busy`. The other opens once. |
-| A home with an ambiguous label, an unexpected occupant, a missing or changed identity, or an unavailable service | The operator runs `/swarm` | Held, with the reason. No input is injected, no focus moved, no identity created or borrowed. |
+| A home with an ambiguous label, an unexpected occupant, a missing or changed identity, or an unavailable service | The operator runs `/swarm` | Held with the reason. Before anything changes, no input is injected, no focus moved, no identity created or borrowed. A first open held at the read-back has started its one launch; it is held, not reported. |
+| A copy of the helper outside the managed tree | The operator runs `/swarm` | Held before anything changes. |
 | Herdr is absent | The operator runs `/swarm` | The recorded session reference is reported, or that there is no coordinator. Nothing starts. |
 | Installation, Herdr starting, or `/handoff-relay` used elsewhere | Any of them happens | No coordinator starts. |
 
@@ -47,12 +52,17 @@ configuration, one shell-backed helper and their tests.
 - **`swarm` agent.** One entry in the managed template's agent object: the
   Plan model variable, variant `max`, `edit` with all denied and then
   `docs/**` allowed, and a shell rule block equal to Plan's, in Plan's order,
-  followed by `*opencode*run*` and `*swarm-home*` denied. Two tests pin the
+  with `*opencode*run*` and `*swarm-home*` denied ahead of the redirection
+  refusals that end both blocks. Two tests pin the
   order: the deny-all precedes the document edit, and the two refusals follow
   everything Plan has.
 - **Read allows.** Ten rules in Plan and in `swarm` lost their leading
-  wildcard: nine `dbsctrctl` reads and `wt list`. A test fails if any allow in
-  Plan or `swarm` starts with a wildcard.
+  wildcard: nine `dbsctrctl` reads and `wt list`. The Build family's six
+  allows are anchored the same way. A test fails if any allow in Plan,
+  `swarm`, `build`, `build-rnd`, `build-gpt` or `build-claude` starts with a
+  wildcard.
+- **Redirections.** Four rules end the shell block of Plan and of `swarm`:
+  `*>*`, `*<&*`, `*<*` and `*>(*` denied. Two tests pin their place.
 - **Model route.** The Plan model variable becomes `openai/gpt-6.3-astra`.
 - **`opencode run` ask.** One rule per Build-family agent, spelled so that
   spacing cannot skip it, placed after that agent's allows.
@@ -66,8 +76,8 @@ configuration, one shell-backed helper and their tests.
   the invoking session's. It talks to Herdr through `HERDR_BIN`. It holds one
   lock per host, so two opens cannot both start. Its record is written before
   each step that cannot be taken back and names the host, the home, the tab,
-  the pane, the directory, the launch name, the session and the service
-  identity. A launch is started under Herdr's native controls with a name no
+  the pane, the directory, the launch name, the session, the service
+  identity and the restore owner's state root. A launch is started under Herdr's native controls with a name no
   other launch has, and that name is on record first. The binding is read by
   the relay's own service-local reader. A reattachment hands the restore
   owner one entry in the owner's manifest format, under the owner's lock,
@@ -91,8 +101,10 @@ configuration, one shell-backed helper and their tests.
   session; the record is inert once the helper is gone. Plan's reads by path
   are allowed again.
 - **Security.** The helper holds no credential: the relay's reader owns the
-  service credential. The helper never sends keys and passes `--no-focus` to
-  each Herdr create.
+  service credential. The helper never sends keys itself and passes
+  `--no-focus` to each Herdr create. On a reattachment the restore owner
+  enters its start command in the pane's shell, as it does for any restored
+  session.
 
 ## Validation
 
@@ -105,12 +117,15 @@ configuration, one shell-backed helper and their tests.
   and interpreter forms, the document edit and other edits. The cases run
   only where the pinned core package and `bun` are selected. Nothing in
   required CI selects them, so they are not qualification evidence there.
-  All 81 cases in the file were checked against the installed runtime's own
+  All 90 cases in the file were checked against the installed runtime's own
   engine text, 2.5.1, in review; the file pins 2.0.21.
 - **Home helper, against a fake Herdr, a fake service reader and the real
   restore owner:** an absent home, reuse, a reattachment, a lost
-  acknowledgement, a refused reattachment, each held case, a slow Herdr call,
-  a concurrent open, and that a second run creates nothing.
+  acknowledgement, a refused reattachment, a slow Herdr call, a concurrent
+  open, and that a second run creates nothing. The 48 cases hold on 38 of
+  the 39 reasons the helper names; the last, `herdr_absent` as a hold,
+  cannot follow the presence check, which answers `references` or
+  `no_coordinator`.
 - **Retirement:** a fixture root with an installed legacy copy keeps it across
   an apply of the new source; a fresh root receives none.
 - **Not exercised here:** opening a real home, and removing an installed
@@ -123,8 +138,19 @@ configuration, one shell-backed helper and their tests.
 - **A read run by path is refused.** A session that ran the helper by path,
   or through `env` or `timeout`, must call it by name. The skills already
   say so.
-- **The runtime does not judge redirection targets.** An allowed read can
-  write its own output anywhere, as any allowed command can.
+- **A redirected command is refused in Plan and `swarm`.** `git diff > patch`
+  and `ls 2>/dev/null` are refused where they were asked. A pipe still asks
+  for the other command.
+- **Build refuses four verbs in wrapped form.** The helper by absolute path,
+  through `env` or through `command`, for `reconcile-target`, `phase-span`,
+  `execution-benchmark` and `execution-dag` is refused in every Build-family
+  agent. The global rules and the two agent files already refused it; `build`
+  and `build-rnd` overrode that by position.
+- **Reattachment depends on the restore owner's shell rule.** The pane must
+  show a bare prompt line and one of six shells, or the owner reports
+  `pane is occupied`.
+- **The read-back needs the relay package.** Without it the helper holds
+  with `service_reader_unavailable`.
 - **The `opencode run` refusals over-match.** `git commit -m 'opencode run'`
   is asked in Build and refused in `swarm`.
 - **A remembered allow still wins** over a later rule, so a remembered
@@ -223,7 +249,8 @@ later run reuses or reattaches; a gap leaves the state unchanged.
 | Relay send, dispatch, registration, `opencode run`, `swarm-home`, in any form | Refused |
 | Edit under `docs/**` | Allowed |
 | Any other edit | Refused |
-| Any command carrying a read's text, in Plan or `swarm` | Refused |
+| Any command carrying a read's text, in Plan or `swarm` | Refused, or asked; never allowed |
+| Any command with a redirection, in Plan or `swarm` | Refused |
 
 **Text Equivalent.** `swarm` has Plan's shell answers, may edit documents,
 and is refused every send, dispatch, registration and session start. In Plan

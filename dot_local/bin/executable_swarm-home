@@ -185,6 +185,8 @@ def service_route(session: str) -> dict:
         sys.path.insert(0, str(package))
         from integration_coordinator import relay_cli
         route, row = relay_cli._local_reader().client._session(session)
+    except ImportError:
+        raise Gap("service_reader_unavailable") from None
     except UNREADABLE:
         raise Gap("service_unavailable") from None
     finally:
@@ -248,14 +250,16 @@ def reattach(record: dict) -> None:
             raise Gap("restore_owner_refused", report.getvalue().strip()[-200:] or None)
     except Gap:
         raise
-    except UNREADABLE:
-        raise Gap("restore_owner_refused", report.getvalue().strip()[-200:] or None) from None
+    except UNREADABLE as error:
+        # The owner prints some refusals and raises others; a raised one is kept as the detail.
+        raise Gap("restore_owner_refused", report.getvalue().strip()[-200:] or str(error)[:200] or None) from None
     finally:
         with contextlib.suppress(OSError):
             manifest.unlink(missing_ok=True)
 
 
 def open_home(directory: str) -> dict:
+    companions()  # An unmanaged copy must hold before it changes anything.
     host = socket.gethostname()
     record = load()
     if record.get("host") not in (None, host):
@@ -277,10 +281,17 @@ def open_home(directory: str) -> dict:
     else:
         if record:
             raise Gap("home_missing")
-        call("workspace", "create", "--label", LABEL, "--cwd", directory, "--no-focus")
+        answer = call("workspace", "create", "--label", LABEL, "--cwd", directory, "--no-focus")
         homes = [workspace for workspace in workspaces() if workspace.get("label") == LABEL]
         if len(homes) != 1:
-            raise Gap("home_create_unreadable")
+            # Herdr's own answer may still name the home it made; keep that, or the home is orphaned.
+            with contextlib.suppress(ValueError, AttributeError):
+                made = json.loads(answer).get("result")
+                made = made.get("workspace", made)
+                if isinstance(made.get("workspace_id"), str):
+                    homes = [made]
+            if len(homes) != 1:
+                raise Gap("home_create_unreadable")
         record = save({"host": host, "workspace": homes[0]["workspace_id"], "directory": directory,
                        "state_root": os.environ.get("DOTFILES_AI_STATE_ROOT")})
     workspace = record["workspace"]
@@ -347,6 +358,8 @@ def main(argv: list[str] | None = None) -> tuple[int, dict]:
             return 0, open_home(str(directory))
     except Gap as gap:
         return 3, {"status": "held", "reason": str(gap), "detail": gap.detail}
+    except Exception as error:  # The operator always gets one held report, never a traceback.
+        return 3, {"status": "held", "reason": "internal_error", "detail": f"{type(error).__name__}: {error}"[:200] or None}
 
 
 if __name__ == "__main__":
