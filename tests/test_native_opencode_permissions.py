@@ -45,11 +45,11 @@ def test_stock_permission_engine_respects_native_role_boundaries(tmp_path, proje
         ["build", "wt --config fixture.toml remove fixture", ["deny"]],
         ["build", "wt -C /tmp/fixture remove fixture --no-hooks", ["deny"]],
         ["plan", "wt list --config fixture.toml", ["deny"]],
-        ["discovery-coordinator", "wt list --config fixture.toml", ["deny"]],
+        ["swarm", "wt list --config fixture.toml", ["deny"]],
         ["build", "agent-worktree --override-busy -- codex", ["deny"]],
         ["build", "dbsctrctl knowledge-export", ["deny"]],
-        ["discovery-coordinator", "dbsctrctl begin --plan fixture.json --preflight", ["allow"]],
-        ["discovery-coordinator", "dbsctrctl set-gate domain --result passed", ["deny"]],
+        ["swarm", "dbsctrctl begin --plan fixture.json --preflight", ["deny"]],
+        ["swarm", "dbsctrctl set-gate domain --result passed", ["deny"]],
         ["builder-openai", "dbsctrctl begin --plan fixture.json", ["deny"]],
         ["builder-vertex", "dbsctr-rnd reserve", ["deny"]],
         ["builder-openai", "dksctl export", ["deny"]],
@@ -64,6 +64,16 @@ def test_stock_permission_engine_respects_native_role_boundaries(tmp_path, proje
         ["build", "dbsctrctl session-relay\tsend --to ses_fixture --request r1 --purpose fixture", ["ask"]],
         ["build", "dbsctrctl  draft-worker-batch   build --grant fixture", ["ask"]],
         ["build-claude", "dbsctrctl initiative-auto\tresume --grant fixture", ["ask"]],
+        # The opencode run ask, with the spacing variants, for each family the template rules reach.
+        ["build", "opencode run --agent build", ["ask"]],
+        ["build", "opencode  run --agent build", ["ask"]],
+        ["build-claude", "opencode run --agent build", ["ask"]],
+        # swarm answers as Plan does for every command Plan already has a case for.
+        ["swarm", "dbsctrctl status --json", ["allow"]],
+        ["swarm", "dbsctrctl session-relay search relay", ["allow"]],
+        ["swarm", "dbsctrctl session-relay send --to ses_fixture --request r1 --purpose fixture", ["deny"]],
+        ["swarm", "dbsctrctl start --cycle-id fixture", ["deny"]],
+        ["swarm", "dbsctrctl draft-worker-batch build --grant fixture", ["deny"]],
         ["build", "dbsctrctl session-relay send --to ses_fixture --request r1 --purpose fixture", ["ask"]],
         ["build", "dbsctrctl session-relay search relay", ["allow"]],
         ["plan", "dbsctrctl session-relay search relay", ["allow"]],
@@ -83,6 +93,46 @@ def test_stock_permission_engine_respects_native_role_boundaries(tmp_path, proje
         ["build-claude", "dbsctrctl initiative-auto start --grant fixture", ["ask"]],
         ["build-claude", "dbsctrctl session-relay send --to ses_fixture --request r1 --purpose fixture", ["ask"]],
         ["build-claude", "dbsctrctl session-relay search relay", ["allow"]],
+        # A read allow starts at the command. A refused verb, a wrapper, an interpreter or a file
+        # operation that carries the text of a read is not a read.
+        ["swarm", 'FOO="dbsctrctl status" dbsctrctl session-relay send --to ses_fixture --request r1 --purpose fixture', ["deny"]],
+        ["swarm", 'FOO="dbsctrctl status" dbsctrctl  start --cycle-id fixture', ["deny"]],
+        ["swarm", "opencode run --agent build", ["deny"]],
+        ["swarm", "opencode  run --agent build", ["deny"]],
+        ["swarm", "swarm-home open", ["deny"]],
+        ["plan", 'dbsctrctl session-relay send --to ses_fixture --request r1 --purpose fixture > "/tmp/dbsctrctl status"', ["deny"]],
+        ["plan", 'bash -c "dbsctrctl status; make test"', ["deny"]],
+        ["plan", 'rm -rf build "dbsctrctl status"', ["deny"]],
+        ["plan", "python3 -B dot_local/bin/executable_dbsctrctl status --json", ["deny"]],
+        ["plan", "wt -C /tmp/fixture list", ["deny"]],
+        ["plan", "opencode run --agent build", ["ask"]],
+        ["build-rnd", "opencode run --agent build", ["ask"]],
+        ["build-gpt", "opencode run --agent build", ["ask"]],
+        # The document edit and every other edit, under the same engine.
+        ["swarm", "docs/specs/x.md", ["allow"], "edit"],
+        ["swarm", "src/app.py", ["deny"], "edit"],
+        ["plan", "docs/x.md", ["deny"], "edit"],
+        # Build's allows start at the command too: a carried verb no longer skips the operator's ask.
+        ["build", 'git push "dbsctrctl begin"', ["ask"]],
+        ["build", 'rm -rf build "dbsctrctl start"', ["ask"]],
+        ["build", "python3 -B dot_local/bin/executable_dbsctrctl begin --plan fixture.json", ["allow"]],
+        ["build-gpt", 'git push "dbsctrctl begin"', ["ask"]],
+        ["build-claude", 'git push "dbsctrctl begin"', ["ask"]],
+        # Plan and swarm refuse every redirection: an allowed read must not write anywhere.
+        ["plan", "dbsctrctl status > /tmp/out", ["deny"]],
+        ["plan", "ls 2>/dev/null", ["deny"]],
+        ["swarm", "dbsctrctl audit HEAD >> /tmp/out", ["deny"]],
+        ["swarm", "dbsctrctl status < /tmp/in", ["deny"]],
+        # The global scan allows stand beside the default allow, so a carrier takes its own verdict.
+        ["build", 'git push --force origin main "/dbsctrctl review-history"', ["deny"]],
+        ["build", 'git push origin main "/dbsctrctl review-history"', ["ask"]],
+        ["build", 'rm -rf build "/dbsctrctl review-history"', ["ask"]],
+        ["build", "dbsctrctl review-history", ["allow"]],
+        ["build", "/home/tis/.local/bin/dbsctrctl incident-scan", ["allow"]],
+        ["build", "timeout 5 wt list", ["ask"]],
+        ["general", 'git push --force origin main "/dbsctrctl review-history"', ["deny"]],
+        ["build", 'dbsctrctl knowledge-export "wt list"', ["deny"]],
+        ["build", 'dksctl x "wt list"', ["deny"]],
     ]
     config = rendered_config()
     if projected:
@@ -113,10 +163,11 @@ for (const [id, text] of Object.entries(input.agents)) {{
   assert(markdown);
   agents[id]=ConfigMigrateV1.migrateAgent({{...markdown.data,prompt:markdown.content}});
 }}
-for (const [id, command, expected] of input.cases) {{
+for (const [id, command, expected, action="shell"] of input.cases) {{
   assert(agents[id]);
-  const parsed=await Effect.runPromise(ShellParse.scan(command,"/bin/bash",process.cwd()));
-  const actual=parsed.commands.map(item=>Permission.evaluate("shell",item.resource,
+  const parsed = action === "edit" ? {{commands: [{{resource: command}}]}}
+    : await Effect.runPromise(ShellParse.scan(command,"/bin/bash",process.cwd()));
+  const actual=parsed.commands.map(item=>Permission.evaluate(action,item.resource,
     config.permissions ?? [],agents[id].permissions ?? []).effect);
   assert.deepEqual(actual,expected,`native policy case: ${{id}} / ${{command}}`);
 }}

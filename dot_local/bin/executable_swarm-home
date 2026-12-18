@@ -1,0 +1,369 @@
+#!/usr/bin/env python3
+"""Open once, or reuse or reattach, the one Swarm home's coordinator on this host.
+
+Grants nothing. Herdr is driven through HERDR_BIN, default `herdr`. The binding is read back
+through the relay's service-local reader, and a reattachment is the restore owner's start.
+Output is one JSON object on stdout. A gap is held: exit 3.
+"""
+import argparse
+import contextlib
+import fcntl
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+LABEL = "Swarm"
+TAB = "Coordinator"
+ROLE = "swarm"
+SESSION_ID = re.compile(r"ses_[A-Za-z0-9]{1,80}")
+HERDR_TIMEOUT = 120.0
+READY_TIMEOUT_MS = 60000
+UNREADABLE = (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
+
+
+class Gap(Exception):
+    """A held state: nothing else starts until the operator resolves the reason."""
+
+    def __init__(self, reason: str, detail: str | None = None) -> None:
+        super().__init__(reason)
+        self.detail = detail
+
+
+def herdr_bin() -> str:
+    return os.environ.get("HERDR_BIN", "herdr")
+
+
+def record_path() -> Path:
+    default = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "dbsctr/swarm-home.json"
+    return Path(os.environ.get("SWARM_HOME_STATE") or default)
+
+
+def companions() -> tuple[Path, Path]:
+    """This helper generation's restore owner and relay package, from the source or installed tree."""
+    location = Path(__file__).absolute()
+    source = location.name == "executable_swarm-home" and location.parent.name == "bin" and location.parent.parent.name == "dot_local"
+    installed = location == Path.home() / ".local/bin/swarm-home"
+    if not (source or installed):
+        raise Gap("helper_location_unmanaged")
+    root = location.parents[2] if source else Path.home()
+    if source:
+        return root / "dot_local/bin/executable_herdr-opencode-restore", root / "private_dot_config/dotfiles-ai"
+    return root / ".local/bin/herdr-opencode-restore", root / ".config/dotfiles-ai"
+
+
+def call(*args: str) -> str:
+    try:
+        done = subprocess.run([herdr_bin(), *args], capture_output=True, text=True, timeout=HERDR_TIMEOUT)
+    except OSError:
+        raise Gap("herdr_absent") from None
+    except subprocess.TimeoutExpired:
+        raise Gap("herdr_" + args[0] + "_timeout") from None
+    if done.returncode:
+        raise Gap("herdr_" + args[0] + "_failed")
+    return done.stdout
+
+
+def result(*args: str) -> dict:
+    try:
+        value = json.loads(call(*args)).get("result")
+    except ValueError:
+        raise Gap("herdr_unreadable") from None
+    if not isinstance(value, dict):
+        raise Gap("herdr_unreadable")
+    return value
+
+
+def workspaces() -> list[dict]:
+    return result("workspace", "list").get("workspaces") or []
+
+
+def tabs(workspace: str) -> list[dict]:
+    return result("tab", "list", "--workspace", workspace).get("tabs") or []
+
+
+def panes(workspace: str) -> list[dict]:
+    return result("pane", "list", "--workspace", workspace).get("panes") or []
+
+
+def pane_session(pane: dict | None) -> str | None:
+    """The session Herdr's own detector bound to this pane, or None for a shell pane."""
+    if pane is None:
+        raise Gap("pane_missing")
+    native = pane.get("agent_session")
+    if native is None and not pane.get("agent"):
+        return None
+    if (not isinstance(native, dict) or pane.get("agent") != "opencode" or native.get("agent") != "opencode"
+            or native.get("kind") != "id" or native.get("source") != "herdr:opencode"
+            or not isinstance(native.get("value"), str) or not SESSION_ID.fullmatch(native["value"])):
+        raise Gap("occupant_unreadable")
+    return native["value"]
+
+
+def load() -> dict:
+    try:
+        value = json.loads(record_path().read_text())
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        raise Gap("record_unreadable") from None
+    if not isinstance(value, dict) or (value and not isinstance(value.get("host"), str)):
+        raise Gap("record_unreadable")
+    return value
+
+
+def save(record: dict) -> dict:
+    """The record is written before each step that cannot be taken back."""
+    path = record_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(record, sort_keys=True) + "\n")
+    temporary.replace(path)
+    return record
+
+
+@contextlib.contextmanager
+def home_lock():
+    path = record_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(path.with_suffix(".lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, "r+") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Gap("home_busy") from None
+        yield
+
+
+def named_launch(record: dict) -> str | None:
+    """The session of the live agent this home started, known by a name no other launch has."""
+    if not record.get("agent"):
+        return None
+    rows = [row for row in result("agent", "list").get("agents") or [] if row.get("name") == record["agent"]]
+    if len(rows) > 1:
+        raise Gap("launch_ambiguous")
+    if not rows or rows[0].get("agent_status") not in ("idle", "working", "blocked"):
+        return None  # a finished launch stays listed as done; it is not a live coordinator
+    if rows[0].get("pane_id") != record.get("pane"):
+        raise Gap("launch_elsewhere")
+    return pane_session(rows[0])
+
+
+def coordinator_pane(record: dict) -> dict:
+    rows = [pane for pane in panes(record["workspace"]) if pane.get("pane_id") == record["pane"]]
+    if len(rows) != 1:
+        raise Gap("pane_missing")
+    return rows[0]
+
+
+def start(record: dict) -> str:
+    """Start one session under Herdr's native controls, then trust only what Herdr reports."""
+    try:
+        call("agent", "start", record["agent"], "--kind", "opencode", "--pane", record["pane"],
+             "--timeout", str(READY_TIMEOUT_MS), "--", "--agent", ROLE)
+    except Gap:
+        pass  # A lost acknowledgement is settled by reading the pane, never by a second start.
+    live = pane_session(coordinator_pane(record))
+    if not live or named_launch(record) != live:
+        raise Gap("start_unconfirmed")
+    return live
+
+
+def service_route(session: str) -> dict:
+    """The session's service identity, role and directory, read by the relay's own local reader."""
+    _, package = companions()
+    previous = sys.path[:]
+    try:
+        sys.path.insert(0, str(package))
+        from integration_coordinator import relay_cli
+        route, row = relay_cli._local_reader().client._session(session)
+    except ImportError:
+        raise Gap("service_reader_unavailable") from None
+    except UNREADABLE:
+        raise Gap("service_unavailable") from None
+    finally:
+        sys.path[:] = previous
+    return {"service": route.service, "agent": route.agent, "directory": row["location"]["directory"]}
+
+
+def process_owner(pid: int) -> int:
+    return os.stat(f"/proc/{pid}").st_uid
+
+
+def verify(record: dict) -> dict:
+    """Read the binding back: service identity, operator, role and directory. A mismatch is a gap."""
+    route = service_route(record["session"])
+    if route["agent"] != ROLE:
+        raise Gap("role_mismatch", f"the session runs as {route['agent']}")
+    if Path(route["directory"]).resolve() != Path(record["directory"]).resolve():
+        raise Gap("directory_mismatch")
+    if record.get("service") not in (None, route["service"]):
+        raise Gap("service_changed")
+    foreground = result("pane", "process-info", "--pane", record["pane"])["process_info"].get("foreground_processes") or []
+    if len(foreground) != 1 or Path((foreground[0].get("argv") or [""])[0]).name != "opencode":
+        raise Gap("operator_unreadable")
+    try:
+        foreign = process_owner(int(foreground[0]["pid"])) != os.getuid()
+    except (OSError, TypeError, ValueError):
+        raise Gap("operator_unreadable") from None
+    if foreign:
+        raise Gap("operator_mismatch")
+    return {**record, "service": route["service"]}
+
+
+def reattach(record: dict) -> None:
+    """The restore owner owns the start of an earlier session; it gets this home's one entry."""
+    owner_path, _ = companions()
+    root = os.environ.get("DOTFILES_AI_STATE_ROOT") or record.get("state_root")
+    if not owner_path.is_file():
+        raise Gap("restore_owner_unavailable")
+    if not root:
+        raise Gap("restore_owner_unconfigured")
+    report = io.StringIO()
+    manifest = Path(root) / "herdr" / f"swarm-coordinator-{os.getpid()}.json"
+    try:
+        manifest.parent.mkdir(mode=0o755, parents=True, exist_ok=True)  # the owner's own lock lives beside its manifest
+        owner = importlib.util.module_from_spec(importlib.util.spec_from_loader(
+            "swarm_home_restore_owner", importlib.machinery.SourceFileLoader("swarm_home_restore_owner", str(owner_path))))
+        owner.__loader__.exec_module(owner)
+        if not owner.tui_restore_enabled():
+            raise Gap("restore_disabled")
+        owner.preflight_host()
+        entry = {"pane_id": record["pane"], "directory": record["directory"],
+                 "session_id": record["session"], "recovery_state": "pending"}
+        shell = result("pane", "process-info", "--pane", record["pane"])["process_info"].get("shell_pid")
+        with contextlib.redirect_stdout(report), contextlib.redirect_stderr(report):
+            with owner.recovery_lock(manifest):
+                owner.save_manifest(manifest, [entry])
+                code = owner.restore(
+                    manifest, [entry], Path(os.environ.get("XDG_DATA_HOME", Path(root) / "xdg/data")) / "opencode/opencode.db",
+                    Path.home() / ".local/bin/opencode", False, qualified_shells={record["pane"]: shell} if type(shell) is int else {})
+        if code:
+            raise Gap("restore_owner_refused", report.getvalue().strip()[-200:] or None)
+    except Gap:
+        raise
+    except UNREADABLE as error:
+        # The owner prints some refusals and raises others; a raised one is kept as the detail.
+        raise Gap("restore_owner_refused", report.getvalue().strip()[-200:] or str(error)[:200] or None) from None
+    finally:
+        with contextlib.suppress(OSError):
+            manifest.unlink(missing_ok=True)
+
+
+def open_home(directory: str) -> dict:
+    companions()  # An unmanaged copy must hold before it changes anything.
+    host = socket.gethostname()
+    record = load()
+    if record.get("host") not in (None, host):
+        raise Gap("record_of_another_host")
+    if not shutil.which(herdr_bin()):
+        if record.get("session"):
+            return {"status": "references", "reason": "herdr_absent", "host": host,
+                    "session": record["session"], "pane": record.get("pane")}
+        return {"status": "no_coordinator", "reason": "herdr_absent"}
+    homes = [workspace for workspace in workspaces() if workspace.get("label") == LABEL]
+    if len(homes) > 1:
+        raise Gap("multiple_homes")
+    if homes:
+        workspace = homes[0]["workspace_id"]
+        if record.get("workspace") not in (None, workspace):
+            raise Gap("home_changed")
+        if not record:
+            raise Gap("home_without_record")
+    else:
+        if record:
+            raise Gap("home_missing")
+        answer = call("workspace", "create", "--label", LABEL, "--cwd", directory, "--no-focus")
+        homes = [workspace for workspace in workspaces() if workspace.get("label") == LABEL]
+        if len(homes) != 1:
+            # Herdr's own answer may still name the home it made; keep that, or the home is orphaned.
+            with contextlib.suppress(ValueError, AttributeError):
+                made = json.loads(answer).get("result")
+                made = made.get("workspace", made)
+                if isinstance(made.get("workspace_id"), str):
+                    homes = [made]
+            if len(homes) != 1:
+                raise Gap("home_create_unreadable")
+        record = save({"host": host, "workspace": homes[0]["workspace_id"], "directory": directory,
+                       "state_root": os.environ.get("DOTFILES_AI_STATE_ROOT")})
+    workspace = record["workspace"]
+    named = [tab for tab in tabs(workspace) if tab.get("label") == TAB]
+    if len(named) > 1:
+        raise Gap("multiple_coordinator_tabs")
+    if not named:
+        # Only a home this helper created in an interrupted run has its first tab named here.
+        first = tabs(workspace)
+        if not record.get("tab") and len(first) == 1:
+            call("tab", "rename", first[0]["tab_id"], TAB)
+            named = [tab for tab in tabs(workspace) if tab.get("label") == TAB]
+        if len(named) != 1:
+            raise Gap("coordinator_tab_absent")
+    if record.get("tab") not in (None, named[0]["tab_id"]):
+        raise Gap("tab_changed")
+    record = save({**record, "tab": named[0]["tab_id"]})
+    rows = [pane for pane in panes(workspace) if pane.get("tab_id") == record["tab"]]
+    if len(rows) != 1:
+        raise Gap("home_shape_unexpected")
+    if record.get("pane") not in (None, rows[0]["pane_id"]):
+        raise Gap("pane_changed")
+    record = save({**record, "pane": rows[0]["pane_id"]})
+    live = pane_session(rows[0])
+    launched = named_launch(record)
+    if launched and record.get("session") not in (None, launched):
+        raise Gap("launch_conflict")
+    if live:
+        if record.get("session") == live:
+            status = "reused"
+        elif launched == live:
+            status, record = "opened", save({**record, "session": live})  # the acknowledgement was lost
+        else:
+            raise Gap("occupant_mismatch")
+    else:
+        if record.get("session"):
+            reattach(record)
+            if pane_session(coordinator_pane(record)) != record["session"]:
+                raise Gap("reattach_unconfirmed")
+            status = "reattached"
+        else:
+            record = save({**record, "agent": "coordinator-" + secrets.token_hex(4)})  # a name no earlier launch has
+            record = save({**record, "session": start(record)})
+            status = "opened"
+    record = save(verify(record))
+    return {"status": status, "host": host, "workspace": record["workspace"], "tab": record["tab"],
+            "pane": record["pane"], "session": record["session"], "service": record["service"],
+            "directory": record["directory"]}
+
+
+def main(argv: list[str] | None = None) -> tuple[int, dict]:
+    parser = argparse.ArgumentParser(prog="swarm-home")
+    parser.add_argument("command", choices=("open",))
+    parser.add_argument("directory", nargs="?", help="the coordinator's directory; default: this directory")
+    args = parser.parse_args(argv)
+    try:
+        companions()  # An unmanaged copy holds before it makes a lock file or changes anything.
+        try:
+            directory = Path(args.directory or os.getcwd()).resolve(strict=True)
+        except OSError:
+            raise Gap("directory_unusable") from None
+        if not directory.is_dir():
+            raise Gap("directory_unusable")
+        with home_lock():
+            return 0, open_home(str(directory))
+    except Gap as gap:
+        return 3, {"status": "held", "reason": str(gap), "detail": gap.detail}
+    except Exception as error:  # The operator always gets one held report, never a traceback.
+        return 3, {"status": "held", "reason": "internal_error", "detail": f"{type(error).__name__}: {error}"[:200] or None}
+
+
+if __name__ == "__main__":
+    code, report = main()
+    print(json.dumps(report, sort_keys=True))
+    sys.exit(code)

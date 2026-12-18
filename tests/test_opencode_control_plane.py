@@ -483,8 +483,8 @@ def test_provider_and_primary_contracts():
     assert plan["bash"]["*dbsctrctl *"] == "deny" and plan["bash"]["*wt *"] == "deny"
     assert plan["bash"]["*dbsctr-rnd*"] == "deny"
     for command in ("status", "audit", "inspect", "initiative-check", "initiative-receipt", "workspace-remove-check"):
-        assert plan["bash"][f"*dbsctrctl {command}*"] == "allow"
-    assert plan["bash"]["*wt list*"] == "allow"
+        assert plan["bash"][f"dbsctrctl {command}*"] == "allow"
+    assert plan["bash"]["wt list*"] == "allow"
     for operation in ("attach-runtime", "phase-span", "execution-benchmark", "execution-dag", "reconcile-target"):
         for form in ("dbsctrctl {}*", "*/dbsctrctl {}*", "env *dbsctrctl {}*", "command *dbsctrctl {}*"):
             assert plan["bash"][form.format(operation)] == "deny"
@@ -502,9 +502,97 @@ def test_provider_and_primary_contracts():
     assert config["model"] == "openai/gpt-6-astra"
     assert config["agent"]["build"]["model"] == "openai/gpt-6.2-sol"
     assert config["agent"]["build"]["variant"] == "medium"
-    assert config["agent"]["plan"]["model"] == "openai/gpt-6.2-astra"
+    assert config["agent"]["plan"]["model"] == "openai/gpt-6.3-astra"
     assert config["agent"]["plan"]["variant"] == "max" and config["small_model"] == "openai/gpt-6-luna"
     assert {"effect": "deny", "action": "provider.use", "resource": "anthropic"} in config["experimental"]["policies"]
+
+
+def test_swarm_primary_mirrors_plan_and_build_asks_before_opencode_run():
+    config = rendered_config()
+    agents = config["agent"]
+    swarm, plan = agents["swarm"], agents["plan"]
+    assert swarm["model"] == plan["model"] == "openai/gpt-6.3-astra"
+    assert swarm["variant"] == plan["variant"] == "max"
+    # The runtime takes the last match, so order is part of the rule: the deny-all precedes the
+    # document edit, and the two refusals swarm adds follow everything Plan has.
+    assert list(swarm) == list(plan) == ["model", "variant", "permission"]
+    assert "mode" not in swarm and "hidden" not in swarm
+    assert list(swarm["permission"]["edit"]) == ["*", "docs/**"]
+    assert swarm["permission"]["edit"]["docs/**"] == "allow"
+    swarm_rules, plan_rules = swarm["permission"]["bash"], plan["permission"]["bash"]
+    # Both end by refusing every redirection: an allowed read must not write anywhere.
+    redirects = ["*>*", "*<&*", "*<*", "*>(*"]
+    order = list(plan_rules)
+    assert order[-4:] == redirects
+    assert list(swarm_rules) == [*order[:-4], "*opencode*run*", "*swarm-home*", *redirects]
+    assert swarm_rules["*opencode*run*"] == swarm_rules["*swarm-home*"] == "deny"
+    assert list(swarm["permission"]["task"]) == list(plan["permission"]["task"])
+    for name in ("build", "build-rnd"):
+        rules = agents[name]["permission"]["bash"]
+        assert rules["*opencode*run*"] == "ask"
+        assert list(rules).index("*opencode*run*") > list(rules).index("*dbsctrctl*session-relay*send*")
+    for name in ("build-gpt.md", "build-claude.md"):
+        text = (OC / "agents" / name).read_text()
+        assert text.index('"*opencode*run*": ask') > text.index('"*dbsctrctl*session-relay*send*": ask')
+
+
+def test_build_family_allows_start_at_the_command():
+    """A wildcard-led allow passes any command carrying the text, so a carried helper verb skipped
+    the operator's ask for git push or rm. Each Build-family allow starts at the command."""
+    verbs = ("begin", "start", "reconcile-target", "phase-span", "execution-benchmark", "execution-dag")
+    rules = {name: rendered_config()["agent"][name]["permission"]["bash"] for name in ("build", "build-rnd")}
+    for name in ("build-gpt.md", "build-claude.md"):
+        rules[name] = dict(re.findall(r'^    "([^"]+)": (allow|ask|deny)$', (OC / "agents" / name).read_text(), re.M))
+    for name, block in rules.items():
+        allowed = [rule for rule, effect in block.items() if effect == "allow"]
+        assert allowed and not [rule for rule in allowed if rule.startswith("*")], name
+        for verb in verbs:
+            assert block[f"dbsctrctl {verb}*"] == "allow", (name, verb)
+        assert list(block).index("*dbsctrctl*draft-worker-batch*build*") > list(block).index("dbsctrctl begin*")
+
+
+def test_global_read_allows_stand_beside_the_default_allow():
+    """The global block allows all, then asks and denies by rules that start at the command. An
+    allow that stands after them passes any command carrying its text, in every agent that has
+    no catch-all of its own, which is each Build-family agent."""
+    rules = rendered_config()["permission"]["bash"]
+    order = list(rules)
+    assert order[0] == "*" and rules["*"] == "allow"
+    scans = [rule for rule in order[1:9] if "incident-scan" in rule or "review-history" in rule]
+    assert len(scans) == 8 and all(rules[rule] == "allow" for rule in scans)
+    allowed = [rule for rule, effect in rules.items() if effect == "allow"]
+    wildcard_allows = [rule for rule in allowed if rule.startswith("*")]
+    # The default allow and the two path-qualified scan forms are the only ones, and all stand first.
+    assert wildcard_allows == ["*", "*/dbsctrctl incident-scan*", "*/dbsctrctl review-history*"]
+    assert all(order.index(rule) < 9 for rule in wildcard_allows) and "wt list*" in allowed
+    # A denied command carrying a read's text stays denied: these three denies follow the wt list allow.
+    for deny in ("*dbsctrctl knowledge-export*", "*dbsctrctl history-source-*", "*dksctl *"):
+        assert order.index("wt list*") < order.index(deny)
+
+
+def test_read_allows_are_anchored_in_the_read_only_primaries():
+    """The runtime matches the raw command text and takes the last match. An allow with a leading
+    wildcard passes any command that carries the text, so a read allow starts at the command."""
+    agents = rendered_config()["agent"]
+    for name in ("plan", "swarm"):
+        rules = agents[name]["permission"]["bash"]
+        allowed = [rule for rule, effect in rules.items() if effect == "allow"]
+        assert allowed and not [rule for rule in allowed if rule.startswith("*")], name
+        for read in ("status", "audit", "inspect", "initiative-check", "initiative-receipt",
+                     "workspace-remove-check", "session-relay search", "session-relay task",
+                     "session-relay status"):
+            assert rules[f"dbsctrctl {read}*"] == "allow", (name, read)
+        order = list(rules)
+        assert order.index("*dbsctrctl *") < order.index("dbsctrctl status*")
+        assert order.index("*wt *") < order.index("wt list*") < order.index("*wt *--config*")
+
+
+def test_swarm_command_runs_open_once_and_grants_nothing():
+    text = (OC / "commands/swarm.md").read_text()
+    front = text.split("---\n")[1]
+    assert [line.partition(":")[0] for line in front.splitlines()] == ["description"]
+    assert text.count("swarm-home open") == 1 and "swarm-home status" not in text
+    assert "Do not start more than one coordinator" in text
 
 
 def test_managed_compaction_preserves_recent_context():
@@ -581,24 +669,24 @@ def test_worker_permission_rules():
                 "*dbsctrctl*initiative-auto*resume*")
     # A later rule wins, so each ask must follow every allow it could shadow.
     for rule in (*dispatch, "*dbsctrctl*session-relay*send*"):
-        assert build[rule] == "ask" and list(build).index(rule) > list(build).index("*dbsctrctl begin*")
+        assert build[rule] == "ask" and list(build).index(rule) > list(build).index("dbsctrctl begin*")
         assert rule not in plan
-    lookups = ("*dbsctrctl session-relay search*", "*dbsctrctl session-relay task*",
-               "*dbsctrctl session-relay status*")
+    lookups = ("dbsctrctl session-relay search*", "dbsctrctl session-relay task*",
+               "dbsctrctl session-relay status*")
     for rule in lookups:
         assert plan[rule] == "allow" and list(plan).index(rule) > list(plan).index("*dbsctrctl *")
-    assert not any(rule.startswith("*dbsctrctl session-relay ") and rule not in lookups for rule in plan)
+    assert not any(rule.lstrip("*").startswith("dbsctrctl session-relay ") and rule not in lookups for rule in plan)
     general = config["agent"]["general"]["permission"]["bash"]
     assert general["*dbsctrctl*"] == "deny" and not any("session-relay" in rule for rule in general)
     # Every Build-family primary asks, not only the default one.
     asked = (*dispatch, "*dbsctrctl*session-relay*send*")
     rules = config["agent"]["build-rnd"]["permission"]["bash"]
     for rule in asked:
-        assert rules[rule] == "ask" and list(rules).index(rule) > list(rules).index("*dbsctrctl begin*")
+        assert rules[rule] == "ask" and list(rules).index(rule) > list(rules).index("dbsctrctl begin*")
     for name in ("build-gpt.md", "build-claude.md"):
         lines = (OC / "agents" / name).read_text().splitlines()
         for rule in asked:
-            assert lines.index(f'    "{rule}": ask') > lines.index('    "*dbsctrctl execution-dag*": allow')
+            assert lines.index(f'    "{rule}": ask') > lines.index('    "dbsctrctl execution-dag*": allow')
 
 
 @pytest.mark.parametrize("name", [
@@ -628,12 +716,10 @@ def test_provider_affine_task_permissions():
     config = rendered_config()
     for name in ("build", "plan", "build-rnd"):
         assert config["agent"][name]["permission"]["task"]["*"] == "deny"
-    coordinator = (OC / "agents/discovery-coordinator.md").read_text()
-    assert "dbsctr_initiative_launch" not in coordinator
-    assert "operator" in coordinator and "--preflight" in coordinator and "explore: allow" in coordinator
-    for command in ("*dbsctrctl*", "*dbsctr-rnd*", "*dksctl *", "*wt *", "*agent-worktree*"):
-        assert f'"{command}": deny' in coordinator
-    assert coordinator.index('"*dbsctrctl*": deny') < coordinator.index('"*dbsctrctl begin*--preflight*": allow')
+    # The legacy coordinator profile is retired from source; swarm carries the document edits.
+    assert not (OC / "agents/discovery-coordinator.md").exists()
+    swarm = config["agent"]["swarm"]["permission"]
+    assert swarm["edit"] == {"*": "deny", "docs/**": "allow"} and swarm["bash"]["*"] == "ask"
 
 
 def test_builder_boundaries():
@@ -657,11 +743,11 @@ def test_primary_external_access_preserves_lifecycle_permissions():
     assert config["permission"]["bash"]["*dbsctrctl continuation-*"] == "deny"
     assert config["permission"]["external_directory"] == "allow"
     assert config["agent"]["build"]["permission"] == {
-        "bash": {**{f"*dbsctrctl {command}*": "allow" for command in
+        "bash": {**{f"dbsctrctl {command}*": "allow" for command in
                   ("begin", "start", "reconcile-target", "phase-span", "execution-benchmark", "execution-dag")},
                  **{command: "ask" for command in
                     ("*dbsctrctl*draft-worker-batch*build*", "*dbsctrctl*initiative-auto*start*",
-                     "*dbsctrctl*initiative-auto*resume*", "*dbsctrctl*session-relay*send*")}},
+                     "*dbsctrctl*initiative-auto*resume*", "*dbsctrctl*session-relay*send*", "*opencode*run*")}},
         "1password_*": "ask", "task": {"*": "deny", "general": "allow", "explore": "allow",
                                           "scout": "allow", "discovery-writer": "allow"}}
     centralized = json.loads(json.dumps(DATA))
@@ -675,9 +761,9 @@ def test_primary_external_access_preserves_lifecycle_permissions():
         if agent.name in {"build-gpt.md", "build-claude.md"}:
             assert "mode: primary" in body and "external_directory:" not in body
             for command in ("begin", "start", "reconcile-target", "phase-span", "execution-benchmark", "execution-dag"):
-                assert f'"*dbsctrctl {command}*": allow' in body
+                assert f'"dbsctrctl {command}*": allow' in body
         else:
-            assert ("mode: primary" if agent.name == "discovery-coordinator.md" else "mode: subagent") in body
+            assert "mode: subagent" in body
             assert "~/.local/state/dbsctr/worktrees/**" not in body and "~/.config/dotfiles-ai/**" not in body
 
 
@@ -836,3 +922,21 @@ def test_dks_context_is_bounded_metadata_only(tmp_path):
     fake.write_text(f"#!/bin/sh\nprintf '%s\\n' {json.dumps(json.dumps(payload))}\n")
     rejected = subprocess.run(["bun", "-e", script], cwd=tmp_path, text=True, capture_output=True, env=env)
     assert rejected.returncode != 0
+
+
+def test_retired_coordinator_is_not_shipped_and_an_installed_copy_is_left(tmp_path):
+    legacy = Path(".config/opencode/agents/discovery-coordinator.md")
+    kept, fresh = tmp_path / "kept", tmp_path / "fresh"
+    (kept / legacy).parent.mkdir(parents=True)
+    (kept / legacy).write_text("mode: primary\n")
+    fresh.mkdir()
+    for destination in (kept, fresh):
+        subprocess.run(["chezmoi", "-S", str(ROOT), "-D", str(destination), "--config", "/dev/null",
+                        "--config-format", "toml", "--override-data", json.dumps(DATA),
+                        "--cache", str(tmp_path / "cache" / destination.name),
+                        "--persistent-state", str(tmp_path / "state" / destination.name),
+                        "--exclude", "scripts", "apply", "--parent-dirs", str(destination / legacy.parent)],
+                       check=True, capture_output=True)
+    assert (kept / legacy).read_text() == "mode: primary\n"
+    assert not (fresh / legacy).exists()
+    assert (fresh / ".config/opencode/agents/build-gpt.md").exists()

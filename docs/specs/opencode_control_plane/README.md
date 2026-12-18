@@ -113,6 +113,19 @@ after OpenCode's prompt. A remembered allow ends with its grant, and supervised 
 refuses while one covers a dispatch command. The live prompt is exercised by the paired
 Linux rollout, not in source.
 
+**SWARM-PRIMARY:** The [Swarm primary specification](features/swarm-primary.md)
+adds a selectable `swarm` primary with Plan's shell rules and document edits; a relay
+send, a dispatch, a registration and `opencode run` are refused in any form. Plan and
+`swarm` use GPT-6.3 Astra Max. Every Build-family agent asks before `opencode run`. In
+Plan and `swarm` an allow starts at the command, so a command that carries its
+text is refused or asked and a read run by path is no longer allowed. The
+Build family's helper allows and the global scan allows follow the same rule,
+so a carried verb no longer overrides an ask or a deny there. Plan and `swarm` refuse every redirection. The legacy
+`discovery-coordinator` profile leaves managed source; an installed copy stays until
+the paired Linux rollout removes it. `/swarm` opens one coordinator per host on explicit
+use, reads its binding back, and only reuses or reattaches it afterwards. A real home on
+either host is exercised by the rollout, not in source.
+
 **SSD-OPENCODE-PREFERENCES-1 completion evidence:** Managed native `cli.json`
 binds Tab/Shift+Tab to forward/reverse agent cycling. Chrome DevTools 1.10.1 and
 Playwright MCP 0.0.83 are declared disabled under `mcp.servers`, available through
@@ -674,7 +687,7 @@ state, deploy, publish, or perform external writes.
 ### Provider affinity
 
 Build-Claude and Build-GPT delegate only to their fixed-provider helper allowlists.
-Native Plan defaults to GPT-6.2 Astra Max; native Build and its top-level workers
+Native Plan defaults to GPT-6.3 Astra Max; native Build and its top-level workers
 default to GPT-6.2 Sol Medium. Build-Claude defaults to Vertex Opus 5.5 High;
 its top-level workers explicitly select Vertex Sonnet 5.5 Medium at launch.
 No fallback crosses providers silently. Defaults do not lock a manually changed
