@@ -609,6 +609,43 @@ def owner_checkout(checkout: Path, commit: str, *, run=subprocess.run) -> tuple[
     return head, repository
 
 
+class StopRequest:
+    """The owner's side of an explicit stop: forward it, then stay to record the CI side's answer.
+
+    The CI side settles the run's own processes and answers with its record. Without this a stop
+    request ended the owner first, with a KeyboardInterrupt, and the record was lost (found by
+    simulation before the first live stop, 2026-12-17). A second request restores the signal's
+    default: the person at the terminal insisted.
+    """
+
+    def __init__(self):
+        self.reasons: list[str] = []
+        self.process = None
+        self.previous: dict[int, object] = {}
+
+    def install(self):
+        for number in SIGNAL_NAMES:
+            self.previous[number] = signal.signal(number, self)
+        return self
+
+    def restore(self):
+        for number, handler in self.previous.items():
+            signal.signal(number, handler)
+
+    def __call__(self, number, _frame=None):
+        if self.reasons:
+            self.restore()
+            os.kill(os.getpid(), number)
+            return
+        self.reasons.append(SIGNAL_NAMES[number])
+        forward = getattr(self.process, "send_signal", None)
+        if forward is not None:
+            try:
+                forward(number)
+            except OSError:
+                pass  # the run has already ended; its answer is what is recorded
+
+
 def owner(args, *, run=subprocess.run, popen=subprocess.Popen) -> dict:
     checkout = Path(args.checkout).resolve(strict=True)
     output = Path(args.output).absolute()
@@ -641,17 +678,23 @@ def owner(args, *, run=subprocess.run, popen=subprocess.Popen) -> dict:
         environment = {"PATH": SYSTEM_PATH, "HOME": str(Path.home()), "LANG": "C.UTF-8"}
         errors: list[str] = []
         with open(archive, "rb") as stream:
-            process = popen(command, stdin=stream, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            cwd="/", env=environment)
-            stdout, stderr = process.stdout, process.stderr
-            assert stdout is not None and stderr is not None, "pipes were requested"
-            reader = threading.Thread(target=lambda: errors.append(stderr.read(MAX_LOG).decode(errors="replace")))
-            reader.start()
-            # The CI side answers with one JSON line and then, when it completed, an evidence archive.
-            header = stdout.readline(MAX_OUTPUT)
-            tail = stdout.read(MAX_OUTPUT + 1)
-            code = process.wait()
-            reader.join()
+            request = StopRequest().install()
+            try:
+                process = popen(command, stdin=stream, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                cwd="/", env=environment)
+                request.process = process
+                stdout, stderr = process.stdout, process.stderr
+                assert stdout is not None and stderr is not None, "pipes were requested"
+                reader = threading.Thread(target=lambda: errors.append(stderr.read(MAX_LOG).decode(errors="replace")))
+                reader.start()
+                # The CI side answers with one JSON line and then, when it completed, an evidence archive.
+                # An explicit stop reaches that side through the request above; its answer still comes.
+                header = stdout.readline(MAX_OUTPUT)
+                tail = stdout.read(MAX_OUTPUT + 1)
+                process.wait()
+                reader.join()
+            finally:
+                request.restore()
         if not header.startswith(b"{"):
             raise Refused("ci_phase_refused", _tail("".join(errors)))
         result = json.loads(header)

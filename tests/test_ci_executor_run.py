@@ -683,3 +683,77 @@ def test_main_reports_refusals_as_typed_json(tool, capsys, tmp_path):
     report = json.loads(capsys.readouterr().err)
     assert report["status"] == "refused" and report["reason"] in {"checkout_unreadable", "output_exists"}
     assert str(tmp_path) not in json.dumps(report), "refusals carry a reason, not private paths"
+
+
+def test_the_owner_records_an_explicit_stop_instead_of_dying_first(tool, tmp_path, committed):
+    """Found by simulation before the first live stop (2026-12-17): under Ctrl-C the owner died
+    with a KeyboardInterrupt before the CI side's answer arrived, so a stop was never recorded.
+    A real signal reaches the owner while it waits; the stand-in for `sudo` gets the forwarded
+    request, settles, answers as the CI side does, and the owner writes the record. The CI side's
+    own settling is tested above."""
+    handlers = {number: signal.getsignal(number) for number in tool.SIGNAL_NAMES}
+    forwarded = []
+    answer = json.dumps({"schema_version": 1, "status": "completed", "stage": "1700000000-4242", "check": "shard-0",
+                         "cancelled": "SIGINT", "check_result": {"exit_code": 143, "wall_seconds": 3.0,
+                                                                  "cached_lines": 1, "executed_lines": 1, "log_bytes": 1}})
+    settled = threading.Event()
+
+    class Stopped:
+        """Stands in for `sudo ...`: the forwarded stop arrives, the run settles, then it answers."""
+
+        def __init__(self, command, *, stdin, **options):
+            read_end, write_end = os.pipe()
+            self.stdout = os.fdopen(read_end, "rb")
+            self.stderr = io.BytesIO(b"")
+            threading.Thread(target=self.settle, args=(write_end,), daemon=True).start()
+            threading.Thread(target=knock, daemon=True).start()
+
+        def settle(self, write_end):
+            settled.wait(30)
+            os.write(write_end, answer.encode() + b"\n")
+            os.close(write_end)
+
+        def send_signal(self, number):
+            forwarded.append(number)
+            settled.set()
+
+        def wait(self):
+            return 0
+
+    def knock():
+        time.sleep(0.5)  # the owner is waiting on the answer by then
+        os.kill(os.getpid(), signal.SIGINT)
+
+    def owner_run(command, **options):
+        if command[0] == "uv":  # the fixture repository has no lockfile: export with the interpreter directly
+            command = [sys.executable, str(ROOT / "tests/ci_shard.py"), *command[command.index("snapshot"):]]
+        return subprocess.run(command, **options)
+
+    try:
+        args = SimpleNamespace(checkout=str(committed.path), commit="HEAD", output=str(tmp_path / "out"),
+                               check="shard-0", run_id="987654", attempt="1", keep=False, base=None)
+        try:
+            result = tool.owner(args, run=owner_run, popen=Stopped)
+        except KeyboardInterrupt:
+            pytest.fail("the owner died from the stop request before recording it")
+        assert forwarded == [signal.SIGINT], "the request reaches the run the owner started, once"
+        assert result["cancelled"] == "SIGINT" and result["check"] == "shard-0"
+        recorded = json.loads((tmp_path / "out" / "result.json").read_bytes())
+        assert recorded["cancelled"] == "SIGINT" and recorded["commit"] == result["commit"]
+        assert not (tmp_path / "out" / "evidence").exists(), "a stopped run hands back no evidence"
+        assert all(signal.getsignal(number) is handlers[number] for number in tool.SIGNAL_NAMES), (
+            "the owner leaves the signals as it found them")
+    finally:
+        for number, handler in handlers.items():
+            signal.signal(number, handler)
+
+
+def test_a_second_stop_request_restores_the_signals_default(tool, monkeypatch):
+    """One request is forwarded and recorded; a second means the person insisted, and the signal
+    keeps its default meaning from then on."""
+    delivered = []
+    monkeypatch.setattr(tool.os, "kill", lambda pid, number: delivered.append(number))
+    request = tool.StopRequest()
+    request(signal.SIGINT)
+    request(signal.SIGINT)
+    assert request.reasons == ["SIGINT"] and delivered == [signal.SIGINT]
