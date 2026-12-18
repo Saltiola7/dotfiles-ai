@@ -29,6 +29,11 @@ keeps the exact-attempt rule. One two-digit attempt case shows that attempts
 compare as numbers. Discovery import `430d1ab0` on the published head
 `3527161a`.
 
+Its review `ci-summary-rerun-001-r3` found the Initiative README's summary
+row for INT-019 still naming only the rerun clause. `CI-SUMMARY-RERUN-001-R2`
+corrects that row. Discovery import `bda8a3c3` on the published head
+`06579385`.
+
 ## SHARED-LANDING-006 — Decide the origin-outage position within the attempt
 
 For #452, Session B's exact-head review of PR #491 left two notes on the
