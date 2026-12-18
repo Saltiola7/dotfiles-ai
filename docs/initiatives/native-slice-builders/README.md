@@ -63,14 +63,18 @@ pins the local owner's committed contract and the consumer checks.
 | --- | --- | --- |
 | Delivered | `worker-policy` · [plan](WORKER-POLICY.plan.json) | #470 merged at `8c0b7b93`. All four source cycles verified delivery. The paired rollout owns activation. |
 | Delivered | `worker-continuation` · [plan](WORKER-CONTINUATION.plan.json) | #475 merged at `e9aac895`. Verified all 13 source commits. The [recovery cases](WORKER-EXECUTION.md#regression-obligations-for-continuation) cover controlled transports; the paired rollout verifies installed behavior. |
-| Ready | `session-relay` · [plan](SESSION-RELAY.plan.json) | Use the recovered identities and journal for assignments, scoped returns and read-only task context. Coordinate the shared CLI, benchmark fingerprint, tests and Lifecycle changelog with the shared-landing owner (#477). |
-| After relay | `worker-permission` · [plan](WORKER-PERMISSION.plan.json) | Wire ordinary commands, the optional primary and permissions without requiring live landing. |
+| Delivered | `session-relay` · [plan](SESSION-RELAY.plan.json) | #482 merged at `e48d883f`. Verified the source commits in the original cycle and its follow-up. The [relay limits](HANDOFF-RELAY.md#context-and-attention-budget) are tested with controlled transports; the paired rollout verifies installed behavior. |
+| Delivered | `handoff-relay` · [plan](HANDOFF-RELAY.plan.json) | #490 merged at `c7aee21c`. Verified the source through four review rounds. The skill reads and previews in Build; Plan and General wait for the next slice. |
+| Ready | `worker-permission` · [plan](WORKER-PERMISSION.plan.json) · [contract](WORKER-PERMISSION.md) | Import this amendment first. Set the dispatch commands and the ordinary send to ask, let Plan run the three read-only lookups, and end a remembered allow with its grant. |
+| After permissions | `swarm-primary` · [plan](SWARM-PRIMARY.plan.json) | Add the optional primary, retire the legacy profile from new selections and give Swarm one Herdr home per host. |
 | After relay | `protected-ci` · [plan](PROTECTED-CI.plan.json) | Recheck the INT-037 pin against the target. Test exclusion at the existing mutation boundary. Independent of the agent profile. |
-| After all five source merges | `linux-worker-rollout` · [plan](LINUX-WORKER-ROLLOUT.plan.json) | One reviewed revision for both hosts. Verify activation and operator work separately on each. |
+| After all seven source merges | `linux-worker-rollout` · [plan](LINUX-WORKER-ROLLOUT.plan.json) | One reviewed revision for both hosts. Verify activation and operator work separately on each. |
 
 **Text Equivalent.** The policy, recovery and relay share a source and
-custody chain. Then OpenCode permissions and protected CI have different
-owners. The local landing design is settled. Overlapping live writers
+custody chain. The handoff relay then makes that chain usable from any
+conversation, permissions add its effects and the Swarm primary adds the
+optional homes. Protected CI has a different owner. The local landing
+design is settled. Overlapping live writers
 still require shared exclusion or proof that they operate on disjoint refs.
 The primary updates the [manifest](MANIFEST.json) and this table together
 when dependencies change. See [exclusive writes](WORKER-EXECUTION.md#delivery-ownership-and-validation).

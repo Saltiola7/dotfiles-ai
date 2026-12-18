@@ -1,5 +1,12 @@
 # Continuous Validation Changelog
 
+## 2026-12-17 — CV-ROUTING-001: portable validation target routing and cross-architecture guard
+
+- Added `continuous_validation/target_routing.py` and `continuous-validation resolve-target` supporting `[data.dotfiles_ai.validation]` (`schema_version = 1`, `default_target = "auto" | "local-podman" | "vm-podman" | "remote-gke"`, rootless `podman.sock` discovery, and per-repository `target` / `required_arch` / `adapter_command` overrides).
+- Enforces architecture parity (`validation_target_arch_mismatch`): never silently substitutes `arm64` local container execution for an `amd64`-pinned repository contract, routing `auto` to `vm-podman` on warm `amd64` hosts for `selected` checks and `remote-gke` from `arm64` workstations or `full` runs while keeping personal/neutral repositories on local rootless Podman.
+- Declared `[data.dotfiles_ai.validation]` defaults in `config.omarchy.example.toml`, `config.omarchy-try.example.toml`, `config.remote-user.example.toml`, and `config.example.toml`.
+- Validation: `tests/test_continuous_validation_target_routing.py`, `tests/test_omarchy_try_distribution.py`, `tests/test_remote_worktree_activation.py`, and `tests/test_portable_distribution.py` passed. Target: draft PR to `main`.
+
 ## 2026-12-15 — DAGGER-CI-CUTOVER-002: native Dagger checks and a committed-tree snapshot
 
 Initiative `dagger-ci-cutover`, slice `dagger-ci-foundation`. The repository

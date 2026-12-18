@@ -41,3 +41,7 @@ enabled = false
 
 [data.dotfiles_ai.herdr_linux_desktop]
 enabled = true
+
+[data.dotfiles_ai.validation]
+schema_version = 1
+default_target = "local-podman"

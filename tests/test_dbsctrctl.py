@@ -1013,6 +1013,31 @@ def crash(name, nth):
 for name, nth in spec.get("crash_after", []):
     crash(name, nth)
 
+if spec.get("landing_after_attempt"):
+    # Another poller lands one member as soon as this attempt releases the batch lock: every read of the
+    # batch record after the origin failed sees one more landed source.
+    load, preview, failed = space["load_batch"], space["batch_claim_preview"], []
+
+    def unreachable(root, value, base, tip, sources):
+        try:
+            return preview(root, value, base, tip, sources)
+        except Exception:
+            failed.append(1)
+            raise
+
+    def advanced(root, identifier):
+        path, value = load(root, identifier)
+        landed = {"branch": "refs/heads/landed", "sha": "0" * 40, "merge": "0" * 40}
+        return path, ({**value, "sources": [*value["sources"], landed]} if failed else value)
+
+    space["batch_claim_preview"], space["load_batch"] = unreachable, advanced
+
+
+if spec.get("v1_only"):
+    # The historical reader accepted exactly version 1, even for an otherwise valid checkpoint.
+    core["CLAIM_CHECKPOINT"]["schema_version"] = core["claim_version"]
+    space["CLAIM_CHECKPOINT_VERSION"] = 1
+
 
 def decision(rule, request, plan):
     if not rule.get("echo"):
@@ -1036,7 +1061,9 @@ def decision(rule, request, plan):
 
 def gate(request, plan):
     with open(spec["gate_log"], "a") as handle:
-        handle.write(json.dumps([request["position"], request["base"], request["head"]]) + "\\n")
+        handle.write(json.dumps(request) + "\\n")
+    if spec.get("interrupt_gate"):
+        os.kill(os.getpid(), signal.SIGKILL)
     while spec.get("gate_release") and not os.path.exists(spec["gate_release"]):
         time.sleep(0.02)
     rule = spec["gate"].get(str(request["position"]))
@@ -8806,8 +8833,11 @@ if named and any(arg in (named, "refs/heads/" + named) for arg in args[1:]) and 
         or args[0] == "ls-remote" and mode == "origin-down"):
     sys.stderr.write("fatal: unable to access: simulated remote fault\\n")
     sys.exit(128)
-if args[:3] == ["merge", "--no-ff", "--no-edit"] and target.is_file() and target.read_text() == "conflict":
-    args = args[:3] + [os.environ["CLAIM_CLASH"]]
+if args[:3] == ["merge", "--no-ff", "--no-edit"]:
+    with open({str(sandbox / "trial-heads")!r}, "a") as handle:
+        handle.write(args[3] + "\\n")
+    if fault == "conflict":
+        args = args[:3] + [os.environ["CLAIM_CLASH"]]
 if args[:3] == ["merge", "--ff-only", "--no-overwrite-ignore"]:
     if {calls is not None!r}:
         with open({str(calls)!r}, "a") as handle:
@@ -8982,9 +9012,36 @@ os.execv({real_git!r}, [{real_git!r}, *args])
                            for path in (fixture.claims / batch / kind).glob("*.json")),
                           key=lambda item: (item.get("position"), item.get("outcome")))
 
+        def requests():
+            logs = sorted(fixture.sandbox.glob("gate-*.log"), key=lambda path: int(path.stem.split("-")[-1]))
+            return [json.loads(line) for path in logs for line in path.read_text().splitlines()]
+
+        def pair(batch, frozen, position=0):
+            key = f"{frozen['claim_digest']}/{position}"
+            return fixture.claims / batch / "candidates" / f"{key}.json", f"refs/dbsctr/batch-candidates/{key}"
+
+        @contextlib.contextmanager
+        def observing(batch, gate):
+            """Pause the producer after it receives the request; always release the batch lock."""
+            release = fixture.sandbox / "gate-release"
+            release.unlink(missing_ok=True)
+            process = spawn(batch, gate, gate_release=str(release))
+            log = fixture.sandbox / f"gate-{fixture.gates}.log"
+            try:
+                deadline = time.monotonic() + 15
+                while not log.exists() or not log.read_text().endswith("\n"):
+                    self.assertIsNone(process.poll(), "caller exited before observation")
+                    self.assertLess(time.monotonic(), deadline, "producer never received a request")
+                    time.sleep(0.02)
+                yield process
+            finally:
+                release.touch()
+                process.wait(timeout=15)
+
         return SimpleNamespace(
             create=create, file=file, selection=selection, git=git, sealed=sealed, keep=keep, freeze=freeze,
-            land=land, spawn=spawn,
+            land=land, spawn=spawn, requests=requests, pair=pair, observing=observing,
+            trials=lambda: (fixture.sandbox / "trial-heads").read_text().splitlines(),
             view=lambda: self.batch_claim(fixture, {"op": "view"})["ready"],
             status=lambda batch: self.batch_claim(fixture, {"op": "status", "batch_id": batch}),
             record=lambda batch: json.loads(file(batch, ".json").read_text()),
@@ -8993,6 +9050,11 @@ os.execv({real_git!r}, [{real_git!r}, *args])
             moves=lambda batch: [
                 line for line in git(batch, "reflog", "--format=%gs", batches[batch]["branch"]).splitlines()
                 if "Fast-forward" in line][::-1],
+            # Loose storage of one object or retention ref inside the disposable repository.
+            obj=lambda oid: self.repo / ".git/objects" / oid[:2] / oid[2:],
+            loose=lambda ref: self.repo / ".git" / ref,
+            witness=lambda batch, frozen, position=0: (
+                fixture.claims / batch / "selections" / f"{frozen['claim_digest']}/{position}.json"),
             custody=lambda batch: (
                 file(batch, ".json").read_bytes(),
                 sorted((str(path.relative_to(fixture.claims)), path.read_bytes())
@@ -9145,6 +9207,671 @@ os.execv({real_git!r}, [{real_git!r}, *args])
         self.assertEqual(read_git("rev-parse", "HEAD"), final["sources"][-1]["merge"])
         self.assertFalse(pending.exists())
         recovers_as("no_pending")
+
+    def test_batch_claim_polls_one_exact_merge_across_restart_and_pruning(self):
+        fixture = self.batch_claim_fixture("a", "b")
+        tools = self.batch_claim_tools(fixture)
+        tools.create("poll")
+        frozen = tools.freeze("poll", tools.selection("a", "b"))
+        origin, a, b = frozen["initial_tip"], fixture.heads["a"], fixture.heads["b"]
+        self.assertEqual(tools.trials(), [a, b])  # Whole-list admission, before member trials.
+        before, markers = tools.record("poll"), tools.markers()
+        pending = {"0": {"echo": True, "check": {"linux/test": {"conclusion": "pending"}}}}
+        fixture.env["GIT_COMMITTER_DATE"] = "2001-01-01T00:00:00Z"
+        self.assertEqual(tools.land("poll", pending)["status"], "waiting")
+        request, = tools.requests()
+        x = request["tested_oid"]
+        fixture.env["GIT_COMMITTER_DATE"] = "2002-01-01T00:00:00Z"
+        self.assertEqual(tools.land("poll", pending)["status"], "waiting")
+        self.assertEqual(tools.requests(), [request, request])
+
+        record, pin = tools.pair("poll", frozen)
+        stored = json.loads(record.read_text())
+        tree = tools.git("poll", "rev-parse", x + "^{tree}")
+        self.assertEqual(set(request), {"claim_digest", "generation", "position", "landing_ref", "base",
+                                        "head", "tested_oid", "tested_parents", "plan_digest"})
+        self.assertEqual({key: item for key, item in stored.items() if key != "member_preview_digest"},
+                         {"schema_version": 1, **request, "tested_tree": tree})
+        self.assertNotEqual(stored["member_preview_digest"], frozen["preview_digest"])
+        self.assertEqual((record.stat().st_mode & 0o777, record.stat().st_nlink), (0o600, 1))
+        self.assertEqual(tools.git("poll", "rev-parse", pin), x)
+        self.assertFalse(tools.pair("poll", frozen, 1)[0].exists())
+        self.assertEqual(tools.git("poll", "for-each-ref", "--format=%(refname)", "refs/dbsctr/batch-candidates"), pin)
+
+        # Drop incidental reflog reachability only in this idle fixture.
+        tools.git("poll", "reflog", "expire", "--expire=now", "--all")
+        tools.git("poll", "prune", "--expire=now")
+        self.assertEqual(tools.git("poll", "cat-file", "-t", x), "commit")
+        y = tools.git("poll", "commit-tree", tree, "-p", origin, "-p", a, "-m", "different merge")
+        self.assertNotEqual(y, x)
+        for oid in (x, y):
+            self.assertEqual(tools.git("poll", "show", "-s", "--format=%T %P", oid).split(), [tree, origin, a])
+        self.assertEqual(tools.land("poll", {"0": {"echo": True, "binding": {"tested_oid": y}}})["status"],
+                         "waiting")
+        self.assertEqual(tools.requests(), [request] * 3)
+        self.assertEqual((tools.record("poll"), tools.markers(), tools.trials()), (before, markers, [a, b, a]))
+        self.assertEqual((tools.records("poll", "qualifications"), tools.records("poll", "authorizations"),
+                          tools.file("poll", ".pending").exists(), tools.moves("poll")), ([], [], False, []))
+
+        # A late success names the first request, even when the writer's reply is lost.
+        self.batch_claim_delivery(fixture, "c")
+        exact = {"0": {"echo": True, "binding": request}}
+        self.assertEqual(tools.land("poll", exact, ok=False, phase="after").returncode, -9)
+        self.assertEqual(tools.land("poll", None)["recovery"], "reconciled")
+        self.assertEqual(tools.land("poll", None)["status"], "unavailable")
+        self.assertEqual(tools.requests(), [request] * 4)
+        self.assertEqual(self.batch_claim_counts(fixture), (4, 1))
+        self.assertEqual(tools.moves("poll"), [f"merge {x}: Fast-forward"])
+        self.assertEqual(tools.records("poll", "authorizations")[0]["member_preview_digest"],
+                         stored["member_preview_digest"])
+        self.assertEqual(tools.view(), tools.selection("c"))
+        self.assertEqual(tools.land("poll", {"1": {"echo": True}})["claim"], "closed")
+        self.assertEqual(tools.requests()[-1]["tested_parents"], [x, b])
+        self.assertEqual(tools.trials(), [a, b, a, b])
+        again = tools.freeze("poll", tools.selection("c"))
+        self.assertEqual(tools.land("poll", {"0": {"echo": True}})["claim"], "closed")
+        self.assertEqual(tools.requests()[-1]["claim_digest"], again["claim_digest"])
+        self.assertNotEqual(tools.pair("poll", again), (record, pin))
+        self.assertEqual((json.loads(record.read_text()), tools.git("poll", "rev-parse", pin)), (stored, x))
+        self.assertNotIn("refs/dbsctr/", subprocess.check_output(["git", "show-ref"], cwd=fixture.bare, text=True))
+
+    def test_batch_claim_retention_interruption_and_competing_pollers(self):
+        fixture = self.batch_claim_fixture("a", "b")
+        tools = self.batch_claim_tools(fixture)
+        success = {"0": {"echo": True}}
+        tools.create("partial")
+        before = tools.file("partial", ".json").read_bytes()
+        frozen = tools.freeze("partial", tools.selection("a"))
+        record, pin = tools.pair("partial", frozen)
+        killed = tools.land("partial", success, ok=False, crash_after=[["batch_claim_store", 2]])
+        self.assertEqual(killed.returncode, -9)
+        self.assertTrue(record.is_file())
+        self.assertNotIn(pin, tools.git("partial", "show-ref"))
+        held = tools.custody("partial")
+        self.assertIn("candidate", tools.land("partial", success, ok=False).stderr)
+        self.assertEqual(tools.custody("partial"), held)
+        self.assertEqual(self.batch_claim_counts(fixture), (0, 0))
+        # A selected generation cannot be unwound as an interrupted, unexposed freeze.
+        tools.keep(tools.file("partial", ".json"), before)
+        stale = tools.custody("partial")
+        self.assertIn("candidate", tools.freeze("partial", tools.selection("a"), ok=False).stderr)
+        self.assertEqual(tools.custody("partial"), stale)
+        tools.keep(tools.file("partial", ".json"), held[0])
+
+        tools.create("race")
+        frozen = tools.freeze("race", tools.selection("b"))
+        record, pin = tools.pair("race", frozen)
+        killed = tools.land("race", success, ok=False, crash_after=[["batch_claim_candidate", 1]])
+        self.assertEqual(killed.returncode, -9)
+        x = json.loads(record.read_text())["tested_oid"]
+        self.assertEqual(tools.git("race", "rev-parse", pin), x)
+        self.assertEqual(self.batch_claim_counts(fixture), (0, 0))
+        killed = tools.land("race", success, ok=False, interrupt_gate=True)
+        self.assertEqual(killed.returncode, -9)
+        self.assertEqual((tools.records("race", "qualifications"), tools.records("race", "authorizations"),
+                          tools.moves("race")), ([], [], []))
+
+        with tools.observing("race", {"0": None}) as first:
+            second = tools.spawn("race", success)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                second.communicate(timeout=0.35)
+        self.assertEqual(json.loads(first.communicate()[0])["status"], "unavailable")
+        self.assertEqual(json.loads(second.communicate(timeout=15)[0])["tip"], x)
+        self.assertEqual([request["tested_oid"] for request in tools.requests()], [x, x, x])
+        self.assertEqual(tools.trials(), [fixture.heads[k] for k in ("a", "a", "b", "b")])
+        self.assertEqual((self.batch_claim_counts(fixture), tools.moves("race")), ((3, 1), [f"merge {x}: Fast-forward"]))
+
+    def test_batch_claim_interrupted_qualification_cannot_rebind_or_authorize(self):
+        fixture = self.batch_claim_fixture("a")
+        tools = self.batch_claim_tools(fixture)
+        tools.create("qualified")
+        frozen = tools.freeze("qualified", tools.selection("a"))
+        record, pin = tools.pair("qualified", frozen)
+        success = {"0": {"echo": True}}
+        killed = tools.land("qualified", success, ok=False, crash_after=[["batch_claim_store", 3]])
+        self.assertEqual(killed.returncode, -9)
+        original = record.read_bytes()
+        candidate = json.loads(original)
+        x = candidate["tested_oid"]
+        self.assertEqual(tools.records("qualified", "qualifications")[0]["tested_oid"], x)
+        record.unlink()
+        tools.git("qualified", "update-ref", "-d", pin)
+        self.assertIn("candidate", tools.land("qualified", success, ok=False).stderr)
+        y = tools.git("qualified", "commit-tree", candidate["tested_tree"], "-p", frozen["initial_tip"],
+                      "-p", fixture.heads["a"], "-m", "other merge")
+        tools.keep(record, json.dumps({**candidate, "tested_oid": y}).encode())
+        tools.git("qualified", "update-ref", pin, y)
+        self.assertIn("candidate", tools.land("qualified", success, ok=False).stderr)
+        tools.keep(record, original)
+        tools.git("qualified", "update-ref", pin, x)
+        self.assertEqual(tools.land("qualified", {})["status"], "unavailable")
+        self.assertEqual((tools.records("qualified", "authorizations"), tools.moves("qualified")), ([], []))
+        self.assertEqual(tools.land("qualified", success)["tip"], x)
+        self.assertEqual((tools.trials(), self.batch_claim_counts(fixture)), ([fixture.heads["a"]] * 2, (3, 1)))
+
+    def test_batch_claim_rejects_inconsistent_candidate_custody(self):
+        fixture = self.batch_claim_fixture("a")
+        tools = self.batch_claim_tools(fixture)
+        success = {"0": {"echo": True}}
+        tools.create("guard")
+        frozen = tools.freeze("guard", tools.selection("a"))
+        record, pin = tools.pair("guard", frozen)
+        tip = frozen["initial_tip"]
+
+        def refused():
+            before = tools.custody("guard"), tools.trials()
+            self.assertIn("candidate", tools.land("guard", success, ok=False).stderr)
+            self.assertEqual((tools.custody("guard"), tools.trials()), before)
+
+        # A dangling symbolic ref is not absent, even though for-each-ref omits it.
+        tools.git("guard", "symbolic-ref", pin, "refs/heads/missing")
+        refused()
+        self.assertEqual(tools.git("guard", "symbolic-ref", pin), "refs/heads/missing")
+        tools.git("guard", "symbolic-ref", "--delete", pin)
+        self.assertEqual(tools.land("guard", {})["status"], "unavailable")
+        original = record.read_bytes()
+        candidate = json.loads(original)
+        x = candidate["tested_oid"]
+        record.parent.chmod(0o770)
+        refused()
+        record.parent.chmod(0o700)
+        record.unlink()
+        refused()
+        tools.keep(record, original)
+        record.chmod(0o640)
+        refused()
+        record.chmod(0o600)
+        alias = fixture.sandbox / "alias"
+        os.link(record, alias)
+        refused()
+        alias.unlink()
+        for payload in (b"{", original.rstrip()[:-1] + b',"position":0}', b" " * (1024 * 1024 + 1)):
+            tools.keep(record, payload)
+            refused()
+        for key, wrong in (("extra", 1), ("schema_version", 2), ("generation", 2), ("position", 1),
+                           ("claim_digest", "a" * 64), ("landing_ref", "refs/heads/other"), ("head", tip),
+                           ("tested_tree", tip), ("tested_oid", tip), ("base", x), ("plan_digest", "b" * 64),
+                           ("tested_parents", [fixture.heads["a"], tip]), ("member_preview_digest", "c" * 64)):
+            with self.subTest(field=key):
+                tools.keep(record, json.dumps({**candidate, key: wrong}).encode())
+                refused()
+        tools.keep(record, original)
+        tools.git("guard", "update-ref", "refs/heads/alias", x)
+        tools.git("guard", "symbolic-ref", pin, "refs/heads/alias")
+        refused()
+        tools.git("guard", "update-ref", "--no-deref", pin, tip)
+        refused()
+        tools.git("guard", "update-ref", pin, x)
+        tools.git("guard", "update-ref", "-d", "refs/heads/alias")
+
+        # Even replacing both halves with an equivalent merge during a decisive reply cannot rebind it.
+        y = tools.git("guard", "commit-tree", candidate["tested_tree"], "-p", tip,
+                      "-p", fixture.heads["a"], "-m", "replacement")
+        for rule in (success, {"0": {"echo": True, "check": {"linux/test": {"conclusion": "failure"}}}}):
+            with tools.observing("guard", rule) as process:
+                tools.keep(record, json.dumps({**candidate, "tested_oid": y}).encode())
+                tools.git("guard", "update-ref", pin, y)
+            self.assertIn("candidate", process.communicate()[1])
+            self.assertEqual(process.returncode, 1)
+            tools.keep(record, original)
+            tools.git("guard", "update-ref", pin, x)
+
+        # A competing intent appearing during observation must never be overwritten or replayed.
+        pending = tools.file("guard", ".pending")
+        with tools.observing("guard", success) as process:
+            tools.keep(pending, b"unexplained")
+        self.assertIn("custody", process.communicate()[1])
+        self.assertEqual((process.returncode, pending.read_bytes()), (1, b"unexplained"))
+        pending.unlink()
+
+        # Remove the loose commit only in this disposable repository. Never regenerate it.
+        (self.repo / ".git/objects" / x[:2] / x[2:]).unlink()
+        self.assertIn("candidate", tools.land("guard", success, ok=False).stderr)
+        self.assertEqual((record.read_bytes(), tools.trials()), (original, [fixture.heads["a"]] * 2))
+        self.assertEqual((tools.records("guard", "qualifications"), tools.records("guard", "authorizations"),
+                          tools.records("guard", "resolutions"), tools.moves("guard")), ([], [], [], []))
+        self.assertEqual((self.batch_claim_counts(fixture), len(tools.markers())), ((4, 0), 1))
+
+    def test_batch_claim_holds_replaced_or_mismatched_candidate_objects(self):
+        fixture = self.batch_claim_fixture("a", "b", "c")
+        tools = self.batch_claim_tools(fixture)
+        waiting = {"0": {"echo": True, "check": {"linux/test": {"conclusion": "pending"}}}}
+        success = {"0": {"echo": True}}
+        heads = dict(zip("abc", (fixture.heads[name] for name in "abc")))
+
+        # A Git replacement with the same parents but the base tree never lands under X's name.
+        tools.create("replace")
+        frozen = tools.freeze("replace", tools.selection("a"))
+        origin = frozen["initial_tip"]
+        self.assertEqual(tools.land("replace", waiting)["status"], "waiting")
+        request, = tools.requests()
+        x = request["tested_oid"]
+        tools.git("replace", "replace", x, tools.git(
+            "replace", "commit-tree", origin + "^{tree}", "-p", origin, "-p", heads["a"], "-m", "replaced"))
+        before = tools.record("replace"), tools.markers(), tools.moves("replace")
+        for gate in ({"0": {"echo": True, "binding": request}}, success):
+            self.assertIn("candidate", tools.land("replace", gate, ok=False).stderr)
+            self.assertEqual((tools.record("replace"), tools.markers(), tools.moves("replace")), before)
+        self.assertEqual(len(tools.requests()), 1)
+        tools.git("replace", "replace", "-d", x)
+        self.assertEqual(tools.land("replace", success)["tip"], x)
+        self.assertEqual(tools.moves("replace"), [f"merge {x}: Fast-forward"])
+
+        # The object's name is not its identity: Y's bytes under X's name hold before any request.
+        tools.create("payload")
+        frozen = tools.freeze("payload", tools.selection("b"))
+        record, _pin = tools.pair("payload", frozen)
+        self.assertEqual(tools.land("payload", waiting)["status"], "waiting")
+        x = json.loads(record.read_bytes())["tested_oid"]
+        y = tools.git("payload", "commit-tree", x + "^{tree}", "-p", frozen["initial_tip"], "-p", heads["b"],
+                      "-m", "equivalent")
+        tools.obj(x).chmod(0o600)
+        tools.obj(x).write_bytes(tools.obj(y).read_bytes())
+        before = tools.custody("payload")
+        self.assertIn("candidate", tools.land("payload", success, ok=False).stderr)
+        self.assertEqual(tools.custody("payload"), before)
+        self.assertEqual(len(tools.requests()), 3)
+
+        # The same substitution after a lost writer reply holds the sealed intent for investigation.
+        tools.create("sealed")
+        frozen = tools.freeze("sealed", tools.selection("c"))
+        self.assertEqual(tools.land("sealed", success, ok=False, phase="after").returncode, -9)
+        x = tools.requests()[-1]["tested_oid"]
+        y = tools.git("sealed", "commit-tree", x + "^{tree}", "-p", frozen["initial_tip"], "-p", heads["c"],
+                      "-m", "equivalent")
+        tools.obj(x).chmod(0o600)
+        tools.obj(x).write_bytes(tools.obj(y).read_bytes())
+        held = tools.custody("sealed"), tools.file("sealed", ".pending").read_bytes()
+        self.assertIn("candidate", tools.land("sealed", None, ok=False).stderr)
+        self.assertEqual((tools.custody("sealed"), tools.file("sealed", ".pending").read_bytes()), held)
+        self.assertEqual(len(tools.markers()), 2)
+
+    def test_batch_claim_never_rebuilds_over_prior_selection(self):
+        fixture = self.batch_claim_fixture("a", "b", "c")
+        tools = self.batch_claim_tools(fixture)
+        success = {"0": {"echo": True}}
+        heads = dict(zip("abc", (fixture.heads[name] for name in "abc")))
+
+        # A settled authorization still names the object that was selected at this position.
+        tools.create("settled")
+        frozen = tools.freeze("settled", tools.selection("a"))
+        record, pin = tools.pair("settled", frozen)
+        self.assertEqual(tools.land("settled", success, ok=False, crash_after=[["batch_claim_store", 4]]).returncode, -9)
+        self.assertEqual(tools.land("settled", None)["recovery"], "not_issued")
+        x = json.loads(record.read_bytes())["tested_oid"]
+        issued, = tools.records("settled", "authorizations")
+        self.assertEqual(issued["candidate"], x)
+        tools.git("settled", "update-ref", "-d", pin)
+        record.unlink()
+        (fixture.claims / "settled/qualifications" / (issued["qualification_digest"] + ".json")).unlink()
+        fixture.env["GIT_COMMITTER_DATE"] = "2002-01-01T00:00:00Z"
+        before = tools.custody("settled"), tools.trials()
+        self.assertIn("candidate", tools.land("settled", success, ok=False).stderr)
+        self.assertEqual((tools.custody("settled"), tools.trials()), before)
+        self.assertEqual([item["candidate"] for item in tools.records("settled", "authorizations")], [x])
+
+        # A pair lost after an interrupted observation is not rebuilt while its directory survives.
+        tools.create("lost")
+        frozen = tools.freeze("lost", tools.selection("b"))
+        record, pin = tools.pair("lost", frozen)
+        self.assertEqual(tools.land("lost", success, ok=False, interrupt_gate=True).returncode, -9)
+        tools.git("lost", "update-ref", "-d", pin)
+        record.unlink()
+        self.assertTrue(record.parent.is_dir())
+        fixture.env["GIT_COMMITTER_DATE"] = "2002-01-02T00:00:00Z"
+        self.assertIn("candidate", tools.land("lost", success, ok=False).stderr)
+        self.assertEqual((tools.trials(), len(tools.requests())),
+                         ([heads["a"], heads["a"], heads["b"], heads["b"]], 2))
+
+        # A qualifications directory that cannot be listed is never treated as empty.
+        tools.create("hidden")
+        frozen = tools.freeze("hidden", tools.selection("c"))
+        record, pin = tools.pair("hidden", frozen)
+        self.assertEqual(tools.land("hidden", success, ok=False, crash_after=[["batch_claim_store", 3]]).returncode, -9)
+        data = json.loads(record.read_bytes())
+        y = tools.git("hidden", "commit-tree", data["tested_tree"], "-p", frozen["initial_tip"], "-p", heads["c"],
+                      "-m", "equivalent")
+        tools.keep(record, json.dumps({**data, "tested_oid": y}).encode())
+        tools.git("hidden", "update-ref", pin, y)
+        self.assertIn("does not match", tools.land("hidden", success, ok=False).stderr)
+        (fixture.claims / "hidden/qualifications").chmod(0o100)
+        try:
+            before = tools.custody("hidden"), tools.trials()
+            self.assertIn("qualification", tools.land("hidden", success, ok=False).stderr)
+            self.assertEqual((tools.custody("hidden"), tools.trials()), before)
+            self.assertEqual(tools.moves("hidden"), [])
+        finally:
+            (fixture.claims / "hidden/qualifications").chmod(0o700)
+
+    def test_batch_claim_rejects_unsafe_pin_storage(self):
+        fixture = self.batch_claim_fixture("a", "b", "c", "d", "e")
+        tools = self.batch_claim_tools(fixture)
+        success = {"0": {"echo": True}}
+        waiting = {"0": {"echo": True, "check": {"linux/test": {"conclusion": "pending"}}}}
+        shapes = ("dangling symlink", "empty directory", "symlink to a file", "hard link")
+        for shape, member in zip(shapes, "abcd"):
+            with self.subTest(shape=shape):
+                batch = shape.split()[0]
+                tools.create(batch)
+                frozen = tools.freeze(batch, tools.selection(member))
+                _record, pin = tools.pair(batch, frozen)
+                loose = tools.loose(pin)
+                loose.parent.mkdir(parents=True, exist_ok=True)
+                if shape == "dangling symlink":
+                    loose.symlink_to("missing")
+                elif shape == "empty directory":
+                    loose.mkdir()
+                else:
+                    self.assertEqual(tools.land(batch, waiting)["status"], "waiting")
+                    if shape == "symlink to a file":
+                        moved = fixture.sandbox / f"{batch}-pin"
+                        loose.rename(moved)
+                        loose.symlink_to(os.path.relpath(moved, loose.parent))
+                    else:
+                        (fixture.sandbox / f"{batch}-alias").hardlink_to(loose)
+                before = tools.custody(batch), tools.trials()
+                self.assertIn("candidate", tools.land(batch, success, ok=False).stderr)
+                self.assertEqual((tools.custody(batch), tools.trials()), before)
+                self.assertEqual(tools.moves(batch), [])
+
+        # A packed retention ref is valid storage.
+        tools.create("packed")
+        tools.freeze("packed", tools.selection("e"))
+        self.assertEqual(tools.land("packed", waiting)["status"], "waiting")
+        tools.git("packed", "pack-refs", "--all")
+        x = tools.requests()[-1]["tested_oid"]
+        self.assertEqual(tools.land("packed", success)["tip"], x)
+
+    def test_batch_claim_never_replaces_a_pending_intent(self):
+        fixture = self.batch_claim_fixture("a")
+        tools = self.batch_claim_tools(fixture)
+        tools.create("late")
+        tools.freeze("late", tools.selection("a"))
+        pending = tools.file("late", ".pending")
+        log = fixture.sandbox / f"gate-{fixture.gates + 1}.log"
+        shim = fixture.sandbox / "second-fetch"
+        shim.mkdir()
+        # A local Git fault, not a lifecycle writer: a foreign intent appears during the second base fetch.
+        (shim / "git").write_text(f"""#!{sys.executable}
+import os, pathlib, shutil, sys
+here = os.path.dirname(os.path.abspath(__file__))
+rest = [item for item in os.environ.get("PATH", "").split(os.pathsep)
+        if os.path.abspath(item or ".") != here]
+if sys.argv[1:] == ["fetch", "origin", "main"] and pathlib.Path({str(log)!r}).exists():
+    with open({str(pending)!r}, "xb") as handle:
+        handle.write(b"unexplained")
+os.execv(shutil.which("git", path=os.pathsep.join(rest)), sys.argv)
+""")
+        (shim / "git").chmod(0o700)
+        fixture.env["PATH"] = str(shim) + os.pathsep + fixture.env["PATH"]
+        result = tools.land("late", {"0": {"echo": True}}, ok=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("custody", result.stderr)
+        self.assertEqual(pending.read_bytes(), b"unexplained")
+        self.assertEqual((tools.moves("late"), self.batch_claim_counts(fixture)[1], len(tools.markers())),
+                         ([], 0, 1))
+
+    def test_batch_claim_checks_every_retained_position(self):
+        fixture = self.batch_claim_fixture("a", "b", "c", "d")
+        tools = self.batch_claim_tools(fixture)
+        tools.create("prefix")
+        frozen = tools.freeze("prefix", tools.selection("a", "b"))
+        first = tools.land("prefix", {"0": {"echo": True}})["tip"]
+        _record, pin = tools.pair("prefix", frozen)
+        tools.git("prefix", "update-ref", "-d", pin)
+        before = tools.custody("prefix"), tools.trials()
+        self.assertIn("candidate", tools.land("prefix", {"1": {"echo": True}}, ok=False).stderr)
+        self.assertEqual((tools.custody("prefix"), tools.trials()), before)
+        self.assertEqual((tools.moves("prefix"), len(tools.markers())), ([f"merge {first}: Fast-forward"], 2))
+
+        # An unexposed generation keeps its markers while a pin survives at any position.
+        tools.create("orphan")
+        path = tools.file("orphan", ".json")
+        unexposed = path.read_bytes()
+        frozen = tools.freeze("orphan", tools.selection("c", "d"))
+        tools.keep(path, unexposed)
+        _record, later = tools.pair("orphan", frozen, 1)
+        tools.git("orphan", "update-ref", later, frozen["initial_tip"])
+        self.assertIn("candidate", tools.freeze("orphan", tools.selection("c"), ok=False).stderr)
+        self.assertEqual(len(tools.markers()), 4)
+
+    def test_batch_claim_selection_witness_binds_the_retained_pair(self):
+        fixture = self.batch_claim_fixture("a", "b", "c", "d")
+        tools = self.batch_claim_tools(fixture)
+        success = {"0": {"echo": True}}
+        waiting = {"0": {"echo": True, "check": {"linux/test": {"conclusion": "pending"}}}}
+        heads = dict(zip("abcd", (fixture.heads[name] for name in "abcd")))
+
+        # Both halves replaced with an equivalent commit between polls: the witness still names X.
+        tools.create("swapped")
+        frozen = tools.freeze("swapped", tools.selection("a"))
+        record, pin = tools.pair("swapped", frozen)
+        witness = tools.witness("swapped", frozen)
+        self.assertEqual(tools.land("swapped", success, ok=False, interrupt_gate=True).returncode, -9)
+        original = record.read_bytes()
+        x, data = json.loads(original)["tested_oid"], json.loads(original)
+        y = tools.git("swapped", "commit-tree", data["tested_tree"], "-p", frozen["initial_tip"], "-p", heads["a"],
+                      "-m", "equivalent")
+        tools.keep(record, json.dumps({**data, "tested_oid": y}).encode())
+        tools.git("swapped", "update-ref", pin, y)
+        before = tools.custody("swapped"), tools.trials()
+        self.assertIn("witness", tools.land("swapped", success, ok=False).stderr)
+        self.assertEqual((tools.custody("swapped"), tools.trials()), before)
+        self.assertEqual([item["tested_oid"] for item in tools.requests()], [x])
+        tools.keep(record, original)
+        tools.git("swapped", "update-ref", pin, x)
+        self.assertEqual(tools.land("swapped", success)["tip"], x)
+        self.assertEqual(json.loads(witness.read_bytes())["tested_oid"], x)
+
+        # Interrupted after the witness and before the record: nothing is rebuilt over it.
+        tools.create("attested")
+        frozen = tools.freeze("attested", tools.selection("b"))
+        record, pin = tools.pair("attested", frozen)
+        witness = tools.witness("attested", frozen)
+        self.assertEqual(tools.land("attested", success, ok=False, crash_after=[["batch_claim_store", 1]]).returncode, -9)
+        self.assertEqual((witness.is_file(), record.exists(), pin in tools.git("attested", "show-ref").split()),
+                         (True, False, False))
+        before = tools.custody("attested"), tools.trials()
+        self.assertIn("candidate", tools.land("attested", success, ok=False).stderr)
+        self.assertEqual((tools.custody("attested"), tools.trials()), before)
+
+        # A record without its witness, or disagreeing with it, holds.
+        tools.create("lone")
+        frozen = tools.freeze("lone", tools.selection("c"))
+        self.assertEqual(tools.land("lone", waiting)["status"], "waiting")
+        record, _pin = tools.pair("lone", frozen)
+        witness = tools.witness("lone", frozen)
+        original = witness.read_bytes()
+        witness.unlink()
+        self.assertIn("candidate", tools.land("lone", success, ok=False).stderr)
+        tools.keep(witness, json.dumps({**json.loads(original), "tested_oid": "0" * 40}).encode())
+        self.assertIn("witness", tools.land("lone", success, ok=False).stderr)
+        self.assertEqual(tools.moves("lone"), [])
+        tools.keep(witness, original)
+        self.assertEqual(tools.land("lone", success)["status"], "landed")
+
+        # An unexposed generation keeps its markers while its selection directory survives alone.
+        tools.create("orphan")
+        path = tools.file("orphan", ".json")
+        unexposed = path.read_bytes()
+        frozen = tools.freeze("orphan", tools.selection("d"))
+        self.assertEqual(tools.land("orphan", success, ok=False, interrupt_gate=True).returncode, -9)
+        record, pin = tools.pair("orphan", frozen)
+        tools.keep(path, unexposed)
+        record.unlink()
+        record.parent.rmdir()
+        tools.git("orphan", "update-ref", "-d", pin)
+        self.assertTrue(tools.witness("orphan", frozen).is_file())
+        self.assertIn("candidate", tools.freeze("orphan", tools.selection("d"), ok=False).stderr)
+        self.assertEqual(len(tools.markers()), 2)
+
+    def test_batch_claim_pin_storage_follows_git_file_modes(self):
+        fixture = self.batch_claim_fixture("a", "b", "c", "d")
+        tools = self.batch_claim_tools(fixture)
+        waiting = {"0": {"echo": True, "check": {"linux/test": {"conclusion": "pending"}}}}
+        success = {"0": {"echo": True}}
+
+        def selected(batch, member):
+            tools.create(batch)
+            frozen = tools.freeze(batch, tools.selection(member))
+            self.assertEqual(tools.land(batch, waiting)["status"], "waiting")
+            return frozen, tools.pair(batch, frozen)[1], tools.requests()[-1]["tested_oid"]
+
+        # Git creates a loose ref, and packed-refs, as 0666 less the caller's umask. Under the 002
+        # of a login shell the ref is group-writable and must still land X on the next poll.
+        previous = os.umask(0)
+        try:
+            for batch, member, packed in (("group", "a", False), ("packed", "b", True)):
+                with self.subTest(batch=batch):
+                    os.umask(0o002)
+                    try:
+                        tools.create(batch)
+                        frozen = tools.freeze(batch, tools.selection(member))
+                        self.assertEqual(tools.land(batch, waiting)["status"], "waiting")
+                        x = tools.requests()[-1]["tested_oid"]
+                        _record, pin = tools.pair(batch, frozen)
+                        loose = tools.loose(pin)
+                        stored = loose
+                        if packed:
+                            tools.git(batch, "pack-refs", "--all")
+                            stored = self.repo / ".git/packed-refs"
+                        self.assertEqual(stored.stat().st_mode & 0o777, 0o664)
+                        self.assertEqual(tools.land(batch, success)["tip"], x)
+                    finally:
+                        os.umask(0)
+        finally:
+            os.umask(previous)
+
+        # World write and an extra link are still refused; each lands after repair.
+        _frozen, pin, x = selected("world", "c")
+        loose = tools.loose(pin)
+        loose.chmod(0o666)
+        self.assertIn("candidate", tools.land("world", success, ok=False).stderr)
+        self.assertEqual(tools.moves("world"), [])
+        loose.chmod(0o644)
+        self.assertEqual(tools.land("world", success)["tip"], x)
+
+        # A foreign owner or group is still refused. Moving a file into another group needs a
+        # privilege an evidence sandbox does not have, so the rule is checked on recorded file facts.
+        def facts(mode, nlink=1, uid=None, gid=None):
+            return os.stat_result((mode, 1, 1, nlink, os.getuid() if uid is None else uid,
+                                   os.getgid() if gid is None else gid, 0, 0, 0, 0))
+
+        unsafe = runpy.run_path(str(SCRIPT))["batch_claim_ref_file_unsafe"]
+        self.assertEqual([unsafe(facts(mode)) for mode in (0o100644, 0o100664)], [False, False])
+        self.assertEqual([unsafe(facts(0o100664, gid=os.getgid() + 1)), unsafe(facts(0o100644, uid=os.getuid() + 1)),
+                         unsafe(facts(0o100646)), unsafe(facts(0o100644, nlink=2))], [True] * 4)
+
+        _frozen, pin, x = selected("linked", "d")
+        loose = tools.loose(pin)
+        (fixture.sandbox / "alias").hardlink_to(loose)
+        self.assertIn("candidate", tools.land("linked", success, ok=False).stderr)
+        self.assertEqual(tools.moves("linked"), [])
+        (fixture.sandbox / "alias").unlink()
+        self.assertEqual(tools.land("linked", success)["tip"], x)
+
+    def test_batch_claim_readiness_fails_closed_on_unlistable_stores(self):
+        fixture = self.batch_claim_fixture("a", "b")
+        tools = self.batch_claim_tools(fixture)
+        tools.create("frozen")
+        tools.freeze("frozen", tools.selection("a"))
+        self.assertEqual(tools.view(), tools.selection("b"))
+
+        # An execute-only markers directory is not an empty one: the frozen source is not ready.
+        markers = fixture.claims / "markers"
+        markers.chmod(0o100)
+        try:
+            refused = self.batch_claim(fixture, {"op": "view"}, ok=False)
+            self.assertEqual(refused.returncode, 1)
+            self.assertIn("marker", refused.stderr)
+        finally:
+            markers.chmod(0o700)
+
+        # The batch records that say what is integrated are read the same way.
+        tools.create("later")
+        records = fixture.claims.parent
+        records.chmod(0o100)
+        try:
+            refused = self.batch_claim(fixture, {"op": "view"}, ok=False)
+            self.assertEqual((refused.returncode, refused.stderr.strip()), (
+                1, "dbsctrctl: batch record directory is unreadable; integrated sources are unknown"))
+            refused = tools.freeze("later", tools.selection("b"), ok=False)
+            self.assertEqual((refused.returncode, refused.stderr.strip()), (
+                1, "dbsctrctl: batch record directory is unreadable; integrated sources are unknown"))
+        finally:
+            records.chmod(0o700)
+        self.assertEqual(tools.view(), tools.selection("b"))
+        self.assertEqual(tools.freeze("later", tools.selection("b"))["generation"], 1)
+
+    def test_batch_claim_outage_without_origin_keeps_the_outage_response(self):
+        fixture = self.batch_claim_fixture("old", "new")
+        tools = self.batch_claim_tools(fixture)
+        success = {"0": {"echo": True}}
+        waiting = {"0": {"echo": True, "check": {"linux/test": {"conclusion": "pending"}}}}
+        tools.create("outage")
+        tools.freeze("outage", tools.selection("old"), v1_only=True)
+        tools.create("v2")
+        frozen = tools.freeze("v2", tools.selection("new"))
+        self.assertEqual(tools.land("v2", waiting)["status"], "waiting")
+        request, = [item for item in tools.requests() if item["claim_digest"] == frozen["claim_digest"]]
+        subprocess.run(["git", "remote", "rename", "origin", "parked"], cwd=self.repo, check=True,
+                       capture_output=True)
+        try:
+            # Both schema versions answer an unreadable origin as they answer an unreadable remote,
+            # with the member position, for a land answer with or without a gate and for status.
+            outage = {"batch_id": "v2", "position": 0, "reason": "fetch_failed", "status": "unavailable"}
+            self.assertEqual(tools.land("outage", success), outage | {"batch_id": "outage"})
+            self.assertEqual(tools.land("v2", None), outage)
+            self.assertEqual(tools.land("v2", success), outage)
+            self.assertEqual(tools.status("v2"), outage)
+        finally:
+            subprocess.run(["git", "remote", "rename", "parked", "origin"], cwd=self.repo, check=True,
+                           capture_output=True)
+        self.assertEqual(tools.land("v2", {"0": {"echo": True, "binding": request}})["tip"], request["tested_oid"])
+        self.assertEqual(tools.land("outage", success)["status"], "landed")
+
+    def test_batch_claim_outage_position_is_decided_within_the_attempt(self):
+        fixture = self.batch_claim_fixture("old", "new")
+        tools = self.batch_claim_tools(fixture)
+        tools.create("v2")
+        tools.freeze("v2", tools.selection("new"))
+        tools.create("v1")
+        tools.freeze("v1", tools.selection("old"), v1_only=True)
+        subprocess.run(["git", "remote", "rename", "origin", "parked"], cwd=self.repo, check=True,
+                       capture_output=True)
+        try:
+            # The member that waited when the origin failed is named even when another poller lands one
+            # right after the attempt: the answer is decided under the batch lock, from the record that
+            # attempt loaded, never from a later read.
+            gate = {"0": {"echo": True}}
+            for batch, policy in (("v2", None), ("v2", gate), ("v1", gate)):
+                answer = {"batch_id": batch, "position": 0, "reason": "fetch_failed", "status": "unavailable"}
+                self.assertEqual(tools.land(batch, policy, landing_after_attempt=True), answer)
+        finally:
+            subprocess.run(["git", "remote", "rename", "parked", "origin"], cwd=self.repo, check=True,
+                           capture_output=True)
+
+    def test_batch_claim_checkpoint_compatibility(self):
+        fixture = self.batch_claim_fixture("old", "new")
+        tools = self.batch_claim_tools(fixture)
+        tools.create("compat")
+        old = tools.freeze("compat", tools.selection("old"), v1_only=True)
+        checkpoint = fixture.claims / "compat/checkpoints/1.json"
+        original = checkpoint.read_bytes()
+        self.assertEqual(json.loads(original)["schema_version"], 1)
+        self.assertEqual(tools.land("compat", {"0": {"echo": True}}, ok=False, phase="after").returncode, -9)
+        self.assertFalse(tools.pair("compat", old)[0].exists())
+        self.assertNotIn("refs/dbsctr/batch-candidates/", tools.git("compat", "show-ref"))
+        self.assertEqual(tools.land("compat", None)["recovery"], "reconciled")
+        tools.freeze("compat", tools.selection("new"))
+        self.assertEqual(checkpoint.read_bytes(), original)
+        self.assertEqual(json.loads((checkpoint.parent / "2.json").read_text())["schema_version"], 2)
+        before = tools.custody("compat")
+        self.assertIn("claim checkpoint is invalid",
+                      tools.land("compat", {"0": {"echo": True}}, v1_only=True, ok=False).stderr)
+        self.assertEqual(tools.custody("compat"), before)
+        self.assertEqual(tools.land("compat", {"0": {"echo": True}})["claim"], "closed")
+        self.assertEqual(self.batch_claim_counts(fixture), (2, 2))
 
     def test_batch_frozen_claim_lands_each_tested_member_once(self):
         fixture = self.batch_claim_fixture("a", "b")
@@ -9351,13 +10078,20 @@ os.execv({real_git!r}, [{real_git!r}, *args])
 
         # Interrupted after authorization but before the intent: proven unissued and resolved once.
         tools.create("claim")
-        tools.freeze("claim", tools.selection("a", "b"))
-        killed = tools.land("claim", {"0": echo}, ok=False, crash_after=[["batch_claim_store", 2]])
+        frozen = tools.freeze("claim", tools.selection("a", "b"))
+        # Witness, candidate, qualification, then authorization.
+        killed = tools.land("claim", {"0": echo}, ok=False, crash_after=[["batch_claim_store", 4]])
         self.assertEqual(killed.returncode, -9)
         self.assertEqual((len(tools.records("claim", "qualifications")),
                           len(tools.records("claim", "authorizations"))), (1, 1))
         self.assertFalse(tools.file("claim", ".pending").exists())
         self.assertEqual(tools.moves("claim"), [])
+        candidate, pin = tools.pair("claim", frozen)
+        kept = candidate.read_bytes()
+        candidate.unlink()
+        self.assertIn("candidate", tools.land("claim", None, ok=False).stderr)
+        self.assertEqual(tools.records("claim", "resolutions"), [])
+        tools.keep(candidate, kept)
         self.assertEqual(tools.land("claim", None), {
             "batch_id": "claim", "claim": "open", "generation": 1, "recovery": "not_issued",
             "status": "recovered"})
@@ -9371,6 +10105,8 @@ os.execv({real_git!r}, [{real_git!r}, *args])
         self.assertEqual([item["outcome"] for item in tools.records("claim", "resolutions")],
                          ["landed", "not_issued"])
         self.assertEqual(len(tools.records("claim", "authorizations")), 2)
+        self.assertEqual({item["candidate"] for item in tools.records("claim", "authorizations")},
+                         {tools.git("claim", "rev-parse", pin)})
         for arguments in (("batch-finalize", "--batch-id", "claim"),
                           ("batch-publish", "--batch-id", "claim", "--confirm", "claim")):
             self.assertIn("open generation or unsettled effect", run(
@@ -9383,6 +10119,14 @@ os.execv({real_git!r}, [{real_git!r}, *args])
         second = tools.git("claim", "rev-parse", "HEAD")
         self.assertEqual(tools.record("claim")["sources"][-1]["merge"], second)
         self.assertTrue(tools.file("claim", ".pending").exists())
+        # The cursor already points past B. Check the authorized position, not the new cursor.
+        _, pin = tools.pair("claim", frozen, 1)
+        tools.git("claim", "update-ref", pin, first)
+        held = tools.custody("claim")
+        self.assertIn("candidate", tools.land("claim", None, ok=False).stderr)
+        self.assertEqual(tools.custody("claim"), held)
+        self.assertTrue(tools.file("claim", ".pending").exists())
+        tools.git("claim", "update-ref", pin, second)
         self.assertEqual(tools.land("claim", None), {
             "batch_id": "claim", "claim": "closed", "generation": 1, "recovery": "already_committed",
             "status": "recovered"})
@@ -9410,6 +10154,8 @@ os.execv({real_git!r}, [{real_git!r}, *args])
         self.assertEqual(len(tools.records("noop", "authorizations")), 2)
         self.assertEqual(tools.land("noop", {"0": echo})["status"], "landed")
         self.assertEqual(len(tools.moves("noop")), 1)
+        self.assertEqual(tools.trials().count(head["c"]), 2)  # Admission and one candidate, despite three attempts.
+        self.assertEqual(len({item["intent_digest"] for item in tools.records("noop", "authorizations")}), 3)
 
         # An intent without a seal holds: no replay, next member, takeover or ordinary writer.
         tools.create("hold")
@@ -9510,27 +10256,17 @@ os.execv({real_git!r}, [{real_git!r}, *args])
         # Two processes on one batch: the lock serializes them and a member is never written twice.
         tools.create("race")
         tools.freeze("race", tools.selection("g", "h"))
-        release = fixture.sandbox / "gate-release"
         calls = self.batch_claim_counts(fixture)[0]
-        blocked = tools.spawn("race", {"0": echo}, gate_release=str(release))
-        deadline = time.time() + 15
-        while self.batch_claim_counts(fixture)[0] == calls and time.time() < deadline:
-            time.sleep(0.02)
-        # The first owner is inside its evidence call, holding the batch lock.
-        self.assertEqual(self.batch_claim_counts(fixture)[0], calls + 1)
-        rival = tools.spawn("race", {"0": echo})
-        try:
+        with tools.observing("race", {"0": echo}) as blocked:
+            self.assertEqual(self.batch_claim_counts(fixture)[0], calls + 1)
+            rival = tools.spawn("race", {"0": echo})
             with self.assertRaises(subprocess.TimeoutExpired):
                 rival.communicate(timeout=0.35)
-        finally:
-            release.touch()
-            outputs = [process.communicate(timeout=15) for process in (blocked, rival)]
+        outputs = [process.communicate(timeout=15) for process in (blocked, rival)]
         self.assertEqual([process.returncode for process in (blocked, rival)], [0, 0])
         self.assertEqual([json.loads(out)["status"] for out, _err in outputs], ["landed", "unavailable"])
         self.assertEqual(len(tools.moves("race")), 1)
-        logs = sorted(fixture.sandbox.glob("claim-spec-*.json"), key=lambda path: int(path.stem.split("-")[-1]))
-        self.assertEqual([[json.loads(line)[0] for line in Path(
-            json.loads(path.read_text())["gate_log"]).read_text().splitlines()] for path in logs[-2:]], [[0], [1]])
+        self.assertEqual([request["position"] for request in tools.requests()[calls:]], [0, 1])
 
         # Two recoveries of one lost response: exactly one reconciles and neither writes.
         self.assertEqual(tools.land("race", {"1": echo}, ok=False, phase="after").returncode, -9)
@@ -9663,7 +10399,8 @@ os.execv({real_git!r}, [{real_git!r}, *args])
                 (b'{"schema_version": 1', "claim checkpoint is malformed"),
                 (b'{"schema_version": 1, "schema_version": 1}', "claim checkpoint is malformed"),
                 (json.dumps({**json.loads(valid), "extra": 1}).encode(), "claim checkpoint is invalid"),
-                (json.dumps({**json.loads(valid), "schema_version": 2}).encode(), "claim checkpoint is invalid"),
+                (json.dumps({**json.loads(valid), "schema_version": 3}).encode(), "claim checkpoint is invalid"),
+                (json.dumps({**json.loads(valid), "schema_version": 1}).encode(), "checkpoint does not match"),
                 (b" " * (1024 * 1024 + 1), "claim checkpoint is too large"),
         ):
             checkpoint.write_bytes(payload)
@@ -9727,8 +10464,6 @@ os.execv({real_git!r}, [{real_git!r}, *args])
 
         # A slow producer returns to a changed world. Nothing tested against the old surroundings
         # is authorized: the claim closes, or holds, before any record, evidence retry or ref move.
-        release = fixture.sandbox / "gate-release"
-
         def marker_of(batch):
             """The first exclusive marker of one claim."""
             return [path for path in (fixture.claims / "markers").glob("*.json")
@@ -9745,13 +10480,8 @@ os.execv({real_git!r}, [{real_git!r}, *args])
             tools.create(batch)
             tools.freeze(batch, tools.selection(*members))
             calls = self.batch_claim_counts(fixture)[0]
-            release.unlink(missing_ok=True)
-            process = tools.spawn(batch, {"0": echo}, gate_release=str(release))
-            deadline = time.time() + 15
-            while self.batch_claim_counts(fixture)[0] == calls and time.time() < deadline:
-                time.sleep(0.02)
-            change(batch)
-            release.touch()
+            with tools.observing(batch, {"0": echo}) as process:
+                change(batch)
             output, error = process.communicate(timeout=15)
             return process.returncode, json.loads(output) if output else None, error, calls
 
@@ -9792,27 +10522,40 @@ os.execv({real_git!r}, [{real_git!r}, *args])
         tools.keep(saved["path"], saved["bytes"])
         self.assertEqual(tools.land("marker", {"0": echo})["status"], "landed")
 
-        # An absent or unreadable gate is unavailable or waits before any admission or provider access.
+        # No gate creates no selection. An unreadable observation retains only the selected pair.
         tools.create("absent")
-        tools.freeze("absent", tools.selection("s11"))
+        frozen = tools.freeze("absent", tools.selection("s11"))
         before = tools.custody("absent")
         self.assertEqual(tools.land("absent", None), {"batch_id": "absent", "status": "unavailable"})
         self.assertEqual(tools.custody("absent"), before)
+        self.assertEqual(tools.trials().count(fixture.heads["s11"]), 1)
+        self.assertEqual(tools.land("absent", {"0": None})["status"], "unavailable")
+        candidate, pin = tools.pair("absent", frozen)
+        x = tools.git("absent", "rev-parse", pin)
+        self.assertEqual(json.loads(candidate.read_text())["tested_oid"], x)
+        selected = tools.custody("absent")
+        self.assertEqual((selected[0], selected[3]), (before[0], (before[3][0] + 1, before[3][1])))
+        # The retained selection is its witness, the candidate record and the ref; nothing else.
+        witness = tools.witness("absent", frozen)
+        self.assertEqual(sorted(row for row in selected[1] if row not in before[1]),
+                         sorted([(str(item.relative_to(fixture.claims)), item.read_bytes())
+                                 for item in (candidate, witness)]))
+        self.assertEqual(set(selected[2].splitlines()), {*before[2].splitlines(), f"{x} {pin}"})
 
         def retained():
             """Batch bytes, records, refs and writer calls are unchanged; only the gate was asked."""
             after = tools.custody("absent")
-            self.assertEqual((after[:3], after[3][1]), (before[:3], before[3][1]))
+            self.assertEqual((after[:3], after[3][1]), (selected[:3], selected[3][1]))
 
-        for rule in (None, {"reply": {"binding": {}}}, {"reply": "unreadable"},
+        for rule in ({"reply": {"binding": {}}}, {"reply": "unreadable"},
                      {"echo": True, "duplicate": ["linux/test"]}):
             self.assertIn(tools.land("absent", {"0": rule})["status"], ("unavailable", "waiting"))
             retained()
-        self.assertIn("claim policy or check plan changed", self.batch_claim(
-            fixture, {"op": "land", "batch_id": "absent", "policy": {"landing": "elsewhere"},
-                      "plan": fixture.plan, "gate": {"0": echo}}, ok=False).stderr)
-        retained()
-        self.assertEqual(tools.land("absent", {"0": echo})["status"], "landed")
+        for changed in ({"policy": {"landing": "elsewhere"}}, {"plan": fixture.plan[:1]}):
+            self.assertIn("claim policy or check plan changed",
+                          tools.land("absent", {"0": echo}, ok=False, **changed).stderr)
+            retained()
+        self.assertEqual(tools.land("absent", {"0": echo})["tip"], x)
         self.assertNotIn("rnd/batch/", subprocess.check_output(["git", "show-ref"], cwd=fixture.bare, text=True))
 
         # Unclaimed preview, recovery and composition are unchanged in the same repository.
@@ -9831,7 +10574,6 @@ os.execv({real_git!r}, [{real_git!r}, *args])
         tools = self.batch_claim_tools(fixture)
         echo = {"echo": True}
         failed = {"echo": True, "check": {"linux/test": {"conclusion": "failure"}}}
-        release = fixture.sandbox / "gate-release"
 
         def marker_of(batch):
             return [path for path in (fixture.claims / "markers").glob("*.json")
@@ -9855,14 +10597,8 @@ os.execv({real_git!r}, [{real_git!r}, *args])
         def during_failed(batch, members, change):
             tools.create(batch)
             tools.freeze(batch, tools.selection(*members))
-            calls = self.batch_claim_counts(fixture)[0]
-            release.unlink(missing_ok=True)
-            process = tools.spawn(batch, {"0": failed}, gate_release=str(release))
-            deadline = time.time() + 15
-            while self.batch_claim_counts(fixture)[0] == calls and time.time() < deadline:
-                time.sleep(0.02)
-            change(batch)
-            release.touch()
+            with tools.observing(batch, {"0": failed}) as process:
+                change(batch)
             output, error = process.communicate(timeout=15)
             return process.returncode, json.loads(output) if output else None, error
 
@@ -9905,7 +10641,7 @@ os.execv({real_git!r}, [{real_git!r}, *args])
         tools.keep(record_path, original)
 
         # 5. Unresolved authorization reports unsettled in status.
-        killed = tools.land("strict", {"0": echo}, ok=False, crash_after=[["batch_claim_store", 2]])
+        killed = tools.land("strict", {"0": echo}, ok=False, crash_after=[["batch_claim_store", 4]])
         self.assertEqual(killed.returncode, -9)
         self.assertEqual(tools.status("strict")["status"], "unsettled")
         self.assertEqual(tools.land("strict", None)["recovery"], "not_issued")
@@ -9915,7 +10651,6 @@ os.execv({real_git!r}, [{real_git!r}, *args])
         fixture = self.batch_claim_fixture(*(f"u{number}" for number in range(1, 9)))
         tools = self.batch_claim_tools(fixture)
         echo = {"echo": True}
-        release = fixture.sandbox / "gate-release"
 
         # 1. A remote fault before any evidence holds: no gate call, record, move or release.
         tools.create("flaky")
@@ -9925,26 +10660,25 @@ os.execv({real_git!r}, [{real_git!r}, *args])
         for fault in ("fetch-fault:dbsctr/test/u1", "origin-down:dbsctr/test/u2", "fetch-fault:main"):
             self.assertEqual(tools.land("flaky", {"0": echo}, phase=fault), held)
         self.assertEqual((tools.custody("flaky"), tools.status("flaky")["status"]), (before, "open"))
+        self.assertEqual(tools.trials(), [fixture.heads["u1"], fixture.heads["u2"]])
         self.assertEqual(tools.land("flaky", {"0": echo})["status"], "landed")
 
-        # 2. The fault after a qualifying reply holds too: nothing is stored that a retry could reuse.
+        # 2. A post-check fetch fault retains the candidate but no evidence of success.
         tools.create("slow")
-        tools.freeze("slow", tools.selection("u3", "u4"))
-        calls = self.batch_claim_counts(fixture)[0]
-        release.unlink(missing_ok=True)
-        process = tools.spawn("slow", {"0": echo}, gate_release=str(release))
-        deadline = time.time() + 15
-        while self.batch_claim_counts(fixture)[0] == calls and time.time() < deadline:
-            time.sleep(0.02)
-        fixture.phase.write_text("fetch-fault:dbsctr/test/u3")
-        release.touch()
+        frozen = tools.freeze("slow", tools.selection("u3", "u4"))
+        with tools.observing("slow", {"0": echo}) as process:
+            fixture.phase.write_text("fetch-fault:dbsctr/test/u3")
         output, _error = process.communicate(timeout=15)
         fixture.phase.unlink()
         self.assertEqual((process.returncode, json.loads(output)), (
             0, {"batch_id": "slow", "status": "unavailable", "position": 0, "reason": "fetch_failed"}))
         self.assertEqual((tools.records("slow", "qualifications"), tools.records("slow", "authorizations"),
                           tools.moves("slow"), tools.status("slow")["status"]), ([], [], [], "open"))
-        self.assertEqual(tools.land("slow", {"0": echo})["status"], "landed")
+        record, pin = tools.pair("slow", frozen)
+        x = tools.requests()[-1]["tested_oid"]
+        self.assertEqual((json.loads(record.read_text())["tested_oid"], tools.git("slow", "rev-parse", pin)), (x, x))
+        self.assertEqual(tools.land("slow", {"0": echo})["tip"], x)
+        self.assertEqual(tools.trials().count(fixture.heads["u3"]), 2)
 
         # 3. Only a confirmed change invalidates: a moved source stays member_changed when its fetch fails.
         tools.create("moved")

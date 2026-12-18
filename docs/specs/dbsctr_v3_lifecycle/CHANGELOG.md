@@ -1,5 +1,131 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## SHARED-LANDING-006 — Decide the origin-outage position within the attempt
+
+For #452, Session B's exact-head review of PR #491 left two notes on the
+origin-outage answer. `land` answered an unreadable origin after releasing
+the batch lock, reading the position again, so a landing by another poller
+in between made the answer name the next member. The answer is now decided
+while the lock is held, from the batch record the attempt loaded. The
+retention contract says what a closed claim's outage position is: the
+cursor past the last member, as the closed state answer gives.
+
+Discovery import `96a80e2e` on `16046854`; one Build Gate Commit for the
+helper, its test, the fingerprint and this entry. Validation covers a
+landing by another poller right after a failed attempt, the earlier outage
+answers, compatibility of the earlier helpers, compilation, scoped typing
+against baseline, performance and publication contracts. No exceptions or
+deployment. Intended delivery: supervised draft PR to `main`, complete at
+verified merge.
+
+## WORKER-PERMISSION-001 — Relay send and the launch decision
+
+For the control-plane `worker-permission` slice, the helper gains
+`session-relay send` and two launch-decision hooks. A supervised dispatch
+refuses while a saved allow matches `draft-worker-batch build`,
+`initiative-auto start` or `initiative-auto resume`, and the end of a grant
+removes every matching saved allow, reporting each outcome. The
+service-local transport admits exactly two more routes: list saved
+permissions, and remove one by ID. The benchmark fingerprint carries the new
+helper digest. Test fixtures without a native service read no remembered
+allow by default. The OpenCode control plane owns the cycle and its
+evidence. Intended delivery: the slice's draft PR to `main`, complete at
+verified merge.
+
+## DBSCTR-STACKED-001 — Stacked cycle registration (`--stacked-on`) for GitHub `REBASE` Merge Queue and Forgejo `gitea-mq`
+
+- Added `dbsctrctl begin --stacked-on <parent_cycle>` (`resolve_stacked_parent`, `validate_stacked_on`, `stack_delivery_plan`) so a dependent slice starts immediately on its completed/published parent cycle's validated tip commit without idling `10–25 m` waiting for parent PR merge.
+- Records explicit `delivery["stacked_on"]` lineage (`parent_cycle_id`, `parent_slice_id`, `parent_branch`, `parent_head`, `protected_base_branch`, `parent_pull_number`), admits `depends_on` when satisfied by the verified parent cycle, targets `--base <parent_branch>` on GitHub while the parent PR is open (auto-retargeted to the protected base when GitHub Merge Queue lands via `REBASE`), and provides Forgejo + `gitea-mq` stack delivery metadata (`BATCH_MAX=1`, `REBASE`, cumulative protected-base target + `Depends-on: #<pr>` issue dependency, `delete_branch_after_merge: False`).
+- Updated `tests/benchmarks/fixtures/cli_workloads.json` `helper_sha256` and added `tests/test_stacked_cycles.py`. Intended delivery: draft PR to `main`.
+
+## SHARED-LANDING-005 — Follow Git's ref file modes and fail closed on unreadable stores
+
+For #452, a second exact-head review of #489 left three corrections.
+Git creates a retention ref, and `packed-refs`, as 0666 less the
+caller's umask, so under a login shell's 002 the ref is group-writable
+for the owner's own group and every later poll held it as unsafe.
+World write, a foreign owner or group, an extra link, a symlink and a
+directory are still refused. The readiness view and the freeze now
+fail when the markers or the batch records cannot be listed, instead
+of reading them as empty. An origin outage names the member position
+in every land answer and in status. A v1 sealed recovery without an
+origin is an accepted boundary and still exits with an error.
+
+Discovery import `375f8be6` on `aaa67ed5`; one Build Gate Commit for
+the helper, tests, fingerprint and this entry. Validation covers
+disposable Git under umask 002 for a loose and a packed ref, the
+remaining refusals, execute-only stores, the outage answers,
+compatibility with the earlier v2 helper, compilation, scoped typing
+against baseline, performance and publication contracts. No exceptions
+or deployment. Intended delivery: supervised draft PR to `main`,
+complete at verified merge.
+
+## HANDOFF-RELAY-001 — Route session questions to the relay
+
+For the control-plane `handoff-relay` slice, the DBSCTR delegation handoff
+names `/handoff-relay` as the read-only route for session questions. No
+lifecycle source, CLI, Cycle Record or authority changes. The OpenCode
+control plane owns the cycle and its evidence. Intended delivery: the
+slice's draft PR to `main`, complete at verified merge.
+
+## SHARED-LANDING-004 — Keep the tested merge across polls and restarts
+
+For #452, new offline claims use checkpoint v2. Before the first check,
+the local Git owner records the current member's exact merge and pins it
+with a private ref. Each call observes that commit at most once. Pending
+or unreadable evidence leaves it available for a later poll. A different
+commit with the same tree and parents cannot qualify it.
+
+Recovery verifies the authorized position even after the batch record
+advanced. Incomplete retention holds custody. Keep these records and refs
+through fixture retirement, including on rollback: v1 readers reject v2,
+and historical v1 claims still recover without pins.
+
+Discovery import `4f83eaef` on `c07d5935`; one Build Gate Commit for
+the helper, tests, fingerprint and this entry. Validation covers disposable
+Git pruning, interrupted and concurrent polls, sealed recovery, compatibility,
+compilation, scoped typing against baseline, performance and publication
+contracts. No exceptions or deployment. Intended delivery: supervised
+draft PR to `main`, complete at verified merge. Live producer, cross-clone
+exclusion and native merge-boundary qualification remain separate.
+
+Reconciled once onto the protected base before publication.
+The fingerprint is regenerated from the reconciled CLI, and all
+eight gates were re-recorded over the merged helper, fingerprint and
+this entry.
+
+An exact-head review before the merge found seven gaps in that
+retention. A linked follow-up closes them: one raw Git view for trial,
+checks, writer and recovery; a content-hash identity check; refusal of
+unsafe loose ref storage; a selection witness against a consistent swap;
+fail-closed record stores; an intent that is created, never replaced;
+checks over every retained position; and the outage response when the
+origin remote cannot be read. Its corrected head was reconciled
+once more with main, which had moved, before it was pushed.
+
+## TICKET-JIRA-TERMINAL-001 — Select a Jira terminal outcome by resolution
+
+`b6cef618` imports the approved contract. `4e3350e4` lets Done and Won't Do
+share one native Jira status when the consumer approves a resolution ID for
+each; the resolution then selects the outcome. Any other resolution or none
+on a closed Story refuses the read. Separate terminal statuses keep the
+resolution as a consistency check only, and existing readers are unchanged
+when no binding is supplied.
+
+An exact-head review of the published draft found that duplicate open status
+IDs passed beside a shared terminal status, that one malformed resolution
+leaked a `KeyError`, and that the binding order was not enforced. `c1655b1a`
+corrects the contract text and `d0011f67` validates the whole map before any
+read, keeps the base refusal for a shared status without a binding, and
+enforces the ordered binding.
+
+All 660 affected tests passed locally, including 53 new cases. Isolated
+capture covered 657; the three tests that start their own sandbox passed
+on the host. Compilation and scoped typing passed for the changed files.
+No exceptions or deployment. Rollback restores the earlier refusal without
+changing pending work. Intended delivery: draft PR into `main`, completed at
+verified merge.
+
 ## SHARED-LANDING-003 — Hold an unreadable remote and require owner-only claimed records
 
 Follow-up to the merged offline frozen batch claim, on `main` (`9b860275`).
@@ -22,6 +148,106 @@ tree. No gate exceptions,
 installation, provider call, live landing or publication. The hold persists
 nothing new; rollback restores the previous commit and no record is migrated.
 Intended delivery is a draft PR into `main`, with completion at verified merge.
+## BASE-REFRESH-CHAIN-001 — Verify consecutive clean target updates
+
+`2243a6f4` defines the [history proof](features/draft-merge-completion.md#consecutive-clean-base-updates).
+`b853de03` checks each of 2–32 refreshes and the direct union before crediting
+the frozen publication. Disposable Git tests cover changed intermediate trees,
+reverted edits, wrong parents, stale approvals and interrupted completion.
+Competing identical requests recorded one receipt. Older readers refused
+the new proof; qualify consumers before use and retain a compatible reader
+on rollback. Source only, no gate exceptions. Intended delivery: draft PR
+to `main` with completion at verified merge.
+
+Independent review of the first candidate found five defects. `fc803a04`
+binds completion to the stored observation whatever route is claimed, keeps
+a landing with another tree pending, stages observations outside receipt
+custody, limits the legacy `--post-delivery` retry to version 1 receipts and
+refuses an observation time outside its publication and recording. Version 1
+receipts keep their earlier writer.
+
+A second review found five more defects. `b287b174` checks a cited
+observation when present and validates the proof's commit count.
+It publishes observations by one atomic no-replace rename, repeats
+the directory sync on the exact retry, reports a landing with more parents as
+pending, and aligns the legacy status reader with the time check and frozen
+publication digest.
+
+Third review: `a0902fef` requires one ready v2 observation for every external
+publication completion. Both status views and recovery reject missing or
+conflicting evidence, a substituted v1 digest and out-of-order timestamps.
+All 18 existing external completions read back unchanged.
+
+Fourth review: `b69ab56c` exercises the enrolled policy through a durable
+append. `05ad5115` checks linked coordinator outcomes, rejects extra
+follow-up commits beyond the native head and preserves the frozen PR URL
+when GitHub returns different repository capitalization.
+
+Scope amendment, approved after the relay source landed. `7875df4f` adds
+`base_refresh_segments` for a line that mixes clean target refreshes with
+linked follow-up source, as when the provider refreshes a draft, a follow-up
+cycle records its correction on that refreshed head and the provider
+refreshes again. Git alone proves each refresh, and a head that a linked
+follow-up claims must be that follow-up's recorded source. The stored
+observation carries the
+[segment list](features/draft-merge-completion.md#refresh-and-follow-up-segments)
+and is validated offline. The four earlier proofs are unchanged.
+
+Reconciled with `main` (`0ef38004`) after #481, #482, #483, #484 and #485: both
+sides' entries are kept, and the benchmark helper fingerprint is regenerated
+from the merged CLI.
+
+Independent review of the published candidate found six defects in the
+segment proof and the follow-up walk. `7cfdc867` ties every imported base to
+the protected line the landing's first parent ends, requires each run of
+consecutive refreshes to equal its direct merge, keeps an unsupported landing
+and an unretained linked commit pending instead of erroring, ends the
+follow-up walk exactly at the pinned head within its budget and stops there,
+and counts follow-up commits offline. The claimed-head rule governs the
+segment proof alone.
+
+A second review found one remaining defect: the walk took a whole follow-up
+record after checking its bound only before, so a last record could cross
+1,024 commits and still end at the pinned head. `f2f3f747` takes a record only
+when it fits the remaining budget, and every append now checks a verified
+observation's commit count against its proof, on the historical route as well.
+## GITHUB-PROTECTION-READER-001 — Separate the pilot's verifier from its PR/merge writer
+
+Critical-risk Python and Security source for the personal GitHub pilot, from
+the approved Discovery contract (INT-033–035). A local coordinator can hold two
+credentials: a non-administrative PR/merge writer and a GET-only verifier
+([feature](features/github-protection-reader.md)). Repository identity, effective
+rules, classic protection, collaborator permissions and CodeQL default setup are
+read only through the verifier. Each policy observation resolves both identities
+independently, requires the enrolled human, proves the writer refused on a route
+the verifier just read, and compares the unchanged guard digest with enrollment;
+any other outcome holds. The pilot is selected only by runtime recipe schema 7,
+whose controller runs in a transient user service holding both role credentials
+and never falls back to the ambient account login. Without a verifier every
+request and digest is unchanged; hosted Actions and Forgejo paths are untouched.
+
+Validation: 153 adapter and custody tests under evidence isolation, 79
+consumer-service tests on the host including a real transient user unit with inert
+credentials, the full suite in four shards (9,621 passed, 93 skipped, 11 failed:
+ten Bun and uv environment failures that fail identically on `9b860275`, and one
+parallel-load failure that passes alone), compilation and scoped typing with no
+new diagnostics. No Gate Exceptions. Source only: no credential, deployment,
+enrollment, publication or merge happens here; paired host qualification, real
+credential provisioning and the pilot Start remain separate decisions. Intended
+delivery is a draft PR into `main`, after one reconciliation at its landing turn.
+
+Independent review of the published candidate found four defects. `361cddaa`
+lets an ordinary GitHub Begin preflight reach its first account lookup without
+loading the coordinator package, reads repository identity through the
+verifier, and lets only a missing recipe, a valid recipe without credentials,
+or a readable earlier-schema recipe with an unrelated validation error select
+the ambient account login; any schema 7 document is a retained selection. `ceae4efb` states rollback as an explicit
+replacement with the prior valid recipe.
+
+A second review found one defect left: a retained schema 7 recipe without its
+credentials key still selected the ambient account login in the coordinator's
+selector, while the recipe reader and the managed runtime refuse that document.
+`9d44cac3` counts any schema 7 document as a retained selection.
 
 ## Service qualification after restart
 

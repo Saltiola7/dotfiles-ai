@@ -35,6 +35,16 @@ persistentState = "/Users/you/.config/dotfiles-ai/chezmoi.boltdb"
 # cache_root = "/Volumes/ExampleStorage/dvc"
 # Automation is off unless separately declared for an exact repository; no global consent.
 
+# Optional portable container-validation routing across rootless Podman, warm VM
+# Podman, and remote Kubernetes runners. Never silently runs arm64 for amd64.
+# [data.dotfiles_ai.validation]
+# schema_version = 1
+# default_target = "auto" # auto | local-podman | vm-podman | remote-gke
+# [[data.dotfiles_ai.validation.repositories]]
+# repository = "~/Projects/example"
+# target = "auto"
+# required_arch = "amd64" # any | amd64 | arm64
+
 [data.dotfiles_ai.history_projection]
 # A daily local History projection refresh. Keep disabled until the host lifecycle
 # source and state root have been validated.

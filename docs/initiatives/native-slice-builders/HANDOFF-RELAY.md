@@ -1,10 +1,19 @@
 # Find and coordinate OpenCode sessions
 
-**Discovery contract, pending implementation.** `/handoff-relay` works from the current conversation
+**Discovery contract, delivered in three slices.** `/handoff-relay` works from the current conversation
 for any operator-selected purpose. It can answer “Who is working on this?”,
 find a relevant earlier discussion, collect a decision, or coordinate work
 that has no PR, Initiative or DBSCTR cycle. Automatic
 [same-repository CI](SESSION-COORDINATION.md) is one use of the relay.
+
+The operator approved three delivery slices so that each has one reviewable
+surface. Each later slice keeps the earlier surface unchanged.
+
+| Slice | Delivers from this contract | Effect it can cause |
+| --- | --- | --- |
+| `handoff-relay` | The routing contract, session search, structured task context, context and attention budget and the quiet summary, as one managed skill and one native command | None. It reads and previews. |
+| `worker-permission` | [Sending from an ordinary conversation](#sending-from-an-ordinary-conversation) and the ordinary launch decision in [worker execution](WORKER-EXECUTION.md#execution-policy) | One scoped request per approved recipient, and one handoff to the existing controller |
+| `swarm-primary` | The [optional Swarm primary and Herdr home](#optional-swarm-primary-and-herdr-home) | One coordinator session per host, on explicit use |
 
 ## One routing contract
 
@@ -33,7 +42,7 @@ agent, preload backlog skills, or add another global prompt or search service.
 | Operator intent | Route and boundary |
 | --- | --- |
 | Find, compare or summarize work; inspect a handoff | Query a bounded inventory and return matches and coverage to the caller. No prompts to peers. |
-| Ask for a missing fact or send an update | Resolve the exact recipient and task, check send authority, and use the [correlated handoff](WORKER-EXECUTION.md#automatic-session-handoffs). Return the result to the requester. |
+| Ask for a missing fact or send an update | Resolve the exact recipient and task, then preview the scoped request. `handoff-relay` stops there and reports that sending is not yet available. `worker-permission` adds the authority check and the [correlated handoff](WORKER-EXECUTION.md#automatic-session-handoffs). Return the result to the requester. |
 | Coordinate implementation, review, blockers or CI | Activated DBSCTR can route the relevant step to the relay. The journal and integration coordinator own execution and delivery; the agent does not run a second scheduler. |
 | Discover requirements | Use ordinary `/discovery` for scope, dependencies, risks and durable artifacts. Surface conflicting requirements to their owner. Discovery never reads or writes tickets. |
 | Refine a backlog | Collect verified facts, candidate duplicates and dependencies. Hand off to the explicitly selected existing owner, such as `pm-kernel`, `jira-ticket` or `sprint-ticket-refinement`, to draft refinements. Its rules govern reads, edits, approval and publication. `dbsctr-backlog` remains a read-only claims view. |
@@ -101,6 +110,12 @@ before acting; the summary never reserves work.
 
 ## Sending from an ordinary conversation
 
+`worker-permission` delivers this section under its
+[contract](WORKER-PERMISSION.md). Until it lands, `handoff-relay` resolves
+the recipient and returns the preview below without sending. Only Build may
+send, every send asks through OpenCode's permission prompt, and a send is
+always answered `once`.
+
 Search and comparison never send. Outside an existing grant, a direct
 operator request to ask **one** verified recipient permits that scoped
 exchange subject to native controls. For broader outreach show the exact
@@ -157,6 +172,8 @@ table with the lifecycle owner when routing, cost or trust boundaries change.
 
 ## Optional Swarm primary and Herdr home
 
+Delivered by `swarm-primary`.
+
 Offer `swarm` as a selectable OpenCode primary. Its thin profile uses the
 same routing skill, summaries and permissions as ordinary sessions. It
 can coordinate, prepare Discovery documents and route explicit refinement
@@ -202,14 +219,14 @@ when the selected Herdr runtime or identity checks change.
 
 ## Acceptance and later work
 
-| Given | When | Required result |
-| --- | --- | --- |
-| Two hosts, similar titles, a child, a held decision and an unrelated project | Search a task, then disconnect one host | Rank verified matches, identify partial coverage and preserve the held decision. No peer turns or fabricated ownership. |
-| One session works in a linked checkout outside its opening directory | Compare Discovery, active cycle and candidate state | Show the correct context, dependencies, conflicting paths and freshness. A missing binding or stale PR blocks effects, not the read-only summary. |
-| A request for several owners | Deny the preview, change one recipient, then approve a fresh scope | No early sends. One bounded request per selected owner, one digest, no reply loop after replay or compaction. |
-| A burst of duplicate CI events and one real blocker | Owners are busy and one session quotes an approval | No progress wakeups, no consent, one outstanding decision. Confirm the size and wakeup bounds and that a targeted query recovers omitted detail. |
-| First install, upgrade and reconnect | Exercise ordinary Plan, Build, provider-specific roles and `swarm` | Resolve exactly one skill and command, preserve permissions and provider affinity, verify retirement and rollback, and avoid duplicate panes or sessions. |
-| Two homes and one decision | Open only one, restore both, then explicitly open the second and replay a notification | One verified identity per opened host, no implicit launch, one question at the origin and the same resolution in both views. |
+| Slice | Given | When | Required result |
+| --- | --- | --- | --- |
+| `handoff-relay` | Two hosts, similar titles, a child, a held decision and an unrelated project | Search a task, then disconnect one host | Rank verified matches, identify partial coverage and preserve the held decision. No peer turns or fabricated ownership. |
+| `handoff-relay` | One session works in a linked checkout outside its opening directory | Compare Discovery, active cycle and candidate state | Show the correct context, dependencies, conflicting paths and freshness. A missing binding or stale PR blocks effects, not the read-only summary. |
+| `worker-permission` | A request for several owners | Deny the preview, change one recipient, then approve a fresh scope | No early sends. One bounded request per selected owner, one digest, no reply loop after replay or compaction. |
+| `handoff-relay` | A burst of duplicate CI events and one real blocker | Owners are busy and one session quotes an approval | No progress wakeups, no consent, one outstanding decision. Confirm the size and wakeup bounds and that a targeted query recovers omitted detail. |
+| `swarm-primary` | First install, upgrade and reconnect | Exercise ordinary Plan, Build, provider-specific roles and `swarm` | Resolve exactly one skill and command, preserve permissions and provider affinity, verify retirement and rollback, and avoid duplicate panes or sessions. |
+| `swarm-primary` | Two homes and one decision | Open only one, restore both, then explicitly open the second and replay a notification | One verified identity per opened host, no implicit launch, one question at the origin and the same resolution in both views. |
 
 Design and management reporting are future routing candidates. Existing
 owner-supplied security findings may enter the same evidence and refinement

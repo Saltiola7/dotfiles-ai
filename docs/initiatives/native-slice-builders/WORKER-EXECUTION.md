@@ -48,6 +48,13 @@ for eligible ordinary registration. A new approval is needed for changed
 material scope. Reuse, worker launch and protected delivery are distinct
 decisions. No preference issues a grant or enrolls a target.
 
+The launch decision is OpenCode's own permission prompt on the commands
+that create worker sessions. In YOLO the operator may answer `always`, which
+the runtime remembers for the whole repository until the helper removes it
+at the end of the grant. Supervised mode always answers `once`. The
+[permission contract](WORKER-PERMISSION.md) names the commands, the rules
+and the lifetime.
+
 ## Dispatch and recovery
 
 1. Ordinary Discovery presents selected slices and dependencies, including
@@ -217,12 +224,15 @@ out of Git. Reassign any shared edit explicitly before it starts.
 | `worker-policy` | Distribution: `executable_workflow-policy`, workflow-policy template, example TOML, strict policy readers in `executable_dbsctrctl`, corresponding benchmark fingerprint, distribution docs and policy tests | First. Test both target renders, omitted/explicit combinations, invalid values, tampered bindings, activation compatibility, legacy reads and zero grant effects. |
 | `worker-continuation` | Lifecycle: shared CLI and fingerprint, `initiative_controller`, `initiative_service`, managed writer, draft batch, launch, publication and existing authority checks, lifecycle docs and tests | After policy inclusion. Own the first import of this amendment. Prove disjoint admission, closed-chat recovery and all continuation regressions above. Preserve existing integration capabilities. No new refresh rights. |
 | `session-relay` | Lifecycle: private request and return records in existing custody, native transport, task projection and read-only session inventory, scoped CLI, fingerprint and tests | After recovery. Consume exact worker and effect identities. Prove ordinary and managed exchanges, bounded search, quiet decisions, offline recovery and one correlated result. No dependency on a local landing fixture. |
-| `worker-permission` | OpenCode: permissions, `handoff-relay` skill and command, `swarm` profile, legacy profile retirement, ordinary Discovery/DBSCTR routing and tests | After relay. Verify ask, refusal, sequential choice, supervised waves, YOLO, reconnect, search, recipient limits and role boundaries with isolated native fixtures. |
+| `handoff-relay` | OpenCode: `dot_agents/skills/handoff-relay/SKILL.md`, `private_dot_config/opencode/commands/handoff-relay.md`, relay intent in the agent guidance, and contract tests | After relay. Own the first import of this amendment. Ship the read-only skill and command. Prove one resolved skill and command, the intent table, bounded search, partial coverage, the quiet summary and a request preview that sends nothing. |
+| `worker-permission` | OpenCode: the ask rules for the three dispatch commands and the ordinary send, the Plan rules for three read-only lookups, the lifetime of a remembered allow, the `session-relay send` command in the helper, and tests | After the handoff relay. Follow the [permission contract](WORKER-PERMISSION.md). Verify with the stock permission engine, transport doubles and grant fixtures: ask, refusal, sequential choice, supervised waves, YOLO, reconnect, recipient limits and role boundaries. |
+| `swarm-primary` | OpenCode and distribution: the `swarm` primary, legacy profile retirement, one Herdr home per host, restoration, and tests | After permissions. Prove that selection changes no default and starts no batch, that the legacy profile leaves new selections without disturbing a live or restorable session, and that each home opens and restores once. |
 | `protected-ci` | Lifecycle integration owner: `operator`, `controller`, `runtime`, GitHub adapter, operation bindings, CI status and effect tests | After relay **and** the [landing checkpoint](SESSION-COORDINATION.md#promotion-checkpoint). Exercise individual PR admission, shared exclusion, guarded refresh, refresh-only completion and exact-candidate proof with controlled transports. No batch writer or CI producer. |
-| `linux-worker-rollout` | Distribution: managed destinations, one Herdr home per host, restoration, target runbooks, private preimages, activation receipts and operator feedback | After all five source changes land. Verify both-host search, permissions, quiet operation and coordinated real delivery in one rollout wave. |
+| `linux-worker-rollout` | Distribution: managed destinations, one Herdr home per host, restoration, target runbooks, private preimages, activation receipts and operator feedback | After all seven source changes land. Verify both-host search, permissions, quiet operation and coordinated real delivery in one rollout wave. |
 
 Recovery and relay share the journal, writer and CLI; land them in that
-order. The native surface and protected CI can then progress independently
+order. The handoff relay, then permissions, then the Swarm primary form
+one native-surface chain. Protected CI can then progress independently
 where actual ownership and target policy permit. Recheck the pinned local
 contract for protected CI and rollout. The #452 fixture owns the `batch-*`
 section and its tests. Reserve a single edit window for the shared CLI,
@@ -231,7 +241,7 @@ Initiative manifest and each context's README and CHANGELOG. Reconcile
 their current versions before publication. Independent read-only assessment
 can continue throughout.
 
-All six plans use the named committed Engineering Profiles. Risk is critical.
+All eight plans use the named committed Engineering Profiles. Risk is critical.
 Apply Python and Security, ML/AI at the OpenCode boundary, and Cloud at the
 shared CI and distribution boundaries. The platform override for this work
 is Omarchy and RHEL only. Use the existing GitHub feature PR route with

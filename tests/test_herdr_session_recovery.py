@@ -1,3 +1,4 @@
+import fcntl
 import json
 import os
 import runpy
@@ -15,6 +16,8 @@ from test_herdr_launchagent import ROOT, _render_herdr_script
 
 
 SCRIPT = ROOT / "dot_local/bin/executable_herdr-opencode-restore"
+# The signals a paced start defers across its lock acquisition; all cancel it with an owner-checked cleanup.
+PACE_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
 
 
 @pytest.fixture(autouse=True)
@@ -277,14 +280,11 @@ def test_progress_does_not_remove_total_admission_deadline(monkeypatch, tmp_path
         SIG_BLOCK=signal.SIG_BLOCK, SIG_SETMASK=signal.SIG_SETMASK,
         pthread_sigmask=lambda *_: set(),
     ))
-    monkeypatch.setattr(subprocess, "run", lambda *_, **__: SimpleNamespace(returncode=1))
-    if sys.platform != "darwin":
-        # The flock path never consults subprocess.run; model the same
-        # never-acquirable lock at its native seam.
-        import fcntl as fcntl_module
-        def refused(*_args, **_kwargs):
-            raise BlockingIOError()
-        monkeypatch.setattr(fcntl_module, "flock", refused)
+    # Model a lock that is never acquirable at its native seam.
+    import fcntl as fcntl_module
+    def refused(*_args, **_kwargs):
+        raise BlockingIOError()
+    monkeypatch.setattr(fcntl_module, "flock", refused)
     assert script["pace_start"](["never-launch"]) == 75
     assert clock[0] == 600
     assert "ten minutes" in capsys.readouterr().err
@@ -321,7 +321,10 @@ def test_preserved_recovery_failure_messages_remain_bounded():
     assert 'private fixture detail' not in message(RuntimeError('private fixture detail'))
 
 
-def wrapper_fixture(tmp_path, *, explicit_recovery=True):
+def wrapper_fixture(tmp_path, *, explicit_recovery=True, stall=None):
+    # stall="first": the first handover to the started program is held back 3.5 seconds, as a stalled
+    # runner would delay it, whichever session it is.
+    held = tmp_path / "first-handover-held" if stall == "first" else None
     state = tmp_path / "state"
     state.mkdir()
     (state / ".dotfiles-ai-state").touch()
@@ -360,10 +363,19 @@ else:
     helper.parent.mkdir(parents=True)
     helper.write_text(f'''#!{sys.executable}
 import runpy, sys, time
-def trace_exec(event, args):
+def trace(event, args):
     if event == "os.exec":
+        if {str(bool(held))}:
+            try:
+                open({str(held)!r}, "x").close()
+            except FileExistsError:
+                pass
+            else:
+                time.sleep(3.5)
         print("pacing-exec:", time.monotonic(), file=sys.stderr, flush=True)
-sys.addaudithook(trace_exec)
+    elif event == "os.rename" and str(args[1]).endswith("opencode-startup.timestamp"):
+        print("pacing-admit:", time.monotonic(), file=sys.stderr, flush=True)
+sys.addaudithook(trace)
 runpy.run_path({str(SCRIPT)!r}, run_name="__main__")
 ''')
     helper.chmod(0o755)
@@ -466,6 +478,35 @@ def test_ordinary_resume_retains_native_admission(tmp_path, fault):
     assert ("centralized state root" if fault == "missing_state" else "shared service") in result.stderr
 
 
+def pacing_times(results):
+    """For each finished start, when it was admitted and when it handed over, soonest admission first."""
+    return sorted((float(next(line.removeprefix("pacing-admit:") for line in output[1].splitlines()
+                               if line.startswith("pacing-admit:"))),
+                   float(next(line.removeprefix("pacing-exec:") for line in output[1].splitlines()
+                               if line.startswith("pacing-exec:")))) for output, _ in results)
+
+
+def test_held_handover_holds_back_the_next_start(tmp_path):
+    wrapper, _, env = wrapper_fixture(tmp_path, stall="first")
+    processes = [subprocess.Popen([wrapper, "--session", f"ses_{index}"], env=env,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                 for index in range(4)]
+    try:
+        results = [(process.communicate(timeout=120), process.returncode) for process in processes]
+        assert all(code == 0 for _, code in results), results
+        paced = pacing_times(results)
+    finally:
+        for process in processes:
+            if process.poll() is None:
+                process.terminate()
+            process.wait(timeout=10)
+    admission_gaps = [right[0] - left[0] for left, right in zip(paced, paced[1:])]
+    handover_gaps = [right[1] - left[1] for left, right in zip(paced, paced[1:])]
+    # The lock lasts until the handover, so the held one holds back the next start.
+    assert all(gap >= 4.8 for gap in admission_gaps), admission_gaps
+    assert paced[0][1] - paced[0][0] >= 3.5 and all(gap >= 4.8 for gap in handover_gaps), handover_gaps
+
+
 def test_eighty_concurrent_resumes_drain_with_spacing(tmp_path):
     wrapper, _, env = wrapper_fixture(tmp_path)
     processes = [subprocess.Popen([wrapper, "--session", f"ses_{index}"], env=env,
@@ -479,16 +520,16 @@ def test_eighty_concurrent_resumes_drain_with_spacing(tmp_path):
         assert all(row[0][-1] == "--auto" for row in starts)
         times = sorted(row[1] for row in starts)
         gaps = [right - left for left, right in zip(times, times[1:])]
-        launches = sorted((float(next(line.removeprefix("pacing-exec:")
-                                     for line in output[1].splitlines()
-                                     if line.startswith("pacing-exec:"))),
-                           json.loads(output[0])[1]) for output, _ in results)
-        exec_gaps = [right[0] - left[0] for left, right in zip(launches, launches[1:])]
-        # Pacing controls exec admission, not the child's variable interpreter startup.
-        assert all(gap >= 4.8 for gap in exec_gaps), {
-            "minimum_gap": min(gaps), "minimum_exec_gap": min(exec_gaps),
-            "first_client_gaps": gaps[:3], "first_exec_gaps": exec_gaps[:3],
-            "first_startup_delays": [client - launch for launch, client in launches[:4]],
+        paced = pacing_times(results)
+        assert all(admission <= handover for admission, handover in paced)
+        admission_gaps = [right[0] - left[0] for left, right in zip(paced, paced[1:])]
+        handover_gaps = [right[1] - left[1] for left, right in zip(paced, paced[1:])]
+        # The lock lasts until the handover, so a start delayed after its admission holds back the
+        # next one: handovers keep their spacing.
+        assert all(gap >= 4.8 for gap in handover_gaps), {
+            "minimum_gap": min(gaps), "minimum_admission_gap": min(admission_gaps),
+            "minimum_handover_gap": min(handover_gaps), "first_client_gaps": gaps[:3],
+            "first_admission_gaps": admission_gaps[:3], "first_handover_gaps": handover_gaps[:3],
         }
     finally:
         for process in processes:
@@ -501,12 +542,13 @@ def test_stalled_startup_is_reported_as_contention(tmp_path):
     wrapper, state, env = wrapper_fixture(tmp_path)
     state.mkdir()
     lock = state / "opencode-startup.lock"
-    lock.write_text(f"{os.getpid()}\n")
-    result = subprocess.run([wrapper, "--session", "ses_wait"], env=env,
-                            capture_output=True, text=True, timeout=35)
+    with open(lock, "w") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        result = subprocess.run([wrapper, "--session", "ses_wait"], env=env,
+                                capture_output=True, text=True, timeout=35)
     assert result.returncode == 75
     assert "pacing queue stalled" in result.stderr
-    assert lock.read_text() == f"{os.getpid()}\n"
+    assert not (state / "opencode-startup.timestamp").exists()
 
 
 @pytest.mark.parametrize("filename", ["opencode-startup.lock", "opencode-startup.timestamp"])
@@ -523,7 +565,8 @@ def test_startup_rejects_links_without_touching_target(tmp_path, filename):
     assert outside.read_text() == "preserve\n"
 
 
-def test_cancelled_pacing_releases_its_lock(tmp_path):
+@pytest.mark.parametrize("signum", PACE_SIGNALS)
+def test_cancelled_pacing_releases_its_lock(tmp_path, signum):
     wrapper, state, env = wrapper_fixture(tmp_path)
     state.mkdir()
     (state / "opencode-startup.timestamp").write_text(str(int(time.time())))
@@ -535,41 +578,46 @@ def test_cancelled_pacing_releases_its_lock(tmp_path):
         while not lock.exists() and time.monotonic() < deadline:
             time.sleep(0.01)
         assert lock.exists()
-        process.terminate()
+        process.send_signal(signum)
         process.communicate(timeout=10)
-        assert process.returncode == 143
-        assert not lock.exists()
+        assert process.returncode == 128 + signum
+        with open(lock, "r+") as released:
+            fcntl.flock(released, fcntl.LOCK_EX | fcntl.LOCK_NB)
     finally:
         if process.poll() is None:
             process.kill()
             process.wait()
 
 
-@pytest.mark.skipif(sys.platform != "darwin",
-                    reason="acquisition race is the darwin shlock child boundary; flock acquisition is atomic")
-@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+@pytest.mark.parametrize("signum", PACE_SIGNALS)
 @pytest.mark.parametrize("acquired", [True, False])
-def test_pacing_cancellation_during_lock_acquisition(tmp_path, monkeypatch, signum, acquired):
+def test_pacing_cancellation_during_native_lock_acquisition(tmp_path, monkeypatch, signum, acquired):
     script = runpy.run_path(str(SCRIPT))
     monkeypatch.setenv("DOTFILES_AI_STATE_ROOT", str(tmp_path))
     lock = tmp_path / "herdr/opencode-startup.lock"
-    previous = {number: signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM)}
+    previous = {number: signal.getsignal(number) for number in PACE_SIGNALS}
     original_mask = signal.pthread_sigmask(signal.SIG_BLOCK, [])
+    real_flock = fcntl.flock
 
-    def acquire(*args, **kwargs):
-        # Model the native child completing lock creation before run() returns.
+    def flock(*args, **kwargs):
+        # Model a cancel arriving after the lock file exists and before this owner is recorded.
+        assert lock.exists()
         lock.write_text(str(os.getpid()) if acquired else "other-owner")
+        assert signal.getsignal(signum) is not signal.SIG_DFL, f"no handler for signal {signum}"
         os.kill(os.getpid(), signum)
-        return subprocess.CompletedProcess(args[0], 0 if acquired else 1)
+        if not acquired:
+            raise BlockingIOError()
+        return real_flock(*args, **kwargs)
 
-    monkeypatch.setattr(subprocess, "run", acquire)
+    monkeypatch.setattr(fcntl, "flock", flock)
     try:
         with pytest.raises(SystemExit) as caught:
             script["pace_start"](["must-not-launch"])
         assert caught.value.code == 128 + signum
         assert signal.pthread_sigmask(signal.SIG_BLOCK, []) == original_mask
         if acquired:
-            assert not lock.exists(), "cancelled acquisition retained owned lock"
+            with open(lock, "r+") as released:
+                real_flock(released, fcntl.LOCK_EX | fcntl.LOCK_NB)
         else:
             assert lock.read_text() == "other-owner"
     finally:

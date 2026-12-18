@@ -149,11 +149,41 @@ class DVCCommandUnavailable(RuntimeError):
     """A sanitized DVC command failure, not evidence of unsafe output contents."""
 
 
+class ClaimSourceUnavailable(RuntimeError):
+    """The claim's origin remote cannot be read; drift and previews are unknown, not confirmed."""
+
+
 LOCAL_COMPLETION_GIT: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
     "local_completion_git", default=None)
+# One raw Git view for everything that reads or applies a frozen claim's retained candidate.
+BATCH_CLAIM_GIT: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "batch_claim_git", default=None)
 INITIATIVE_PUBLICATION_DEADLINE = contextvars.ContextVar("initiative_publication_deadline", default=None)
 FORGEJO_SYSTEMD_LOCATOR: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "forgejo_systemd_locator", default=None)
+# The two role credentials a personal GitHub pilot's transient user service gives its controller.
+# Outside that service it is None and the lifecycle owner keeps its existing authentication.
+GITHUB_SERVICE_CREDENTIALS: contextvars.ContextVar[object | None] = contextvars.ContextVar(
+    "github_service_credentials", default=None)
+
+
+@contextlib.contextmanager
+def batch_claim_git_context():
+    """One raw, unmodified Git view for every Git call of one claim operation.
+
+    Trial merges, retention checks, the ref writer and recovery must all see the same raw
+    commit: a repository-local replacement would otherwise be landed as another tree.
+    Automatic maintenance is off too, because a fetch that packs loose refs would rewrite
+    the storage a retention check is about to inspect.
+    """
+    token = BATCH_CLAIM_GIT.set({**GIT_REPOSITORY_ENV, "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1",
+                                 "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "gc.auto",
+                                 "GIT_CONFIG_VALUE_0": "0", "GIT_CONFIG_KEY_1": "maintenance.auto",
+                                 "GIT_CONFIG_VALUE_1": "false"})
+    try:
+        yield
+    finally:
+        BATCH_CLAIM_GIT.reset(token)
 
 
 def initiative_publication_timeout(default=None):
@@ -167,8 +197,10 @@ def initiative_publication_timeout(default=None):
 
 
 def git_environment(environment):
-    selected = LOCAL_COMPLETION_GIT.get()
-    return selected if selected is not None else environment
+    for selected in (LOCAL_COMPLETION_GIT.get(), BATCH_CLAIM_GIT.get()):
+        if selected is not None:
+            return selected
+    return environment
 
 
 @contextlib.contextmanager
@@ -468,7 +500,7 @@ def atomic_json(path, value):
     os.replace(temp, path)
 
 
-def private_json(path, value, *, strict=False):
+def private_json(path, value, *, strict=False, exclusive=False):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(path.parent, 0o700)
     descriptor, temporary = tempfile.mkstemp(dir=path.parent)
@@ -479,7 +511,11 @@ def private_json(path, value, *, strict=False):
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary, path)
+        if exclusive:
+            # Create only: an existing file is custody to investigate, never replaced.
+            os.link(temporary, path)
+        else:
+            os.replace(temporary, path)
         if strict:
             fsync_directory(path.parent)
         else:
@@ -3314,13 +3350,15 @@ def read_cycle_record(root, path, label="Cycle Record", *, historical=False, max
     elif published or (merge_completion(record) and record.get("state") in ("awaiting_merge", "completed")):
         validate_publication(record)
         if record["state"] == "completed":
-            validate_merge_completion(record)
+            validate_merge_completion(root, record)
     if "completion_reconciliation" in record:
         with local_completion_git_context():
             validate_completion_reconciliation(root, record)
     validate_record_evidence_bindings(root, record)
     if isinstance(record.get("delivery"), dict) and "follow_up" in record["delivery"]:
         validate_follow_up(root, record)
+    if isinstance(record.get("delivery"), dict) and "stacked_on" in record["delivery"]:
+        validate_stacked_on(root, record)
     return record
 
 
@@ -4285,20 +4323,26 @@ def _forgejo_systemd_directory():
         raise RuntimeError("Forgejo systemd credential unavailable") from None
 
 
-def _consumer_credential_directory():
-    """The bound service credential directory of a consumer controller, or None outside its service.
+def _service_credential_directory(names, unavailable):
+    """Bind the credential directory a user service gave this controller, or None outside a service.
 
     A process that was given a credential directory is the controller inside its transient
     user service, or a shell inside some other unit: either way it is bound like a service,
-    and refuses unless the directory holds exactly the two names. Nothing is decrypted here.
+    and refuses unless the directory holds exactly `names`. Nothing is decrypted here.
     """
     if FORGEJO_SYSTEMD_LOCATOR.get() is None and "CREDENTIALS_DIRECTORY" not in os.environ:
         return None
     from integration_coordinator.initiative_forgejo import CredentialDirectory
     try:
-        return CredentialDirectory(str(_forgejo_systemd_directory()))
+        return CredentialDirectory(str(_forgejo_systemd_directory()), names=names)
     except (RuntimeError, ValueError):
-        fail("managed Initiative consumer credentials are unavailable")
+        fail(unavailable)
+
+
+def _consumer_credential_directory():
+    """The bound service credential directory of a consumer controller, or None outside its service."""
+    from integration_coordinator.initiative_forgejo import CREDENTIAL_NAMES
+    return _service_credential_directory(CREDENTIAL_NAMES, "managed Initiative consumer credentials are unavailable")
 
 
 def _forgejo_broker_credentials():
@@ -5395,6 +5439,96 @@ def validate_follow_up(root, record):
     return binding
 
 
+STACKED_ON_FIELDS = {
+    "schema_version", "parent_cycle_id", "parent_slice_id", "parent_branch",
+    "parent_head", "protected_base_branch", "parent_pull_number",
+}
+
+
+def stack_delivery_plan(provider, stacked_on):
+    """Return forge-specific stacked PR landing parameters (GitHub Merge Queue vs Forgejo gitea-mq)."""
+    if provider == "github":
+        return {
+            "provider": "github",
+            "merge_method": "REBASE",
+            "pr_base_branch": stacked_on["parent_branch"],
+            "auto_retarget": True,
+            "proof": "rebased_commits",
+        }
+    if provider == "forgejo":
+        parent_pr = stacked_on.get("parent_pull_number")
+        return {
+            "provider": "forgejo",
+            "queue_engine": "gitea-mq",
+            "batch_max": 1,
+            "merge_method": "REBASE",
+            "pr_base_branch": stacked_on["protected_base_branch"],
+            "dependency_pr": parent_pr,
+            "depends_on_trailer": f"Depends-on: #{parent_pr}" if parent_pr else None,
+            "delete_branch_after_merge": False,
+            "proof": "rebased_commits",
+        }
+    fail(f"unsupported stack forge provider: {provider}")
+
+
+def resolve_stacked_parent(root, parent_cycle_id, protected_base_branch):
+    """Verify parent cycle is completed/published and child checkout starts on parent's tip commit."""
+    if not isinstance(parent_cycle_id, str) or not OPAQUE_ID.fullmatch(parent_cycle_id):
+        fail("invalid --stacked-on parent cycle ID")
+    parent_path = cycle_dir(root) / "cycles" / f"{parent_cycle_id}.json"
+    if not parent_path.is_file():
+        fail(f"stacked parent cycle record is missing: {parent_cycle_id}")
+    parent = read_cycle_record(root, parent_path, historical=True)
+    if parent.get("state") not in {"completed", "awaiting_merge"}:
+        fail(f"stacked parent cycle is not completed or published: {parent_cycle_id}")
+    commits = parent.get("commits") or []
+    if not commits or not isinstance(commits[-1].get("id"), str):
+        fail(f"stacked parent cycle has no recorded commits: {parent_cycle_id}")
+    parent_head = commits[-1]["id"]
+    parent_branch = (parent.get("worktree") or {}).get("branch")
+    if (not isinstance(parent_branch, str) or not parent_branch
+            or parent_branch == protected_base_branch or parent_branch == branch(root)):
+        fail("stacked parent branch must be distinct from the protected base and child branch")
+    if git(root, "rev-parse", "HEAD").stdout.strip() != parent_head:
+        fail("stacked child checkout HEAD must equal the parent cycle's tip commit")
+    parent_pr = ((parent.get("delivery") or {}).get("pull_request") or {}).get("number")
+    if parent_pr is not None and (type(parent_pr) is not int or parent_pr < 1):
+        parent_pr = None
+    parent_slice = (parent.get("initiative") or {}).get("slice_id")
+    return {
+        "schema_version": 1,
+        "parent_cycle_id": parent_cycle_id,
+        "parent_slice_id": parent_slice if isinstance(parent_slice, str) else None,
+        "parent_branch": parent_branch,
+        "parent_head": parent_head,
+        "protected_base_branch": protected_base_branch,
+        "parent_pull_number": parent_pr,
+    }
+
+
+def validate_stacked_on(root, record):
+    """Validate optional stacked-PR lineage metadata locally."""
+    delivery = record.get("delivery", {})
+    binding = delivery.get("stacked_on")
+    if "stacked_on" not in delivery:
+        return None
+    if (not isinstance(binding, dict) or set(binding) != STACKED_ON_FIELDS
+            or type(binding.get("schema_version")) is not int or binding["schema_version"] != 1
+            or not isinstance(binding.get("parent_cycle_id"), str)
+            or not OPAQUE_ID.fullmatch(binding["parent_cycle_id"])
+            or (binding["parent_slice_id"] is not None
+                and (not isinstance(binding["parent_slice_id"], str) or not binding["parent_slice_id"]))
+            or not isinstance(binding.get("parent_branch"), str) or not binding["parent_branch"]
+            or not isinstance(binding.get("parent_head"), str)
+            or not re.fullmatch(r"[0-9a-f]{40}", binding["parent_head"])
+            or binding.get("protected_base_branch") != delivery.get("base_branch")
+            or binding["parent_branch"] in {delivery.get("branch"), delivery.get("base_branch")}
+            or (binding["parent_pull_number"] is not None
+                and (type(binding["parent_pull_number"]) is not int or binding["parent_pull_number"] < 1))):
+        fail("invalid stacked_on binding")
+    return binding
+
+
 def initiative_acyclic(dependencies, label):
     visiting = set()
     visited = set()
@@ -5414,7 +5548,7 @@ def initiative_acyclic(dependencies, label):
         visit(node)
 
 
-def read_initiative_manifest(source, *, raw=None, auto_waiting=False):
+def read_initiative_manifest(source, *, raw=None, auto_waiting=False, stacked_parent_slice=None):
     try:
         raw = Path(source).read_bytes() if raw is None else raw
         if len(raw) > 1024 * 1024:
@@ -5551,7 +5685,9 @@ def read_initiative_manifest(source, *, raw=None, auto_waiting=False):
         if item["state"] != "ready":
             continue
         for dependency in item["depends_on"]:
-            if slices[dependency]["state"] != "delivered" and not auto_waiting:
+            stacked_ready = (stacked_parent_slice is not None and dependency == stacked_parent_slice
+                             and slices[dependency]["state"] in {"ready", "building", "delivered"})
+            if slices[dependency]["state"] != "delivered" and not auto_waiting and not stacked_ready:
                 fail(f"ready slice {identifier} dependency is not delivered: {dependency}")
         for dependency in contexts[item["context"]]["depends_on"]:
             if contexts[dependency]["status"] not in {"ready", "building", "delivered"}:
@@ -5841,10 +5977,10 @@ def initiative_deferred_selectors(identifier, item, statements, contexts, slices
     return sorted(documents, key=lambda entry: entry["path"])
 
 
-def initiative_receipt(source, slice_id, root=None, *, committed=None, auto_waiting=False):
+def initiative_receipt(source, slice_id, root=None, *, committed=None, auto_waiting=False, stacked_parent_slice=None):
     raw = git(root, "show", f"{committed}:{source}").stdout.encode() if committed is not None else None
     value, statements, contexts, slices, release_groups, digest = read_initiative_manifest(
-        source, raw=raw, auto_waiting=auto_waiting)
+        source, raw=raw, auto_waiting=auto_waiting, stacked_parent_slice=stacked_parent_slice)
     item = slices.get(slice_id)
     if item is None:
         fail(f"unknown Initiative slice: {slice_id}")
@@ -5982,6 +6118,59 @@ def amendment_write_once(root, path, data):
     finally:
         Path(temporary).unlink(missing_ok=True)
     # Persist the complete newly created directory chain, not just its leaf.
+    current = path.parent
+    while True:
+        fsync_directory(current)
+        if current == cycle_dir(root):
+            break
+        current = current.parent
+
+
+def rename_noreplace(source, target):
+    """Atomically publish one name; an existing destination is never replaced."""
+    source, target = os.fsencode(source), os.fsencode(target)
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform == "darwin":
+        result = libc.renamex_np(source, target, 4)
+    elif sys.platform.startswith("linux") and hasattr(libc, "renameat2"):
+        result = libc.renameat2(-100, source, -100, target, 1)
+    else:
+        raise RuntimeError("atomic no-replace rename is unavailable")
+    if result != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), os.fsdecode(target))
+
+
+def receipt_write_once(root, path, data):
+    """Publish single-link receipt custody; interrupted staging stays outside the chain."""
+    managed_directory(root, path.parent, create=True)
+    for directory in (path.parent, path.parent.parent):
+        os.chmod(directory, 0o700)
+    if os.path.lexists(path):
+        # An identical retry only repeats the directory syncs an earlier writer may not have finished.
+        if amendment_read(root, path) != data:
+            fail("conflicting post-delivery receipt")
+    else:
+        # Cooperating writers hold the same evidence and target locks. Staging outside
+        # custody leaves no hard-linked custody leaf when a writer is killed.
+        staging = cycle_dir(root) / "post-delivery-staging"
+        managed_directory(root, staging, create=True)
+        os.chmod(staging, 0o700)
+        descriptor, temporary = tempfile.mkstemp(prefix="custody-", dir=staging)
+        try:
+            os.fchmod(descriptor, 0o600)
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            rename_noreplace(temporary, path)
+        except OSError as error:
+            if error.errno != errno.EEXIST:
+                raise
+            fail("conflicting post-delivery receipt")
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+        fsync_directory(staging)
     current = path.parent
     while True:
         fsync_directory(current)
@@ -8279,7 +8468,7 @@ def registration_lock(root, args):
 
 
 def start_cycle(root, args, plan, git_env=None, discovery_import=None, initiative=None, initiative_approval=None,
-                follow_up=None, auto_base=None, approved_comparison=None):
+                follow_up=None, auto_base=None, approved_comparison=None, stacked_on=None):
     require_native_checkout(root, args)
     forge = forgejo_selection(args)
     if forge is not None:
@@ -8324,7 +8513,7 @@ def start_cycle(root, args, plan, git_env=None, discovery_import=None, initiativ
         if pre_cycle_ahead != [discovery_import["commit"]]:
             fail("Discovery import is not the exact initial cycle commit")
         pre_cycle_ahead = []
-    elif pre_cycle_ahead and args.delivery_intent != "draft_pr":
+    elif pre_cycle_ahead and args.delivery_intent != "draft_pr" and stacked_on is None:
         fail("unknown commits are ahead of upstream; reconcile them before registration")
     protected_base_branch = args.base_branch
     if git(root, "check-ref-format", "--branch", protected_base_branch, check=False).returncode:
@@ -8385,13 +8574,14 @@ def start_cycle(root, args, plan, git_env=None, discovery_import=None, initiativ
                 protected_base_branch, follow_up["published_head"])
             if current != follow_up:
                 fail("follow-up native identity changed after import")
-        if pre_cycle_ahead and (not published_head or published_head[0] != git(root, "rev-parse", "HEAD").stdout.strip()):
+        if pre_cycle_ahead and stacked_on is None and (not published_head or published_head[0] != git(root, "rev-parse", "HEAD").stdout.strip()):
             fail("pre-cycle commits are not published on the feature branch")
         delivery = {
             "upstream": current_upstream, "remote": delivery_remote,
             "branch": current_branch, "base_branch": protected_base_branch, "base_head": base_head,
             **({"published_feature_head": published_head[0]} if published_head else {}),
             **({"follow_up": follow_up} if follow_up is not None else {}),
+            **({"stacked_on": stacked_on} if stacked_on is not None else {}),
             "github": {"host": "github.com", "account": account, "repository": repository},
             "lock_id": delivery_lock_id(
                 (remote_destination(root, current_upstream).get("push_url")
@@ -8400,12 +8590,15 @@ def start_cycle(root, args, plan, git_env=None, discovery_import=None, initiativ
             ),
         }
     else:
-        if delivery_branch == protected_base_branch:
+        if delivery_branch == protected_base_branch and stacked_on is None:
             fail("direct delivery to the protected base branch requires draft_pr")
         delivery = {"upstream": current_upstream, "remote": delivery_remote,
-                    "branch": delivery_branch, "protected_base_branch": protected_base_branch,
+                    "branch": current_branch if stacked_on is not None else delivery_branch,
+                    "protected_base_branch": protected_base_branch,
+                    **({"base_branch": protected_base_branch, "stacked_on": stacked_on} if stacked_on is not None else {}),
                     "lock_id": delivery_lock_id(
-            remote_destination(root, current_upstream).get("push_url"), remote_branch=delivery_branch
+            remote_destination(root, current_upstream).get("push_url"),
+            remote_branch=current_branch if stacked_on is not None else delivery_branch
         )}
     schema_version = 6 if forge is not None else 5
     worktree_details = {"id": worktree_id(root), "locator": {"root": "cycle_worktree", "path": "."},
@@ -8621,7 +8814,7 @@ def verify_discovery_import(root, record):
                 fail("Discovery import blob identity changed")
 
 
-def initiative_launch_plan(source, authority, receipt, plan, target, args, follow_up=None):
+def initiative_launch_plan(source, authority, receipt, plan, target, args, follow_up=None, stacked_on=None):
     result = initiative_import_plan(source, authority, receipt, plan, target, args)
     if getattr(args, "integration_mode", "inherit") != "inherit":
         result["integration_mode"] = args.integration_mode
@@ -8635,6 +8828,9 @@ def initiative_launch_plan(source, authority, receipt, plan, target, args, follo
     result["delivery_digest"] = initiative_delivery_digest(source, target, args, receipt)
     if follow_up is not None:
         result["follow_up"] = follow_up
+    if stacked_on is not None:
+        result["stacked_on"] = stacked_on
+        result["base_head"] = stacked_on["parent_head"]
     return result
 
 
@@ -8914,22 +9110,24 @@ def command_begin(args, *, auto_launch=None):
         return begin_registration(args, auto_launch=auto_launch)
 
 
-def begin_upstream(root, args, *, comparison_remote=None):
+def begin_upstream(root, args, *, comparison_remote=None, stacked_on=None):
     """Diagnose tracking without changing it or guessing a remote."""
     target = upstream(root)
     remote, remote_branch = configured_upstream(root)
     follow_up = args.follow_up_pr is not None
     expected_branch = branch(root) if follow_up else args.base_branch
+    allowed_branches = ({args.base_branch, stacked_on["parent_branch"]}
+                        if stacked_on is not None and not follow_up else {expected_branch})
     role = "published feature" if follow_up else "comparison base"
     expected_remote = comparison_remote or (remote if remote and remote != "." else None)
     expected = f"{expected_remote}/{expected_branch}" if expected_remote else f"a verified remote's {expected_branch} branch"
     remedy = "; verify the remote and set the task branch upstream before retrying"
     if not target or not remote or not remote_branch or remote == ".":
         fail(f"missing {role} upstream; expected {expected}{remedy}")
-    if ((comparison_remote is not None and (remote, remote_branch) != (comparison_remote, expected_branch))
+    if ((comparison_remote is not None and (remote != comparison_remote or remote_branch not in allowed_branches))
             or (follow_up and (remote_branch != expected_branch or remote_branch == args.base_branch))
             or (not follow_up and (args.delivery_intent == "draft_pr" or forgejo_selection(args) is not None)
-                and remote_branch != expected_branch)):
+                and remote_branch not in allowed_branches)):
         fail(f"wrong {role} upstream; expected {expected}{remedy}")
     return target, remote, remote_branch
 
@@ -9001,6 +9199,10 @@ def begin_registration(args, *, auto_launch=None):
         fail("context must be a simple bounded-context name")
     initiative_values = (args.initiative_manifest, args.initiative_slice, args.initiative_digest)
     follow_up_number = getattr(args, "follow_up_pr", None)
+    stacked_parent_id = getattr(args, "stacked_on", None)
+    if stacked_parent_id is not None and (follow_up_number is not None or auto_launch is not None):
+        fail("--stacked-on cannot be combined with --follow-up-pr or Initiative Auto")
+    stacked_on = resolve_stacked_parent(source, stacked_parent_id, args.base_branch) if stacked_parent_id is not None else None
     discovery_reuse = getattr(args, "discovery_approval", None)
     review_discovery = getattr(args, "review_discovery", False)
     if review_discovery or discovery_reuse is not None:
@@ -9071,7 +9273,8 @@ def begin_registration(args, *, auto_launch=None):
         initiative_source = repo_root(args.initiative_source) if args.initiative_source else source
         initiative = initiative_receipt(
             initiative_source / args.initiative_manifest, args.initiative_slice, initiative_source,
-            auto_waiting=auto_launch is not None or review_discovery)
+            auto_waiting=auto_launch is not None or review_discovery,
+            stacked_parent_slice=stacked_on["parent_slice_id"] if stacked_on is not None else None)
         initiative["manifest_path"] = args.initiative_manifest
         if initiative["manifest_digest"] != args.initiative_digest:
             fail("Initiative manifest changed after approval")
@@ -9141,7 +9344,7 @@ def begin_registration(args, *, auto_launch=None):
         if git(source, "check-ref-format", "--branch", args.base_branch, check=False).returncode:
             fail("invalid protected base branch")
         comparison_remote = "origin"
-    target, remote, remote_branch = begin_upstream(source, args, comparison_remote=comparison_remote)
+    target, remote, remote_branch = begin_upstream(source, args, comparison_remote=comparison_remote, stacked_on=stacked_on)
     normalize_begin_delivery(source, args, remote_branch)
     if plain_follow_up and not repository_equal(args.github_repository, args.expected_repository):
         fail("follow-up expected repository does not match the configured GitHub repository")
@@ -9173,7 +9376,7 @@ def begin_registration(args, *, auto_launch=None):
     discovery_scope = None
     auto_proof = None
     if initiative is not None:
-        launch_plan = initiative_launch_plan(source, initiative_source, initiative, plan, target, args, follow_up)
+        launch_plan = initiative_launch_plan(source, initiative_source, initiative, plan, target, args, follow_up, stacked_on)
         if auto_launch is not None:
             launch_plan["initiative_grant_digest"] = integration_lifecycle_owner().hex_value(auto_launch.grant_digest)
         if review_discovery or discovery_reuse is not None:
@@ -9200,7 +9403,7 @@ def begin_registration(args, *, auto_launch=None):
             auto_proof = auto_launch.verify_registration(source, launch_plan, launch_digest)
     elif getattr(args, "preflight", False) and follow_up is None:
         fail("launch preflight requires an Initiative")
-    elif ahead(source, target):
+    elif ahead(source, target) and stacked_on is None:
         fail("unknown commits are ahead of upstream; reconcile them before begin")
     elif getattr(args, "preflight", False):
         print(json.dumps(plain_follow_up_report(source, args, remote_branch, follow_up), sort_keys=True))
@@ -9260,7 +9463,8 @@ def begin_registration(args, *, auto_launch=None):
     worktree = source.resolve()
     if resolved_active_path(worktree, bindings=False).exists():
         fail("an active cycle already exists; inspect its native checkout before registration")
-    if git(source, "rev-parse", "HEAD").stdout.strip() != git(source, "rev-parse", target).stdout.strip():
+    expected_base = stacked_on["parent_head"] if stacked_on is not None else git(source, "rev-parse", target).stdout.strip()
+    if git(source, "rev-parse", "HEAD").stdout.strip() != expected_base:
         fail("registration requires a checkout at the configured upstream base")
     initiative_approval = None
     approved_comparison = None
@@ -9303,7 +9507,9 @@ def begin_registration(args, *, auto_launch=None):
         fresh_plan = read_plan(args.plan, args.expected_plan_digest)
         require_native_checkout(source, args)
         current = initiative_receipt(initiative_source / args.initiative_manifest,
-                                     args.initiative_slice, initiative_source, auto_waiting=auto_launch is not None)
+                                     args.initiative_slice, initiative_source,
+                                     auto_waiting=auto_launch is not None,
+                                     stacked_parent_slice=stacked_on["parent_slice_id"] if stacked_on is not None else None)
         current["manifest_path"] = args.initiative_manifest
         require_repository_home(source, initiative["repository"])
         require_repository_home(initiative_source, initiative["coordinator_repository"])
@@ -9328,7 +9534,7 @@ def begin_registration(args, *, auto_launch=None):
             fetch_github_branch(source, remote, current_url, args.base_branch, delivery_env)
             if git(source, "rev-parse", f"refs/remotes/{remote}/{args.base_branch}").stdout.strip() != fresh_follow_up["observed_base"]:
                 fail("follow-up default changed during confirmation")
-        fresh_launch = initiative_launch_plan(source, initiative_source, current, fresh_plan, target, args, fresh_follow_up)
+        fresh_launch = initiative_launch_plan(source, initiative_source, current, fresh_plan, target, args, fresh_follow_up, stacked_on)
         if auto_launch is not None:
             auto_launch.verify_scope(source, initiative_source, args.initiative_manifest, current, args.base_branch)
             fresh_launch["initiative_grant_digest"] = integration_lifecycle_owner().hex_value(auto_launch.grant_digest)
@@ -9389,7 +9595,7 @@ def begin_registration(args, *, auto_launch=None):
                           discovery_import=discovery_import, initiative=initiative,
                           initiative_approval=initiative_approval, follow_up=follow_up,
                           auto_base=launch_plan["base_head"] if auto_launch is not None else None,
-                          approved_comparison=approved_comparison)
+                          approved_comparison=approved_comparison, stacked_on=stacked_on)
     print(json.dumps({
         "cycle_id": record["cycle_id"], "branch": branch_name,
         "worktree": str(worktree), "upstream": target,
@@ -24154,17 +24360,31 @@ def validate_follow_up_lineage(root, record, target_head):
 
 
 def github_environment(account):
-    lookup_env = {key: value for key, value in os.environ.items()
-                  if key not in {"GH_TOKEN", "GITHUB_TOKEN"}}
-    result = subprocess.run(
-        ["gh", "auth", "token", "--hostname", "github.com", "--user", account],
-        text=True, capture_output=True, env=lookup_env,
-    )
-    token = result.stdout.strip()
-    if result.returncode or not token:
-        fail(result.stderr.strip() or f"GitHub account is not authenticated: {account}")
+    bound = GITHUB_SERVICE_CREDENTIALS.get()
+    if bound is not None:
+        from integration_coordinator.initiative_service import GITHUB_CREDENTIAL_ROLES
+        # A pilot controller authenticates with its non-administrative writer credential only.
+        token = bound.token(GITHUB_CREDENTIAL_ROLES[0])
+    else:
+        lookup_env = {key: value for key, value in os.environ.items()
+                      if key not in {"GH_TOKEN", "GITHUB_TOKEN"}}
+        result = subprocess.run(
+            ["gh", "auth", "token", "--hostname", "github.com", "--user", account],
+            text=True, capture_output=True, env=lookup_env,
+        )
+        token = result.stdout.strip()
+        if result.returncode or not token:
+            fail(result.stderr.strip() or f"GitHub account is not authenticated: {account}")
     env = {**os.environ, "GH_TOKEN": token, "GIT_TERMINAL_PROMPT": "0",
            "GCM_INTERACTIVE": "Never"}
+    # No child of the lifecycle owner inherits where a service keeps its credentials.
+    withheld = FORGEJO_CREDENTIAL_LOCATORS
+    if bound is not None:
+        # A bound controller leaves exactly one credential in reach and no gh verbose
+        # output, because a failing child's own standard error is surfaced verbatim.
+        withheld += ("GITHUB_TOKEN", "GH_DEBUG")
+    for key in withheld:
+        env.pop(key, None)
     for key in tuple(env):
         if (key in {"GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_CURL_VERBOSE"}
                 or re.fullmatch(r"GIT_CONFIG_(?:KEY|VALUE)_\d+", key)
@@ -24270,6 +24490,15 @@ def deliver_draft_pr(root, record, env=None, publication=None):
     github = delivery["github"]
     env = env or github_environment(github["account"])
     follow_up = validate_follow_up(root, record)
+    stacked_on = validate_stacked_on(root, record)
+    pr_base_branch = delivery["base_branch"]
+    if stacked_on is not None and delivery.get("upstream") == f"{delivery['remote']}/{stacked_on['parent_branch']}":
+        parent_open = github_json(
+            root, env, "pr", "list", "--repo", github["repository"],
+            "--head", stacked_on["parent_branch"], "--state", "open", "--limit", "5", "--json", "number",
+        )
+        if isinstance(parent_open, list) and parent_open:
+            pr_base_branch = stacked_on["parent_branch"]
     mode = publication.mode if publication else integration_publication_mode(root, record)
     ready = mode in {"pr", "ordinary", "admin"}
     if follow_up is not None:
@@ -24307,7 +24536,7 @@ def deliver_draft_pr(root, record, env=None, publication=None):
         title = f"{record['cycle_id']}: {record['context']} improvement"
         body = "Automated DBSCTR improvement. Human review and merge are required."
         command = ["gh", "pr", "create", "--repo", github["repository"],
-            "--base", delivery["base_branch"], "--head", head, "--title", title, "--body", body]
+            "--base", pr_base_branch, "--head", head, "--title", title, "--body", body]
         if not ready:
             command.append("--draft")
         with publication.claim("create") if publication else contextlib.nullcontext() as before_issue:
@@ -24330,7 +24559,7 @@ def deliver_draft_pr(root, record, env=None, publication=None):
                 or pull_request.get("url") != f"https://github.com/{github['repository']}/pull/{pull_request.get('number')}"):
             fail("publication pull request has a different repository, identity or head")
     if (not isinstance(pull_request, dict) or pull_request.get("state") != "OPEN"
-            or pull_request.get("baseRefName") != delivery["base_branch"]
+            or pull_request.get("baseRefName") not in {pr_base_branch, delivery["base_branch"]}
             or pull_request.get("headRefName") != delivery["branch"]
             or not isinstance(pull_request.get("headRepositoryOwner"), dict)
             or pull_request["headRepositoryOwner"].get("login") != owner
@@ -25083,6 +25312,7 @@ def command_batch_publish(args):
 # in-process caller supplies the ordered members, policy, check plan and evidence
 # gate; an absent gate is unavailable before any admission, trial merge or provider.
 BATCH_CLAIM_RECORD = 1024 * 1024
+CLAIM_CHECKPOINT_VERSION = 2
 CLAIM_OUTCOMES = ("landed", "not_issued", "not_applied", "failed", "invalidated")
 
 
@@ -25172,6 +25402,12 @@ CLAIM_QUALIFICATION = {
 CLAIM_BINDING = {name: CLAIM_QUALIFICATION[name] for name in (
     "claim_digest", "generation", "position", "landing_ref", "base", "head", "tested_oid",
     "tested_parents", "plan_digest")}
+CLAIM_CANDIDATE = {"schema_version": claim_version, **CLAIM_BINDING, "tested_tree": claim_oid,
+                   "member_preview_digest": claim_digest}
+# Written before the candidate record and kept in its own directory: a pair that is replaced or
+# lost as a whole then disagrees with it.
+CLAIM_WITNESS = {"schema_version": claim_version, "claim_digest": claim_digest, "generation": claim_positive,
+                 "position": claim_count, "tested_oid": claim_oid, "tested_tree": claim_oid}
 CLAIM_OBSERVATION = {**CLAIM_CHECK, "current_run_id": claim_positive, "current_attempt": claim_positive}
 CLAIM_AUTHORIZATION = {
     "schema_version": claim_version, "claim_digest": claim_digest, "generation": claim_positive,
@@ -25188,7 +25424,8 @@ CLAIM_MARKER = {
     "batch_id": claim_batch, "generation": claim_positive, "claim_digest": claim_digest,
 }
 CLAIM_CHECKPOINT = {
-    "schema_version": claim_version, "repository": claim_text, "common_dir": claim_path,
+    "schema_version": lambda value: type(value) is int and value in (1, 2),
+    "repository": claim_text, "common_dir": claim_path,
     "batch_id": claim_batch, "worktree": claim_path, "landing_ref": claim_ref,
     "reference_base": claim_oid, "initial_tip": claim_oid, "start_count": claim_count,
     "generation": claim_positive, "members": (1, 32, {"ref": claim_source, "head": claim_oid}),
@@ -25236,23 +25473,32 @@ def batch_claim_digest_record(root, path, rule, label):
     return record
 
 
+def batch_claim_names(root, directory, label):
+    """Sorted record names; a store that cannot be listed is never treated as empty."""
+    managed_directory(root, directory)
+    if directory.lstat().st_mode & 0o077:
+        fail(f"claim {label} directory is unsafe")
+    try:
+        return sorted(name for name in os.listdir(directory) if name.endswith(".json"))
+    except OSError:
+        fail(f"claim {label} directory is unreadable")
+
+
 def batch_claim_records(root, directory, rule, label):
     """Every record of one kind in a deterministic order; an unsafe store is never skipped."""
     if not os.path.lexists(directory):
         return []
-    managed_directory(root, directory)
-    return [batch_claim_digest_record(root, path, rule, label)
-            for path in sorted(directory.glob("*.json"))]
+    return [batch_claim_digest_record(root, directory / name, rule, label)
+            for name in batch_claim_names(root, directory, label)]
 
 
 def batch_claim_markers(root):
-    """Every exclusive source marker in this Git common directory."""
+    """Every exclusive source marker in this Git common directory; a store that cannot be listed fails."""
     directory = cycle_dir(root) / "batches" / "claims" / "markers"
     if not os.path.lexists(directory):
         return []
-    managed_directory(root, directory)
-    return [batch_claim_load(root, path, CLAIM_MARKER, "marker")
-            for path in sorted(directory.glob("*.json"))]
+    return [batch_claim_load(root, directory / name, CLAIM_MARKER, "marker")
+            for name in batch_claim_names(root, directory, "marker")]
 
 
 def batch_claim_checkpoint(root, value):
@@ -25260,6 +25506,7 @@ def batch_claim_checkpoint(root, value):
             / f"{value['generation']}.json")
     checkpoint = batch_claim_load(root, path, CLAIM_CHECKPOINT, "checkpoint")
     if (continuation_digest(checkpoint) != value["claim_digest"]
+            or checkpoint["generation"] != value["generation"]
             or checkpoint["batch_id"] != value["batch_id"]
             or checkpoint["worktree"] != value["worktree"]
             or checkpoint["landing_ref"] != f"refs/heads/{value['branch']}"
@@ -25268,6 +25515,17 @@ def batch_claim_checkpoint(root, value):
             or checkpoint["common_dir"] != str(common_git_dir(root).resolve())
             or not 0 <= len(value["sources"]) - checkpoint["start_count"] <= len(checkpoint["members"])):
         fail("claim checkpoint does not match its batch record")
+    if checkpoint["schema_version"] == 2:
+        start = checkpoint["start_count"]
+        if not all(isinstance(item, dict) and set(item) == {"branch", "sha", "merge"} for item in value["sources"]):
+            fail("claim checkpoint source prefix is invalid")
+        initial = value["sources"][start - 1]["merge"] if start else value["base"]
+        sources = [[item["ref"].removeprefix("refs/heads/"), item["head"]] for item in checkpoint["members"]]
+        prefix = [[item["branch"], item["sha"]] for item in value["sources"][start:]]
+        if (checkpoint["initial_tip"] != initial
+                or checkpoint["preview_digest"] != batch_claim_preview(root, value, value["base"], initial, sources)
+                or prefix != sources[:len(prefix)]):
+            fail("claim checkpoint does not match its preview or source prefix")
     return checkpoint
 
 
@@ -25341,21 +25599,73 @@ def batch_claim_release_all(root, checkpoint, exposed=True):
         batch_claim_release(root, checkpoint, batch_claim_marker(checkpoint, member), exposed)
 
 
+def batch_claim_ref_file_unsafe(details):
+    """Git writes a ref file as 0666 less the caller's umask, so group write for the owner's own
+    group is its normal mode on a login shell. World write, a foreign owner or group, another
+    link, or anything but a regular file is not storage this owner accepts."""
+    return bool(not stat.S_ISREG(details.st_mode) or details.st_nlink != 1
+                or details.st_uid != os.getuid() or details.st_mode & 0o002
+                or details.st_mode & 0o020 and details.st_gid != os.getgid())
+
+
+def batch_claim_pin(root, ref):
+    """Where a retention ref lives: 'absent', 'loose' or 'packed'. Unsafe storage fails.
+
+    Unlike for-each-ref, show-ref --exists tells absence from a dangling symref or a broken
+    ref. Git's own dangling symrefs are custody to hold; a symlink, a directory or an extra
+    link at the loose path is not storage this owner accepts.
+    """
+    common = common_git_dir(root)
+    loose, current = None, common
+    for part in PurePosixPath(ref).parts:
+        current = current / part
+        try:
+            details = current.lstat()
+        except FileNotFoundError:
+            break
+        if current == common / ref:
+            loose = details
+            break
+        if stat.S_ISLNK(details.st_mode) or not stat.S_ISDIR(details.st_mode) or details.st_uid != os.getuid():
+            fail("claim candidate ref storage is unsafe")
+    with local_completion_git_context():
+        present = git(root, "show-ref", "--exists", ref, check=False).returncode != 2
+    packed = common / "packed-refs"
+    if present and loose is None and os.path.lexists(packed):
+        loose = packed.lstat()  # A packed ref lives in one owner-held, unshared file.
+    if loose is not None and batch_claim_ref_file_unsafe(loose):
+        fail("claim candidate ref storage is unsafe")
+    return "absent" if not present else "loose" if os.path.lexists(common / ref) else "packed"
+
+
+def batch_claim_selection(root, claims, claim, members):
+    """Any trace of a candidate for one claim: a store directory, or a ref at any position."""
+    if any(os.path.lexists(claims / kind / claim) for kind in ("candidates", "selections")):
+        return True
+    with local_completion_git_context():
+        return any(git(root, "show-ref", "--exists", f"refs/dbsctr/batch-candidates/{claim}/{position}",
+                       check=False).returncode != 2 for position in range(members))
+
+
 def batch_claim_unwind(root, value):
     """Release markers of a newer generation that was never exposed or issued any effect."""
     claims = batch_claim_root(root, value["batch_id"])
     directory = claims / "checkpoints"
     if not os.path.lexists(directory):
         return
-    managed_directory(root, directory)
-    for path in sorted(directory.glob("*.json")):
-        if re.fullmatch(r"[1-9][0-9]*", path.stem) is None:
+    for name in batch_claim_names(root, directory, "checkpoint"):
+        if re.fullmatch(r"[1-9][0-9]*", name.removesuffix(".json")) is None:
             fail("claim checkpoint name is invalid")
-        if int(path.stem) <= value.get("generation", 0):
+        if int(name[:-5]) <= value.get("generation", 0):
             continue  # The record already names this generation, so it was exposed.
-        checkpoint = batch_claim_load(root, path, CLAIM_CHECKPOINT, "checkpoint")
+        checkpoint = batch_claim_load(root, directory / name, CLAIM_CHECKPOINT, "checkpoint")
+        claim = continuation_digest(checkpoint)
+        # Even one half of a selection at any position proves this was more than an interrupted acquisition.
+        if checkpoint["schema_version"] == 2 and batch_claim_selection(
+                root, claims, claim, len(checkpoint["members"])):
+            fail("unexposed claim has candidate custody")
         if checkpoint["batch_id"] != value["batch_id"] or any(
-                record["claim_digest"] == continuation_digest(checkpoint)
+                record["claim_digest"] == claim
                 for kind, rule in CLAIM_KINDS.items()
                 for record in batch_claim_records(root, claims / kind, rule, kind[:-1])):
             fail("unexposed claim has effect records")
@@ -25365,14 +25675,22 @@ def batch_claim_unwind(root, value):
 def batch_claim_integrated(root):
     """Branches listed by any batch record. An unreadable record hides integrated work."""
     integrated = set()
-    for path in (cycle_dir(root) / "batches").glob("*.json"):
+    directory = cycle_dir(root) / "batches"
+    if not os.path.lexists(directory):
+        return integrated
+    try:
+        # A directory that cannot be listed is not empty: readiness must never infer that nothing landed.
+        names = sorted(name for name in os.listdir(directory) if name.endswith(".json"))
+    except OSError:
+        fail("batch record directory is unreadable; integrated sources are unknown")
+    for name in names:
         try:
             branches = [item["branch"] for item in json.loads(
-                amendment_read(root, path), object_pairs_hook=no_duplicate_keys)["sources"]]
+                amendment_read(root, directory / name), object_pairs_hook=no_duplicate_keys)["sources"]]
         except (ContinuationError, OSError, UnicodeDecodeError, ValueError, TypeError, KeyError,
                 RecursionError):
             fail("batch record is unreadable; integrated sources are unknown")
-        if not all(isinstance(name, str) for name in branches):
+        if not all(isinstance(branch, str) for branch in branches):
             fail("batch record is unreadable; integrated sources are unknown")
         integrated.update(branches)
     return integrated
@@ -25448,7 +25766,7 @@ def batch_claim_plan(plan, policy):
     return digests
 
 
-def batch_claim_freeze(root, identifier, members, policy, plan):
+def batch_claim_freeze_in_view(root, identifier, members, policy, plan):
     """Freeze one ordered selection after a clean full trial; later work waits for the next claim."""
     plan_digest, policy_digest = batch_claim_plan(plan, policy)
     if not claim_valid(members, (1, 32, {"ref": claim_source, "head": claim_oid})) or len(
@@ -25485,21 +25803,18 @@ def batch_claim_freeze(root, identifier, members, policy, plan):
         preview_batch_merges(root, identifier, tip, source_heads)
         batch_graphify_admission(root, value, source_heads)
         directory = claims / "checkpoints"
-        if os.path.lexists(directory):
-            managed_directory(root, directory)
-            generations = [path.stem for path in directory.glob("*.json")]
-        else:
-            generations = []
+        generations = ([name.removesuffix(".json") for name in batch_claim_names(root, directory, "checkpoint")]
+                       if os.path.lexists(directory) else [])
         if any(re.fullmatch(r"[1-9][0-9]*", name) is None for name in generations):
             fail("claim checkpoint name is invalid")
         checkpoint = {
-            "schema_version": 1, "repository": value["github"]["repository"].casefold(),
+            "schema_version": CLAIM_CHECKPOINT_VERSION, "repository": value["github"]["repository"].casefold(),
             "common_dir": str(common_git_dir(root).resolve()), "batch_id": identifier,
             "worktree": value["worktree"], "landing_ref": f"refs/heads/{value['branch']}",
             "reference_base": value["base"], "initial_tip": tip, "start_count": len(value["sources"]),
             "generation": max(map(int, generations), default=0) + 1, "members": members,
             "policy_digest": policy_digest, "plan_digest": plan_digest,
-            "preview_digest": batch_preview_digest(root, value, value["base"], tip,
+            "preview_digest": batch_claim_preview(root, value, value["base"], tip,
                                                    [[name, sha] for name, sha, _ in source_heads]),
         }
         batch_claim_store(root, directory / f"{checkpoint['generation']}.json", checkpoint)
@@ -25522,6 +25837,12 @@ def batch_claim_freeze(root, identifier, members, policy, plan):
                 "preview_digest": checkpoint["preview_digest"]}
 
 
+def batch_claim_freeze(root, identifier, members, policy, plan):
+    """Freeze under the raw Git view that later polls, the writer and recovery all use."""
+    with batch_claim_git_context():
+        return batch_claim_freeze_in_view(root, identifier, members, policy, plan)
+
+
 def batch_claim_close(root, checkpoint, position, outcome, reason, tip):
     """Close an open claim before any further effect and release its sources after settlement."""
     resolution = {"schema_version": 1, "claim_digest": continuation_digest(checkpoint),
@@ -25532,6 +25853,126 @@ def batch_claim_close(root, checkpoint, position, outcome, reason, tip):
     batch_claim_release_all(root, checkpoint)
     return {"batch_id": checkpoint["batch_id"], "generation": checkpoint["generation"], "status": "closed",
             "outcome": outcome, "reason": reason, "position": position}
+
+
+def batch_claim_preview(root, value, base, tip, sources):
+    """The preview digest; an origin remote that cannot be read is unknown, not a confirmed mismatch."""
+    if git(root, "remote", "get-url", "origin", check=False).returncode:
+        raise ClaimSourceUnavailable("claim origin remote is unavailable")
+    return batch_preview_digest(root, value, base, tip, sources)
+
+
+def batch_claim_commit_hash(root, oid):
+    """Hash of the raw commit bytes in the repository's object format; None when unreadable."""
+    with local_completion_git_context():
+        child = subprocess.Popen(["git", "cat-file", "commit", oid], cwd=root, env=git_environment(INSPECT_ENV),
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 start_new_session=True)
+        output, errors = preservation_output(child, limit=1024 * 1024, timeout=5)
+        if child.returncode or errors.strip():
+            return None
+        algorithm = lineage_git(root, "rev-parse", "--show-object-format").strip()
+    if algorithm not in ("sha1", "sha256"):
+        return None
+    return hashlib.new(algorithm, b"commit %d\0" % len(output) + output).hexdigest()
+
+
+def batch_claim_candidate(root, value, checkpoint, position, *, trial_heads=None, expected_oid=None,
+                          retained=False, previewed=True):
+    """Read and verify the selection at one position.
+
+    The current position may build a missing pair from admitted trial heads. An earlier
+    position must already be complete, and any surviving record at this position forbids a
+    rebuild. The one-member preview needs the origin remote; a caller that could not read
+    it verifies everything else and confirms no drift.
+    """
+    member = checkpoint["members"][position]
+    source, head = member["ref"].removeprefix("refs/heads/"), member["head"]
+    claim = value["claim_digest"]
+    index = checkpoint["start_count"] + position
+    tip = value["sources"][index - 1]["merge"] if index else value["base"]
+    preview = (batch_claim_preview(root, value, value["base"], tip, [[source, head]]) if previewed else None)
+    binding = {"claim_digest": claim, "generation": value["generation"], "position": position,
+               "landing_ref": checkpoint["landing_ref"], "base": tip, "head": head,
+               "tested_parents": [tip, head], "plan_digest": checkpoint["plan_digest"]}
+
+    if checkpoint["schema_version"] == 1:
+        # Historical callers qualified a single trial and recovered without a retention ref.
+        if expected_oid is None:
+            if trial_heads is None:
+                return None
+            expected_oid, _entries = preview_batch_merges(root, value["batch_id"], tip, trial_heads)
+        return {**binding, "tested_oid": expected_oid}, preview
+
+    claims = batch_claim_root(root, value["batch_id"])
+    directory, witnesses = claims / "candidates" / claim, claims / "selections" / claim
+    path, ref = directory / f"{position}.json", f"refs/dbsctr/batch-candidates/{claim}/{position}"
+    witness = witnesses / f"{position}.json"
+    # Surviving records at this position, settled or not, still name the object that was selected.
+    prior = [item for item in batch_claim_records(
+        root, claims / "qualifications", CLAIM_QUALIFICATION, "qualification")
+        if item["claim_digest"] == claim and item["position"] == position]
+    linked = [item for item in batch_claim_records(
+        root, claims / "authorizations", CLAIM_AUTHORIZATION, "authorization")
+        if item["claim_digest"] == claim and item["position"] == position]
+    state = batch_claim_pin(root, ref)
+    selected, attested = os.path.lexists(path), os.path.lexists(witness)
+    if not selected:
+        if (retained or expected_oid is not None or prior or linked or state != "absent" or attested
+                or (index == checkpoint["start_count"] and (os.path.lexists(directory) or os.path.lexists(witnesses)))):
+            fail("claim candidate retention is incomplete")
+        if trial_heads is None:
+            return None
+        expected_oid, _entries = preview_batch_merges(root, value["batch_id"], tip, trial_heads)
+        with local_completion_git_context():
+            tree = lineage_git(root, "rev-parse", "--verify", expected_oid + "^{tree}").strip()
+        # Durable order of a first selection: its witness, then the record, then the ref.
+        for item in (claims / "selections", witnesses, claims / "candidates", directory):
+            created = not os.path.lexists(item)
+            managed_directory(root, item, create=True)
+            if created:
+                os.chmod(item, 0o700)  # Owner-only storage never depends on the caller's umask.
+        batch_claim_store(root, witness, {"schema_version": 1, "claim_digest": claim,
+                                          "generation": value["generation"], "position": position,
+                                          "tested_oid": expected_oid, "tested_tree": tree})
+        batch_claim_store(root, path, {"schema_version": 1, **binding, "tested_oid": expected_oid,
+                                       "tested_tree": tree, "member_preview_digest": preview})
+        with local_completion_git_context():
+            lineage_git(root, "update-ref", "--no-deref", ref, expected_oid, "0" * len(expected_oid))
+        selected, attested = os.path.lexists(path), os.path.lexists(witness)
+    for item in (claims / "selections", witnesses, claims / "candidates", directory):
+        if os.path.lexists(item) and item.lstat().st_mode & 0o077:
+            fail("claim candidate directory is unsafe")
+    record = batch_claim_load(root, path, CLAIM_CANDIDATE, "candidate")
+    oid, tree = record["tested_oid"], record["tested_tree"]
+    if not attested:
+        fail("claim candidate retention is incomplete")  # The witness is written first; a lone record was replaced.
+    proof = batch_claim_load(root, witness, CLAIM_WITNESS, "selection witness")
+    if any(proof[name] != record[name] for name in CLAIM_WITNESS if name != "schema_version"):
+        fail("claim candidate does not match its selection witness")
+    request = {**binding, "tested_oid": oid}
+    if ((expected_oid is not None and oid != expected_oid)
+            or (previewed and record["member_preview_digest"] != preview)
+            or any(record[key] != item for key, item in binding.items())
+            or any({key: item[key] for key in CLAIM_BINDING} != request for item in prior)
+            or any(item["candidate"] != oid for item in linked)):
+        fail("claim candidate does not match the frozen member")
+    # Both halves are read back on every call. The ref must name a commit whose raw bytes hash
+    # to that name, with the recorded tree and ordered parents, and no replacement object.
+    try:
+        with local_completion_git_context():
+            fields = "%(refname) %(objectname) %(objecttype) %(symref) %(tree) %(parent)"
+            actual = lineage_git(root, "for-each-ref", "--format=" + fields, ref).split()
+            replacements = lineage_git(root, "for-each-ref", "--format=%(refname)", "refs/replace/").split()
+            valid = (actual == [ref, oid, "commit", tree, tip, head]
+                     and lineage_git(root, "cat-file", "-t", tree).strip() == "tree"
+                     and f"refs/replace/{oid}" not in replacements
+                     and batch_claim_commit_hash(root, oid) == oid)
+    except RuntimeError:
+        valid = False
+    if not valid:
+        fail("claim candidate retention ref or commit is invalid")
+    return request, preview
 
 
 def batch_claim_settle(root, path, value, checkpoint):
@@ -25556,6 +25997,16 @@ def batch_claim_settle(root, path, value, checkpoint):
         return [item for item in resolutions
                 if item["authorization_digest"] == continuation_digest(authorization)]
 
+    def verify_candidate(old, authorization):
+        qualification = batch_claim_digest_record(
+            root, claims / "qualifications" / f"{authorization['qualification_digest']}.json",
+            CLAIM_QUALIFICATION, "qualification")
+        binding, preview = batch_claim_candidate(root, old, checkpoint, authorization["position"],
+                                                 expected_oid=authorization["candidate"])
+        if (authorization["member_preview_digest"] != preview
+                or {name: qualification[name] for name in CLAIM_BINDING} != binding):
+            fail("claim intent, authorization or qualification do not match")
+
     if os.path.lexists(pending):
         # An intent, a seal or a matching tip alone proves nothing without its authorization.
         intent = batch_read_pending(root, pending, value)
@@ -25565,9 +26016,6 @@ def batch_claim_settle(root, path, value, checkpoint):
         if len(matches) != 1 or len(settled(matches[0])) > 1:
             fail("claim intent has no single matching authorization")
         authorization = matches[0]
-        qualification = batch_claim_digest_record(
-            root, claims / "qualifications" / f"{authorization['qualification_digest']}.json",
-            CLAIM_QUALIFICATION, "qualification")
         if authorization["position"] >= len(checkpoint["members"]):
             fail("claim authorization position is outside the frozen members")
         member = checkpoint["members"][authorization["position"]]
@@ -25582,15 +26030,9 @@ def batch_claim_settle(root, path, value, checkpoint):
                              "merge": authorization["candidate"]}
                 or {name: item for name, item in new.items() if name not in unchanged}
                 != {name: item for name, item in old.items() if name not in unchanged}
-                or authorization["member_preview_digest"] != intent["body"]["preview"]
-                or {name: qualification[name] for name in CLAIM_BINDING} != {
-                    "claim_digest": claim, "generation": value["generation"],
-                    "position": authorization["position"], "landing_ref": checkpoint["landing_ref"],
-                    "base": batch_source_tip(old), "head": member["head"],
-                    "tested_oid": authorization["candidate"],
-                    "tested_parents": [batch_source_tip(old), member["head"]],
-                    "plan_digest": checkpoint["plan_digest"]}):
+                or authorization["member_preview_digest"] != intent["body"]["preview"]):
             fail("claim intent, authorization or qualification do not match")
+        verify_candidate(old, authorization)
         status, _record, _intent = batch_pending_outcome(root, path, pending, value, worktree)
         if status == "not_applied":
             resolve(authorization, status, batch_source_tip(old), "writer_exited_without_effect")
@@ -25599,9 +26041,10 @@ def batch_claim_settle(root, path, value, checkpoint):
         batch_finish_intent(pending)
         return status
     unresolved = [item for item in authorizations if not settled(item)]
+    position = len(value["sources"]) - checkpoint["start_count"]
     if (len(unresolved) > 1
-            or any(item["generation"] != value["generation"] or item["position"] != len(
-                value["sources"]) - checkpoint["start_count"] for item in unresolved)):
+            or any(item["generation"] != value["generation"] or item["position"] != position
+                   or position >= len(checkpoint["members"]) for item in unresolved)):
         fail("claim authorization has no matching outcome")
     if os.path.lexists(batch_drained_path(pending)):
         if unresolved:
@@ -25612,6 +26055,8 @@ def batch_claim_settle(root, path, value, checkpoint):
     if not unresolved:
         return None
     validate_batch_tip(worktree, value)
+    if checkpoint["schema_version"] == 2:
+        verify_candidate(value, unresolved[0])
     resolve(unresolved[0], "not_issued", batch_source_tip(value), "authorization_without_intent")
     return "not_issued"
 
@@ -25697,109 +26142,155 @@ def batch_claim_hold(identifier, position):
     return {"batch_id": identifier, "status": "unavailable", "position": position, "reason": "fetch_failed"}
 
 
+def batch_claim_position(root, value):
+    """The member position of an open claim, read from its checkpoint without the origin remote."""
+    checkpoint = batch_claim_load(root, batch_claim_root(root, value["batch_id"]) / "checkpoints"
+                                  / f"{value['generation']}.json", CLAIM_CHECKPOINT, "checkpoint")
+    return len(value["sources"]) - checkpoint["start_count"]
+
+
 def batch_claim_land(root, identifier, policy, plan, gate):
-    """Settle any outstanding member, then land at most one exact tested merge."""
+    """Settle any outstanding member, then land at most one exact tested merge.
+
+    Every Git call runs under one raw view. An origin remote that cannot be read is an
+    outage, never a confirmed change: the same member waits, as the older helpers answer,
+    and the answer names that member like every fetch-outage answer.
+    """
+    with batch_claim_git_context():
+        return batch_claim_land_in_view(root, identifier, policy, plan, gate)
+
+
+def batch_claim_land_in_view(root, identifier, policy, plan, gate):
+    """One landing attempt under the claim's raw Git view.
+
+    An origin remote that cannot be read is answered while the batch lock is still held, from the batch
+    record this attempt loaded: the member that waited when the origin failed, which no landing by another
+    poller afterwards can change.
+    """
     plan_digest, policy_digest = batch_claim_plan(plan, policy)
     with batch_lock(root, identifier) as descriptor:
         path, value = load_batch(root, identifier)
         if not batch_claimed(value):
             fail("batch has no frozen claim")
-        checkpoint = batch_claim_checkpoint(root, value)
-        claims = batch_claim_root(root, identifier)
-        worktree = Path(value["worktree"])
-        if not worktree.is_dir() or branch(worktree) != value["branch"] or status_paths(worktree):
-            fail("batch worktree is missing, dirty, or not on its owned branch")
-        if os.path.lexists(batch_intent_path(path)) or batch_claim_state(root, value, checkpoint)["status"] != "closed":
-            batch_claim_guard(root, worktree, value, checkpoint)
-        recovery = batch_claim_settle(root, path, value, checkpoint)
-        if recovery is not None:
-            value = load_batch(root, identifier)[1]
+        try:
+            checkpoint = batch_claim_checkpoint(root, value)
+            claims = batch_claim_root(root, identifier)
+            worktree = Path(value["worktree"])
+            if not worktree.is_dir() or branch(worktree) != value["branch"] or status_paths(worktree):
+                fail("batch worktree is missing, dirty, or not on its owned branch")
+            if os.path.lexists(batch_intent_path(path)) or batch_claim_state(root, value, checkpoint)["status"] != "closed":
+                batch_claim_guard(root, worktree, value, checkpoint)
+            recovery = batch_claim_settle(root, path, value, checkpoint)
+            if recovery is not None:
+                value = load_batch(root, identifier)[1]
+                state = batch_claim_state(root, value, checkpoint)
+                if state["status"] == "closed":
+                    batch_claim_release_all(root, checkpoint)
+                return {"batch_id": identifier, "generation": value["generation"], "status": "recovered",
+                        "recovery": recovery, "claim": state["status"]}
             state = batch_claim_state(root, value, checkpoint)
+            position = state["position"]
             if state["status"] == "closed":
                 batch_claim_release_all(root, checkpoint)
-            return {"batch_id": identifier, "generation": value["generation"], "status": "recovered",
-                    "recovery": recovery, "claim": state["status"]}
-        state = batch_claim_state(root, value, checkpoint)
-        position = state["position"]
-        if state["status"] == "closed":
-            batch_claim_release_all(root, checkpoint)
-            return {"batch_id": identifier, "generation": value["generation"], **state}
-        if gate is None:
-            # Unqualified input is unavailable before admitting work or touching a provider.
-            return {"batch_id": identifier, "status": "unavailable"}
-        if (checkpoint["policy_digest"] != policy_digest or checkpoint["plan_digest"] != plan_digest):
-            fail("claim policy or check plan changed")
-        member = checkpoint["members"][position]
-        batch_claim_guard(root, worktree, value, checkpoint)
-        reason, record = batch_claim_drift(root, worktree, value, checkpoint, position)
-        tip = batch_source_tip(value)
-        if reason == "fetch_failed":
-            return batch_claim_hold(identifier, position)
-        if reason is not None:
-            # Reconcile first, then close: an outside advance is never an owned result.
-            return batch_claim_close(root, checkpoint, position, "invalidated", reason, tip)
-        validate_batch_tip(worktree, value)
-        heads = [(member["ref"].removeprefix("refs/heads/"), member["head"], record)]
-        try:
-            candidate, entries = preview_batch_merges(root, identifier, tip, heads)
-        except BatchTrialConflict:
-            return batch_claim_close(root, checkpoint, position, "failed", "conflict", tip)
-        incoming = batch_graphify_admission(root, value, heads)
-        request = {
-            "claim_digest": value["claim_digest"], "generation": value["generation"], "position": position,
-            "landing_ref": checkpoint["landing_ref"], "base": tip, "head": member["head"],
-            "tested_oid": candidate, "tested_parents": [tip, member["head"]], "plan_digest": plan_digest,
-        }
-        try:
-            reply = gate(json.loads(json.dumps(request)), json.loads(json.dumps(plan)))
-        except Exception:
-            # An injected producer port: unreadable evidence is unknown, never a failure.
-            reply = None
-        decision, qualification = batch_claim_decision(request, plan, reply)
-        if decision not in ("qualified", "failed"):
-            # Stale, pending or missing evidence waits without spending a repair.
-            return {"batch_id": identifier, "status": decision, "position": position}
-        # A slow producer returns to a changed world: act only on what was just rechecked.
-        batch_claim_guard(root, worktree, value, checkpoint)
-        reason, _record = batch_claim_drift(root, worktree, value, checkpoint, position)
-        if reason == "fetch_failed":
-            return batch_claim_hold(identifier, position)
-        if reason is not None:
-            return batch_claim_close(root, checkpoint, position, "invalidated", reason, tip)
-        if decision == "failed":
-            return batch_claim_close(root, checkpoint, position, "failed", "check_failed", tip)
-        batch_claim_store(root, claims / "qualifications" / f"{continuation_digest(qualification)}.json",
-                          qualification)
-        proposed = {**value, "sources": [*value["sources"], *entries], "graphify": incoming,
-                    "graphify_policy_set": True, "updated_at": now()}
-        intent = {
-            "schema": 1, "common_dir": str(common_git_dir(root).resolve()), "old": value,
-            "new": proposed, "preview": batch_preview_digest(root, value, value["base"], tip,
-                                                             [head[:2] for head in heads]),
-            "nonce": os.urandom(32).hex(),
-        }
-        envelope = {"body": intent, "digest": continuation_digest(intent)}
-        if len(json.dumps(envelope, sort_keys=True, separators=(",", ":")).encode()) + 1 > 1024 * 1024:
-            fail("batch recovery intent is too large")
-        authorization = {
-            "schema_version": 1, "claim_digest": value["claim_digest"], "generation": value["generation"],
-            "position": position, "candidate": candidate, "member_preview_digest": intent["preview"],
-            "qualification_digest": continuation_digest(qualification), "intent_digest": envelope["digest"],
-        }
-        batch_claim_store(root, claims / "authorizations" / f"{continuation_digest(authorization)}.json",
-                          authorization)
-        pending = batch_intent_path(path)
-        # Durable order: qualification, authorization naming this exact intent, then the intent.
-        private_json(pending, envelope, strict=True)
-        writer = batch_invoke_ref_writer(worktree, descriptor, pending, candidate, envelope["digest"])
-        recovery = batch_claim_settle(root, path, value, checkpoint)
-        if recovery != "reconciled":
-            fail(writer.stderr.strip() or "batch ref writer failed; a retry needs fresh evidence")
-        state = batch_claim_state(root, load_batch(root, identifier)[1], checkpoint)
-        if state["status"] == "closed":
-            batch_claim_release_all(root, checkpoint)
-        return {"batch_id": identifier, "generation": value["generation"], "status": "landed",
-                "position": position, "tip": candidate, "claim": state["status"]}
+                return {"batch_id": identifier, "generation": value["generation"], **state}
+            if checkpoint["schema_version"] == 2:
+                # Every landed position keeps a complete pair for exactly the merge that landed.
+                for earlier in range(position):
+                    batch_claim_candidate(root, value, checkpoint, earlier, retained=True,
+                                          expected_oid=value["sources"][checkpoint["start_count"] + earlier]["merge"])
+            if gate is None:
+                # Unqualified input is unavailable before admitting work or touching a provider.
+                return {"batch_id": identifier, "status": "unavailable"}
+            if (checkpoint["policy_digest"] != policy_digest or checkpoint["plan_digest"] != plan_digest):
+                fail("claim policy or check plan changed")
+            member = checkpoint["members"][position]
+            batch_claim_guard(root, worktree, value, checkpoint)
+            reason, record = batch_claim_drift(root, worktree, value, checkpoint, position)
+            tip = batch_source_tip(value)
+            if reason is not None:
+                if checkpoint["schema_version"] == 2:
+                    # A broken local pin can itself cause a fetch failure. Never close over partial
+                    # custody, and do not need the origin remote, which may be the fault, to see that.
+                    batch_claim_candidate(root, value, checkpoint, position, previewed=False)
+                if reason == "fetch_failed":
+                    return batch_claim_hold(identifier, position)
+                # Reconcile first, then close: an outside advance is never an owned result.
+                return batch_claim_close(root, checkpoint, position, "invalidated", reason, tip)
+            validate_batch_tip(worktree, value)
+            source = member["ref"].removeprefix("refs/heads/")
+            heads = [(source, member["head"], record)]
+            incoming = batch_graphify_admission(root, value, heads)
+            try:
+                request, preview = batch_claim_candidate(root, value, checkpoint, position, trial_heads=heads)
+            except BatchTrialConflict:
+                return batch_claim_close(root, checkpoint, position, "failed", "conflict", tip)
+            candidate = request["tested_oid"]
+            try:
+                reply = gate(json.loads(json.dumps(request)), json.loads(json.dumps(plan)))
+            except Exception:
+                # An injected producer port: unreadable evidence is unknown, never a failure.
+                reply = None
+            decision, qualification = batch_claim_decision(request, plan, reply)
+            if decision not in ("qualified", "failed"):
+                # Stale, pending or missing evidence waits without spending a repair.
+                return {"batch_id": identifier, "status": decision, "position": position}
+            # A slow producer returns to a changed world: act only on what was just rechecked.
+            if (load_batch(root, identifier)[1] != value or batch_claim_checkpoint(root, value) != checkpoint
+                    or batch_claim_unsettled(root, path, value) or batch_claim_state(root, value, checkpoint) != state
+                    or batch_claim_plan(plan, policy) != (plan_digest, policy_digest)):
+                fail("claim custody, policy or check plan changed during observation")
+            batch_claim_guard(root, worktree, value, checkpoint)
+            reason, current = batch_claim_drift(root, worktree, value, checkpoint, position)
+            if checkpoint["schema_version"] == 2:
+                batch_claim_candidate(root, value, checkpoint, position, expected_oid=candidate)
+            if reason == "fetch_failed":
+                return batch_claim_hold(identifier, position)
+            if reason is not None:
+                return batch_claim_close(root, checkpoint, position, "invalidated", reason, tip)
+            if batch_graphify_admission(root, value, [(source, member["head"], current)]) != incoming:
+                fail("batch Graphify selection changed")
+            if decision == "failed":
+                return batch_claim_close(root, checkpoint, position, "failed", "check_failed", tip)
+            batch_claim_store(root, claims / "qualifications" / f"{continuation_digest(qualification)}.json",
+                              qualification)
+            entry = {"branch": source, "sha": member["head"], "merge": candidate}
+            proposed = {**value, "sources": [*value["sources"], entry], "graphify": incoming,
+                        "graphify_policy_set": True, "updated_at": now()}
+            intent = {
+                "schema": 1, "common_dir": str(common_git_dir(root).resolve()), "old": value,
+                "new": proposed, "preview": preview, "nonce": os.urandom(32).hex(),
+            }
+            envelope = {"body": intent, "digest": continuation_digest(intent)}
+            if len(json.dumps(envelope, sort_keys=True, separators=(",", ":")).encode()) + 1 > 1024 * 1024:
+                fail("batch recovery intent is too large")
+            authorization = {
+                "schema_version": 1, "claim_digest": value["claim_digest"], "generation": value["generation"],
+                "position": position, "candidate": candidate, "member_preview_digest": intent["preview"],
+                "qualification_digest": continuation_digest(qualification), "intent_digest": envelope["digest"],
+            }
+            batch_claim_store(root, claims / "authorizations" / f"{continuation_digest(authorization)}.json",
+                              authorization)
+            pending = batch_intent_path(path)
+            # Slow reads ran after the last custody check: nothing may have published an intent or seal.
+            if os.path.lexists(pending) or os.path.lexists(batch_drained_path(pending)):
+                fail("claim custody changed during observation")
+            # Durable order: qualification, authorization naming this exact intent, then the intent.
+            # The intent is created, never replaced: a file that appeared meanwhile is custody to investigate.
+            try:
+                private_json(pending, envelope, strict=True, exclusive=True)
+            except FileExistsError:
+                fail("claim custody changed during observation")
+            writer = batch_invoke_ref_writer(worktree, descriptor, pending, candidate, envelope["digest"])
+            recovery = batch_claim_settle(root, path, value, checkpoint)
+            if recovery != "reconciled":
+                fail(writer.stderr.strip() or "batch ref writer failed; a retry needs fresh evidence")
+            state = batch_claim_state(root, load_batch(root, identifier)[1], checkpoint)
+            if state["status"] == "closed":
+                batch_claim_release_all(root, checkpoint)
+            return {"batch_id": identifier, "generation": value["generation"], "status": "landed",
+                    "position": position, "tip": candidate, "claim": state["status"]}
+        except ClaimSourceUnavailable:
+            return batch_claim_hold(identifier, batch_claim_position(root, value))
 
 
 def batch_claim_unsettled(root, path, value):
@@ -25817,18 +26308,29 @@ def batch_claim_unsettled(root, path, value):
 
 
 def batch_claim_status(root, identifier):
-    """Read one claim under its lock; an unsettled effect is reported, never reconciled."""
-    with batch_lock(root, identifier):
-        path, value = load_batch(root, identifier)
-        if not batch_claimed(value):
-            return {"batch_id": identifier, "status": "unclaimed"}
-        checkpoint = batch_claim_checkpoint(root, value)
-        report = {"batch_id": identifier, "generation": value["generation"],
-                  "claim_digest": value["claim_digest"],
-                  "position": len(value["sources"]) - checkpoint["start_count"]}
-        if batch_claim_unsettled(root, path, value):
-            return {**report, "status": "unsettled", "outcome": None, "reason": None}
-        return {**report, **batch_claim_state(root, value, checkpoint)}
+    """Read one claim under its lock; an unsettled effect is reported, never reconciled.
+
+    An origin remote that cannot be read leaves every confirmation unknown, so the report
+    says so instead of failing.
+    """
+    with batch_lock(root, identifier), batch_claim_git_context():
+        try:
+            path, value = load_batch(root, identifier)
+            if not batch_claimed(value):
+                return {"batch_id": identifier, "status": "unclaimed"}
+            checkpoint = batch_claim_checkpoint(root, value)
+            report = {"batch_id": identifier, "generation": value["generation"],
+                      "claim_digest": value["claim_digest"]}
+            if batch_claim_unsettled(root, path, value):
+                return {**report, "position": len(value["sources"]) - checkpoint["start_count"],
+                        "status": "unsettled", "outcome": None, "reason": None}
+            return {**report, **batch_claim_state(root, value, checkpoint)}
+        except ClaimSourceUnavailable:
+            try:
+                position = batch_claim_position(root, load_batch(root, identifier)[1])
+            except RuntimeError:
+                position = None
+            return {"batch_id": identifier, "status": "unavailable", "reason": "fetch_failed", "position": position}
 
 
 def batch_claim_require_settled(root, value):
@@ -26818,23 +27320,63 @@ def integration_cycle_custody(root: Path, cycle_id: str) -> "tuple[dict, bytes, 
     return record, raw, owner.Custody(common_git_dir(root).resolve())
 
 
+def integration_pilot_credentials(root: Path):
+    """The bound directory of a credential recipe's controller, or None when the pilot is not selected.
+
+    Only a missing recipe, a valid recipe without service credentials, or a readable earlier-schema
+    recipe with an unrelated validation error keeps the lifecycle owner's existing authentication.
+    A schema 7 document, with or without its credentials, and any recipe that cannot be read never
+    falls back to the ambient account login: outside its transient user service the controller is
+    refused.
+    """
+    from integration_coordinator.initiative_service import read_recipe, selects_credentials
+    store = integration_lifecycle_owner().Custody(common_git_dir(root).resolve())
+    try:
+        recipe = read_recipe(store)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as error:
+        # A retained recipe that cannot be read may select the pilot, and one that keeps a
+        # credentials block did: neither may select the ambient account login.
+        if selects_credentials(store):
+            raise RuntimeError("integration_native_credential_source_unavailable") from error
+        return None
+    if recipe.credentials is None:
+        return None
+    bound = GITHUB_SERVICE_CREDENTIALS.get()
+    if bound is None:
+        raise RuntimeError("integration_native_credential_source_unavailable")
+    return bound
+
+
 @contextlib.contextmanager
 def integration_native_client(root: Path, selected: dict, record: dict, *, initiative_guard=None):
     """The existing lifecycle owner alone selects a credential, only in memory."""
     integration_lifecycle_owner()
     from integration_coordinator.client import LocalClient
-    from integration_coordinator.github import HttpTransport
+    from integration_coordinator.github import HttpTransport, ReaderTransport
     from integration_coordinator.gitproof import GitMirror, ProofPort
+    from integration_coordinator.initiative_service import GITHUB_CREDENTIAL_ROLES
     github = record["delivery"]["github"]
     if github["repository"] != selected["coordinator"]["remote_repository"]:
         raise RuntimeError("integration_native_repository_changed")
-    env = github_environment(github["account"])
-    token = env.get("GH_TOKEN")
-    if not isinstance(token, str) or not token:
-        raise RuntimeError("integration_native_credential_unavailable")
+    verifier = None
+    bound = integration_pilot_credentials(root)
+    if bound is None:
+        env = github_environment(github["account"])
+        token = env.get("GH_TOKEN")
+        if not isinstance(token, str) or not token:
+            raise RuntimeError("integration_native_credential_unavailable")
+    else:
+        # Two service credentials: the non-administrative writer and the GET-only verifier.
+        writer, reader = GITHUB_CREDENTIAL_ROLES
+        token = bound.token(writer)
+        nested = selected["coordinator"]
+        branches = tuple(ref.removeprefix("refs/heads/") for ref in (nested["target_ref"], nested["control_ref"]))
+        verifier = ReaderTransport(HttpTransport(bound.token(reader)), github["repository"], branches)
     with GitMirror(github["repository"], token) as mirror:
         yield LocalClient(HttpTransport(token), selected["coordinator"], ProofPort(mirror.supply),
-                          initiative_guard=initiative_guard)
+                          initiative_guard=initiative_guard, verifier=verifier)
 
 
 def integration_outbox(root: Path, cycle_id: str, store: "IntegrationLifecycle.Custody", record: dict,
@@ -27996,6 +28538,61 @@ def draft_batch_request(args):
             "github_account": args.github_account, "writer_agent": args.writer_agent}
 
 
+GRANT_ENDED = {"initiative_grant_inactive", "initiative_grant_revoked"}
+
+
+def require_fresh_launch_decision(root):
+    """Supervised mode never inherits a remembered allow for a dispatch command."""
+    from integration_coordinator import relay_cli
+
+    try:
+        policy = activated_workflow_policy(root)
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        fail("launch preference is unreadable; no session was started")
+    if policy is not None and workflow_policy_yolo(policy):
+        return
+    try:
+        remembered = relay_cli.dispatch_allows()
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, ImportError, sqlite3.Error,
+            subprocess.SubprocessError):
+        fail("remembered launch permission is unreadable; no session was started in supervised mode")
+    blocked = remembered["matched"] + remembered["unrecognized"]
+    if blocked:
+        fail("supervised launch is blocked by a remembered allow for a dispatch command: "
+             + ", ".join(str(row.get("id", "unrecognized")) for row in blocked)
+             + "; remove it with: opencode api permission.saved.remove --param id=<id>")
+
+
+def grant_finished(rows):
+    """Draft batch rows that leave nothing to launch: every worker terminal, or the grant ended."""
+    values = list(rows.values()) if isinstance(rows, dict) else list(rows)
+    return bool(values) and (
+        all(row.get("state") in {"delivered", "stopped", "superseded"} for row in values)
+        or any(row.get("reason") in GRANT_ENDED for row in values))
+
+
+def end_launch_decision(finished):
+    """When a grant ends, remove remembered allows for dispatch commands. Outcomes are reported, never assumed."""
+    if not finished:
+        return None
+    from integration_coordinator import relay_cli
+
+    try:
+        return relay_cli.forget_dispatch_allows()
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, ImportError, sqlite3.Error,
+            subprocess.SubprocessError):
+        return {"removed": [], "failed": [], "remaining": [], "unrecognized": [],
+                "error": "remembered launch permission could not be removed; remove it by id"}
+
+
+def status_finished(report):
+    """A status report whose grant can no longer launch: every slice delivered, or its authority stopped."""
+    slices = report.get("slices") or []
+    return bool(slices) and (
+        report.get("delivered_total") == report.get("selected_total")
+        or any(row.get("reason") in {"grant_revoked", "grant_expired"} for row in slices))
+
+
 def command_draft_worker_batch(args):
     request, selection = None, None
     if args.action in {"preview", "accept"}:
@@ -28016,7 +28613,11 @@ def command_draft_worker_batch(args):
 
     try:
         if args.action == "build":
+            require_fresh_launch_decision(root_dir())
             result = batch.build(runtime, args.grant, now)
+            forgotten = end_launch_decision(grant_finished(result))
+            if forgotten is not None:
+                print("remembered allows: " + json.dumps(forgotten, sort_keys=True), file=sys.stderr)
         elif args.action == "scope":
             _, record = load(root_dir())
             auth = runtime.custody.read("initiative_begin", record["initiative_approval"]["authorization_digest"])
@@ -28077,23 +28678,33 @@ CONSUMER_SERVICE_VARIABLES = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ"
 
 
 class ConsumerServiceLaunch:
-    """A consumer recipe's controller runs only as its transient user service; this process starts it."""
+    """A consumer or pilot recipe's controller runs only as its transient user service; this process starts it."""
 
     def __init__(self, runtime, recipe):
         self.runtime, self.recipe = runtime, recipe
 
 
+def service_credentials(recipe):
+    """The encrypted files a controller unit loads, by credential ID. Never a token value."""
+    from dataclasses import asdict
+    from integration_coordinator.initiative_forgejo import CI_CREDENTIAL, OPERATOR_CREDENTIAL
+    from integration_coordinator.initiative_service import GITHUB_CREDENTIAL_ROLES
+    consumer = recipe.forgejo is not None
+    held = recipe.consumer.credentials if consumer else recipe.credentials
+    roles = (OPERATOR_CREDENTIAL, CI_CREDENTIAL) if consumer else GITHUB_CREDENTIAL_ROLES
+    return tuple(zip(roles, asdict(held).values()))
+
+
 def consumer_service_arguments(unit, seconds, credentials, command, *, environment, working_directory):
     """One transient user unit: collected, waited for, piped to this terminal, bounded by the grant.
 
-    The two encrypted credential files are named by their validated paths and decrypted by the
+    Each encrypted credential file is named by its validated path and decrypted by the
     service manager into the unit's own credential directory. No argument carries a token.
     """
     return [SYSTEMD_RUN, "--user", "--quiet", "--collect", "--wait", "--pipe",
             "--unit=" + unit, "--working-directory=" + working_directory,
             "--property=RuntimeMaxSec=" + str(seconds),
-            "--property=LoadCredentialEncrypted=forgejo-operator:" + credentials.operator,
-            "--property=LoadCredentialEncrypted=forgejo-ci:" + credentials.ci,
+            *("--property=LoadCredentialEncrypted=" + name + ":" + path for name, path in credentials),
             *("--setenv=" + name + "=" + environment[name] for name in CONSUMER_SERVICE_VARIABLES if name in environment),
             *command]
 
@@ -28184,7 +28795,7 @@ def consumer_service_launch(launch, args):
     except (OSError, RuntimeError, ValueError):
         fail("managed Initiative consumer service command is unavailable")
     return run_transient_service(consumer_service_arguments(
-        unit + ".service", seconds, recipe.consumer.credentials,
+        unit + ".service", seconds, service_credentials(recipe),
         [interpreter, "-I", "-B", str(Path(__file__).resolve()), *_consumer_replay(args)],
         environment=os.environ, working_directory=working_directory))
 
@@ -28198,6 +28809,15 @@ def initiative_managed_service(root):
     repair_route = None
     ci_reader = None
     fixture = recipe.forgejo
+    if fixture is None and recipe.credentials is not None:
+        # A pilot controller runs only inside its transient user service, holding both role
+        # credentials. Outside it this process starts the unit; nothing is composed here.
+        from integration_coordinator.initiative_service import GITHUB_CREDENTIAL_ROLES
+        bound = _service_credential_directory(
+            GITHUB_CREDENTIAL_ROLES, "managed Initiative GitHub pilot credentials are unavailable")
+        if bound is None:
+            return ConsumerServiceLaunch(runtime, recipe), runtime.operator_identity
+        GITHUB_SERVICE_CREDENTIALS.set(bound)
     if fixture is not None:
         runtime.credentials = None if fixture.consumer is None else _consumer_credential_directory()
         if fixture.consumer is not None and runtime.credentials is None:
@@ -28258,6 +28878,7 @@ def github_recipe_review(runtime, recipe):
     """Resolve the local target's committed policy; Start still verifies live enrollment."""
     from dataclasses import asdict
     from integration_coordinator.controller import parse_config
+    from integration_coordinator.initiative_service import GITHUB_CREDENTIAL_ROLES
 
     if recipe.github_account is None:
         fail("GitHub recipe required")
@@ -28303,6 +28924,7 @@ def github_recipe_review(runtime, recipe):
         fail("local GitHub enrollment mismatch")
     controller, writer = runtime.running_identities()
     return {"source": "offline", "recipe_digest": recipe.digest, "github_account": recipe.github_account,
+            **({"credential_roles": list(GITHUB_CREDENTIAL_ROLES)} if recipe.credentials is not None else {}),
             "authority_checkout": str(checkout), "manifest_path": recipe.manifest_path,
             "authority_commit": revision, "manifest_digest": manifest_digest,
             **({"workers": recipe.workers} if recipe.workers is not None else {}),
@@ -28370,6 +28992,20 @@ def relay_checkout(root, record):
 
 
 def command_session_relay(args):
+    if args.relay_action == "send":
+        # A refusal must reach the operator with its reason, not the generic read diagnostic.
+        from integration_coordinator import relay_cli
+
+        try:
+            report = relay_cli.send(args)
+        except relay_cli.Refused as refused:
+            fail("session relay send refused: " + refused.code + " "
+                 + json.dumps(refused.detail, sort_keys=True)[:400])
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, ImportError, sqlite3.Error,
+                subprocess.SubprocessError) as error:
+            fail("session relay send unavailable: " + str(error)[:200])
+        relay_cli.emit(report)
+        return
     try:
         owner = integration_lifecycle_owner()
         from integration_coordinator import relay_cli
@@ -28415,6 +29051,9 @@ def command_initiative_auto(args):
             report = read_status(owner.Custody(common_git_dir(root_dir()).resolve()), args.grant, clock=now)
         except (OSError, ValueError, RuntimeError):
             fail("Initiative status is unavailable from the existing private journal")
+        forgotten = end_launch_decision(status_finished(report))
+        if forgotten is not None:
+            print("remembered allows: " + json.dumps(forgotten, sort_keys=True), file=sys.stderr)
         print(json.dumps(report, sort_keys=True) if args.json else render_text(report))
         return
     service, operator_identity = initiative_managed_service(root_dir())
@@ -28432,14 +29071,19 @@ def command_initiative_auto(args):
             fail("managed Initiative Start requires interactive exact approval")
         print(json.dumps(preview.review, sort_keys=True) + "\nType " + preview.confirmation,
               file=sys.stderr, flush=True)
+        require_fresh_launch_decision(root_dir())
         grant = service.confirm(preview, sys.stdin.readline(512).strip())
         print(json.dumps({"grant_digest": grant, "status": "authorized"}))
         return
+    require_fresh_launch_decision(root_dir())
     previous = None
     wakeup = args.wakeup
     while True:
         result = service.resume(args.grant, **({"wakeup": True} if wakeup else {}))
         wakeup = False
+        forgotten = end_launch_decision(result.state == "complete" or result.reason in GRANT_ENDED)
+        if forgotten is not None:
+            print("remembered allows: " + json.dumps(forgotten, sort_keys=True), file=sys.stderr)
         value = {"state": result.state, "slice_id": result.slice_id,
                  "activation_id": result.activation_id, "reason": result.reason}
         next_recheck = getattr(result, "next_recheck_at", None)
@@ -28733,7 +29377,7 @@ def coordinated_merge_completion(root: Path, path: Path, verified, outcome_diges
                           "verified_at": verified_at},
                       source_sync={"status": "not_applicable", "reason": "verified_merge_completion"})
         validate_publication(record)
-        validate_merge_completion(record)
+        validate_merge_completion(root, record)
         save(path, record)
         release_owned_pointer(root, record)
         return True
@@ -30251,7 +30895,24 @@ def validate_publication(record):
         fail("publication completion state is inconsistent")
 
 
-def validate_merge_completion(record):
+def validate_coordinator_completion(root, record, value):
+    """Read the cycle's immutable outcome without re-entering Cycle Record validation."""
+    try:
+        owner = integration_lifecycle_owner()
+        store = owner.Custody(common_git_dir(root).resolve())
+        outcome = store.linked("outcome", record["cycle_id"])
+        envelope = {"schema_version": 1, "kind": "outcome", "value": outcome}
+        digest = hashlib.sha256(owner.canonical(envelope)).hexdigest()
+        records = owner.object_value(outcome["record_digests"])
+        if (digest != value["outcome_digest"] or records.get(record["cycle_id"]) != value["publication_digest"]
+                or outcome["published_head"] != value["head"] or outcome["merge"] != value["merge"]
+                or outcome["landed_base"] != value["merge_parent"] or outcome["merged_at"] != value["merged_at"]):
+            fail("coordinator completion differs from its stored outcome")
+    except (OSError, ValueError, TypeError, KeyError, ImportError):
+        fail("coordinator completion outcome unavailable")
+
+
+def validate_merge_completion(root, record):
     """Completion binds the frozen publication to one qualified proof; it is no cleanup authority."""
     value, publication = record.get("merge_completion"), record["publication"]
     commits = [entry["id"] for entry in record["commits"]]
@@ -30282,6 +30943,14 @@ def validate_merge_completion(record):
         bound = False
     if not bound:
         fail("invalid merge completion proof binding")
+    ready = ready_publication_observation(post_delivery_chain(root, record["cycle_id"]), record)
+    if value["route"] == "coordinator":
+        if ready is not None or accounted != commits:
+            fail("coordinator completion conflicts with publication evidence")
+        validate_coordinator_completion(root, record, value)
+        return
+    if ready is None or value != external_publication_completion(ready):
+        fail("invalid external merge observation binding")
 
 
 def publish_awaiting_merge(root, path, record, pointer, decisions, probes):
@@ -30337,7 +31006,10 @@ POST_DELIVERY_FIELDS = {"schema_version", "kind", "sequence", "digest", "approva
                         *POST_DELIVERY_CORE}
 POST_DELIVERY_APPROVAL = {"method": "agent_confirmed", "attribution": "caller_assertion"}
 OBSERVATION_CORE = ("cycle_id", "previous", "binding", "native", "delivery", "gates", "conditions", "completion")
-OBSERVATION_PROOFS = ("unchanged_head", "base_refresh", "follow_up_extension")
+OBSERVATION_PROOFS = ("unchanged_head", "base_refresh", "base_refresh_chain", "follow_up_extension",
+                      "base_refresh_segments")
+MAX_BASE_REFRESHES = 32
+MAX_FOLLOW_UP_COMMITS = 1024
 # One custody owner and one sequence per cycle: v1 verified landings and v2 merge observations.
 RECEIPT_KINDS = {"post_delivery_receipt": (POST_DELIVERY_CORE, 1), "merge_observation": (OBSERVATION_CORE, 2)}
 RECEIPT_FIELDS = {kind: {"schema_version", "kind", "sequence", "digest", "approval", "observed_at", "recorded_at", *core}
@@ -30667,8 +31339,160 @@ def post_delivery_selectors(args, conditions):
     return known
 
 
+def valid_refresh_observation(item):
+    """Validate the stored v2 chain shape without requiring Git objects or provider access."""
+    binding, native, delivery = item["binding"], item["native"], item["delivery"]
+    source, accounted = binding["recorded_commits"], delivery["recorded_commits"]
+    return (binding["kind"] == "publication" and native["status"] == "merged" and native["merged"] is True
+            and native["state"] == "closed" and external_timestamp(native["merged_at"])
+            and isinstance(native["pull_request"], dict) and native["target_branch"] == binding["base_branch"]
+            and delivery["status"] == "verified" and delivery["reason"] is None
+            and isinstance(source, list) and bool(source) and isinstance(accounted, list)
+            and 2 <= len(accounted) - len(source) <= MAX_BASE_REFRESHES and accounted[:len(source)] == source
+            and accounted[-1] == delivery["head"] == native["head"] and external_oid(native["head"])
+            and all(external_oid(oid, len(native["head"])) for oid in
+                    (*accounted, native["merge"], native["merge_parent"], native["target_head"]))
+            and len(set(accounted)) == len(accounted)
+            and (item["completion"]["status"] in ("pending", "already_completed")
+                 or (item["completion"] == {"status": "ready"} and all(g["disposed"] is True for g in item["gates"].values()))))
+
+
+def valid_segments_observation(item):
+    """Validate the stored v2 segment shape without requiring Git objects or provider access."""
+    binding, native, delivery = item["binding"], item["native"], item["delivery"]
+    source, accounted = binding["recorded_commits"], delivery["recorded_commits"]
+    segments = delivery.get("segments")
+    if not (binding["kind"] == "publication" and native["status"] == "merged" and native["merged"] is True
+            and native["state"] == "closed" and external_timestamp(native["merged_at"])
+            and isinstance(native["pull_request"], dict) and native["target_branch"] == binding["base_branch"]
+            and delivery["status"] == "verified" and delivery["reason"] is None
+            and isinstance(source, list) and bool(source) and isinstance(accounted, list) and bool(accounted)
+            and isinstance(segments, list) and len(segments) >= 2):
+        return False
+    width = len(native["head"]) if external_oid(native["head"]) else 0
+    oid = lambda value: bool(width) and external_oid(value, width)
+    listed, kinds, refreshes, linked = [], [], 0, 0
+    for segment in segments:
+        # Refresh runs and linked follow-up chains alternate; neither kind repeats beside itself.
+        if (not isinstance(segment, dict) or segment.get("kind") not in ("refresh", "follow_up")
+                or kinds[-1:] == [segment.get("kind")]):
+            return False
+        kind, commits = segment["kind"], segment.get("commits")
+        if (not isinstance(commits, list) or not commits
+                or set(segment) != {"kind", "commits", "bases" if kind == "refresh" else "followers"}):
+            return False
+        for entry in commits:
+            if (not isinstance(entry, dict) or set(entry) != {"id", "parents", "tree"}
+                    or not isinstance(entry["parents"], list) or not 1 <= len(entry["parents"]) <= 2
+                    or not all(oid(parent) for parent in entry["parents"])
+                    or not oid(entry["id"]) or not oid(entry["tree"])):
+                return False
+        ids = [entry["id"] for entry in commits]
+        if kind == "refresh":
+            bases = segment["bases"]
+            if (not isinstance(bases, list) or len(bases) != len(ids) or not all(oid(base) for base in bases)
+                    or any(len(entry["parents"]) != 2 or entry["parents"][1] != base
+                           for entry, base in zip(commits, bases))):
+                return False
+            refreshes += len(ids)
+        else:
+            group = segment["followers"]
+            if not isinstance(group, list) or not group:
+                return False
+            owned = []
+            for follower in group:
+                recorded = follower.get("commits") if isinstance(follower, dict) else None
+                if (not isinstance(follower, dict) or set(follower) != {"cycle", "publication", "commits"}
+                        or not isinstance(follower["cycle"], str) or not OPAQUE_ID.fullmatch(follower["cycle"])
+                        or not isinstance(follower["publication"], str)
+                        or not re.fullmatch(r"[0-9a-f]{64}", follower["publication"])
+                        or not isinstance(recorded, list) or not recorded or not all(oid(value) for value in recorded)):
+                    return False
+                owned.extend(recorded)
+                linked += len(recorded)
+            if owned != ids:
+                return False
+        kinds.append(kind)
+        listed.extend(commits)
+    return ({"refresh", "follow_up"} <= set(kinds) and 1 <= refreshes <= MAX_BASE_REFRESHES
+            # The bound counts follow-up commits, not the records that own them.
+            and linked <= MAX_FOLLOW_UP_COMMITS
+            and accounted[:len(source)] == source and len(accounted) > len(source)
+            and accounted[len(source):] == [entry["id"] for entry in listed]
+            and len(set(accounted)) == len(accounted)
+            # The line is contiguous: each commit continues the previous one, starting at the published tip.
+            and listed[0]["parents"][0] == source[-1]
+            and all(later["parents"][0] == earlier["id"] for earlier, later in zip(listed, listed[1:]))
+            and accounted[-1] == delivery["head"] == native["head"]
+            and all(oid(value) for value in (*accounted, native["merge"], native["merge_parent"], native["target_head"]))
+            and (item["completion"]["status"] in ("pending", "already_completed")
+                 or (item["completion"] == {"status": "ready"} and all(g["disposed"] is True for g in item["gates"].values()))))
+
+
+def valid_publication_observation_time(receipt, record):
+    """Clocks sit outside the approved digest: a stored observation lies between its publication and recording."""
+    publication = record.get("publication")
+    try:
+        published, observed, recorded = (datetime.fromisoformat(value.replace("Z", "+00:00")) for value in
+                                         (publication["published_at"], receipt["observed_at"], receipt["recorded_at"]))
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
+    return (all(moment.utcoffset() == timedelta(0) for moment in (published, observed, recorded))
+            and published <= observed <= recorded)
+
+
+def within_proof_extent(delivered, source):
+    """Whether a verified delivery adds no more and no fewer commits than its proof allows around the source."""
+    fewest, most = {"unchanged_head": (0, 0), "base_refresh": (1, 1),
+                    "follow_up_extension": (1, MAX_FOLLOW_UP_COMMITS),
+                    "base_refresh_chain": (2, MAX_BASE_REFRESHES),
+                    "base_refresh_segments": (2, MAX_BASE_REFRESHES + MAX_FOLLOW_UP_COMMITS)}[delivered["proof"]]
+    return fewest <= len(delivered["recorded_commits"]) - len(source) <= most
+
+
+def ready_publication_observation(chain, record):
+    """Select by stored kind and disposition, independently of the claimed completion route."""
+    ready = [item for item in chain if item["kind"] == "merge_observation"
+             and item["completion"] == {"status": "ready"}]
+    if not ready:
+        return None
+    if len(ready) > 1:
+        fail("conflicting ready publication observations")
+    item = ready[0]
+    if not valid_publication_observation_time(item, record):
+        fail("publication observation time is invalid")
+    binding, native, delivered = item["binding"], item["native"], item["delivery"]
+    if (binding.get("kind") != "publication" or binding.get("digest") != record["publication"]["digest"]
+            or delivered.get("status") != "verified" or delivered.get("proof") not in OBSERVATION_PROOFS
+            or not isinstance(delivered.get("recorded_commits"), list)
+            or native.get("status") != "merged" or not isinstance(native.get("pull_request"), dict)
+            or not all(key in native for key in ("head", "merge", "merge_parent", "target_branch", "target_head", "merged_at"))
+            or item["gates"] != merge_observation_gates(record)
+            or not all(g["disposed"] for g in item["gates"].values())):
+        fail("invalid ready publication observation binding")
+    # A linked follow-up's expanded source list needs Git objects; offline readback uses the frozen digest.
+    source = binding.get("recorded_commits")
+    commits = [entry["id"] for entry in record["commits"]]
+    if "follow_up" in record["delivery"]:
+        if (delivered["proof"] in ("base_refresh_chain", "base_refresh_segments") or not isinstance(source, list)
+                or source[-len(commits):] != commits):
+            fail("invalid follow-up observation binding")
+    elif binding != merge_observation_binding(record, None):
+        fail("invalid publication observation binding")
+    listed = delivered["recorded_commits"]
+    if not isinstance(source, list) or not source or listed[:len(source)] != source:
+        fail("merge observation source prefix changed")
+    if (not within_proof_extent(delivered, source)
+            or listed[-1] != native["head"] or delivered.get("head") != native["head"]
+            or not all(external_oid(oid) for oid in listed) or len(set(listed)) != len(listed)):
+        fail("merge observation recorded commits do not match its proof")
+    return item
+
+
 def post_delivery_chain(root, cycle_id):
     """Read and verify the immutable receipt chain; this is never a fresh native observation."""
+    if not isinstance(cycle_id, str) or not OPAQUE_ID.fullmatch(cycle_id):
+        fail("invalid post-delivery cycle identity")
     directory = cycle_dir(root) / "evidence" / cycle_id / "post-delivery"
     chain = []
     if not safe_directory(cycle_dir(root), directory):
@@ -30697,6 +31521,11 @@ def post_delivery_chain(root, cycle_id):
                        or value["previous"] != (chain[-1]["digest"] if chain else None)
                        or value["approval"] != POST_DELIVERY_APPROVAL
                        or not shapes[kind]()
+                       or (kind == "merge_observation"
+                           and value["delivery"].get("proof") in ("base_refresh_chain", "base_refresh_segments")
+                           and not (valid_refresh_observation(value)
+                                    if value["delivery"]["proof"] == "base_refresh_chain"
+                                    else valid_segments_observation(value)))
                        or not all(isinstance(stated, dict) for stated in value["conditions"])
                        or value["digest"] != continuation_digest({key: value[key] for key in RECEIPT_KINDS[kind][0]})
                        or not external_timestamp(value["observed_at"]) or not external_timestamp(value["recorded_at"])
@@ -30724,7 +31553,8 @@ def post_delivery_receipt(args):
                     or approval != "agent-confirmed"):
                 fail("post-delivery append requires an exact receipt digest and agent-confirmed approval")
             for stored in chain:
-                if stored["digest"] == digest:
+                # Only a version 1 receipt answers this legacy route; an observation has its own retry pins.
+                if stored["kind"] == "post_delivery_receipt" and stored["digest"] == digest:
                     # An acknowledged or interrupted identical append is never duplicated.
                     print(json.dumps({**stored, "mode": "already_recorded"}, sort_keys=True))
                     return
@@ -30783,6 +31613,7 @@ def post_delivery_status(root, args):
     current = hashlib.sha256(raw).hexdigest()
     landing_keys, condition_keys = ("status", "proof", "reason", "head", "merge", "target_head", "merged_at"), (
         "gate", "condition", "kind", "disposition", "reason")
+    ready_publication_observation(chain, record)
     try:
         receipts = [{"sequence": item["sequence"], "digest": item["digest"], "previous": item["previous"],
                      "observed_at": item["observed_at"], "recorded_at": item["recorded_at"], "approval": item["approval"],
@@ -30792,7 +31623,9 @@ def post_delivery_status(root, args):
                     for item in chain if item["kind"] == "post_delivery_receipt"]
         observations = [{"sequence": item["sequence"], "digest": item["digest"], "previous": item["previous"],
                          "observed_at": item["observed_at"], "recorded_at": item["recorded_at"],
-                         "record_matches": item["binding"].get("digest", item["binding"].get("record_sha256")) == current,
+                         # A publication is identified by its frozen digest; a historical record by its exact bytes.
+                         "record_matches": item["binding"]["digest"] == record["publication"]["digest"]
+                         if item["binding"].get("kind") == "publication" else item["binding"].get("record_sha256") == current,
                          "delivery": {key: item["delivery"].get(key) for key in ("status", "proof", "reason")},
                          "completion": dict(item["completion"])}
                         for item in chain if item["kind"] == "merge_observation"]
@@ -30873,8 +31706,8 @@ def merge_observation_binding(record, raw):
             "completed_at": record["completed_at"], **source}
 
 
-def follow_up_extension(root, store, record, args):
-    """Commits between a published tip and the merged head, when each is a linked follow-up's recorded source."""
+def linked_followers(root, record, args):
+    """Follow-up cycles linked to this pull request; each was already validated by its own readers."""
     delivery = record["delivery"]
     followers = []
     for path in sorted((cycle_dir(root) / "cycles").glob("*.json")):
@@ -30888,43 +31721,243 @@ def follow_up_extension(root, store, record, args):
         except (RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
             # An unreadable neighbour is no follow-up authority; it is simply not part of the chain.
             continue
+    return followers
+
+
+def claimed_followers(followers, head):
+    """Linked follow-ups whose publication says it continues exactly this head."""
+    return [item for item in followers
+            if item["delivery"]["follow_up"].get("published_head") == head and item.get("commits")]
+
+
+def unique_follower(followers, head, number):
+    """The one claimed follow-up that is published on the same pull request; anything else is no authority."""
+    successors = claimed_followers(followers, head)
+    if (len(successors) != 1
+            or (successors[0]["delivery"].get("pull_request") or {}).get("number") != number):
+        return None
+    return successors[0]
+
+
+def follow_up_source(follower):
+    """A follower's recorded source: its approved import, then its Gate Commits."""
+    return [*([follower["git"]["head"]] if follower.get("discovery_import") else []),
+            *(entry["id"] for entry in follower["commits"])]
+
+
+def follow_up_extension(root, store, record, args, followers=None):
+    """Commits between a published tip and the merged head, when each is a linked follow-up's recorded source."""
+    if followers is None:
+        followers = linked_followers(root, record, args)
     extension, head = [], record["commits"][-1]["id"]
-    while head != args.expected_head and len(extension) < 1024:
-        # Each link is a validated record whose own readers proved its baseline; Git proves the interval.
-        successors = [item for item in followers
-                      if item["delivery"]["follow_up"].get("published_head") == head and item.get("commits")]
-        if (len(successors) != 1
-                or (successors[0]["delivery"].get("pull_request") or {}).get("number") != args.pr_number):
-            return None
-        follower = successors[0]
-        expected = [*([follower["git"]["head"]] if follower.get("discovery_import") else []),
-                    *(entry["id"] for entry in follower["commits"])]
-        if git(store, "rev-list", "--first-parent", "--reverse", f"{head}..{expected[-1]}").stdout.split() != expected:
-            return None
-        extension.extend(expected)
-        head = expected[-1]
-    return extension or None
+    try:
+        while head != args.expected_head and len(extension) < MAX_FOLLOW_UP_COMMITS:
+            # Each link is a validated record whose own readers proved its baseline; Git proves the interval.
+            follower = unique_follower(followers, head, args.pr_number)
+            if follower is None:
+                return None
+            expected = follow_up_source(follower)
+            # A record is taken whole or not at all: none may carry the walk past the commit bound.
+            if (len(extension) + len(expected) > MAX_FOLLOW_UP_COMMITS
+                    or git(store, "rev-list", "--first-parent", "--reverse",
+                           f"{head}..{expected[-1]}").stdout.split() != expected):
+                return None
+            extension.extend(expected)
+            head = expected[-1]
+    except RuntimeError:
+        # An unretained linked commit cannot prove its interval. That stays pending; it is never an error.
+        return None
+    # Only a walk that ends exactly at the pinned head within its budget is this proof. A prefix cut by
+    # the budget belongs to another proof, or to none.
+    return extension if extension and head == args.expected_head else None
 
 
-def merge_delivery_correspondence(root, store, record, args, binding):
+def object_links(store, commits):
+    """Each commit with its parents and tree, read from the retained objects."""
+    links = []
+    for oid in commits:
+        fields = lineage_git(store, "show", "-s", "--format=%H %T %P", oid).split()
+        if len(fields) < 3:
+            raise RuntimeError("retained commit has no parent")
+        links.append({"id": fields[0], "tree": fields[1], "parents": fields[2:]})
+    return links
+
+
+def base_refresh_segments(store, binding, native, followers):
+    """Prove the line from a published tip to the merged head as clean target imports and linked follow-up source.
+
+    Git alone proves each refresh: two parents, the preceding head first, a base that advances along the
+    protected first-parent line, never already contains the source and lies on the protected line that the
+    landing's first parent ends, and the tree Git recomputes for that merge. Each run of consecutive
+    refreshes must also equal the direct merge of the head it began at. A head that a linked follow-up
+    claims is never read as a refresh; its commits must be that follow-up's recorded source.
+    """
+    commits = binding["recorded_commits"]
+    tip, head = commits[-1], native["head"]
+    base, merge, number = native["merge_parent"], native["merge"], native["pull_request"]["number"]
+    try:
+        # A landing the proof cannot classify is a merged fact that stays pending; it is never an error.
+        if (lineage_git(store, "show", "-s", "--format=%P", merge).split() != [base, head]
+                or not on_first_parent_line(store, merge, native["target_head"])
+                or not lineage_ancestor(store, base, head)
+                or lineage_git(store, "rev-parse", f"{merge}^{{tree}}").strip()
+                != lineage_git(store, "rev-parse", f"{head}^{{tree}}").strip()
+                or lineage_git(store, "rev-parse", "--verify", f"{commits[0]}^1").strip() != binding["cycle_base"]):
+            return None
+        limit = MAX_BASE_REFRESHES + MAX_FOLLOW_UP_COMMITS + 1
+        span = f"{tip}..{head}"
+        if int(lineage_git(store, "rev-list", "--first-parent", "--count", span).strip()) > limit:
+            return None
+        line = lineage_git(store, "rev-list", "--first-parent", "--reverse", f"--max-count={limit}", span).split()
+        segments, kinds, listed, refreshes = [], [], [], 0
+        cursor, prior_base, position = tip, binding["cycle_base"], 0
+        while position < len(line):
+            if claimed_followers(followers, cursor):
+                follower = unique_follower(followers, cursor, number)
+                if follower is None:
+                    return None
+                group, owned = [], []
+                while follower is not None:
+                    expected = follow_up_source(follower)
+                    publication = follower.get("publication")
+                    if (line[position + len(owned):position + len(owned) + len(expected)] != expected
+                            or git(store, "rev-list", "--first-parent", "--reverse",
+                                   f"{cursor}..{expected[-1]}").stdout.split() != expected
+                            or not isinstance(publication, dict)
+                            or not re.fullmatch(r"[0-9a-f]{64}", str(publication.get("digest")))):
+                        return None
+                    group.append({"cycle": follower["cycle_id"], "publication": publication["digest"],
+                                  "commits": expected})
+                    owned.extend(expected)
+                    cursor = expected[-1]
+                    # The pinned head ends the line: a later record cannot speak for it.
+                    follower = None if cursor == head else unique_follower(followers, cursor, number)
+                segments.append({"kind": "follow_up", "commits": object_links(store, owned), "followers": group})
+                kinds.append("follow_up")
+                listed.extend(owned)
+                position += len(owned)
+                continue
+            entry, = object_links(store, [line[position]])
+            if len(entry["parents"]) != 2 or entry["parents"][0] != cursor:
+                return None
+            imported = entry["parents"][1]
+            # Each imported base advances from the previous one and lies on the protected first-parent
+            # line that the landing's own first parent ends.
+            if (not on_first_parent_line(store, prior_base, imported) or not on_first_parent_line(store, imported, base)
+                    or lineage_ancestor(store, imported, cursor) or lineage_ancestor(store, tip, imported)
+                    or lineage_merge_tree(store, cursor, imported) != entry["tree"]):
+                return None
+            if kinds[-1:] != ["refresh"]:
+                segments.append({"kind": "refresh", "commits": [], "bases": []})
+                kinds.append("refresh")
+            segments[-1]["commits"].append(entry)
+            segments[-1]["bases"].append(imported)
+            refreshes, prior_base, cursor = refreshes + 1, imported, entry["id"]
+            listed.append(entry["id"])
+            position += 1
+    except RuntimeError:
+        # Incomplete history or a conflicting merge cannot establish delivery.
+        return None
+    # Refreshes alone are the chain proof and follow-ups alone the extension; a longer run is out of bounds.
+    if (cursor != head or len(set(kinds)) != 2 or refreshes > MAX_BASE_REFRESHES
+            or len(listed) - refreshes > MAX_FOLLOW_UP_COMMITS):
+        return None
+    # Individually clean refreshes can drop a change the target duplicated and then reverted. Each run of
+    # consecutive refreshes must equal the direct merge of the head it began at and its last imported base.
+    try:
+        start = tip
+        for segment in segments:
+            if (segment["kind"] == "refresh"
+                    and lineage_merge_tree(store, start, segment["bases"][-1]) != segment["commits"][-1]["tree"]):
+                return None
+            start = segment["commits"][-1]["id"]
+    except RuntimeError:
+        return None
+    return {"segments": segments, "commits": listed}
+
+
+def on_first_parent_line(store, older, newer):
+    """Count the interval, then check the literal ancestor: reachability through a side parent is insufficient."""
+    if older == newer:
+        return True
+    distance = lineage_git(store, "rev-list", "--first-parent", "--count", f"{older}..{newer}").strip()
+    return lineage_git(store, "rev-parse", "--verify", f"{newer}~{distance}").strip() == older
+
+
+def base_refresh_chain(store, binding, native):
+    """Prove a bounded series of clean, advancing target imports and the direct published union."""
+    commits = binding["recorded_commits"]
+    tip, head = commits[-1], native["head"]
+    base, merge = native["merge_parent"], native["merge"]
+    try:
+        if (lineage_git(store, "show", "-s", "--format=%P", merge).split() != [base, head]
+                or not on_first_parent_line(store, merge, native["target_head"])
+                or lineage_git(store, "rev-parse", "--verify", f"{commits[0]}^1").strip() != binding["cycle_base"]):
+            return None
+        history = lineage_git(store, "log", "--first-parent", f"--max-count={MAX_BASE_REFRESHES}",
+                              "--format=%H %T %P", head)
+        links = []
+        for line in history.splitlines():
+            fields = line.split()
+            if len(fields) != 4:
+                return None
+            oid, tree, previous, imported = fields
+            links.append((oid, tree, previous, imported))
+            if previous == tip:
+                break
+        if len(links) < 2 or links[-1][2] != tip or links[0][3] != base:
+            return None
+        links.reverse()
+        prior_base = binding["cycle_base"]
+        for _, tree, previous, imported in links:
+            if (not on_first_parent_line(store, prior_base, imported)
+                    or lineage_ancestor(store, imported, previous) or lineage_ancestor(store, tip, imported)
+                    or lineage_merge_tree(store, previous, imported) != tree):
+                return None
+            prior_base = imported
+        # The landing must be the final refresh itself; any other tree is only a merged fact.
+        if lineage_git(store, "rev-parse", f"{merge}^{{tree}}").strip() != links[-1][1]:
+            return None
+        # Individually clean merges may drop a change duplicated and later reverted on the target.
+        if lineage_merge_tree(store, tip, base) != links[-1][1]:
+            return None
+    except RuntimeError:
+        # Incomplete history or a conflicting merge cannot establish delivery.
+        return None
+    return [link[0] for link in links]
+
+
+def merge_delivery_correspondence(root, store, record, args, binding, native):
     """Classify how the merged pull request head relates to this cycle's retained source."""
     unverified = {"status": "unverified", "proof": None, "head": None, "recorded_commits": None}
     if not post_delivery_source(store, binding):
         return {**unverified, "status": "unavailable", "reason": "retained_source_unavailable"}
     commits = list(binding["recorded_commits"])
+    segments = None
     proof, reason, refresh = post_delivery_correspondence(store, args, commits[-1])
     if refresh is not None:
         commits.append(args.expected_head)
     elif proof is None and reason not in {"pull_head_not_retained", "delivered_tip_outside_pull_head"}:
-        extension = follow_up_extension(root, store, record, args)
-        if extension is not None:
+        followers = linked_followers(root, record, args)
+        if (reason == "head_changed_beyond_base_refresh" and binding["kind"] == "publication"
+                and "follow_up" not in record["delivery"] and (updates := base_refresh_chain(store, binding, native))):
+            proof, reason = "base_refresh_chain", None
+            commits.extend(updates)
+        elif (extension := follow_up_extension(root, store, record, args, followers)) is not None:
             proof, reason = "follow_up_extension", None
             commits.extend(extension)
+        elif (reason == "head_changed_beyond_base_refresh" and binding["kind"] == "publication"
+                and "follow_up" not in record["delivery"]
+                and (segments := base_refresh_segments(store, binding, native, followers)) is not None):
+            # Last resort: the line mixes clean refreshes with linked follow-up source.
+            proof, reason = "base_refresh_segments", None
+            commits.extend(segments["commits"])
     if proof is None:
         return {**unverified, "reason": reason}
     head = commits[-1]
     return {"status": "verified", "proof": proof, "reason": None, "head": head,
-            "tree": git(store, "rev-parse", f"{head}^{{tree}}").stdout.strip(), "recorded_commits": commits}
+            "tree": git(store, "rev-parse", f"{head}^{{tree}}").stdout.strip(), "recorded_commits": commits,
+            **({"segments": segments["segments"]} if segments is not None else {})}
 
 
 def post_delivery_target(store, binding, url, env, branch):
@@ -30947,6 +31980,11 @@ def merge_native_fact(root, record, args, env, store, target):
     delivery, github = record["delivery"], record["delivery"]["github"]
     repository, branch = github["repository"], delivery["base_branch"]
     url = f"https://github.com/{repository}/pull/{args.pr_number}"
+    if "publication" in record:
+        frozen_url = record["publication"]["pull_request"]["url"]
+        if frozen_url.casefold() != url.casefold():
+            fail("merge observation differs from frozen pull request")
+        url = frozen_url
     actor = external_github(root, env, "user")
     if not isinstance(actor, dict) or str(actor.get("login", "")).casefold() != github["account"].casefold():
         fail("external merge authenticated GitHub account does not match the cycle")
@@ -30980,7 +32018,7 @@ def merge_native_fact(root, record, args, env, store, target):
     native_parents = native.get("parents") if isinstance(native, dict) else None
     if (not isinstance(native, dict) or native.get("sha") != merge or not isinstance(tree, dict)
             or tree.get("sha") != merge_tree or not isinstance(native_parents, list)
-            or not 1 <= len(parents) <= 2 or len(native_parents) != len(parents)
+            or not parents or len(native_parents) != len(parents)
             or not all(isinstance(item, dict) for item in native_parents)
             or [item.get("sha") for item in native_parents] != parents):
         fail("merge object is not the expected native commit")
@@ -31003,14 +32041,16 @@ def merge_observation_landing(root, record, args, binding):
                 store = stack.enter_context(post_delivery_store(root, url, delivery["remote"]))
             target = post_delivery_target(store, binding, url, env, delivery["base_branch"])
             with local_completion_git_context():
-                delivered = merge_delivery_correspondence(root, store, record, args, binding)
                 native = merge_native_fact(root, record, args, env, store, target)
+                delivered = merge_delivery_correspondence(root, store, record, args, binding, native)
                 if delivered["status"] == "verified":
                     # The same qualified proof as the active-cycle route, read from the disposable store.
                     # A follow-up's pull request branch starts at the protected base, not at its own baseline.
                     lineage = {**record, "git": {**record["git"], "head": binding["cycle_base"]}}
-                    external_merge_proof(root, lineage, args, env, delivered["head"], delivered["tree"],
-                                         delivered["recorded_commits"], observed_target=target, objects=store)
+                    proof = external_merge_proof(root, lineage, args, env, delivered["head"], delivered["tree"],
+                                                 delivered["recorded_commits"], observed_target=target, objects=store)
+                    if proof["merged_at"] != native["merged_at"]:
+                        fail("merge observation native merge time changed during verification")
                     require_completion_target_pin(root, record, env, target)
     finally:
         LOCAL_COMPLETION_GIT.reset(token)
@@ -31042,24 +32082,26 @@ def merge_observation_completion(record, delivered, ready):
     return {"status": "pending", "reason": delivered["reason"] or "required_gates_pending"}
 
 
+def external_publication_completion(receipt):
+    native = receipt["native"]
+    return {"schema_version": 1, "route": "external", "publication_digest": receipt["binding"]["digest"],
+            "observation_digest": receipt["digest"], "outcome_digest": None, "proof": receipt["delivery"]["proof"],
+            "pull_request": dict(native["pull_request"]), **{key: native[key] for key in (
+                "head", "merge", "merge_parent", "target_branch", "target_head", "merged_at")},
+            "recorded_commits": receipt["delivery"]["recorded_commits"], "verified_at": receipt["observed_at"]}
+
+
 def complete_publication(root, path, receipt):
     """Finish the one completion an observation allows; an identical retry changes nothing."""
     record = read_cycle_record(root, path, historical=True)
     if merge_observation_binding(record, path.read_bytes()) != receipt["binding"]:
         fail("merge observation binding changed")
     if record["state"] == "awaiting_merge" and receipt["completion"]["status"] == "ready":
-        native, publication = receipt["native"], record["publication"]
         record.update(state="completed", completed_at=receipt["observed_at"],
-                      merge_completion={"schema_version": 1, "route": "external",
-                          "publication_digest": publication["digest"], "observation_digest": receipt["digest"],
-                          "outcome_digest": None, "proof": receipt["delivery"]["proof"],
-                          "pull_request": dict(native["pull_request"]), **{key: native[key] for key in (
-                              "head", "merge", "merge_parent", "target_branch", "target_head", "merged_at")},
-                          "recorded_commits": receipt["delivery"]["recorded_commits"],
-                          "verified_at": receipt["observed_at"]},
+                      merge_completion=external_publication_completion(receipt),
                       source_sync={"status": "not_applicable", "reason": "verified_merge_completion"})
         validate_publication(record)
-        validate_merge_completion(record)
+        validate_merge_completion(root, record)
         save(path, record)
         release_owned_pointer(root, record)
     return {"cycle_state": record["state"]}
@@ -31082,6 +32124,10 @@ def merge_observation(args):
         fail("--expected-receipt-digest and --approval apply to an append, not to a preview")
     with evidence_lock(root, args.cycle_id, timeout=1), target_lock(root, record):
         chain = post_delivery_chain(root, args.cycle_id)
+        interrupted = ready_publication_observation(chain, record)
+        if (record["state"] == "awaiting_merge" and interrupted is not None
+                and interrupted["digest"] != args.expected_receipt_digest):
+            fail("interrupted publication completion requires the original receipt digest")
         if not args.preview:
             digest, approval = args.expected_receipt_digest, args.approval
             if (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
@@ -31090,6 +32136,15 @@ def merge_observation(args):
             stored = next((item for item in chain if item["digest"] == digest), None)
             if stored is not None:
                 # An acknowledged or interrupted identical append is never duplicated.
+                if (stored["kind"] != "merge_observation" or stored["native"].get("head") != args.expected_head
+                        or stored["native"].get("merge") != args.expected_merge):
+                    fail("merge observation retry pins do not match the stored receipt")
+                try:
+                    # Repeat the custody syncs that an interrupted writer may not have finished.
+                    receipt_write_once(root, cycle_dir(root) / "evidence" / args.cycle_id / "post-delivery"
+                                       / f"{stored['sequence']:04d}-{stored['digest']}.json", amendment_bytes(stored))
+                except (RuntimeError, OSError):
+                    fail("merge observation custody could not be confirmed; retry the same digest")
                 print(json.dumps({**stored, **complete_publication(root, path, stored),
                                   "mode": "already_recorded"}, sort_keys=True))
                 return
@@ -31126,10 +32181,14 @@ def merge_observation(args):
         receipt = {"schema_version": 2, "kind": "merge_observation", "sequence": len(chain) + 1, **core,
                    "digest": digest, "approval": dict(POST_DELIVERY_APPROVAL), "observed_at": observed,
                    "recorded_at": now()}
+        # Every route checks a verified delivery against its proof: a historical completion has no later reader to.
+        if delivered["status"] == "verified" and not within_proof_extent(delivered, binding["recorded_commits"]):
+            fail("merge observation recorded commits do not match its proof")
+        ready_publication_observation([receipt], record)
         try:
-            amendment_write_once(root, cycle_dir(root) / "evidence" / args.cycle_id / "post-delivery"
-                                 / f"{receipt['sequence']:04d}-{digest}.json", amendment_bytes(receipt))
-        except RuntimeError:
+            receipt_write_once(root, cycle_dir(root) / "evidence" / args.cycle_id / "post-delivery"
+                               / f"{receipt['sequence']:04d}-{digest}.json", amendment_bytes(receipt))
+        except (RuntimeError, OSError):
             fail("merge observation could not be recorded; its custody is conflicting or unavailable")
         print(json.dumps({**receipt, **complete_publication(root, path, receipt), "mode": "recorded"}, sort_keys=True))
 
@@ -31146,8 +32205,10 @@ def merge_publication_status(root, args):
     record = read_cycle_record(root, path, historical=True)
     if record.get("cycle_id") != args.cycle_id:
         fail("publication status cycle identity changed")
+    chain = post_delivery_chain(root, args.cycle_id)
+    ready_publication_observation(chain, record)
     keys = ("sequence", "digest", "previous", "observed_at", "recorded_at", "binding", "native", "delivery", "completion")
-    observations = [{key: item.get(key) for key in keys} for item in post_delivery_chain(root, args.cycle_id)
+    observations = [{key: item.get(key) for key in keys} for item in chain
                     if item["kind"] == "merge_observation"]
     publication, completion = record.get("publication"), record.get("merge_completion")
     if not args.json:
@@ -32482,6 +33543,8 @@ def parser():
     begin.add_argument("--github-repository")
     begin.add_argument("--follow-up-pr", type=int,
                        help="explicit existing same-repository GitHub Initiative PR follow-up")
+    begin.add_argument("--stacked-on",
+                       help="completed or published parent cycle ID on whose tip this dependent cycle stacks")
     begin.add_argument("--forge-provider")
     begin.add_argument("--forge-origin")
     begin.add_argument("--forge-repository")
@@ -32940,6 +34003,12 @@ def parser():
     relay_status.add_argument("--draft", nargs=2, metavar=("GRANT", "SLICE"))
     relay_preview = relay_actions.add_parser("preview", help="inspect an exchange plan from stdin; grants no authority")
     relay_preview.add_argument("--offset", type=int, default=0)
+    relay_send = relay_actions.add_parser(
+        "send", help="send one scoped message from stdin to one verified top-level session; OpenCode asks first")
+    relay_send.add_argument("--to", required=True, help="exact ID of the receiving top-level session")
+    relay_send.add_argument("--request", required=True, help="never-used request key; it derives the message ID")
+    relay_send.add_argument("--purpose", required=True, help="short lowercase label recorded with the message")
+    relay_send.add_argument("--from", dest="sender", help="sending session ID; supplied by the caller, not authenticated")
     draft = commands.add_parser("draft-worker-batch", help="review and launch disjoint draft-only workers")
     draft_actions = draft.add_subparsers(dest="action", required=True)
     for action in ("preview", "accept"):

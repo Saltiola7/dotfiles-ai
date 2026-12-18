@@ -79,6 +79,73 @@ can apply. Rollback retains compatible readers, ledger history, local mappings,
 original phase commits and unresolved delivery/repair obligations. No automatic
 branch/worktree deletion or remote history rewriting is added.
 
+## Personal GitHub pilot custody
+
+Option A, INT-034–035. The operator explicitly accepted **protocol-level
+isolation only** for `Saltiola7/dotfiles-ai`. The operator's systemd user
+manager supplies two distinct encrypted credentials to the local controller
+unit alone. Processes under the same UID can still access user-scoped
+credentials. This exception expires at pilot end or scope change, whichever
+comes first. Before any work-organization enrollment, require a new review
+and Option B: a separate non-login controller UID, system-scope credentials
+and a fixed-purpose broker. This exception does not amend
+[Forgejo controller isolation](forgejo-controller-isolation.md).
+
+| Host | Partial evidence | Still required |
+|---|---|---|
+| Omarchy | systemd 262; inert user-scoped encryption round trip passed without a TPM. | Delivery to the intended controller, child isolation, lifecycle and rollback. |
+| RHEL | Operator probe, Python 3.14.10: systemd 257 (`257-23.el10_2.2-g009f2a8`), +TPM2 +OPENSSL +PAM +SELINUX +SECCOMP, -GCRYPT. `systemd-creds` advertises `--user`; user manager reported `running`. | CLI and manager support only. Neither TPM availability nor runtime credential delivery is established. |
+
+1. Distribution prepares one compatible disabled generation for Omarchy
+   and RHEL. Under separate installation authority, qualify both with
+   distinct inert values via `LoadCredentialEncrypted=` in the user unit.
+   Check correct role delivery, swapped/missing values, service recovery,
+   expiry and clean rollback. A failed host holds paired activation.
+2. After separate approval, the operator personally provisions two expiring
+   fine-grained credentials for this repository alone: writer with necessary
+   contents/PR writes and required reads, no Administration; verifier with
+   Administration read and mandatory metadata only. Verify grants and
+   rotation independently. Keep encrypted material outside the checkout
+   and managed templates; policy contains role references only.
+3. Controller → [Lifecycle adapter](../../dbsctr_v3_lifecycle/features/github-protection-reader.md)
+   → GitHub. Build receives only an activation reference. Strip credential
+   locators and close inherited descriptors before child launch. Neither
+   value enters arguments, the controller's own environment, traces,
+   journals, receipts, Build or Actions; the writer value reaches only the
+   lifecycle owner's existing Git and `gh` child authentication. Disable
+   ambient login fallback. Verify these boundaries with inert sentinels,
+   including failure paths.
+4. On drift, expiry or withdrawal, stop admissions, reconcile outstanding
+   effects and retain the journal. Disable the pilot, remove its bindings
+   and have the operator revoke the pair. Restore the last compatible
+   disabled generation by authoring its recipe again as an explicit
+   replacement: the custody writer never replaces a differing private file,
+   and a recipe that only drops `credentials` is refused as invalid.
+   Requalification precedes reactivation. No host or OpenCode restart is
+   part of this procedure.
+
+Source-delivered wiring, inactive until selected. No unit file is rendered
+and no template changes. The pilot is selected only by a runtime recipe of
+[schema 7](../../dbsctr_v3_lifecycle/features/github-protection-reader.md)
+whose `credentials` block names the two encrypted files by role. `initiative-auto
+start` or `resume` then composes one transient user unit with
+`LoadCredentialEncrypted=github-writer:` and `LoadCredentialEncrypted=github-verifier:`
+plus the grant-bounded runtime; outside that unit nothing is composed and the
+controller refuses the ambient account login.
+
+For the inert qualification of step 1, encrypt two distinct sentinel values
+with `systemd-creds encrypt --user --name=github-writer` and
+`--name=github-verifier`, author a disposable schema 7 recipe against a
+disposable enrollment, and confirm from the Start review that only
+`credential_roles` is reported. Then verify, per host: both names arrive
+with mode `0400`, a swapped or missing file is refused, a child of the
+transient unit's controller sees neither value nor locator (the lifecycle
+owner's own Git mirror and `gh` children receive the writer value through
+the two documented channels and never the verifier value), expiry stops
+admission, and an explicit replacement with the prior valid recipe restores
+the previous behavior. Removing the `credentials` block alone leaves an
+invalid recipe that every reader refuses.
+
 ## Qualification
 
 | Case | Required result |

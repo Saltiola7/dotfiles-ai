@@ -109,3 +109,105 @@ Update current README/operation guidance and context changelog, preserving
 historical evidence. No live restart or deployment is authorized by this slice.
 Targeted rollout owns private backup, installed-byte verification, loaded-watcher
 proof and operator-approved exact-session recovery qualification.
+
+## Linux Cancellation Follow-Up
+
+PACING-CANCEL-RACE-001 deferred cancellation across the macOS `shlock` child
+only. The Linux path creates the lock file and records ownership several
+statements later, so a cancel inside that window exits with the signal status
+and leaves the lock it created. Post-merge run 49904075227 on `main` failed
+`test_cancelled_pacing_releases_its_lock` this way once. A later start reclaims
+the lock of a dead owner, so admission was not blocked.
+
+**Follow-up of `PACING-CANCEL-RACE-001` · `session-recovery` ·
+`PACING-CANCEL-RACE-002` · INT-021.** The Startup Contract above already
+requires that interruption not weaken exclusion. This follow-up makes the
+Linux path meet the same Pacing cancellation contract as macOS.
+
+**Build acceptance, in addition to the cases above:**
+
+1. Start red on Linux: a deterministic test delivers SIGINT and SIGTERM after
+   the lock file exists and before the owner is recorded, and the file remains.
+   Green: the helper exits with the signal status, releases its own lock and
+   restores the signal mask. The real-process probe passes.
+2. A cancel that arrives while another owner holds the lock leaves that lock
+   intact.
+3. Extend the Pacing cancellation contract in the startup README to the Linux
+   path and record the repair in the context changelog. No live helper
+   activation or session restart.
+
+One Lifecycle writer owns the same Build paths, gates and verified-merge plan
+as the source slices: tests first with a recorded red run, one draft PR to
+`main`, Session B's exact-head review and the operator's merge approval.
+
+## Admission And Hang-Up Follow-Up
+
+The drain test asserted the instant at which each wrapper hands over to the
+session. Pacing spaces admissions: a holder writes the timestamp under the lock
+and the next holder sleeps from that write. Between the write and the handover
+there is no lock, so a wrapper delayed there makes the next handover look early.
+Post-merge run 49928416586 on `main` failed
+`test_eighty_concurrent_resumes_drain_with_spacing` once this way: one handover
+came about 3.5 seconds late. On the host, 80 real wrappers under 240 busy loops
+and under 48 write-sync-delete loops kept admissions and handovers 5.0 to 6.0
+seconds apart; the late handover was not reproduced. Session B's second review
+of PR #492 also noted that SIGHUP and SIGQUIT keep their default action.
+
+**Follow-up of `PACING-CANCEL-RACE-002-R1` · `session-recovery` ·
+`PACING-ADMISSION-SIGNALS-001` · INT-022, INT-023.**
+
+**Build acceptance, in addition to the cases above:**
+
+1. Start red: with one handover held back 3.5 seconds among four resumed
+   sessions, the current assertion on handover markers fails. Green: the test
+   observes the write of the pacing timestamp and asserts admissions at least
+   4.8 seconds apart, reporting the held handover; the 80-resume test asserts
+   admissions the same way. No wrapper change.
+2. Start red: a paced start cancelled with SIGHUP or SIGQUIT during acquisition
+   exits by the signal and keeps its lock. Green: the signal stays pending until
+   ownership is recorded, the helper exits with 128 plus the signal, releases
+   its own lock and leaves another owner's intact, on Linux and on macOS; the
+   real-process probe covers all four signals.
+3. Extend the Pacing cancellation contract in the startup README to the four
+   signals and record the repair in the context changelog. No live helper
+   activation or session restart.
+
+One Lifecycle writer owns the same Build paths, gates and verified-merge plan
+as the follow-ups above: tests first with a recorded red run, one draft PR to
+`main`, Session B's exact-head review and the operator's merge approval.
+
+
+## Handover Spacing Follow-Up
+
+PACING-ADMISSION-SIGNALS-001 moved the drain test's assertion to admissions.
+The wrapper drops the lock three system calls before the handover and the
+next start spaces from the timestamp write, so a wrapper delayed there makes
+the next session start close behind it. Run 49928416586 on `main` recorded
+the size of it: one handover came 3.0 seconds after its admission
+(`minimum_exec_gap` 3.005), and the test as relaxed cannot promise any
+spacing between the sessions themselves. The operator decided on 2026-12-17
+that macOS is out of support entirely; only Omarchy and RHEL remain.
+
+**Follow-up of `PACING-ADMISSION-SIGNALS-001` · `session-recovery` ·
+`PACING-HANDOVER-001` · INT-024, INT-025, INT-026.**
+
+**Build acceptance, in addition to the cases above:**
+
+1. Start red: with one handover held back 3.5 seconds among four resumed
+   sessions, handovers come less than 4.8 seconds apart. Green: the lock is
+   one native `flock` that the kernel closes at `exec`, so the next start is
+   admitted only after the held handover, and handovers keep their spacing.
+   The 80-resume test asserts handover spacing again.
+2. A start that finds a handover recorded within the last minute waits six
+   seconds from its own admission; with an older or missing record it hands
+   over at once. A cancelled start releases its own lock and leaves a lock
+   held by another process intact; a start that finds the lock held for
+   twenty seconds reports contention.
+3. Remove the `shlock` path, the darwin-only test and the macOS wording of
+   the Pacing cancellation contract; record the change in the startup README
+   and changelog. A helper rollout on a host stays a separate operator
+   decision.
+
+One Lifecycle writer owns the same Build paths, gates and verified-merge plan
+as the follow-ups above: tests first with a recorded red run, one draft PR to
+`main`, Session B's exact-head review and the operator's merge approval.

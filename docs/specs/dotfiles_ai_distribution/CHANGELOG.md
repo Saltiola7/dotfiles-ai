@@ -60,6 +60,25 @@ Focused tests cover projection, saved-state routing, delayed readiness and
 failure. A disposable systemd transaction exercised the installed native
 binary. Intended delivery: draft PR to `main`; supervised live apply and cold
 login follow the personal Herdr ordering change.
+## GITHUB-PROTECTION-READER-001 — Wire the pilot's two service credentials
+
+Source-only and inactive. The personal GitHub pilot is selected by a runtime
+recipe of schema 7 whose `credentials` block names two operator-created encrypted
+files by role. `initiative-auto start` and `resume` then compose one transient
+user unit with `LoadCredentialEncrypted=github-writer:` and
+`LoadCredentialEncrypted=github-verifier:`; no unit file is rendered and no
+template changes. See
+[custody](features/integration-coordinator-rollout.md#personal-github-pilot-custody).
+
+Discovery import `1ba493af`, contracts `d12e926c`, implementation `3006ef25`.
+Inert-sentinel tests, a real transient user unit with inert credentials, typing
+parity and affected pytest. Source-only draft PR to `main` at its landing turn;
+paired host installation, real credential provisioning, enrollment and the
+pilot Start remain separate decisions. No Gate Exceptions.
+
+Review correction: rollback is an explicit replacement with the prior valid
+recipe, because the custody writer never replaces a differing private file and
+a recipe that only drops `credentials` is refused (`361cddaa`, `ceae4efb`).
 
 ## ATLMCP-001 — Opt into Atlassian MCP v2 in OpenCode
 

@@ -90,7 +90,9 @@ with the Forgejo consumer work, under the operator-identity reading in the
 | `initiative-continuation` | `delivery-preference`, `forgejo-merge` | One exact grant and two dependent slices delivered through protected private Forgejo. Close the originating session and restart the controller before the second launch. Verify durable dispatch and material drift handling. |
 | `ci-recovery-and-tally` | `initiative-continuation`, `forgejo-ci` | One shared repair for qualified source or infrastructure failures, fenced rechecks and actionable stall evidence, and one read-only text and JSON tally. |
 | `auto-qualification` | `forgejo-merge`, `ci-recovery-and-tally` | Qualify the current installed release on private Forgejo and native Linux. Verify protected continuation, one shared attempt for a qualified repair class, fresh CI, and private status readback. |
-| `github-auto-qualification` | `auto-qualification` | Pilot `dotfiles-ai` with the local controller and the personal operator identity. Recipe and policy tooling, installed readiness and a grant for the [two-slice restart proof](#personal-github-pilot) are still needed. This work can proceed in parallel with the [Forgejo consumer Initiative](../dbsctr-forgejo-consumer-auto/README.md). |
+| `github-recipe-tooling` | `auto-qualification` | Delivered in [#421](https://github.com/Saltiola7/dotfiles-ai/pull/421) at `88ef42a2`: offline recipe authoring, validation and digest preview. |
+| `github-protection-reader` | `github-recipe-tooling` | Discovery approved. Ready for [Build planning](#github-protection-reader-handoff). |
+| `github-auto-qualification` | `github-recipe-tooling`, `github-protection-reader` | Personal `dotfiles-ai` pilot. Require installed qualification and a separate grant for the [two-slice restart proof](#personal-github-pilot). |
 
 Work on the preference and Forgejo adapter is independent at the contract level.
 Build must serialize edits to shared lifecycle entry points and tests. A
@@ -100,6 +102,40 @@ live delivery.
 Tempo changes, a mandatory Forgejo upgrade and promotion of Dagger to a required
 check are outside this Initiative. Provider qualification verifies whatever
 required CI the target has already approved.
+
+## GitHub protection reader handoff
+
+The operator approved the personal pilot design and risk boundary (INT-033–035).
+Before requesting Build authority, recheck the protected base and committed
+artifacts, generate the critical-risk Python/Security applicability plan
+and present the exact launch preview. Readiness authorizes no live effect.
+
+Use [the source gate plan](GITHUB-PROTECTION-READER.plan.json) for
+`GITHUB-PROTECTION-READER-001`. Discovery imports documentation only. At
+Build, first reproduce the stale readiness assertion in
+`tests/test_forgejo_consumer_initiative.py`. Update it to require delivered
+recipe tooling, a ready reader and both dependencies for GitHub qualification.
+
+| Owner | Future work and acceptance |
+|---|---|
+| Lifecycle, one source writer | Implement the [adapter contract](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#personal-github-protection-reader) in `private_dot_config/dotfiles-ai/integration_coordinator/{client,github}.py` and its local controller wiring. Serialize shared CLI, fingerprint and lifecycle docs with other cycles. Preserve disabled, hosted and Forgejo behavior. |
+| Distribution | Own the [custody contract](../../specs/dotfiles_ai_distribution/features/integration-coordinator-rollout.md#personal-github-pilot-custody), disabled rendering, unit wiring and runbook. Agree role references before implementation. One writer per shared file; separate host authorization after source delivery. |
+| Independent reviewer | Verify exact source, role separation and fault cases. Require supervised draft delivery, current native checks, protected merge and verified readback. Deployment and operation evidence belong to paired qualification. |
+
+Use controlled transports in the integration and Initiative suites. Assert
+the exact method/path and credential role for every read and mutation,
+including restart. Exercise missing, swapped, overprivileged and expired
+identities, ambiguous denial, changed branch rules or policy, wrong actor,
+missing partition, wrong producer, stale base, lost response and disabled
+rollback. Require zero unauthorized writes and one reconciled result.
+Before live enrollment, establish actual provider denial semantics, complete
+visibility of effective rules and control writers, and paired inert host
+evidence. Unavailable evidence holds the pilot.
+
+Separate later decisions cover Build, publication and merge, paired install,
+operator credential setup and control protection, enrollment PR, native
+witness, reversible Auto preference, launch permission and the exact
+two-slice Start. No work-organization enrollment inherits this pilot.
 
 ## Personal GitHub pilot
 
@@ -113,8 +149,8 @@ PR proves a first launch after restart.
 
 **Missing before a live grant:**
 
-- Supported local tooling to author and validate the private GitHub recipe and
-  preview the canonical recipe digest that Start will bind. The preview must
+- Use the installed, qualified recipe tooling to validate the private GitHub
+  recipe and preview the canonical digest that Start will bind. The preview must
   show which repository, target, actor, policy, writer, controller and CI plan
   it selects, without recording a token or creating a grant.
 - Fresh readback of the installed writer and local controller fingerprints and

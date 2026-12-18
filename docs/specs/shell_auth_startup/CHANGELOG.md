@@ -1,5 +1,50 @@
 # Shell Auth Startup Changelog
 
+## 2026-12-18 — PACING-HANDOVER-001
+
+- Hold the pacing lock until the handover. The lock is one in-process
+  `flock` that the kernel closes at `exec`, so no start is admitted before
+  the earlier session was handed over; the lock file stays in place. A start
+  that finds a handover recorded within the last minute waits six seconds
+  from its own admission, and hands over at once otherwise. Run 49928416586
+  on `main` had shown the gap the admission rule left: one handover 3.0
+  seconds late let the next session start 3.0 seconds behind it. The
+  80-resume test asserts handover spacing again.
+- Remove the macOS `shlock` path, its darwin-only test and the macOS wording
+  of the pacing contract. The operator decided on 2026-12-17 that macOS is
+  out of support; only Omarchy and RHEL remain.
+
+## 2026-12-17 — PACING-ADMISSION-SIGNALS-001
+
+- Judge pacing spacing at admission. The 80-resume test asserts the write of
+  the pacing timestamp, which the next start spaces from, and reports the
+  handover instead of asserting it; a new test holds one handover back 3.5
+  seconds to show why. Post-merge run 49928416586 on `main` failed the old
+  assertion once on a handover about 3.5 seconds late, not reproduced on the
+  host under CPU or I/O load. No wrapper change for spacing.
+- Defer SIGHUP and SIGQUIT across the native lock acquisition like SIGINT and
+  SIGTERM, on Linux and macOS, with the same owner-checked cleanup and signal
+  exit status. The real-process probe and the deterministic cases cover all
+  four signals.
+
+## 2026-12-16 — PACING-CANCEL-RACE-002
+
+- Defer SIGINT and SIGTERM across the Linux native lock acquisition, from
+  creating the lock file until ownership is recorded; cancellation then uses the
+  existing owner-checked cleanup before exiting. The macOS `shlock` path already
+  deferred cancellation (PACING-CANCEL-RACE-001); the Linux path could exit with
+  the signal status and leave behind the lock it had just created.
+- Preserve other owners, lock identity, bounded acquisition, spacing and queue
+  deadlines. Add a deterministic Linux test for acquisition success and failure
+  with both signals; the real-process probe stays.
+- Found by post-merge run 49904075227 on `main`, which failed the real-process
+  probe once. A later start reclaims a dead owner's lock, so admission was not
+  blocked. Source-only repair: no live helper activation or session restart.
+- Follow-up cycle PACING-CANCEL-RACE-002-R1 (2026-12-17) reconciled this change
+  with `main` at `a56a437c` after PR #491 landed. A base update only: no
+  conflict and no source change; all eight gates are re-recorded on the merged
+  tree.
+
 ## 2026-10-17 — HERDR-ABSOLUTE-PROGRAM-SOURCE
 
 - Prepared build3 / version1.0.2 with native absolute `Program` injected before
