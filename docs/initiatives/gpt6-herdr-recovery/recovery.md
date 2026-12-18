@@ -175,3 +175,39 @@ of PR #492 also noted that SIGHUP and SIGQUIT keep their default action.
 One Lifecycle writer owns the same Build paths, gates and verified-merge plan
 as the follow-ups above: tests first with a recorded red run, one draft PR to
 `main`, Session B's exact-head review and the operator's merge approval.
+
+
+## Handover Spacing Follow-Up
+
+PACING-ADMISSION-SIGNALS-001 moved the drain test's assertion to admissions.
+The wrapper drops the lock three system calls before the handover and the
+next start spaces from the timestamp write, so a wrapper delayed there makes
+the next session start close behind it. Run 49928416586 on `main` recorded
+the size of it: one handover came 3.0 seconds after its admission
+(`minimum_exec_gap` 3.005), and the test as relaxed cannot promise any
+spacing between the sessions themselves. The operator decided on 2026-12-17
+that macOS is out of support entirely; only Omarchy and RHEL remain.
+
+**Follow-up of `PACING-ADMISSION-SIGNALS-001` · `session-recovery` ·
+`PACING-HANDOVER-001` · INT-024, INT-025, INT-026.**
+
+**Build acceptance, in addition to the cases above:**
+
+1. Start red: with one handover held back 3.5 seconds among four resumed
+   sessions, handovers come less than 4.8 seconds apart. Green: the lock is
+   one native `flock` that the kernel closes at `exec`, so the next start is
+   admitted only after the held handover, and handovers keep their spacing.
+   The 80-resume test asserts handover spacing again.
+2. A start that finds a handover recorded within the last minute waits six
+   seconds from its own admission; with an older or missing record it hands
+   over at once. A cancelled start releases its own lock and leaves a lock
+   held by another process intact; a start that finds the lock held for
+   twenty seconds reports contention.
+3. Remove the `shlock` path, the darwin-only test and the macOS wording of
+   the Pacing cancellation contract; record the change in the startup README
+   and changelog. A helper rollout on a host stays a separate operator
+   decision.
+
+One Lifecycle writer owns the same Build paths, gates and verified-merge plan
+as the follow-ups above: tests first with a recorded red run, one draft PR to
+`main`, Session B's exact-head review and the operator's merge approval.

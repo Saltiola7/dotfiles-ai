@@ -1,5 +1,19 @@
 # Shell Auth Startup Changelog
 
+## 2026-12-18 — PACING-HANDOVER-001
+
+- Hold the pacing lock until the handover. The lock is one in-process
+  `flock` that the kernel closes at `exec`, so no start is admitted before
+  the earlier session was handed over; the lock file stays in place. A start
+  that finds a handover recorded within the last minute waits six seconds
+  from its own admission, and hands over at once otherwise. Run 49928416586
+  on `main` had shown the gap the admission rule left: one handover 3.0
+  seconds late let the next session start 3.0 seconds behind it. The
+  80-resume test asserts handover spacing again.
+- Remove the macOS `shlock` path, its darwin-only test and the macOS wording
+  of the pacing contract. The operator decided on 2026-12-17 that macOS is
+  out of support; only Omarchy and RHEL remain.
+
 ## 2026-12-17 — PACING-ADMISSION-SIGNALS-001
 
 - Judge pacing spacing at admission. The 80-resume test asserts the write of
