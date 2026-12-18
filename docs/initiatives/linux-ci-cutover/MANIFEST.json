@@ -153,7 +153,7 @@
     {
       "id": "INT-019",
       "kind": "decision",
-      "text": "Operator decision 2026-12-17: the receipt verifier accepts a partition receipt from an earlier attempt of the same workflow run, still bound by commit, tree, run and source-authority digests, so that a re-run of only the failed jobs can satisfy the summary. Every other check is unchanged: each partition appears exactly once and is complete, terminal and successful. This replaces the rerun clause of INT-002 and is not a weakening of the verifier under INT-013.",
+      "text": "Operator decision 2026-12-17: the receipt verifier accepts a partition receipt from an earlier attempt of the same workflow run, still bound by commit, tree, run and source-authority digests, so that a re-run of only the failed jobs can satisfy the summary. Every other check is unchanged: each partition appears exactly once and is complete, terminal and successful. This replaces both halves of INT-002, its same-attempt rule and its rerun clause, and is not a weakening of the verifier under INT-013.",
       "disposition": "ready",
       "artifacts": ["docs/initiatives/linux-ci-cutover/README.md"]
     },

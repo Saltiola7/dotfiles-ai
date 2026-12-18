@@ -63,13 +63,16 @@ Related initiatives, deliberately not duplicated here:
 
 ## Partial re-run follow-up
 
-The summary verifies partition receipts from one attempt. After "re-run
-failed jobs" GitHub keeps the artifacts of the jobs that did not re-run, so
-the summary job of attempt 2 reads shard 1 from attempt 2 and shards 0 and 3
-from attempt 1, and refuses them. Runs 49904075227 and 49928416586 on `main`
-both stayed red this way on 2026-12-16; each had passed its re-run partition.
-Until now the only remedy was a full re-run, which INT-002 accepted on
-purpose.
+Before this follow-up the summary verified partition receipts from one
+attempt. After "re-run failed jobs" GitHub keeps the artifacts of the jobs
+that did not re-run, so the summary job of attempt 2 read shard 1 from
+attempt 2 and shards 0, 2 and 3 from attempt 1, and refused them. Runs
+49904075227 and 49928416586 on `main` both stayed red this way on
+2026-12-16; each had passed its re-run partition. Until then the only remedy
+was a full re-run, which INT-002 accepted on purpose. INT-019 replaces both
+halves of INT-002. The hosted-validation shadow keeps the exact-attempt rule:
+after a partial re-run it reports its evidence unavailable where the hosted
+summary passes. It is report-only and fails closed.
 
 **Follow-up of `linux-matrix-rewrite` · `dbsctr_v3_lifecycle` ·
 `summary-partial-rerun` · INT-019, INT-020.**
