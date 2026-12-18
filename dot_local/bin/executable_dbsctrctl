@@ -26157,138 +26157,140 @@ def batch_claim_land(root, identifier, policy, plan, gate):
     and the answer names that member like every fetch-outage answer.
     """
     with batch_claim_git_context():
-        try:
-            return batch_claim_land_in_view(root, identifier, policy, plan, gate)
-        except ClaimSourceUnavailable:
-            try:
-                return batch_claim_hold(identifier, batch_claim_position(root, load_batch(root, identifier)[1]))
-            except RuntimeError:
-                return {"batch_id": identifier, "status": "unavailable", "reason": "fetch_failed"}
+        return batch_claim_land_in_view(root, identifier, policy, plan, gate)
 
 
 def batch_claim_land_in_view(root, identifier, policy, plan, gate):
-    """One landing attempt under the claim's raw Git view."""
+    """One landing attempt under the claim's raw Git view.
+
+    An origin remote that cannot be read is answered while the batch lock is still held, from the batch
+    record this attempt loaded: the member that waited when the origin failed, which no landing by another
+    poller afterwards can change.
+    """
     plan_digest, policy_digest = batch_claim_plan(plan, policy)
     with batch_lock(root, identifier) as descriptor:
         path, value = load_batch(root, identifier)
         if not batch_claimed(value):
             fail("batch has no frozen claim")
-        checkpoint = batch_claim_checkpoint(root, value)
-        claims = batch_claim_root(root, identifier)
-        worktree = Path(value["worktree"])
-        if not worktree.is_dir() or branch(worktree) != value["branch"] or status_paths(worktree):
-            fail("batch worktree is missing, dirty, or not on its owned branch")
-        if os.path.lexists(batch_intent_path(path)) or batch_claim_state(root, value, checkpoint)["status"] != "closed":
-            batch_claim_guard(root, worktree, value, checkpoint)
-        recovery = batch_claim_settle(root, path, value, checkpoint)
-        if recovery is not None:
-            value = load_batch(root, identifier)[1]
+        try:
+            checkpoint = batch_claim_checkpoint(root, value)
+            claims = batch_claim_root(root, identifier)
+            worktree = Path(value["worktree"])
+            if not worktree.is_dir() or branch(worktree) != value["branch"] or status_paths(worktree):
+                fail("batch worktree is missing, dirty, or not on its owned branch")
+            if os.path.lexists(batch_intent_path(path)) or batch_claim_state(root, value, checkpoint)["status"] != "closed":
+                batch_claim_guard(root, worktree, value, checkpoint)
+            recovery = batch_claim_settle(root, path, value, checkpoint)
+            if recovery is not None:
+                value = load_batch(root, identifier)[1]
+                state = batch_claim_state(root, value, checkpoint)
+                if state["status"] == "closed":
+                    batch_claim_release_all(root, checkpoint)
+                return {"batch_id": identifier, "generation": value["generation"], "status": "recovered",
+                        "recovery": recovery, "claim": state["status"]}
             state = batch_claim_state(root, value, checkpoint)
+            position = state["position"]
             if state["status"] == "closed":
                 batch_claim_release_all(root, checkpoint)
-            return {"batch_id": identifier, "generation": value["generation"], "status": "recovered",
-                    "recovery": recovery, "claim": state["status"]}
-        state = batch_claim_state(root, value, checkpoint)
-        position = state["position"]
-        if state["status"] == "closed":
-            batch_claim_release_all(root, checkpoint)
-            return {"batch_id": identifier, "generation": value["generation"], **state}
-        if checkpoint["schema_version"] == 2:
-            # Every landed position keeps a complete pair for exactly the merge that landed.
-            for earlier in range(position):
-                batch_claim_candidate(root, value, checkpoint, earlier, retained=True,
-                                      expected_oid=value["sources"][checkpoint["start_count"] + earlier]["merge"])
-        if gate is None:
-            # Unqualified input is unavailable before admitting work or touching a provider.
-            return {"batch_id": identifier, "status": "unavailable"}
-        if (checkpoint["policy_digest"] != policy_digest or checkpoint["plan_digest"] != plan_digest):
-            fail("claim policy or check plan changed")
-        member = checkpoint["members"][position]
-        batch_claim_guard(root, worktree, value, checkpoint)
-        reason, record = batch_claim_drift(root, worktree, value, checkpoint, position)
-        tip = batch_source_tip(value)
-        if reason is not None:
+                return {"batch_id": identifier, "generation": value["generation"], **state}
             if checkpoint["schema_version"] == 2:
-                # A broken local pin can itself cause a fetch failure. Never close over partial
-                # custody, and do not need the origin remote, which may be the fault, to see that.
-                batch_claim_candidate(root, value, checkpoint, position, previewed=False)
+                # Every landed position keeps a complete pair for exactly the merge that landed.
+                for earlier in range(position):
+                    batch_claim_candidate(root, value, checkpoint, earlier, retained=True,
+                                          expected_oid=value["sources"][checkpoint["start_count"] + earlier]["merge"])
+            if gate is None:
+                # Unqualified input is unavailable before admitting work or touching a provider.
+                return {"batch_id": identifier, "status": "unavailable"}
+            if (checkpoint["policy_digest"] != policy_digest or checkpoint["plan_digest"] != plan_digest):
+                fail("claim policy or check plan changed")
+            member = checkpoint["members"][position]
+            batch_claim_guard(root, worktree, value, checkpoint)
+            reason, record = batch_claim_drift(root, worktree, value, checkpoint, position)
+            tip = batch_source_tip(value)
+            if reason is not None:
+                if checkpoint["schema_version"] == 2:
+                    # A broken local pin can itself cause a fetch failure. Never close over partial
+                    # custody, and do not need the origin remote, which may be the fault, to see that.
+                    batch_claim_candidate(root, value, checkpoint, position, previewed=False)
+                if reason == "fetch_failed":
+                    return batch_claim_hold(identifier, position)
+                # Reconcile first, then close: an outside advance is never an owned result.
+                return batch_claim_close(root, checkpoint, position, "invalidated", reason, tip)
+            validate_batch_tip(worktree, value)
+            source = member["ref"].removeprefix("refs/heads/")
+            heads = [(source, member["head"], record)]
+            incoming = batch_graphify_admission(root, value, heads)
+            try:
+                request, preview = batch_claim_candidate(root, value, checkpoint, position, trial_heads=heads)
+            except BatchTrialConflict:
+                return batch_claim_close(root, checkpoint, position, "failed", "conflict", tip)
+            candidate = request["tested_oid"]
+            try:
+                reply = gate(json.loads(json.dumps(request)), json.loads(json.dumps(plan)))
+            except Exception:
+                # An injected producer port: unreadable evidence is unknown, never a failure.
+                reply = None
+            decision, qualification = batch_claim_decision(request, plan, reply)
+            if decision not in ("qualified", "failed"):
+                # Stale, pending or missing evidence waits without spending a repair.
+                return {"batch_id": identifier, "status": decision, "position": position}
+            # A slow producer returns to a changed world: act only on what was just rechecked.
+            if (load_batch(root, identifier)[1] != value or batch_claim_checkpoint(root, value) != checkpoint
+                    or batch_claim_unsettled(root, path, value) or batch_claim_state(root, value, checkpoint) != state
+                    or batch_claim_plan(plan, policy) != (plan_digest, policy_digest)):
+                fail("claim custody, policy or check plan changed during observation")
+            batch_claim_guard(root, worktree, value, checkpoint)
+            reason, current = batch_claim_drift(root, worktree, value, checkpoint, position)
+            if checkpoint["schema_version"] == 2:
+                batch_claim_candidate(root, value, checkpoint, position, expected_oid=candidate)
             if reason == "fetch_failed":
                 return batch_claim_hold(identifier, position)
-            # Reconcile first, then close: an outside advance is never an owned result.
-            return batch_claim_close(root, checkpoint, position, "invalidated", reason, tip)
-        validate_batch_tip(worktree, value)
-        source = member["ref"].removeprefix("refs/heads/")
-        heads = [(source, member["head"], record)]
-        incoming = batch_graphify_admission(root, value, heads)
-        try:
-            request, preview = batch_claim_candidate(root, value, checkpoint, position, trial_heads=heads)
-        except BatchTrialConflict:
-            return batch_claim_close(root, checkpoint, position, "failed", "conflict", tip)
-        candidate = request["tested_oid"]
-        try:
-            reply = gate(json.loads(json.dumps(request)), json.loads(json.dumps(plan)))
-        except Exception:
-            # An injected producer port: unreadable evidence is unknown, never a failure.
-            reply = None
-        decision, qualification = batch_claim_decision(request, plan, reply)
-        if decision not in ("qualified", "failed"):
-            # Stale, pending or missing evidence waits without spending a repair.
-            return {"batch_id": identifier, "status": decision, "position": position}
-        # A slow producer returns to a changed world: act only on what was just rechecked.
-        if (load_batch(root, identifier)[1] != value or batch_claim_checkpoint(root, value) != checkpoint
-                or batch_claim_unsettled(root, path, value) or batch_claim_state(root, value, checkpoint) != state
-                or batch_claim_plan(plan, policy) != (plan_digest, policy_digest)):
-            fail("claim custody, policy or check plan changed during observation")
-        batch_claim_guard(root, worktree, value, checkpoint)
-        reason, current = batch_claim_drift(root, worktree, value, checkpoint, position)
-        if checkpoint["schema_version"] == 2:
-            batch_claim_candidate(root, value, checkpoint, position, expected_oid=candidate)
-        if reason == "fetch_failed":
-            return batch_claim_hold(identifier, position)
-        if reason is not None:
-            return batch_claim_close(root, checkpoint, position, "invalidated", reason, tip)
-        if batch_graphify_admission(root, value, [(source, member["head"], current)]) != incoming:
-            fail("batch Graphify selection changed")
-        if decision == "failed":
-            return batch_claim_close(root, checkpoint, position, "failed", "check_failed", tip)
-        batch_claim_store(root, claims / "qualifications" / f"{continuation_digest(qualification)}.json",
-                          qualification)
-        entry = {"branch": source, "sha": member["head"], "merge": candidate}
-        proposed = {**value, "sources": [*value["sources"], entry], "graphify": incoming,
-                    "graphify_policy_set": True, "updated_at": now()}
-        intent = {
-            "schema": 1, "common_dir": str(common_git_dir(root).resolve()), "old": value,
-            "new": proposed, "preview": preview, "nonce": os.urandom(32).hex(),
-        }
-        envelope = {"body": intent, "digest": continuation_digest(intent)}
-        if len(json.dumps(envelope, sort_keys=True, separators=(",", ":")).encode()) + 1 > 1024 * 1024:
-            fail("batch recovery intent is too large")
-        authorization = {
-            "schema_version": 1, "claim_digest": value["claim_digest"], "generation": value["generation"],
-            "position": position, "candidate": candidate, "member_preview_digest": intent["preview"],
-            "qualification_digest": continuation_digest(qualification), "intent_digest": envelope["digest"],
-        }
-        batch_claim_store(root, claims / "authorizations" / f"{continuation_digest(authorization)}.json",
-                          authorization)
-        pending = batch_intent_path(path)
-        # Slow reads ran after the last custody check: nothing may have published an intent or seal.
-        if os.path.lexists(pending) or os.path.lexists(batch_drained_path(pending)):
-            fail("claim custody changed during observation")
-        # Durable order: qualification, authorization naming this exact intent, then the intent.
-        # The intent is created, never replaced: a file that appeared meanwhile is custody to investigate.
-        try:
-            private_json(pending, envelope, strict=True, exclusive=True)
-        except FileExistsError:
-            fail("claim custody changed during observation")
-        writer = batch_invoke_ref_writer(worktree, descriptor, pending, candidate, envelope["digest"])
-        recovery = batch_claim_settle(root, path, value, checkpoint)
-        if recovery != "reconciled":
-            fail(writer.stderr.strip() or "batch ref writer failed; a retry needs fresh evidence")
-        state = batch_claim_state(root, load_batch(root, identifier)[1], checkpoint)
-        if state["status"] == "closed":
-            batch_claim_release_all(root, checkpoint)
-        return {"batch_id": identifier, "generation": value["generation"], "status": "landed",
-                "position": position, "tip": candidate, "claim": state["status"]}
+            if reason is not None:
+                return batch_claim_close(root, checkpoint, position, "invalidated", reason, tip)
+            if batch_graphify_admission(root, value, [(source, member["head"], current)]) != incoming:
+                fail("batch Graphify selection changed")
+            if decision == "failed":
+                return batch_claim_close(root, checkpoint, position, "failed", "check_failed", tip)
+            batch_claim_store(root, claims / "qualifications" / f"{continuation_digest(qualification)}.json",
+                              qualification)
+            entry = {"branch": source, "sha": member["head"], "merge": candidate}
+            proposed = {**value, "sources": [*value["sources"], entry], "graphify": incoming,
+                        "graphify_policy_set": True, "updated_at": now()}
+            intent = {
+                "schema": 1, "common_dir": str(common_git_dir(root).resolve()), "old": value,
+                "new": proposed, "preview": preview, "nonce": os.urandom(32).hex(),
+            }
+            envelope = {"body": intent, "digest": continuation_digest(intent)}
+            if len(json.dumps(envelope, sort_keys=True, separators=(",", ":")).encode()) + 1 > 1024 * 1024:
+                fail("batch recovery intent is too large")
+            authorization = {
+                "schema_version": 1, "claim_digest": value["claim_digest"], "generation": value["generation"],
+                "position": position, "candidate": candidate, "member_preview_digest": intent["preview"],
+                "qualification_digest": continuation_digest(qualification), "intent_digest": envelope["digest"],
+            }
+            batch_claim_store(root, claims / "authorizations" / f"{continuation_digest(authorization)}.json",
+                              authorization)
+            pending = batch_intent_path(path)
+            # Slow reads ran after the last custody check: nothing may have published an intent or seal.
+            if os.path.lexists(pending) or os.path.lexists(batch_drained_path(pending)):
+                fail("claim custody changed during observation")
+            # Durable order: qualification, authorization naming this exact intent, then the intent.
+            # The intent is created, never replaced: a file that appeared meanwhile is custody to investigate.
+            try:
+                private_json(pending, envelope, strict=True, exclusive=True)
+            except FileExistsError:
+                fail("claim custody changed during observation")
+            writer = batch_invoke_ref_writer(worktree, descriptor, pending, candidate, envelope["digest"])
+            recovery = batch_claim_settle(root, path, value, checkpoint)
+            if recovery != "reconciled":
+                fail(writer.stderr.strip() or "batch ref writer failed; a retry needs fresh evidence")
+            state = batch_claim_state(root, load_batch(root, identifier)[1], checkpoint)
+            if state["status"] == "closed":
+                batch_claim_release_all(root, checkpoint)
+            return {"batch_id": identifier, "generation": value["generation"], "status": "landed",
+                    "position": position, "tip": candidate, "claim": state["status"]}
+        except ClaimSourceUnavailable:
+            return batch_claim_hold(identifier, batch_claim_position(root, value))
 
 
 def batch_claim_unsettled(root, path, value):
