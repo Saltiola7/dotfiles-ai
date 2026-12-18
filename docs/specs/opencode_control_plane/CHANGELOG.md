@@ -4,8 +4,10 @@
 
 Every rule that starts at the command and asks now has a wildcard-led ask
 twin at the head of the global block, after the default allow and ahead of
-every refuse rule (77 twins), so a prefix takes the command's verdict and
-never turns a refusal into a prompt. Every rule that refuses is followed
+every refuse rule (71 new twins), so a prefix takes the command's verdict and
+never turns a refusal into a prompt. The six ask rules that already had a
+wildcard ask rule on `main` keep it where `main` has them, after the allow
+rules they override for carriers, so no carrier becomes allowed or asked. Every rule that refuses is followed
 directly by its own wildcard-led refuse twin: 38 in the global block, 5 in
 `general`, 55 in each builder markdown agent. A command run after assignments,
 a wrapper program or a chain of them, with its words copied inside `bash -c
@@ -15,8 +17,10 @@ or a stricter one in the Build family, `general` and the builders. `plan` and
 
 Measured on the installed runtime's engine text, 2.5.1: 5,985 distinct
 prefixed commands allowed on `main` are all asked or refused now (1,227 per
-Build agent, 573 in `general`, 252 per builder); no verdict is less strict;
-no refuse becomes an ask; no plain command changes; 32 of 348 stock cases fail
+Build agent, 573 in `general`, 252 per builder); no verdict is less strict
+over prefixes, plain samples, the 36-read fixture and 630 carriers (92 changed
+in each Build agent, 29 in `general`, 15 in each builder, all stricter); no
+refuse becomes an ask; no plain command changes; 32 of 348 stock cases fail
 on `main` and all agree now (33 behavior cases, the 36-read fixture for six
 agents, the older 99). Accepted cost: the `rm` twin asks for `git rm --cached
 x` and `echo confirm done` in the Build family and `general`; in `general`

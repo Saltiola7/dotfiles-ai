@@ -11,7 +11,7 @@ the change is managed configuration and its tests.
 
 | Part | Decision | Where |
 | --- | --- | --- |
-| Ask twins | Every rule that starts at the command and asks has a wildcard-led ask rule at the head of the global block, after the default allow and ahead of every refuse rule, so a prefix takes the command's verdict and never turns a refusal into a prompt. | Managed template, global block |
+| Ask twins | Every rule that starts at the command and asks has a wildcard-led ask rule at the head of the global block, after the default allow and ahead of every refuse rule, so a prefix takes the command's verdict and never turns a refusal into a prompt. The six asks that already had a wildcard ask rule on `main` keep it where `main` has it, after the allow rules it overrides for carriers. | Managed template, global block |
 | Refuse twins | Every rule that starts at the command and refuses is followed directly by its own wildcard-led twin; in the global block, in `general`, and in each builder markdown block. | Managed template; builder markdown agents |
 | `plan` and `swarm` | Untouched: their own blocks carry no twins, and their catch-alls already decide every prefix. | Managed template |
 | Scope | One or more assignments; a wrapper program (`nohup`, `exec`, `xargs`, `nice`, `time`, `timeout`, `env`, `command`, `setsid`) or a chain of them; the command's words copied inside `bash -c "…"`; a path-qualified command word. | Global block; builder agents |
@@ -36,11 +36,12 @@ the change is managed configuration and its tests.
 
 ## Interfaces
 
-- **Global block.** The default allow stands first; then 77 wildcard-led ask
-  twins, in the order of the anchored ask rules they twin, ahead of every
-  refuse rule; then the eight scan allows; then the remaining rules, each of
-  the 38 anchored refuses followed directly by its twin. A template comment at
-  the head states the order. A source test pins the place and the counts.
+- **Global block.** The default allow stands first; then 71 new wildcard-led
+  ask twins, in the order of the anchored ask rules they twin, ahead of every
+  refuse rule; then the eight scan allows; then the remaining rules in the
+  order of `main`, the six pre-existing wildcard ask rules among them, and
+  each of the 38 anchored refuses followed directly by its twin. Two template
+  comments state the order. A source test pins the place and the counts.
 - **`general`.** Its own `git *`, `gh *`, `chezmoi apply*`, `dvc push*` and
   `npm publish*` are followed directly by their twins. `git rev-parse
   origin/main` stays allowed; `FOO=1 git rev-parse origin/main` is refused.
@@ -81,10 +82,13 @@ the change is managed configuration and its tests.
 - **Engine check, installed 2.5.1 engine text, every agent:** 5,985 distinct
   prefixed commands of asked or refused commands were allowed on `main` and
   are all asked or refused now (1,227 per Build agent, 573 in `general`, 252
-  per builder); no verdict is less strict than on `main`; no refuse becomes
-  an ask; no plain command changes; `plan` and `swarm` verdicts do not change.
-  Of the prefixed forms of asked commands, 1,064 in Build are asked and 14
-  are refused: the 14 forms of `acli jira workitem search x`.
+  per builder); no verdict is less strict than on `main` over the prefix
+  forms, the plain samples, the read fixture and 630 carriers; no refuse
+  becomes an ask; no plain command changes; `plan` and `swarm` verdicts do
+  not change. Of the prefixed forms of asked commands, 1,064 in Build are
+  asked and 14 are refused: the 14 forms of `acli jira workitem search x`.
+  Of the carriers, 92 change in each Build agent, 29 in `general` and 15 in
+  each builder, all to a stricter verdict and none looser.
 - **Stock permission engine:** all 348 cases in the file agree with the 2.5.1
   engine text; 32 of them fail on `main`. The cases run in the pinned runtime
   only where its core package and `bun` are selected; nothing in required CI
@@ -143,12 +147,14 @@ flowchart TD
 
 **Text Equivalent.** The engine parses a command and judges each simple
 command of a chain by itself. A rule matches one whole simple command; the
-last matching rule wins. Ask twins stand at the head of the global block,
-ahead of every refuse rule, so a prefix meets an ask or a refusal and a later
-refuse rule always wins: a refusal is never turned into a prompt. Every
-refuse rule is followed directly by its own refuse twin. Owner: OpenCode
-control plane maintainer. Change trigger: an agent rule, a new wrapper form
-or an engine change in how a command is judged.
+last matching rule wins. The 71 new ask twins stand at the head of the global
+block, ahead of every refuse rule, so a prefix meets an ask or a refusal and a
+later refuse rule always wins: a refusal is never turned into a prompt. The
+six wildcard ask rules that `main` already had keep their original place,
+after the allow rules they override for carriers. Every refuse rule is
+followed directly by its own refuse twin. Owner: OpenCode control plane
+maintainer. Change trigger: an agent rule, a new wrapper form or an engine
+change in how a command is judged.
 
 | Agent | Distinct prefixed commands allowed on `main` | Closed now | Existing stock cases changed | Committed 36-read fixture changed |
 | --- | --- | --- | --- | --- |

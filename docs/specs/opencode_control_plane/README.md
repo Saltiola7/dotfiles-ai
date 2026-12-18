@@ -128,8 +128,10 @@ either host is exercised by the rollout, not in source.
 
 **COMMAND-PREFIX-GUARD:** The [command prefix guard specification](features/command-prefix-guard.md)
 gives every rule that starts at the command and asks a wildcard-led ask twin
-at the head of the global block, ahead of every refuse rule, so a prefix takes
-the command's verdict and never turns a refusal into a prompt. Every rule
+at the head of the global block, ahead of every refuse rule (71 new twins; the
+six asks that already had a wildcard ask rule on `main` keep it where `main`
+has it), so a prefix takes the command's verdict and never turns a refusal
+into a prompt or admits a carrier. Every rule
 that refuses is followed directly by its own wildcard-led twin: in the global
 block (38), in `general` (5) and in each builder markdown agent (55 each).
 A command run after assignments, a wrapper program or a chain of them, with

@@ -563,8 +563,11 @@ def test_global_read_allows_stand_beside_the_default_allow():
     # The eight scan allows follow the ask twins and stand ahead of every refuse rule, so a refused
     # command carrying a read's text stays refused and an allowed read carrying an ask's text stays allowed.
     first_deny = min(i for i, (pattern, effect) in enumerate(rules.items()) if effect == "deny")
-    anchored_ask = [p for p, v in rules.items() if v == "ask" and not p.startswith("*")]
-    assert all(len(anchored_ask) < order.index(rule) < first_deny for rule in scans)
+    items = list(rules.items())
+    head_len = 1
+    while head_len < len(items) and items[head_len][1] == "ask" and items[head_len][0].startswith("*"):
+        head_len += 1
+    assert all(head_len <= order.index(rule) < first_deny for rule in scans)
     allowed = [rule for rule, effect in rules.items() if effect == "allow"]
     wildcard_allows = [rule for rule in allowed if rule.startswith("*")]
     # The default allow and the two path-qualified scan forms are the only ones, and all stand ahead of every refuse rule.
@@ -599,16 +602,26 @@ def test_ask_twins_stand_ahead_of_every_refuse_rule_and_refuse_twins_follow_thei
     directly by its twin: in the global block, in general and in each builder markdown block.
     plan and swarm carry no twins of their own."""
     config = rendered_config()
-    items = list(config["permission"]["bash"].items())
+    rules = config["permission"]["bash"]
+    items = list(rules.items())
     assert items[0] == ("*", "allow")
     anchored_ask = [p for p, v in items if v == "ask" and not p.startswith("*")]
     anchored_deny = [p for p, v in items if v == "deny" and not p.startswith("*")]
     assert (len(anchored_ask), len(anchored_deny)) == (77, 38)
-    head = items[1:1 + len(anchored_ask)]
-    assert head == [("*" + p, "ask") for p in anchored_ask]
+    # Six anchored asks already had a wildcard ask rule on main. It stays where main has it, after the
+    # allow rules it overrides for carriers; moving one ahead of those allows admitted the carrier.
+    old_twins = ("*dbsctrctl improvement-forget*", "*dbsctrctl cycle-retire*", "*pm-jira*", "*pmctl jira publish*",
+                 "*pmctl jira reconcile*", "*pmctl sprint-review*")
+    assert all(rules[key] == "ask" for key in old_twins)
+    new_twins = [("*" + p, "ask") for p in anchored_ask if ("*" + p) not in old_twins]
+    assert len(new_twins) == 71 and items[1:1 + len(new_twins)] == new_twins
     first_refuse = min(i for i, (p, v) in enumerate(items) if v == "deny")
     first_anchored = min(i for i, (p, v) in enumerate(items) if not p.startswith("*"))
-    assert first_refuse > len(anchored_ask) and first_anchored > len(anchored_ask)
+    assert first_refuse > len(new_twins) and first_anchored > len(new_twins)
+    assert items.index(("wt list*", "allow")) > len(new_twins)
+    assert all(items.index((key, "ask")) > items.index(("wt list*", "allow")) for key in old_twins)
+    for key in ("*pm-jira*", "*pmctl jira publish*", "*pmctl jira reconcile*", "*pmctl sprint-review*"):
+        assert items.index((key, "ask")) > items.index(("gh pr list *", "allow"))
     for index, (pattern, effect) in enumerate(items):
         if effect == "deny" and not pattern.startswith("*"):
             assert items[index + 1] == ("*" + pattern, effect), pattern

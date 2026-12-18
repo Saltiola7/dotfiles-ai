@@ -20,13 +20,13 @@ states and leaves open, and carries the ledger correction below.
 D1 to D5 are Discovery's proposals from measured evidence. The operator
 confirms or changes each one before registration. A changed decision
 returns here before the manifest digest is issued. D2's mechanism was
-corrected at the first Build review (see Round 2): the guarantee is
-unchanged, the placement is not.
+corrected at the first and second Build reviews (see Round 2 and Round 3):
+the guarantee is unchanged, the placement is not.
 
 | # | Decision |
 | --- | --- |
 | D1 | The scope is every form in the behavior table: one or more assignments, a wrapper program (`nohup`, `exec`, `xargs`, `nice`, `time`, `timeout`, `env`, `command`, `setsid`), a chain of those, the command's words copied inside `bash -c "…"`, and a path-qualified command word. |
-| D2 | The repair stays inside the permission rules. Every rule that starts at the command and asks gets a wildcard-led ask rule at the head of the global block, ahead of every refuse rule, so a prefix takes the command's verdict and never turns a refusal into a prompt. Every rule that refuses is followed directly by its own wildcard-led twin: in the global block, in `general`, and in each builder markdown block. `plan` and `swarm` blocks are not changed. No plugin, parser dependency or engine change. |
+| D2 | The repair stays inside the permission rules. Every rule that starts at the command and asks gets a wildcard-led ask rule at the head of the global block, ahead of every refuse rule, so a prefix takes the command's verdict and never turns a refusal into a prompt, except the six anchored asks that already had a wildcard ask rule on `main` (`dbsctrctl improvement-forget`, `dbsctrctl cycle-retire`, `pm-jira`, `pmctl jira publish`, `pmctl jira reconcile`, `pmctl sprint-review`), which keep it where `main` has it, after the allow rules it overrides for carriers. Every rule that refuses is followed directly by its own wildcard-led twin: in the global block, in `general`, and in each builder markdown block. `plan` and `swarm` blocks are not changed. No plugin, parser dependency or engine change. |
 | D3 | The quoted command word (`"git" push --force origin main`) stays a stated residual. Rules that close it also refuse ordinary reads, measured below. |
 | D4 | `linux-worker-rollout` depends on this slice, so the repair lands before the Build profiles are activated on Omarchy and RHEL. |
 | D5 | Accepted cost: in the Build family and `general`, `git rm --cached x` and a command containing `rm` followed by a space, such as `echo confirm done`, are asked where they were allowed; in `general` and the builders, a read that carries the word `git` followed by a space, such as `grep -rn "git push" docs/` or `echo "git push"`, is refused, because the twin of their own `git *` refusal matches it. Build may narrow the `rm` twin if every form in the table still closes. |
@@ -47,11 +47,13 @@ text and shell parser, for every agent.
   simple command before it leaves the rule unmatched. In an agent without a
   catch-all, the command then falls to the default allow.
 - **Reach.** The global block has 115 rules that start at the command and
-  ask or refuse: 77 ask and 38 refuse. The Build family has none of its own;
-  `general` has five refuses of its own; each builder has 55 refuses after
-  its own catch-all allow. `plan` and `swarm` each have 32 anchored rules of
-  their own, but their own catch-all already decides every prefix, and the
-  helper agents likewise.
+  ask or refuse: 77 ask and 38 refuse. Of the 77 asks, 71 get a new
+  wildcard ask twin at the head; the six that already had one on `main` keep
+  it where `main` has it, after the allow rules it overrides for carriers.
+  The Build family has none of its own; `general` has five refuses of its
+  own; each builder has 55 refuses after its own catch-all allow. `plan` and
+  `swarm` each have 32 anchored rules of their own, but their own catch-all
+  already decides every prefix, and the helper agents likewise.
 
 | Agent | Distinct prefixed commands of asked or refused commands allowed today, of 14 forms each |
 | --- | --- |
@@ -69,24 +71,33 @@ Allowed today in Build, where the plain command is asked or refused:
 Branch protection still stops a force-push to `main`. No other branch has
 that stop.
 
-## Round 2, first review finding
+## Round 2 and Round 3, review findings
 
-The first Build review found one blocker in the first implementation: the
-ask twin of `acli jira workitem search *` stood after the earlier refuses
-`env *acli *`, `command *acli *` and `*/acli *` (in `plan` and `swarm` too),
-so `env acli jira workitem search x` became an ask where `main` refused it.
-An ask rule's wildcard twin placed after a refuse rule can turn that
-refusal into a prompt. The placement above fixes it by construction: ask
-twins stand ahead of every refuse rule, refuse twins only add refusals.
+**Round 2.** The first Build review found one blocker in the first
+implementation: the ask twin of `acli jira workitem search *` stood after
+the earlier refuses `env *acli *`, `command *acli *` and `*/acli *`, so
+`env acli jira workitem search x` became an ask where `main` refused it.
+An ask rule's wildcard twin placed after a refuse rule can turn that refusal
+into a prompt. Ask twins now stand ahead of every refuse rule.
 
-| Check, main against the round-2 rules, every agent | Result |
+**Round 3.** The first fix also moved the six wildcard ask rules that
+already existed on `main` to the head, ahead of the scan, `wt list` and
+`gh` list allows. On `main` they stood after those allows, so a carrier
+such as `wt list "pmctl sprint-review"` was asked; at the head the later
+allow admitted it (asked to allowed: 102 of the review's 144 carriers in
+each Build agent). Those six now stay where `main` has them; only the 71
+new ask twins stand at the head.
+
+| Check, main against the round-3 rules, every agent | Result |
 | --- | --- |
 | Distinct prefixed commands allowed before and closed | 5,985 of 5,985 (1,227 per Build agent, 573 `general`, 252 per builder) |
-| Any verdict less strict than `main` (refusal to ask or allow, ask to allow) | 0 |
+| Any verdict less strict than `main` (refusal to ask or allow, ask to allow) | 0, over prefixes, plain samples, reads and carriers |
 | A refuse command that becomes an ask | 0 |
 | A plain command whose verdict changes | 0 |
 | `plan` or `swarm` verdicts that change | 0 |
 | Prefixed forms of asked commands in Build that are asked | 1,064 asked, 14 refused: every prefix of `acli jira workitem search x` carries the word `acli ` that a refuse rule matches, and staying refused is the stricter verdict |
+| 630 generated carriers | 92 changed in each Build agent (52 to refused, 40 to asked), 29 in `general`, 15 in each builder; all stricter, none looser |
+| Commands of the second review that change on `main` | 2 of 13: the intended prefix closures of `git push --force` and the acli search; the other 11, carriers included, keep the verdict of `main` |
 
 By rule entry the closed count sums to 6,209 because 56 `general` and 84 per
 builder rule rows repeat the same 14 forms; the distinct commands are 5,985.
@@ -108,7 +119,7 @@ builder rule rows repeat the same 14 forms; the distinct commands are 5,985.
 
 ## Measured cost of the repair
 
-Measured with the engine text on the round-2 rules, every agent.
+Measured with the engine text on the round-3 rules, every agent.
 
 | Agent | Distinct forms closed | Existing stock cases changed | Reads changed of a committed 36-read set |
 | --- | --- | --- | --- |
@@ -131,10 +142,10 @@ deliberately narrow. The source test forbids both.
 
 | Part | Change |
 | --- | --- |
-| `.chezmoitemplates/opencode.json.tmpl` | The global block: 77 ask twins at its head, after the default allow and ahead of every refuse rule, under a template comment stating why; the 38 refuse rules each followed directly by their twin. `general`: its five refuses each followed by their twin. `plan` and `swarm` blocks: unchanged |
+| `.chezmoitemplates/opencode.json.tmpl` | The global block: 71 new ask twins at its head, after the default allow and ahead of every refuse rule, under a template comment stating why; the six ask rules that already had a wildcard ask rule on `main` unchanged where `main` has them; the eight scan allows next, under a comment stating their place; the 38 refuse rules each followed directly by their twin. `general`: its five refuses each followed by their twin. `plan` and `swarm` blocks: unchanged |
 | `private_dot_config/opencode/agents/builder-openai.md`, `builder-vertex.md` | Each builder's 55 own anchored refuses, after its `*: allow`, each followed directly by its twin |
 | `tests/test_native_opencode_permissions.py` | 33 behavior stock cases and the 36-read fixture for six agents (216 cases) |
-| `tests/test_opencode_control_plane.py` | A source test: ask twins at the head, refuse twins directly after their rules, the counts (77 and 38 in the global block, 5 in `general`, 55 per builder), `plan` and `swarm` with no twins, and the scan allows ahead of every refuse rule |
+| `tests/test_opencode_control_plane.py` | A source test: the 71 new ask twins at the head, the six pre-existing wildcard ask rules still where `main` has them (after `wt list*`, and the four `pm` ones after `gh pr list *`), refuse twins directly after their rules (38 in the global block, 5 in `general`, 55 per builder), `plan` and `swarm` with no twins, and the scan allows after the ask twins and ahead of every refuse rule |
 | `docs/specs/opencode_control_plane/` | A feature specification, a README entry and a changelog entry |
 | [SWARM-PRIMARY.md](SWARM-PRIMARY.md) | Its limit paragraph points here |
 
@@ -147,13 +158,15 @@ deliberately narrow. The source test forbids both.
   1. Every form in the behavior table is asked or refused, never allowed,
      for every rule that asks or refuses, in the Build family, `general`
      and the builders; and no command's verdict is less strict than on
-     `main`.
+     `main`, over the prefix forms, the plain samples, the read fixture and a
+     carrier corpus.
   2. Every existing stock case keeps its verdict.
   3. The committed 36-read fixture keeps its verdicts, apart from D5.
   4. The source test fails when an ask twin is removed or moved below a
-     refuse rule, when a refuse twin is removed or moved past a later
-     allow, when the builders are repaired through the global block, and
-     when a twin is added to `plan` or `swarm`.
+     refuse rule, when one of the six pre-existing ask rules is moved, when a
+     refuse twin is removed or moved past a later allow, when the builders are
+     repaired through the global block, and when a twin is added to `plan` or
+     `swarm`.
 - **Review.** Critical risk, so an independent session reviews the exact
   head before publication, as for the previous slices.
 - **Not proven here.** Installed behavior on Omarchy and RHEL. The paired
@@ -163,7 +176,7 @@ deliberately narrow. The source test forbids both.
 
 | Risk | Handling |
 | --- | --- |
-| A twin turns a refusal into a prompt | Ask twins stand ahead of every refuse rule; refuse twins only add refusals. Measured: 0 less-strict verdicts in any agent |
+| A twin turns a refusal into a prompt, or admits a carrier | New ask twins stand ahead of every refuse rule; the six pre-existing ask rules stay where `main` has them; refuse twins only add refusals. Measured: 0 less-strict verdicts in any agent, over prefixes, plain samples, reads and 630 carriers |
 | A command that merely carries an asked command's words is asked, and in `general` and the builders one carrying `git ` is refused | Accepted: the stricter direction. The committed read fixture bounds it (D5) |
 | A twin overrides a later explicit allow | A refuse twin follows its own rule directly, ahead of later allows. The source test pins the place |
 | The builders' narrow policy widens | Only their own refuses get twins |
@@ -225,7 +238,7 @@ the rollout and carries a regression that is not on `main`.
 ```mermaid
 flowchart TD
     accTitle: How one command meets the rules
-    accDescr: The engine parses a command and judges each simple command by itself. A rule must match the whole simple command and the last matching rule wins. Ask twins stand at the head of the global block, ahead of every refuse rule, so a prefix can only stay refused never become a prompt. Every refuse rule is followed directly by its own refuse twin.
+    accDescr: The engine parses a command and judges each simple command by itself. A rule must match the whole simple command and the last matching rule wins. Ask twins stand at the head of the global block, ahead of every refuse rule, so a prefix can only stay refused never become a prompt. Every refuse rule is followed directly by its own refuse twin. Six wildcard ask rules that main already had keep their original place after the allows they override for carriers.
     A[A command] --> B[Shell parser splits it into simple commands]
     B --> C{Each simple command}
     C --> D[Match the whole simple command against each rule in order]
@@ -233,6 +246,7 @@ flowchart TD
     E --> F[Any deny refuses; else any ask asks; else allowed]
     D --> G[Ask twins stand ahead of every refuse rule]
     D --> H[A refuse rule is followed directly by its refuse twin]
+    D --> I[Six wildcard ask rules stay where main has them]
 ```
 
 **Text Equivalent.** The engine parses a command and judges each simple
@@ -240,6 +254,8 @@ command of a chain by itself. A rule matches one whole simple command; the
 last matching rule wins. Ask twins stand at the head of the global block,
 ahead of every refuse rule, so a prefix meets an ask or a refusal and never
 a refusal turned into a prompt; a later refuse rule always wins. Every
-refuse rule is followed directly by its own refuse twin. Owner: OpenCode
-control plane maintainer. Change trigger: an agent rule, a new wrapper form,
-or an engine change in how a command is judged.
+refuse rule is followed directly by its own refuse twin. Six wildcard ask
+rules that `main` already had keep their original place, after the allow
+rules they override for carriers. Owner: OpenCode control plane maintainer.
+Change trigger: an agent rule, a new wrapper form, or an engine change in how
+a command is judged.
