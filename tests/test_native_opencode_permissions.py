@@ -131,6 +131,8 @@ def test_stock_permission_engine_respects_native_role_boundaries(tmp_path, proje
         ["build", "/home/tis/.local/bin/dbsctrctl incident-scan", ["allow"]],
         ["build", "timeout 5 wt list", ["ask"]],
         ["general", 'git push --force origin main "/dbsctrctl review-history"', ["deny"]],
+        ["build", 'dbsctrctl knowledge-export "wt list"', ["deny"]],
+        ["build", 'dksctl x "wt list"', ["deny"]],
     ]
     config = rendered_config()
     if projected:

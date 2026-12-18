@@ -96,7 +96,10 @@ opposite. The eight scan allow rules now stand beside the default allow,
 and `wt list` starts at the command. On the installed engine, for all 18
 agents: only the four Build agents change; the nine carriers are asked or
 refused; `timeout 5 wt list` and a `wt list` by path are asked; every
-plain form and every other agent answer as before.
+plain form and every other agent answer as before. The three unanchored
+global denies that stood before the `wt list` allow now follow it, so a
+`wt list` carrier of a denied command stays denied rather than becoming an
+ask.
 
 **A prefix defeats a rule that starts at the command.** A bare assignment, or `nohup`, `exec` or `xargs`, in front of a command
 leaves every rule unmatched that starts at the command or at a fixed
@@ -143,7 +146,7 @@ Read from the repository at `bbeb97cc` and from the development host:
 | A Plan or `swarm` session | It runs a read by name | It is allowed. |
 | A Plan or `swarm` session | It runs the same read by path or through a wrapper, or any command that carries a read's text | It is refused, or asked where no rule names it. Never allowed without a prompt. |
 | A Build-family agent | It runs an asked or refused command that carries the text of a helper verb the six allows or the two scan allows name | Asked or refused, as the command itself is. |
-| Any agent without a catch-all of its own | It runs `wt list` through `timeout` or by path | Asked. |
+| A Build-family agent | It runs `wt list` through `timeout` or by path | Asked. |
 | A Build-family agent | It runs a helper verb by name, by path through an interpreter, or through `env` or `timeout` | Allowed, as before. |
 | A Plan or `swarm` session | It runs any command with a redirection, including an allowed read | Refused. |
 | A host with Herdr and no Swarm home | The operator runs `/swarm` | The home is created with one Coordinator tab and pane, and one `swarm` session starts in it, bound to that service, operator, role, pane and directory. |

@@ -59,6 +59,14 @@ defeats every rule that starts at the command, in the Build family,
 `general` and the builders. The helper now checks its location before it
 takes the lock.
 
+**Fourth review, no blocker.** Two wording points, both corrected. Three
+`wt list` carriers of globally denied commands had become asks in the
+Build agents because the `*wt *` ask stood after three unanchored denies;
+the three denies now follow the `wt list` allow, so those carriers are
+denied again and no plain form changes. The row about `wt list` through
+`timeout` or by path names the four Build-family agents: `general`
+refuses it.
+
 Discovery import `001865b3` on `bbeb97cc`; two reconciliations with `main`,
 at `60ea2ec4` after PR #497 and at `cc3afea4` after PR #498; Build Gate
 Commits for the specification, the
@@ -70,7 +78,7 @@ helper resolution and stock core unselected) and three `bun`-dependent cases
 are deselected. The
 stock-engine cases run only where the pinned core is selected, and nothing
 in required CI selects it: they are not qualification evidence there. All
-97 cases in the file were checked against the installed 2.5.1 engine text
+99 cases in the file were checked against the installed 2.5.1 engine text
 in review; the file pins 2.0.21. Opening a real home, and removing an
 installed legacy copy, belong to the paired Linux rollout. No deployment.
 Intended delivery: draft PR to `main`, complete at verified merge.

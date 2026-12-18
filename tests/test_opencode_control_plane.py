@@ -565,6 +565,9 @@ def test_global_read_allows_stand_beside_the_default_allow():
     # The default allow and the two path-qualified scan forms are the only ones, and all stand first.
     assert wildcard_allows == ["*", "*/dbsctrctl incident-scan*", "*/dbsctrctl review-history*"]
     assert all(order.index(rule) < 9 for rule in wildcard_allows) and "wt list*" in allowed
+    # A denied command carrying a read's text stays denied: these three denies follow the wt list allow.
+    for deny in ("*dbsctrctl knowledge-export*", "*dbsctrctl history-source-*", "*dksctl *"):
+        assert order.index("wt list*") < order.index(deny)
 
 
 def test_read_allows_are_anchored_in_the_read_only_primaries():

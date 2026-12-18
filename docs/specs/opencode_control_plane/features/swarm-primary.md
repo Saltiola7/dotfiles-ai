@@ -33,7 +33,7 @@ configuration, one shell-backed helper and their tests.
 | A Plan or `swarm` session | It runs any command with a redirection, including an allowed read | Refused. |
 | A Build-family agent | It runs an asked command that carries a helper verb's text, such as `git push "dbsctrctl begin"` | Asked, as the command itself is. |
 | A Build-family agent | It runs an asked or refused command that carries a scan read's text, such as `git push --force origin main "/dbsctrctl review-history"` | Asked or refused, as the command itself is. |
-| An agent without a catch-all of its own | It runs `wt list` through `timeout` or by path | Asked. |
+| A Build-family agent | It runs `wt list` through `timeout` or by path | Asked. `general` refuses it. |
 | A copy of the helper outside the managed tree | The operator runs `/swarm` | Held before a lock file exists or anything changes. |
 | Any other failure inside the helper | `/swarm` runs | Held as `internal_error`, with the exception's class and message as the detail. |
 | A Build-family agent | It runs a helper verb by name, by path through an interpreter, or through `env` or `timeout` | Allowed, as before. |
@@ -67,9 +67,11 @@ configuration, one shell-backed helper and their tests.
 - **Redirections.** Four rules end the shell block of Plan and of `swarm`:
   `*>*`, `*<&*`, `*<*` and `*>(*` denied. Two tests pin their place.
 - **Global block.** The eight `incident-scan` and `review-history` allow
-  rules follow the default allow, and `wt list` starts at the command. A test
-  pins that the default allow and the two path-qualified scan forms are the
-  only wildcard-led allows and stand first.
+  rules follow the default allow, and `wt list` starts at the command; the
+  three unanchored denies for `knowledge-export`, `history-source-` and
+  `dksctl` follow the `wt list` allow. A test pins that the default allow and
+  the two path-qualified scan forms are the only wildcard-led allows and
+  stand first, and that the three denies stand after `wt list*`.
 - **Model route.** The Plan model variable becomes `openai/gpt-6.3-astra`.
 - **`opencode run` ask.** One rule per Build-family agent, spelled so that
   spacing cannot skip it, placed after that agent's allows.
@@ -126,7 +128,7 @@ configuration, one shell-backed helper and their tests.
   and interpreter forms, the document edit and other edits. The cases run
   only where the pinned core package and `bun` are selected. Nothing in
   required CI selects them, so they are not qualification evidence there.
-  All 97 cases in the file were checked against the installed runtime's own
+  All 99 cases in the file were checked against the installed runtime's own
   engine text, 2.5.1, in review; the file pins 2.0.21.
 - **Home helper, against a fake Herdr, a fake service reader and the real
   restore owner:** an absent home, reuse, a reattachment, a lost
