@@ -172,6 +172,18 @@ stop and returns the partition's evidence. It installs nothing.
   passed and 12 skipped in 12m57s, partition 3 4,277 passed and 16 skipped
   in 15m01s, none failed; contracts 102 passed and 1 skipped in 7.23s.
   Partition 0 on this head is the executor's own `run-13`.
+- Reconciliation with main at cc3afea4 (2026-12-17), in the lifecycle's
+  merge commit: one conflict, this changelog, with main's CV-ROUTING-001
+  section above this slice's; three files were changed by both sides, each
+  exactly the base minus what either side removed plus what either side
+  added. Two findings for the later slices. CV-ROUTING-001 refuses to
+  substitute `arm64` container execution for an `amd64`-pinned validation
+  target (`validation_target_arch_mismatch`); this module is qualified for
+  `linux/arm64` only and refuses other platforms, so Parity's scheduling
+  must route through that guard. CI-SUMMARY-RERUN-001 lets the hosted
+  summary accept receipts from earlier attempts of the same run; it lands
+  after this slice and merges cleanly, and the Dagger `aggregate` runs its
+  four partitions under one identity, so it needs nothing from that rule.
 - Validation: 82 new collected tests at the first delivery, eight more
   during the executor runs (10,006 collected at `545f2c11`); the affected
   suites pass, including the
