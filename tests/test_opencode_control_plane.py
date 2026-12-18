@@ -587,6 +587,38 @@ def test_read_allows_are_anchored_in_the_read_only_primaries():
         assert order.index("*wt *") < order.index("wt list*") < order.index("*wt *--config*")
 
 
+def test_every_anchored_ask_or_deny_rule_has_a_wildcard_twin_directly_after_it():
+    """A rule that starts at the command cannot see a prefix. A second rule with the same effect
+    and a leading wildcard follows every rule that asks or refuses, in the global block and in
+    each agent's own block, so a prefixed form takes the command's own verdict."""
+    config = rendered_config()
+
+    def check(block, where):
+        items = list(block.items())
+        for index, (pattern, effect) in enumerate(items):
+            if effect in ("ask", "deny") and not pattern.startswith("*"):
+                assert items[index + 1] == ("*" + pattern, effect), (where, pattern)
+        return sum(1 for pattern, effect in items if effect in ("ask", "deny") and not pattern.startswith("*"))
+
+    counts = {"global": check(config["permission"]["bash"], "global")}
+    for name, agent in config["agent"].items():
+        bash = (agent.get("permission") or {}).get("bash")
+        if isinstance(bash, dict):
+            counts[name] = check(bash, name)
+    assert counts == {"global": 115, "build": 0, "build-rnd": 0, "plan": 32, "swarm": 32, "general": 5}
+    # The builders are markdown agents: each twin stands after its own rule there. Repairing them
+    # through the global block instead dies behind their catch-all allow and changes the global count.
+    for name in ("builder-openai.md", "builder-vertex.md"):
+        rules = [match.groups() for match in (re.match(r'^    "([^"]+)": (allow|ask|deny)$', line)
+                                              for line in (OC / "agents" / name).read_text().splitlines()) if match]
+        assert rules[0] == ("*", "allow")
+        anchored = [(pattern, effect) for pattern, effect in rules if effect in ("ask", "deny") and not pattern.startswith("*")]
+        assert len(anchored) == 55, name
+        for index, (pattern, effect) in enumerate(rules):
+            if effect in ("ask", "deny") and not pattern.startswith("*"):
+                assert rules[index + 1] == ("*" + pattern, effect), (name, pattern)
+
+
 def test_swarm_command_runs_open_once_and_grants_nothing():
     text = (OC / "commands/swarm.md").read_text()
     front = text.split("---\n")[1]

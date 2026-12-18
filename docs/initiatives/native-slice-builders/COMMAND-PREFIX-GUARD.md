@@ -26,7 +26,7 @@ returns here before the manifest digest is issued.
 | D2 | The repair stays inside the permission rules. Each rule that starts at the command and asks or refuses gets a second rule with the same effect and a leading wildcard, directly after it, in the global block and in each agent's own block. No plugin, parser dependency or engine change. |
 | D3 | The quoted command word (`"git" push --force origin main`) stays a stated residual. Rules that close it also refuse ordinary reads, measured below. |
 | D4 | `linux-worker-rollout` depends on this slice, so the repair lands before the Build profiles are activated on Omarchy and RHEL. |
-| D5 | Accepted: in the Build family and `general`, `git rm --cached x` and a command containing `rm` followed by a space, such as `echo confirm done`, are asked where they were allowed. Build may narrow that twin if every form in the table still closes. |
+| D5 | Accepted cost: in the Build family and `general`, `git rm --cached x` and a command containing `rm` followed by a space, such as `echo confirm done`, are asked where they were allowed; in `general` and the builders, a read that carries the word `git` followed by a space, such as `grep -rn "git push" docs/` or `echo "git push"`, is refused, because the twin of their own `git *` refusal matches it. Build may narrow the `rm` twin if every form in the table still closes. |
 
 ## What was found
 
@@ -86,10 +86,16 @@ every rule that starts at the command and asks or refuses, in every block.
 
 | Agent | Forms closed | Stock cases that change | Ordinary reads that change, of 36 |
 | --- | --- | --- | --- |
-| `build`, `build-claude`, `build-gpt`, `build-rnd` | All, 1,227 each | 0 | 2 (D5) |
-| `general` | All, 629 | 0 | 1 (D5) |
-| `builder-openai`, `builder-vertex` | All, 336 each | 0 | 0 |
+| `build`, `build-claude`, `build-gpt`, `build-rnd` | All, 1,227 each | 0 | 2: `git rm --cached x`, `echo confirm done` asked (D5) |
+| `general` | All, 629 | 0 | 3: `echo confirm done` asked, and `grep -rn "git push" docs/`, `echo "git push"` refused (D5) |
+| `builder-openai`, `builder-vertex` | All, 336 each | 0 | 2 each: `grep -rn "git push" docs/`, `echo "git push"` refused (D5) |
 | `plan`, `swarm`, helper agents | None needed | 0 | 0 |
+
+In `general` and the builders the twin of their own `git *` refusal matches any
+command that carries the word `git` followed by a space, so a read that quotes
+the word is refused where it was allowed. Measured while implementing: the
+first table said 1 read for `general` and 0 for the builders; corrected here to
+3 and 2, all in the stricter direction.
 
 Two placements are wrong. A twin placed at the end of `general`'s block
 refuses `git rev-parse origin/main`, which its explicit allow permits
@@ -130,7 +136,7 @@ deliberately narrow. The source test forbids both.
 
 | Risk | Handling |
 | --- | --- |
-| A command that merely carries an asked command's words is asked | Accepted: the stricter direction. The read set bounds it (D5) |
+| A command that merely carries an asked command's words is asked, and in `general` and the builders one carrying `git ` is refused | Accepted: the stricter direction. The read set bounds it (D5) |
 | A twin overrides a later explicit allow | The twin follows its own rule directly. The source test pins the place |
 | The builders' narrow policy widens | Only their own refuses get twins |
 | The quoted command word (D3) | Stated residual. Word-joined rules close it and refuse `git log --grep commit -n 3` in the Build family, and `pytest tests/test_git_commit.py -q` in `general` and the builders |

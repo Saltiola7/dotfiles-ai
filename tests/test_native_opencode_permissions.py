@@ -133,6 +133,43 @@ def test_stock_permission_engine_respects_native_role_boundaries(tmp_path, proje
         ["general", 'git push --force origin main "/dbsctrctl review-history"', ["deny"]],
         ["build", 'dbsctrctl knowledge-export "wt list"', ["deny"]],
         ["build", 'dksctl x "wt list"', ["deny"]],
+        # A prefix before the command word takes the command's own verdict: assignments, wrapper
+        # programs and chains of them, a copy inside bash -c, and a path-qualified command word.
+        ["build", "FOO=1 git push --force origin main", ["deny"]],
+        ["build", "nohup git push --force origin main", ["deny"]],
+        ["build", "xargs git push --force origin main", ["deny"]],
+        ["build", "FOO=1 nohup exec git commit --no-verify -m x", ["deny"]],
+        ["build", 'bash -c "git push --force origin main"', ["deny"]],
+        ["build", "/usr/bin/git push --force origin main", ["deny"]],
+        ["build", "FOO=1 git commit -m x", ["ask"]],
+        ["build", "nice git push origin main", ["ask"]],
+        ["build", "nohup rm -rf build", ["ask"]],
+        ["build", "timeout 5 rm -rf build", ["ask"]],
+        ["build", "setsid rm -rf build", ["ask"]],
+        # An allowed command keeps its verdict, plain or prefixed.
+        ["build", "FOO=1 git status", ["allow"]],
+        ["build", "FOO=1 dbsctrctl begin --plan fixture.json", ["allow"]],
+        # The rm twin asks for two reads that carry its letters: accepted cost (D5).
+        ["build", "git rm --cached x", ["ask"]],
+        ["build", "echo confirm done", ["ask"]],
+        # A quoted command word stays allowed in Build: stated residual (D3).
+        ["build", '"git" push --force origin main', ["allow"]],
+        # general and the builders: their own anchored refuses carry the twin after the rule.
+        ["general", "FOO=1 git push --force origin main", ["deny"]],
+        ["general", "FOO=1 rm -rf build", ["ask"]],
+        ["general", "FOO=1 git rev-parse origin/main", ["deny"]],
+        ["general", "FOO=1 git status", ["deny"]],
+        ["general", "echo confirm done", ["ask"]],
+        ["general", 'grep -rn "git push" docs/', ["deny"]],
+        ["builder-openai", "FOO=1 git push --force origin main", ["deny"]],
+        ["builder-openai", "nohup rm -rf build", ["allow"]],
+        ["builder-openai", "FOO=1 chezmoi apply", ["deny"]],
+        ["builder-openai", "nohup npm publish", ["deny"]],
+        ["builder-vertex", "FOO=1 git commit -m x", ["deny"]],
+        # Plan and swarm already ask or refuse whatever no rule matches; the twins change nothing there.
+        ["plan", "FOO=1 git push --force origin main", ["ask"]],
+        ["plan", "nohup rm -rf build", ["ask"]],
+        ["swarm", "FOO=1 git push --force origin main", ["ask"]],
     ]
     config = rendered_config()
     if projected:

@@ -1,5 +1,23 @@
 # OpenCode Control Plane Changelog
 
+## COMMAND-PREFIX-GUARD-001 — Command prefix guard
+
+Follow every rule that starts at the command and asks or refuses with a
+wildcard-led twin of the same effect, directly after it, in the global block
+(115 rules) and in each agent's own block: `general` (5), `plan` (32), `swarm`
+(32) and each builder markdown agent (55). A command run after assignments, a
+wrapper program or a chain of them, with its words copied inside `bash -c "…"`,
+or by a path-qualified command word now takes the command's own verdict in the
+Build family, `general` and the builders. Measured on the installed runtime's
+engine text, 2.5.1: 6,209 of 6,209 such forms were allowed before and none
+after; no stock case and no plain form changes verdict; 30 new stock cases.
+Accepted cost: the `rm` twin asks for `git rm --cached x` and `echo confirm
+done` in the Build family and `general`; in `general` and the builders the twin
+of `git *` refuses reads that quote the word, such as `grep -rn "git push"
+docs/`. A quoted command word stays allowed in the Build family. The same
+import marks nine merged slices `delivered` after the lifecycle observed their
+merges, and makes `linux-worker-rollout` depend on this slice.
+
 ## SWARM-PRIMARY-001 — Swarm primary, its Herdr home and six amendments
 
 Add a selectable `swarm` primary with Plan's shell rules in Plan's order,
