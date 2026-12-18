@@ -646,12 +646,10 @@ def test_provider_affine_task_permissions():
     config = rendered_config()
     for name in ("build", "plan", "build-rnd"):
         assert config["agent"][name]["permission"]["task"]["*"] == "deny"
-    coordinator = (OC / "agents/discovery-coordinator.md").read_text()
-    assert "dbsctr_initiative_launch" not in coordinator
-    assert "operator" in coordinator and "--preflight" in coordinator and "explore: allow" in coordinator
-    for command in ("*dbsctrctl*", "*dbsctr-rnd*", "*dksctl *", "*wt *", "*agent-worktree*"):
-        assert f'"{command}": deny' in coordinator
-    assert coordinator.index('"*dbsctrctl*": deny') < coordinator.index('"*dbsctrctl begin*--preflight*": allow')
+    # The legacy coordinator profile is retired from source; swarm carries the document edits.
+    assert not (OC / "agents/discovery-coordinator.md").exists()
+    swarm = config["agent"]["swarm"]["permission"]
+    assert swarm["edit"] == {"*": "deny", "docs/**": "allow"} and swarm["bash"]["*"] == "ask"
 
 
 def test_builder_boundaries():
@@ -695,7 +693,7 @@ def test_primary_external_access_preserves_lifecycle_permissions():
             for command in ("begin", "start", "reconcile-target", "phase-span", "execution-benchmark", "execution-dag"):
                 assert f'"*dbsctrctl {command}*": allow' in body
         else:
-            assert ("mode: primary" if agent.name == "discovery-coordinator.md" else "mode: subagent") in body
+            assert "mode: subagent" in body
             assert "~/.local/state/dbsctr/worktrees/**" not in body and "~/.config/dotfiles-ai/**" not in body
 
 
@@ -854,3 +852,21 @@ def test_dks_context_is_bounded_metadata_only(tmp_path):
     fake.write_text(f"#!/bin/sh\nprintf '%s\\n' {json.dumps(json.dumps(payload))}\n")
     rejected = subprocess.run(["bun", "-e", script], cwd=tmp_path, text=True, capture_output=True, env=env)
     assert rejected.returncode != 0
+
+
+def test_retired_coordinator_is_not_shipped_and_an_installed_copy_is_left(tmp_path):
+    legacy = Path(".config/opencode/agents/discovery-coordinator.md")
+    kept, fresh = tmp_path / "kept", tmp_path / "fresh"
+    (kept / legacy).parent.mkdir(parents=True)
+    (kept / legacy).write_text("mode: primary\n")
+    fresh.mkdir()
+    for destination in (kept, fresh):
+        subprocess.run(["chezmoi", "-S", str(ROOT), "-D", str(destination), "--config", "/dev/null",
+                        "--config-format", "toml", "--override-data", json.dumps(DATA),
+                        "--cache", str(tmp_path / "cache" / destination.name),
+                        "--persistent-state", str(tmp_path / "state" / destination.name),
+                        "--exclude", "scripts", "apply", "--parent-dirs", str(destination / legacy.parent)],
+                       check=True, capture_output=True)
+    assert (kept / legacy).read_text() == "mode: primary\n"
+    assert not (fresh / legacy).exists()
+    assert (fresh / ".config/opencode/agents/build-gpt.md").exists()
