@@ -551,6 +551,22 @@ def test_build_family_allows_start_at_the_command():
         assert list(block).index("*dbsctrctl*draft-worker-batch*build*") > list(block).index("dbsctrctl begin*")
 
 
+def test_global_read_allows_stand_beside_the_default_allow():
+    """The global block allows all, then asks and denies by rules that start at the command. An
+    allow that stands after them passes any command carrying its text, in every agent that has
+    no catch-all of its own, which is each Build-family agent."""
+    rules = rendered_config()["permission"]["bash"]
+    order = list(rules)
+    assert order[0] == "*" and rules["*"] == "allow"
+    scans = [rule for rule in order[1:9] if "incident-scan" in rule or "review-history" in rule]
+    assert len(scans) == 8 and all(rules[rule] == "allow" for rule in scans)
+    allowed = [rule for rule, effect in rules.items() if effect == "allow"]
+    wildcard_allows = [rule for rule in allowed if rule.startswith("*")]
+    # The default allow and the two path-qualified scan forms are the only ones, and all stand first.
+    assert wildcard_allows == ["*", "*/dbsctrctl incident-scan*", "*/dbsctrctl review-history*"]
+    assert all(order.index(rule) < 9 for rule in wildcard_allows) and "wt list*" in allowed
+
+
 def test_read_allows_are_anchored_in_the_read_only_primaries():
     """The runtime matches the raw command text and takes the last match. An allow with a leading
     wildcard passes any command that carries the text, so a read allow starts at the command."""

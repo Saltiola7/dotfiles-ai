@@ -348,6 +348,7 @@ def main(argv: list[str] | None = None) -> tuple[int, dict]:
     parser.add_argument("directory", nargs="?", help="the coordinator's directory; default: this directory")
     args = parser.parse_args(argv)
     try:
+        companions()  # An unmanaged copy holds before it makes a lock file or changes anything.
         try:
             directory = Path(args.directory or os.getcwd()).resolve(strict=True)
         except OSError:

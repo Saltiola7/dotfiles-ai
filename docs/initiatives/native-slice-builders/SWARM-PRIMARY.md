@@ -21,7 +21,7 @@ and carries the amendments below.
 ## Decisions
 
 The operator decided D1 to D7 in two interview rounds, D8 to D10 at the first Build review,
-and D11 and D12 at the second.
+and D11 and D12 at the second, and D13 at the third.
 
 | # | Decision |
 | --- | --- |
@@ -37,6 +37,7 @@ and D11 and D12 at the second.
 | D10 | A read allow starts at the command. A read run by path or through a wrapper is refused in Plan and `swarm`. |
 | D11 | The Build family follows. Its six wildcard-led allows start at the command, so a carried helper verb no longer skips an operator ask. |
 | D12 | Plan and `swarm` refuse every redirection. An allowed read must not write anywhere. |
+| D13 | The global block's two scan allows stand beside its default allow, and its `wt list` allow starts at the command, so a carried text takes the command's own verdict in every Build-family agent. |
 
 ## Amendments carried by this pass
 
@@ -84,6 +85,29 @@ an allowed read wrote its output anywhere without a prompt in Plan and
 refuse every redirection. A redirected command is refused where it was
 asked.
 
+**The global scan allows.** The global block allows all, then asks and
+denies by rules that start at the command. Three allows stood after
+those, with a leading wildcard: the path forms of `incident-scan` and
+`review-history`, and `wt list`. In every agent without a catch-all of
+its own, each Build-family agent, a command carrying that text was
+allowed: `git push --force origin main "/dbsctrctl review-history"`.
+Found at the third Build review, after D11's rows had claimed the
+opposite. The eight scan allow rules now stand beside the default allow,
+and `wt list` starts at the command. On the installed engine, for all 18
+agents: only the four Build agents change; the nine carriers are asked or
+refused; `timeout 5 wt list` and a `wt list` by path are asked; every
+plain form and every other agent answer as before.
+
+**A prefix defeats a rule that starts at the command.** A bare assignment, or `nohup`, `exec` or `xargs`, in front of a command
+leaves every rule unmatched that starts at the command or at a fixed
+name, and the command falls to the global default allow:
+`FOO=1 git push --force origin main` is allowed in the Build family, in
+`general` and in the builders, where the plain command is refused. Plan
+and `swarm` ask or refuse it.
+Found at the third Build review. It predates this cycle and no row of
+this contract claims otherwise. It is not changed here and gets its own
+cycle.
+
 ## What was found
 
 Read from the repository at `bbeb97cc` and from the development host:
@@ -118,7 +142,8 @@ Read from the repository at `bbeb97cc` and from the development host:
 | A `swarm` session | It asks for a relay lookup | It is allowed, as Plan is. |
 | A Plan or `swarm` session | It runs a read by name | It is allowed. |
 | A Plan or `swarm` session | It runs the same read by path or through a wrapper, or any command that carries a read's text | It is refused, or asked where no rule names it. Never allowed without a prompt. |
-| A Build-family agent | It runs `git push`, `rm`, `wt remove` or another asked command that carries the text of a helper verb | Asked, as the command itself is. |
+| A Build-family agent | It runs an asked or refused command that carries the text of a helper verb the six allows or the two scan allows name | Asked or refused, as the command itself is. |
+| Any agent without a catch-all of its own | It runs `wt list` through `timeout` or by path | Asked. |
 | A Build-family agent | It runs a helper verb by name, by path through an interpreter, or through `env` or `timeout` | Allowed, as before. |
 | A Plan or `swarm` session | It runs any command with a redirection, including an allowed read | Refused. |
 | A host with Herdr and no Swarm home | The operator runs `/swarm` | The home is created with one Coordinator tab and pane, and one `swarm` session starts in it, bound to that service, operator, role, pane and directory. |
@@ -168,6 +193,8 @@ Read from the repository at `bbeb97cc` and from the development host:
   through `env` or through `command`, for four verbs is refused in every
   Build-family agent, as the global rules already asked. A session that
   used one of those forms calls the verb by name.
+- **A prefix still defeats an anchored rule.** A bare assignment, or `nohup`, `exec` or `xargs`, in front of a command leaves every rule unmatched that starts at the command or at a fixed name, and the command falls to the global default allow: `FOO=1 git push --force origin main` is allowed in the Build family, in `general` and in the builders, where the plain command is refused. Plan and `swarm` ask or refuse it.
+  Not changed by this cycle.
 - **A redirected command is refused in Plan and `swarm`.** `git diff > patch`
   and `ls 2>/dev/null` are refused where they were asked.
 - **A read run by path is refused.** Every Plan conversation that ran the

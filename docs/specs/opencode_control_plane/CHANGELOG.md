@@ -1,6 +1,6 @@
 # OpenCode Control Plane Changelog
 
-## SWARM-PRIMARY-001 — Swarm primary, its Herdr home and five amendments
+## SWARM-PRIMARY-001 — Swarm primary, its Herdr home and six amendments
 
 Add a selectable `swarm` primary with Plan's shell rules in Plan's order,
 two more refusals and edits under `docs/**`. A relay send, a dispatch, a
@@ -45,17 +45,32 @@ untested: a shared lock, two foreground processes, a session's source and
 kind, a renamed Coordinator tab, a start confirmed without its launch
 name, and the helper's own reattach confirmation.
 
+**Third review, one blocker.** The Build rows added at the second review
+claimed more than the rules delivered: three allows with a leading
+wildcard in the global block, unchanged by this cycle, let a command
+carrying their text through in every Build-family agent, among it
+`git push --force origin main "/dbsctrctl review-history"`. The operator
+decided the repair (D13): the eight scan allow rules stand beside the
+default allow and `wt list` starts at the command. On the installed
+engine, for all 18 agents, only the four Build agents change. The review
+also named an older route, left for its own cycle and stated as a limit:
+a bare assignment, or `nohup`, `exec` or `xargs`, in front of a command
+defeats every rule that starts at the command, in the Build family,
+`general` and the builders. The helper now checks its location before it
+takes the lock.
+
 Discovery import `001865b3` on `bbeb97cc`; two reconciliations with `main`,
 at `60ea2ec4` after PR #497 and at `cc3afea4` after PR #498; Build Gate
 Commits for the specification, the
 rules, the legacy retirement, the command and helper, this entry, and the
-first-review corrections, and the second-review corrections. Validation on
+first-review corrections, the second-review corrections, and the third-review
+ correction. Validation on
 the host on the merged tree: the seven affected modules pass; 7 cases are skipped (native V2 binary, host smoke,
 helper resolution and stock core unselected) and three `bun`-dependent cases
 are deselected. The
 stock-engine cases run only where the pinned core is selected, and nothing
 in required CI selects it: they are not qualification evidence there. All
-90 cases in the file were checked against the installed 2.5.1 engine text
+97 cases in the file were checked against the installed 2.5.1 engine text
 in review; the file pins 2.0.21. Opening a real home, and removing an
 installed legacy copy, belong to the paired Linux rollout. No deployment.
 Intended delivery: draft PR to `main`, complete at verified merge.

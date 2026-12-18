@@ -15,7 +15,7 @@ configuration, one shell-backed helper and their tests.
 | Part | Decision | Where |
 | --- | --- | --- |
 | `swarm` primary | A selectable primary with Plan's shell rules in Plan's order, two more refusals, and edits under `docs/**`. It cannot send, dispatch, register or run a session. | Managed template, beside `plan` |
-| Read allows | In Plan, `swarm` and the Build family an allow starts at the command. A read run by name is allowed; the same read by path or through a wrapper, and any command carrying a read's text, is refused or asked, never allowed without a prompt. |
+| Read allows | In Plan and `swarm` an allow starts at the command: a read run by name is allowed, and the same read by path or through a wrapper, or any command carrying a read's text, is refused or asked, never allowed without a prompt. In the Build family the six helper allows start at the command and the global scan allows stand beside the default allow, so a carried text no longer overrides an ask or a deny. |
 | Redirections | Plan and `swarm` refuse every redirection. An allowed read must not write anywhere. | Managed template |
 | Model route | Plan and `swarm` use `openai/gpt-6.3-astra` with variant `max`. Build and Build-Claude are unchanged. | Managed template |
 | `opencode run` | Build, `build-rnd`, `build-gpt` and `build-claude` ask before `opencode run`, after every allow of the same agent. `swarm` refuses it. | Managed template |
@@ -32,6 +32,10 @@ configuration, one shell-backed helper and their tests.
 | A Plan or `swarm` session | It runs a read by path, or through `env` or `timeout`, or any command that carries a read's text: a refused verb, `bash -c`, `eval`, `rm`, `make` | Refused, or asked where no rule names it. Never allowed without a prompt. |
 | A Plan or `swarm` session | It runs any command with a redirection, including an allowed read | Refused. |
 | A Build-family agent | It runs an asked command that carries a helper verb's text, such as `git push "dbsctrctl begin"` | Asked, as the command itself is. |
+| A Build-family agent | It runs an asked or refused command that carries a scan read's text, such as `git push --force origin main "/dbsctrctl review-history"` | Asked or refused, as the command itself is. |
+| An agent without a catch-all of its own | It runs `wt list` through `timeout` or by path | Asked. |
+| A copy of the helper outside the managed tree | The operator runs `/swarm` | Held before a lock file exists or anything changes. |
+| Any other failure inside the helper | `/swarm` runs | Held as `internal_error`, with the exception's class and message as the detail. |
 | A Build-family agent | It runs a helper verb by name, by path through an interpreter, or through `env` or `timeout` | Allowed, as before. |
 | A `swarm` session | It runs a relay send, a dispatch, a registration, `opencode run` or `swarm-home`, plain, carried or wrapped | Refused. |
 | A `swarm` session | It asks for any other shell command | Asked, as Plan is. |
@@ -43,7 +47,6 @@ configuration, one shell-backed helper and their tests.
 | A launch whose acknowledgement is lost | The operator runs `/swarm` | The launch is found by the name it was given before anything started. No second session starts. |
 | Two opens at once | Both run | One holds with `home_busy`. The other opens once. |
 | A home with an ambiguous label, an unexpected occupant, a missing or changed identity, or an unavailable service | The operator runs `/swarm` | Held with the reason. Before anything changes, no input is injected, no focus moved, no identity created or borrowed. A first open held at the read-back has started its one launch; it is held, not reported. |
-| A copy of the helper outside the managed tree | The operator runs `/swarm` | Held before anything changes. |
 | Herdr is absent | The operator runs `/swarm` | The recorded session reference is reported, or that there is no coordinator. Nothing starts. |
 | Installation, Herdr starting, or `/handoff-relay` used elsewhere | Any of them happens | No coordinator starts. |
 
@@ -63,6 +66,10 @@ configuration, one shell-backed helper and their tests.
   wildcard.
 - **Redirections.** Four rules end the shell block of Plan and of `swarm`:
   `*>*`, `*<&*`, `*<*` and `*>(*` denied. Two tests pin their place.
+- **Global block.** The eight `incident-scan` and `review-history` allow
+  rules follow the default allow, and `wt list` starts at the command. A test
+  pins that the default allow and the two path-qualified scan forms are the
+  only wildcard-led allows and stand first.
 - **Model route.** The Plan model variable becomes `openai/gpt-6.3-astra`.
 - **`opencode run` ask.** One rule per Build-family agent, spelled so that
   spacing cannot skip it, placed after that agent's allows.
@@ -81,7 +88,9 @@ configuration, one shell-backed helper and their tests.
   other launch has, and that name is on record first. The binding is read by
   the relay's own service-local reader. A reattachment hands the restore
   owner one entry in the owner's manifest format, under the owner's lock,
-  and the owner performs the paced start.
+  and the owner performs the paced start. The helper checks its own location
+  before it takes the lock. Any other failure is held as `internal_error`,
+  with the exception's class and message as the detail.
 
 ## Contracts
 
@@ -117,7 +126,7 @@ configuration, one shell-backed helper and their tests.
   and interpreter forms, the document edit and other edits. The cases run
   only where the pinned core package and `bun` are selected. Nothing in
   required CI selects them, so they are not qualification evidence there.
-  All 90 cases in the file were checked against the installed runtime's own
+  All 97 cases in the file were checked against the installed runtime's own
   engine text, 2.5.1, in review; the file pins 2.0.21.
 - **Home helper, against a fake Herdr, a fake service reader and the real
   restore owner:** an absent home, reuse, a reattachment, a lost
@@ -169,8 +178,14 @@ configuration, one shell-backed helper and their tests.
   `DOTFILES_AI_STATE_ROOT` the helper holds with `restore_owner_unconfigured`.
 - **`swarm` cannot delegate writing.** It holds Plan's helper rules and no
   discovery-writer rule.
-- **The global rules and `general` are unchanged.** Their allows keep their
-  leading wildcards.
+- **A prefix defeats a rule that starts at the command.** A bare assignment, or `nohup`, `exec` or `xargs`, in front of a command
+leaves every rule unmatched that starts at the command or at a fixed
+name, and the command falls to the global default allow:
+`FOO=1 git push --force origin main` is allowed in the Build family, in
+`general` and in the builders, where the plain command is refused. Plan
+and `swarm` ask or refuse it.
+  It predates this cycle, is not changed here, and gets its own cycle.
+- **`general` is unchanged.** The global block changed once, in D13.
 
 ## Visual Evidence
 

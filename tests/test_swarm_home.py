@@ -733,6 +733,7 @@ def test_a_copy_run_from_an_unmanaged_location_holds_before_any_change(home, tmp
     monkeypatch.setattr(fresh, "service_route", home.reader)
     assert fresh.main(["open", str(home.project)]) == (3, {"status": "held", "reason": "helper_location_unmanaged", "detail": None})
     assert home.made() == [] and not home.record.exists()
+    assert not home.record.with_suffix(".lock").exists()  # not even the lock file is made
 
 
 def test_a_missing_relay_package_and_an_unexpected_error_are_held_reports(home, tmp_path, monkeypatch):

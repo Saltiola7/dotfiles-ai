@@ -123,6 +123,14 @@ def test_stock_permission_engine_respects_native_role_boundaries(tmp_path, proje
         ["plan", "ls 2>/dev/null", ["deny"]],
         ["swarm", "dbsctrctl audit HEAD >> /tmp/out", ["deny"]],
         ["swarm", "dbsctrctl status < /tmp/in", ["deny"]],
+        # The global scan allows stand beside the default allow, so a carrier takes its own verdict.
+        ["build", 'git push --force origin main "/dbsctrctl review-history"', ["deny"]],
+        ["build", 'git push origin main "/dbsctrctl review-history"', ["ask"]],
+        ["build", 'rm -rf build "/dbsctrctl review-history"', ["ask"]],
+        ["build", "dbsctrctl review-history", ["allow"]],
+        ["build", "/home/tis/.local/bin/dbsctrctl incident-scan", ["allow"]],
+        ["build", "timeout 5 wt list", ["ask"]],
+        ["general", 'git push --force origin main "/dbsctrctl review-history"', ["deny"]],
     ]
     config = rendered_config()
     if projected:
