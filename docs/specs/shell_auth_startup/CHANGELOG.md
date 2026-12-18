@@ -1,5 +1,23 @@
 # Shell Auth Startup Changelog
 
+## 2026-12-18 — PACING-CLOCK-PINS-001
+
+- Treat a pacing timestamp ahead of the clock as recent. The wrapper handed
+  over at once for a future stamp where the contract named only an older or
+  missing record, so after a step back of the clock the next start left at
+  once (Session B's probe: 33 ms after the first handover). A start now
+  waits six seconds from its own admission whenever the recorded stamp is
+  not older than a minute, a future one included; only an older or missing
+  record hands over at once.
+- Pin what the review of `PACING-HANDOVER-001` left open. The tests now
+  assert that the four cancellation signals are deferred across the native
+  acquisition, that an old stamp hands over at once, and that the lock file
+  is never written; the deadline test bounds its fake clock, so a wrapper
+  without the stall deadline fails it within a moment instead of hanging.
+- State the future-stamp rule and that the lock file is never written in
+  the Pacing handover and cancellation contract. No live helper activation
+  or session restart.
+
 ## 2026-12-18 — PACING-HANDOVER-001
 
 - Hold the pacing lock until the handover. The lock is one in-process

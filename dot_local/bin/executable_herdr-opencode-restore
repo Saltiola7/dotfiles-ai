@@ -120,7 +120,9 @@ def pace_start(command: list[str]) -> int:
             admitted = int(time.time())
             stamp = read_state(timestamp) if timestamp.exists() or timestamp.is_symlink() else "0"
             last = int(stamp.strip()) if re.fullmatch(r"[0-9]{1,12}\s*", stamp) else 0
-            if 0 <= admitted - last <= PACE_RECENT:
+            # A handover recorded ahead of the clock counts as recent, so a step back of the
+            # clock cannot let the next start hand over at once; only an older or missing record does not wait.
+            if admitted - last <= PACE_RECENT:
                 time.sleep(PACE_INTERVAL)
             if holds_named_lock(lock_handle, lock):
                 break
