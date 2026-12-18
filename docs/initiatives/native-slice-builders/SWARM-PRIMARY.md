@@ -197,7 +197,8 @@ Read from the repository at `bbeb97cc` and from the development host:
   Build-family agent, as the global rules already asked. A session that
   used one of those forms calls the verb by name.
 - **A prefix still defeats an anchored rule.** A bare assignment, or `nohup`, `exec` or `xargs`, in front of a command leaves every rule unmatched that starts at the command or at a fixed name, and the command falls to the global default allow: `FOO=1 git push --force origin main` is allowed in the Build family, in `general` and in the builders, where the plain command is refused. Plan and `swarm` ask or refuse it.
-  Not changed by this cycle.
+  Not changed by that cycle. The [command prefix guard](COMMAND-PREFIX-GUARD.md)
+  closes the forms it names.
 - **A redirected command is refused in Plan and `swarm`.** `git diff > patch`
   and `ls 2>/dev/null` are refused where they were asked.
 - **A read run by path is refused.** Every Plan conversation that ran the

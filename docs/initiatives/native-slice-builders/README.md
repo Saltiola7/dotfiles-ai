@@ -39,6 +39,10 @@ commands retain the selected primary.
 The handoff (#359), model routes (#382), [draft batches](DRAFT-WORKER-BATCH.md)
 (#384), [draft enrollment](DRAFT-ENROLL.md) (#391) and
 [writer qualification](WRITER-QUALIFICATION.md) (#393) landed on `main`.
+Their manifest entries said `ready` until the `command-prefix-guard` import:
+those cycles were closed at publication, without a merge observation. The
+lifecycle observed each merge on 12-18. Offline overlap (#446) has no cycle
+record and is marked on this line and GitHub's merge record.
 [Offline overlap](WIRE-OVERLAP-QUALIFICATION.md) (#446) exercises a transport
 double. Approval reuse (#438), ordinary restart composition (#447) and
 interrupted batch recovery (#455) supply individual mechanisms. These results
@@ -66,9 +70,10 @@ pins the local owner's committed contract and the consumer checks.
 | Delivered | `session-relay` · [plan](SESSION-RELAY.plan.json) | #482 merged at `e48d883f`. Verified the source commits in the original cycle and its follow-up. The [relay limits](HANDOFF-RELAY.md#context-and-attention-budget) are tested with controlled transports; the paired rollout verifies installed behavior. |
 | Delivered | `handoff-relay` · [plan](HANDOFF-RELAY.plan.json) | #490 merged at `c7aee21c`. Verified the source through four review rounds. The skill reads and previews in Build; Plan and General wait for the next slice. |
 | Delivered | `worker-permission` · [plan](WORKER-PERMISSION.plan.json) · [contract](WORKER-PERMISSION.md) | #496 merged at `bbeb97cc`. Verified the source through eight review rounds. The dispatch commands and the send ask, and a remembered allow ends with its grant. |
-| Ready | `swarm-primary` · [plan](SWARM-PRIMARY.plan.json) · [contract](SWARM-PRIMARY.md) | Import this amendment first. Add the `swarm` primary, retire the legacy profile from new selections, add `/swarm` with one Herdr home per host, move Plan to GPT-6.3 Astra Max, and ask Build before `opencode run`. |
+| Delivered | `swarm-primary` · [plan](SWARM-PRIMARY.plan.json) · [contract](SWARM-PRIMARY.md) | #501 merged at `3b54ddb1`. Verified the source through five review rounds. Plan and `swarm` take GPT-6.3 Astra Max at the next service start; the paired rollout opens the homes. |
+| Ready | `command-prefix-guard` · [plan](COMMAND-PREFIX-GUARD.plan.json) · [contract](COMMAND-PREFIX-GUARD.md) | Import this amendment first. Give every rule that starts at the command and asks or refuses a wildcard-led twin directly after it, so a prefixed form of the command is asked or refused in the Build family, `general` and the builders. |
 | After relay | `protected-ci` · [plan](PROTECTED-CI.plan.json) | Recheck the INT-037 pin against the target. Test exclusion at the existing mutation boundary. Independent of the agent profile. |
-| After all seven source merges | `linux-worker-rollout` · [plan](LINUX-WORKER-ROLLOUT.plan.json) | One reviewed revision for both hosts. Verify activation and operator work separately on each. |
+| After the eight source merges | `linux-worker-rollout` · [plan](LINUX-WORKER-ROLLOUT.plan.json) | One reviewed revision for both hosts. Verify activation and operator work separately on each. |
 
 **Text Equivalent.** The policy, recovery and relay share a source and
 custody chain. The handoff relay then makes that chain usable from any
