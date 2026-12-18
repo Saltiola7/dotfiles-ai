@@ -10,9 +10,11 @@ source while an installed copy stays where it is. Add `/swarm` and the
 `swarm-home` helper: one run creates the home if it is absent, starts one
 `swarm` session, reuses or reattaches it, or holds and reports a gap.
 
-Discovery import `001865b3` on `bbeb97cc`; Build Gate Commits for the
-specification, for the rules, command, helper and tests, and for this entry.
-Validation on the host is recorded with the last Gate Commit. The
+Discovery import `001865b3` on `bbeb97cc`; one reconciliation with `main` at
+`60ea2ec4` after PR #497; Build Gate Commits for the specification, for the
+rules, for the legacy retirement, for the command and helper, and for this
+entry. Validation on the host on the merged tree: the six affected modules
+pass, 5 cases skipped (stock engine unselected, one live host). The
 stock-engine cases for the new rules run only where the pinned core is
 selected, so required CI is their first execution. Opening a real home, and
 removing an installed legacy copy, belong to the paired Linux rollout. No
