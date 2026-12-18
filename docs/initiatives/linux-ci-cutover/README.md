@@ -1,7 +1,7 @@
 # Linux CI cutover
 
-Status: two of three slices delivered; `rhel-surface-lanes` is ready for
-build. `macos-workstation-retirement` made the source Linux-native — the
+Status: two of four slices delivered; `rhel-surface-lanes` and
+`summary-partial-rerun` are ready for build. `macos-workstation-retirement` made the source Linux-native — the
 Try Omarchy VM is the AI workstation, the darwin agent stack and the lima
 subsystem are deleted — and the cutover then moved the validation plane to
 Linux hosted runners. No job in this repository requires a macOS runner.
@@ -58,6 +58,38 @@ Related initiatives, deliberately not duplicated here:
 | INT-016 | decision | UBI 10 is the only lane image (owner decision 2026-11-24). An earlier draft named UBI 9, which disagreed with the cross-repository RHEL remote-workspace decision and with the image the merged remote-user workflow runs. |
 | INT-017 | decision | The aarch64 parity lane reports without failing the pull request until the owner adds it to the required contexts. |
 | INT-018 | decision | The lanes live in their own workflow files; the full-suite workflow and its five required contexts stay as the cutover left them. |
+| INT-019 | decision | The receipt verifier accepts a partition receipt from an earlier attempt of the same run, still bound by commit, tree, run and source-authority digests, so a re-run of only the failed jobs can satisfy the summary (operator decision 2026-12-17). Replaces the rerun clause of INT-002. |
+| INT-020 | requirement | Receipts of one run whose attempts differ pass when each attempt is positive and not greater than the verifying attempt; a greater, zero-padded or non-numeric attempt is refused as a wrong run or commit is. |
+
+## Partial re-run follow-up
+
+The summary verifies partition receipts from one attempt. After "re-run
+failed jobs" GitHub keeps the artifacts of the jobs that did not re-run, so
+the summary job of attempt 2 reads shard 1 from attempt 2 and shards 0 and 3
+from attempt 1, and refuses them. Runs 49904075227 and 49928416586 on `main`
+both stayed red this way on 2026-12-16; each had passed its re-run partition.
+Until now the only remedy was a full re-run, which INT-002 accepted on
+purpose.
+
+**Follow-up of `linux-matrix-rewrite` · `dbsctr_v3_lifecycle` ·
+`summary-partial-rerun` · INT-019, INT-020.**
+
+**Build acceptance:**
+
+1. Start red: four complete successful receipts of one run whose attempts
+   are 1, 2, 1 and 1 fail verification at attempt 2. Green: they pass. The
+   verifier still refuses a receipt whose attempt is greater than its own,
+   and every earlier refusal stays: a wrong run, commit, tree, lane or source
+   authority, a missing or extra partition, a failed or incomplete receipt,
+   and any failed worker job.
+2. State the rule in the Linux verification contract and record it in the
+   lifecycle changelog. The workflow file, artifact names, schemas and
+   retention do not change.
+
+One Lifecycle writer owns the Build paths, gates and verified-merge plan:
+tests first with a recorded red run, one draft PR to `main`, Session B's
+exact-head review and the operator's merge approval. DAGGER-CI-CUTOVER-002
+edits the same two test files; whichever lands second reconciles.
 
 ## Delivery record
 
@@ -66,6 +98,7 @@ Related initiatives, deliberately not duplicated here:
 | `linux-matrix-rewrite` | delivered | PR #331, merge `0824bbe1`: workers and the aggregate verifier on `ubuntu-24.04`, four partitions, receipt verifier unchanged. The owner replaced nine required contexts with five Linux contexts; the default branch runs Linux-only. |
 | `qualification-fixes-fold` | delivered | In the same merge: `72264967` codex wrapper fixture pin, `7eb71f13` capture-latest timing bound, `7921ca48` smoke-benchmark runaway guard, and the capture-path failure fix in `record-evidence`. PR #315 is closed as superseded. |
 | `rhel-surface-lanes` | ready | Not started. Contract: [`features/rhel-surface-lanes.md`](../../specs/dotfiles_ai_distribution/features/rhel-surface-lanes.md). |
+| `summary-partial-rerun` | ready | Not started. Contract: [`features/linux-ci-summary.md`](../../specs/dotfiles_ai_distribution/features/linux-ci-summary.md). |
 
 ## Validation strategy
 
@@ -82,6 +115,9 @@ Related initiatives, deliberately not duplicated here:
 4. Cutover ordering (owner-gated): merge the cutover PR, replace the
    required-context set once, verify the default-branch run is Linux-only,
    then close #315 as superseded.
+5. `summary-partial-rerun`: a re-run of only the failed jobs passes the
+   summary; a receipt whose attempt is greater than the verifying attempt,
+   and every other mismatch, still fails it.
 
 ## Engineering Profile overrides
 
