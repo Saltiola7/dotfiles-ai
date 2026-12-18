@@ -21,10 +21,15 @@ stay intact. Security and RHEL workflows and branch protections are unchanged.
   the existing verifier and reports the same complete population and outcomes.
 - Given a failed, canceled, skipped or unavailable worker, the summary fails even
   when a caller provides apparently complete artifacts.
-- Given missing, extra, stale, wrong-source/run/attempt/lane artifacts, incomplete
-  or overlapping collection, invalid execution, unsafe files or malformed JUnit,
-  the unchanged verifier rejects the evidence. Existing subtest and skip
-  accounting remain exact.
+- Given missing, extra, stale, wrong-source/run/lane artifacts, an attempt
+  beyond the verifying one, incomplete or overlapping collection, invalid
+  execution, unsafe files or malformed JUnit, the verifier rejects the
+  evidence. Existing subtest and skip accounting remain exact.
+- Given a re-run of only the failed jobs, the summary job reads the re-run
+  partitions from the later attempt and the others from the attempt that
+  produced them. The verifier accepts a receipt whose attempt is positive and
+  not greater than its own while every other identity field is equal, so the
+  partial re-run can pass.
 - Given a Linux summary, its platform describes verification only. It does not
   replace native macOS test execution or assert that tests executed on Linux.
 - Given qualification or verification fails, the existing required check fails;
@@ -38,7 +43,8 @@ integration fixtures remain on the native workers and may report explicit
 capability skips on the artifact-only Linux runner. The portable cases qualify
 verifier behavior; they do not constitute native macOS coverage.
 The unchanged CLI then independently derives its expected checkout, tree and
-source-authority hashes and verifies artifacts from the current run/attempt.
+source-authority hashes and verifies artifacts from the current run, each from
+its own attempt or an earlier one.
 Artifact names, schemas, source/run identity, action pins, permissions and
 retention do not change. No new result cache, signing policy or Dagger authority
 is introduced. Artifact data is parsed, never executed.
@@ -79,9 +85,9 @@ managed local files and publishes no independent package or production service.
 
 | Producer / consumer | Platform and authority | Required relation |
 |---|---|---|
-| Full-suite workers | Native macOS; unchanged runtime/Worktrunk matrix | Execute every partition and retain current source/run/attempt evidence |
+| Full-suite workers | Native macOS; unchanged runtime/Worktrunk matrix | Execute every partition and retain source/run evidence with the producing attempt |
 | Summary qualification | Linux; frozen test group and existing rejection tests | Qualify parsing, completeness and negative cases; no native coverage claim |
-| Summary verification | Linux; unchanged complete-lane verifier | Accept only complete matching artifacts from successful native workers |
+| Summary verification | Linux; complete-lane verifier | Accept only complete matching artifacts from successful native workers |
 | Required check | Existing GitHub Actions producer and name | Pass only after qualification and verification both succeed |
 
 **Text Equivalent:** Native macOS workers produce the existing evidence. Linux

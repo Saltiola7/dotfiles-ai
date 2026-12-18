@@ -175,6 +175,28 @@ def test_stale_or_wrong_lane_identity_refuses(core, receipts, field, value):
         core.verify(root, expected, "success")
 
 
+@pytest.mark.parametrize("rerun", [None, 1])
+def test_receipts_from_earlier_attempts_of_the_run_verify(core, receipts, rerun):
+    # "Re-run failed jobs" keeps the artifacts of the jobs that did not re-run.
+    root, expected, manifests, _ = receipts
+    before = core.verify(root, expected, "success")
+    if rerun is not None:
+        manifests[rerun]["identity"]["attempt"] = "2"
+        write_manifest(root, expected, manifests[rerun])
+    expected["attempt"] = "2"
+    assert core.verify(root, expected, "success") == before
+
+
+@pytest.mark.parametrize("attempt", ["3", "0", "02", "x", "1000000"])
+def test_receipt_attempt_beyond_the_verifying_attempt_refuses(core, receipts, attempt):
+    root, expected, manifests, _ = receipts
+    manifests[1]["identity"]["attempt"] = attempt
+    write_manifest(root, expected, manifests[1])
+    expected["attempt"] = "2"
+    with pytest.raises(ValueError):
+        core.verify(root, expected, "success")
+
+
 @pytest.mark.parametrize("version,accepted", [
     ("0.80.0", True), ("0.81.0", True), ("0.83.0", True),
     ("0.82.0", False), ("0.84.0", False), ("0.83", False), ("0.83.0.0", False),

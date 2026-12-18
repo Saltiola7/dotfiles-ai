@@ -1,5 +1,24 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## CI-SUMMARY-RERUN-001 — Accept receipts from earlier attempts of the same run
+
+For the `linux-ci-cutover` follow-up, the required summary job could never
+pass after "re-run failed jobs": GitHub keeps the artifacts of the jobs that
+did not re-run, so the summary read one partition from the new attempt and
+three from the old, and the same-attempt verifier refused them. Runs
+49904075227 and 49928416586 on `main` stayed red this way on 2026-12-16,
+each after its re-run partition had passed. The operator decided to relax
+the rule: a receipt is accepted when its attempt is positive and not greater
+than the verifying attempt and every other identity field is equal. INT-019
+replaces the rerun clause of INT-002; every other refusal is unchanged.
+
+Discovery import `f3a6007f` on `60ea2ec4`; one Build Gate Commit for the
+verifier, its tests, the Linux verification contract and this entry.
+Validation covers mixed attempts accepted, an attempt beyond the verifying
+one refused, the earlier refusals, and the native shard tests. No
+exceptions or deployment; the workflow file is unchanged. Intended
+delivery: supervised draft PR to `main`, complete at verified merge.
+
 ## SHARED-LANDING-006 — Decide the origin-outage position within the attempt
 
 For #452, Session B's exact-head review of PR #491 left two notes on the
