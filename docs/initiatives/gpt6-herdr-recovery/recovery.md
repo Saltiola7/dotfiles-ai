@@ -211,3 +211,43 @@ that macOS is out of support entirely; only Omarchy and RHEL remain.
 One Lifecycle writer owns the same Build paths, gates and verified-merge plan
 as the follow-ups above: tests first with a recorded red run, one draft PR to
 `main`, Session B's exact-head review and the operator's merge approval.
+
+
+## Future Handover Stamp And Test Pin Follow-Up
+
+Session B's review of `PACING-HANDOVER-001` (verdict
+`pacing-handover-001-r1` at `e874fc91`) found the handover-held lock sound
+and left one requirement limit and one test gap. The limit: the wrapper
+hands over at once for a pacing timestamp ahead of the clock, and the
+contract's "older or missing record" says nothing about a future one, so
+after a step back of the clock the next start hands over immediately; in the
+probe the second handover came 33 milliseconds after the first. The test
+gap: four mutations of the wrapper survive the pacing test selection today:
+the lock path check removed, the six-second wait applied to every stamp, the
+pid written into the lock file at acquisition, and the four cancellation
+signals not deferred across the acquisition. A fifth mutation, the stall
+deadline removed, is caught by a hang of up to ten minutes and not by a
+failure. The informational limits stay stated limits: a mixed main and new
+wrapper pair spaces about two seconds apart, and removing the lock file from
+outside the wrappers during a hold is no wrapper's behaviour.
+
+**Follow-up of `PACING-HANDOVER-001` · `session-recovery` ·
+`PACING-CLOCK-PINS-001` · INT-027, INT-028, INT-029.**
+
+**Build acceptance, in addition to the cases above:**
+
+1. Start red: with the recorded timestamp one hour ahead of the clock, the
+   next start hands over at once. Green: a stamp ahead of the clock waits
+   six seconds from its own admission as a recent stamp does, and only an
+   older or missing stamp hands over at once.
+2. Start red, one mutation at a time: the four surviving mutations of the
+   wrapper pass the pacing tests today. Green: each fails the named test, and
+   a wrapper without the stall deadline fails the stalled-start test within
+   bounded time instead of hanging.
+3. State the future-stamp rule in the Pacing handover and cancellation
+   contract of the startup README and record it in the context changelog.
+   No helper activation or session restart.
+
+One Lifecycle writer owns the same Build paths, gates and verified-merge plan
+as the follow-ups above: tests first with a recorded red run, one draft PR to
+`main`, Session B's exact-head review and the operator's merge approval.
