@@ -39,9 +39,11 @@ commands retain the selected primary.
 The handoff (#359), model routes (#382), [draft batches](DRAFT-WORKER-BATCH.md)
 (#384), [draft enrollment](DRAFT-ENROLL.md) (#391) and
 [writer qualification](WRITER-QUALIFICATION.md) (#393) landed on `main`.
-Their manifest entries said `ready` until the `command-prefix-guard` import:
-those cycles were closed at publication, without a merge observation. The
-lifecycle observed each merge on 12-18. Offline overlap (#446) has no cycle
+Eight of these slices — the handoff (#359), the four-worker proofs (#375 to
+#378), model routes (#382), writer qualification (#393) and offline overlap
+(#446) — were still `ready` in the manifest until the `command-prefix-guard`
+import: their cycles were closed at publication, without a merge observation.
+The lifecycle observed each merge on 12-18. Offline overlap has no cycle
 record and is marked on this line and GitHub's merge record.
 [Offline overlap](WIRE-OVERLAP-QUALIFICATION.md) (#446) exercises a transport
 double. Approval reuse (#438), ordinary restart composition (#447) and

@@ -558,13 +558,18 @@ def test_global_read_allows_stand_beside_the_default_allow():
     rules = rendered_config()["permission"]["bash"]
     order = list(rules)
     assert order[0] == "*" and rules["*"] == "allow"
-    scans = [rule for rule in order[1:9] if "incident-scan" in rule or "review-history" in rule]
+    scans = [rule for rule, effect in rules.items() if effect == "allow" and ("incident-scan" in rule or rule.endswith("review-history*"))]
     assert len(scans) == 8 and all(rules[rule] == "allow" for rule in scans)
+    # The eight scan allows follow the ask twins and stand ahead of every refuse rule, so a refused
+    # command carrying a read's text stays refused and an allowed read carrying an ask's text stays allowed.
+    first_deny = min(i for i, (pattern, effect) in enumerate(rules.items()) if effect == "deny")
+    anchored_ask = [p for p, v in rules.items() if v == "ask" and not p.startswith("*")]
+    assert all(len(anchored_ask) < order.index(rule) < first_deny for rule in scans)
     allowed = [rule for rule, effect in rules.items() if effect == "allow"]
     wildcard_allows = [rule for rule in allowed if rule.startswith("*")]
-    # The default allow and the two path-qualified scan forms are the only ones, and all stand first.
+    # The default allow and the two path-qualified scan forms are the only ones, and all stand ahead of every refuse rule.
     assert wildcard_allows == ["*", "*/dbsctrctl incident-scan*", "*/dbsctrctl review-history*"]
-    assert all(order.index(rule) < 9 for rule in wildcard_allows) and "wt list*" in allowed
+    assert all(order.index(rule) < first_deny for rule in wildcard_allows) and "wt list*" in allowed
     # A denied command carrying a read's text stays denied: these three denies follow the wt list allow.
     for deny in ("*dbsctrctl knowledge-export*", "*dbsctrctl history-source-*", "*dksctl *"):
         assert order.index("wt list*") < order.index(deny)
@@ -587,32 +592,42 @@ def test_read_allows_are_anchored_in_the_read_only_primaries():
         assert order.index("*wt *") < order.index("wt list*") < order.index("*wt *--config*")
 
 
-def test_every_anchored_ask_or_deny_rule_has_a_wildcard_twin_directly_after_it():
-    """A rule that starts at the command cannot see a prefix. A second rule with the same effect
-    and a leading wildcard follows every rule that asks or refuses, in the global block and in
-    each agent's own block, so a prefixed form takes the command's own verdict."""
+def test_ask_twins_stand_ahead_of_every_refuse_rule_and_refuse_twins_follow_theirs():
+    """A rule that starts at the command cannot see a prefix. Every rule that asks has a wildcard-led
+    ask twin at the head of the global block, ahead of every refuse rule, so a prefix takes the
+    command's verdict and never turns a refusal into a prompt. Every rule that refuses is followed
+    directly by its twin: in the global block, in general and in each builder markdown block.
+    plan and swarm carry no twins of their own."""
     config = rendered_config()
-
-    def check(block, where):
-        items = list(block.items())
-        for index, (pattern, effect) in enumerate(items):
-            if effect in ("ask", "deny") and not pattern.startswith("*"):
-                assert items[index + 1] == ("*" + pattern, effect), (where, pattern)
-        return sum(1 for pattern, effect in items if effect in ("ask", "deny") and not pattern.startswith("*"))
-
-    counts = {"global": check(config["permission"]["bash"], "global")}
-    for name, agent in config["agent"].items():
-        bash = (agent.get("permission") or {}).get("bash")
-        if isinstance(bash, dict):
-            counts[name] = check(bash, name)
-    assert counts == {"global": 115, "build": 0, "build-rnd": 0, "plan": 32, "swarm": 32, "general": 5}
-    # The builders are markdown agents: each twin stands after its own rule there. Repairing them
-    # through the global block instead dies behind their catch-all allow and changes the global count.
+    items = list(config["permission"]["bash"].items())
+    assert items[0] == ("*", "allow")
+    anchored_ask = [p for p, v in items if v == "ask" and not p.startswith("*")]
+    anchored_deny = [p for p, v in items if v == "deny" and not p.startswith("*")]
+    assert (len(anchored_ask), len(anchored_deny)) == (77, 38)
+    head = items[1:1 + len(anchored_ask)]
+    assert head == [("*" + p, "ask") for p in anchored_ask]
+    first_refuse = min(i for i, (p, v) in enumerate(items) if v == "deny")
+    first_anchored = min(i for i, (p, v) in enumerate(items) if not p.startswith("*"))
+    assert first_refuse > len(anchored_ask) and first_anchored > len(anchored_ask)
+    for index, (pattern, effect) in enumerate(items):
+        if effect == "deny" and not pattern.startswith("*"):
+            assert items[index + 1] == ("*" + pattern, effect), pattern
+    general = list(config["agent"]["general"]["permission"]["bash"].items())
+    assert [p for p, v in general if v in ("ask", "deny") and not p.startswith("*")] == [
+        "git *", "gh *", "chezmoi apply*", "dvc push*", "npm publish*"]
+    for index, (pattern, effect) in enumerate(general):
+        if effect in ("ask", "deny") and not pattern.startswith("*"):
+            assert general[index + 1] == ("*" + pattern, effect), pattern
+    for name, count in (("plan", 64), ("swarm", 66)):
+        block = config["agent"][name]["permission"]["bash"]
+        anchored = {p for p, v in block.items() if v in ("ask", "deny") and not p.startswith("*")}
+        assert len(block) == count and len(anchored) == 32, name
+        assert not {("*" + p) for p in anchored} & set(block), name
     for name in ("builder-openai.md", "builder-vertex.md"):
         rules = [match.groups() for match in (re.match(r'^    "([^"]+)": (allow|ask|deny)$', line)
                                               for line in (OC / "agents" / name).read_text().splitlines()) if match]
         assert rules[0] == ("*", "allow")
-        anchored = [(pattern, effect) for pattern, effect in rules if effect in ("ask", "deny") and not pattern.startswith("*")]
+        anchored = [(p, v) for p, v in rules if v in ("ask", "deny") and not p.startswith("*")]
         assert len(anchored) == 55, name
         for index, (pattern, effect) in enumerate(rules):
             if effect in ("ask", "deny") and not pattern.startswith("*"):

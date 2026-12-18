@@ -127,14 +127,18 @@ use, reads its binding back, and only reuses or reattaches it afterwards. A real
 either host is exercised by the rollout, not in source.
 
 **COMMAND-PREFIX-GUARD:** The [command prefix guard specification](features/command-prefix-guard.md)
-follows every rule that starts at the command and asks or refuses with a
-wildcard-led twin of the same effect, directly after it, in the global block and
-in each agent's own block. A command run after assignments, a wrapper program or
-a chain of them, with its words copied inside `bash -c "…"`, or by a
-path-qualified command word takes the command's own verdict in the Build family,
-`general` and the builders. Plan, `swarm` and the helper agents are unchanged. No
-stock case and no plain form changes verdicts. A quoted command word stays
-allowed in the Build family, and in `general` and the builders a read quoting
+gives every rule that starts at the command and asks a wildcard-led ask twin
+at the head of the global block, ahead of every refuse rule, so a prefix takes
+the command's verdict and never turns a refusal into a prompt. Every rule
+that refuses is followed directly by its own wildcard-led twin: in the global
+block (38), in `general` (5) and in each builder markdown agent (55 each).
+A command run after assignments, a wrapper program or a chain of them, with
+its words copied inside `bash -c "…"`, or by a path-qualified command word
+takes the command's own verdict or a stricter one in the Build family,
+`general` and the builders. `plan` and `swarm` blocks and every verdict are
+unchanged; the helper agents likewise. No existing stock case and no plain
+form changes verdict. A quoted command word stays allowed in the Build
+family; a refuse stays refused; in `general` and the builders a read quoting
 `git ` is refused. The rules take effect at the next service start.
 
 **SSD-OPENCODE-PREFERENCES-1 completion evidence:** Managed native `cli.json`
