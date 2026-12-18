@@ -93,6 +93,25 @@ def test_stock_permission_engine_respects_native_role_boundaries(tmp_path, proje
         ["build-claude", "dbsctrctl initiative-auto start --grant fixture", ["ask"]],
         ["build-claude", "dbsctrctl session-relay send --to ses_fixture --request r1 --purpose fixture", ["ask"]],
         ["build-claude", "dbsctrctl session-relay search relay", ["allow"]],
+        # A read allow starts at the command. A refused verb, a wrapper, an interpreter or a file
+        # operation that carries the text of a read is not a read.
+        ["swarm", 'FOO="dbsctrctl status" dbsctrctl session-relay send --to ses_fixture --request r1 --purpose fixture', ["deny"]],
+        ["swarm", 'FOO="dbsctrctl status" dbsctrctl  start --cycle-id fixture', ["deny"]],
+        ["swarm", "opencode run --agent build", ["deny"]],
+        ["swarm", "opencode  run --agent build", ["deny"]],
+        ["swarm", "swarm-home open", ["deny"]],
+        ["plan", 'dbsctrctl session-relay send --to ses_fixture --request r1 --purpose fixture > "/tmp/dbsctrctl status"', ["deny"]],
+        ["plan", 'bash -c "dbsctrctl status; make test"', ["deny"]],
+        ["plan", 'rm -rf build "dbsctrctl status"', ["deny"]],
+        ["plan", "python3 -B dot_local/bin/executable_dbsctrctl status --json", ["deny"]],
+        ["plan", "wt -C /tmp/fixture list", ["deny"]],
+        ["plan", "opencode run --agent build", ["ask"]],
+        ["build-rnd", "opencode run --agent build", ["ask"]],
+        ["build-gpt", "opencode run --agent build", ["ask"]],
+        # The document edit and every other edit, under the same engine.
+        ["swarm", "docs/specs/x.md", ["allow"], "edit"],
+        ["swarm", "src/app.py", ["deny"], "edit"],
+        ["plan", "docs/x.md", ["deny"], "edit"],
     ]
     config = rendered_config()
     if projected:
@@ -123,10 +142,11 @@ for (const [id, text] of Object.entries(input.agents)) {{
   assert(markdown);
   agents[id]=ConfigMigrateV1.migrateAgent({{...markdown.data,prompt:markdown.content}});
 }}
-for (const [id, command, expected] of input.cases) {{
+for (const [id, command, expected, action="shell"] of input.cases) {{
   assert(agents[id]);
-  const parsed=await Effect.runPromise(ShellParse.scan(command,"/bin/bash",process.cwd()));
-  const actual=parsed.commands.map(item=>Permission.evaluate("shell",item.resource,
+  const parsed = action === "edit" ? {{commands: [{{resource: command}}]}}
+    : await Effect.runPromise(ShellParse.scan(command,"/bin/bash",process.cwd()));
+  const actual=parsed.commands.map(item=>Permission.evaluate(action,item.resource,
     config.permissions ?? [],agents[id].permissions ?? []).effect);
   assert.deepEqual(actual,expected,`native policy case: ${{id}} / ${{command}}`);
 }}

@@ -1,6 +1,11 @@
-"""The /swarm home helper against a fake Herdr: open once, reuse, reattach, hold."""
+"""The Swarm home helper against a fake Herdr and a fake service reader; reattachment through the real restore owner."""
+import fcntl
+import importlib.machinery
+import importlib.util
 import json
 import os
+import socket
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -10,128 +15,467 @@ import pytest
 from test_opencode_control_plane import ROOT
 
 HELPER = ROOT / "dot_local/bin/executable_swarm-home"
+OWNER = ROOT / "dot_local/bin/executable_herdr-opencode-restore"
 
 FAKE = '''#!/usr/bin/env python3
-import json, os, sys
+import json, os, sqlite3, sys, time
 from pathlib import Path
 state_path, calls_path = Path(os.environ["FAKE_HERDR_STATE"]), Path(os.environ["FAKE_HERDR_CALLS"])
 state = json.loads(state_path.read_text())
 calls = json.loads(calls_path.read_text()) if calls_path.exists() else []
-calls.append(sys.argv[1:])
-calls_path.write_text(json.dumps(calls))
 a = sys.argv[1:]
+calls.append(a)
+calls_path.write_text(json.dumps(calls))
 def save(): state_path.write_text(json.dumps(state))
+def out(value): print(json.dumps({"result": value}))
+def fail(message): print(message, file=sys.stderr); sys.exit(1)
+def pane_by(pid): return next((p for p in state["panes"] if p["pane_id"] == pid), None)
+def session_of(pane): return pane["agent_session"]["value"] if pane and pane.get("agent_session") else None
+def pane_row(pane): return dict(pane, agent_session=pane.get("agent_session"), agent=pane.get("agent"),
+                                agent_status="idle" if pane.get("agent_session") else None)
+if os.environ.get("FAKE_SLEEP"): time.sleep(float(os.environ["FAKE_SLEEP"]))
 if a[:2] == ["workspace", "list"]:
-    out = {"workspaces": state["workspaces"]}
+    out({"workspaces": state["workspaces"]})
 elif a[:2] == ["workspace", "create"]:
-    label = a[a.index("--label") + 1]; cwd = a[a.index("--cwd") + 1]
-    state["workspaces"].append({"workspace_id": "w1", "label": label})
-    state["tabs"].append({"tab_id": "w1:t1", "label": "main", "workspace": "w1"})
-    state["panes"].append({"pane_id": "p1", "tab_id": "w1:t1", "workspace": "w1", "cwd": cwd, "agent_session": None})
-    save(); out = {"ok": True}
+    label, cwd = a[a.index("--label") + 1], a[a.index("--cwd") + 1]
+    state["created_with"].append(a)
+    state["workspaces"].append({"workspace_id": "w1", "label": label, "cwd": cwd})
+    state["tabs"].append({"tab_id": "w1:t1", "label": "", "workspace": "w1"})
+    state["panes"].append({"pane_id": "w1:p1", "tab_id": "w1:t1", "workspace_id": "w1", "cwd": cwd,
+                           "foreground_cwd": cwd, "agent": None, "agent_session": None})
+    save(); out({"ok": True})
 elif a[:2] == ["tab", "list"]:
-    ws = a[a.index("--workspace") + 1]
-    out = {"tabs": [t for t in state["tabs"] if t["workspace"] == ws]}
+    out({"tabs": [t for t in state["tabs"] if t["workspace"] == a[a.index("--workspace") + 1]]})
 elif a[:2] == ["tab", "rename"]:
     for t in state["tabs"]:
         if t["tab_id"] == a[2]: t["label"] = " ".join(a[3:])
-    save(); out = {"ok": True}
-elif a[:2] == ["tab", "create"]:
-    ws = a[a.index("--workspace") + 1]; label = a[a.index("--label") + 1]
-    state["tabs"].append({"tab_id": f"{ws}:t2", "label": label, "workspace": ws})
-    save(); out = {"ok": True}
+    save(); out({"ok": True})
 elif a[:2] == ["pane", "list"]:
-    ws = a[a.index("--workspace") + 1]
-    out = {"panes": [p for p in state["panes"] if p["workspace"] == ws]}
+    out({"panes": [pane_row(p) for p in state["panes"] if p["workspace_id"] == a[a.index("--workspace") + 1]]})
+elif a[:2] == ["pane", "get"]:
+    pane = pane_by(a[2])
+    pane is None and fail("no such pane")
+    out({"pane": pane_row(pane)})
+elif a[:2] == ["pane", "process-info"]:
+    pane = pane_by(a[a.index("--pane") + 1])
+    pane is None and fail("no such pane")
+    if pane.get("agent_session"):
+        pid = int(os.environ["FAKE_OWNER_PID"])
+        processes = [{"pid": pid, "argv": [str(Path.home() / ".local/bin/opencode"), "--session", pane["agent_session"]["value"]],
+                      "cwd": pane["cwd"], "name": "opencode"}]
+    else:
+        pid = int(os.environ["FAKE_OWNER_PID"])
+        processes = [{"pid": pid, "argv": ["/bin/bash"], "cwd": pane["cwd"], "name": "bash"}]
+    out({"process_info": {"pane_id": pane["pane_id"], "shell_pid": int(os.environ["FAKE_OWNER_PID"]),
+                          "foreground_process_group_id": pid, "foreground_processes": processes}})
+elif a[:2] == ["pane", "read"]:
+    print("user@host:~\\n❯")
+elif a[:2] == ["pane", "run"]:
+    pane = pane_by(a[2])
+    command = a[3]
+    pane is None and fail("no such pane")
+    "--session " in command or fail("no session in command")
+    session = command.split("--session ", 1)[1].split(" ", 1)[0]
+    pane.update(agent="opencode", agent_session={"agent": "opencode", "kind": "id", "source": "herdr:opencode", "value": session})
+    save()
 elif a[:2] == ["agent", "list"]:
-    out = {"agents": state["agents"]}
+    rows = [pane_row(p) for p in state["panes"] if p.get("agent_session")]
+    rows += [dict(pane_row(pane_by(n["pane_id"]) or {}), name=n["name"], agent_status=n.get("agent_status", "idle"),
+                  agent_session={"agent": "opencode", "kind": "id", "source": "herdr:opencode", "value": n["session"]})
+             for n in state["named"]]
+    out({"agents": rows})
 elif a[:2] == ["agent", "start"]:
-    pane = a[a.index("--pane") + 1]
-    tail = a[a.index("--") + 1:]
-    session = tail[tail.index("--session") + 1] if "--session" in tail else "ses_new"
-    row = {"name": a[2], "kind": a[a.index("--kind") + 1], "pane_id": pane, "cwd": state["panes"][0]["cwd"],
-           "agent_session": {"kind": "id", "value": session}}
-    state["agents"].append(row)
-    for p in state["panes"]:
-        if p["pane_id"] == pane: p["agent_session"] = row["agent_session"]
-    save(); out = {"ok": True}
+    pane = pane_by(a[a.index("--pane") + 1])
+    pane is None and fail("no such pane")
+    if os.environ.get("FAKE_ACK") == "fail": fail("not ready")
+    state["record_at_start"] = json.loads(Path(os.environ["SWARM_HOME_STATE"]).read_text())
+    state["seq"] += 1
+    session = "ses_%04d" % state["seq"]
+    identity = {"agent": "opencode", "kind": "id", "source": "herdr:opencode", "value": session}
+    pane.update(agent=a[a.index("--kind") + 1], agent_session=identity)
+    state["named"].append({"name": a[2], "pane_id": pane["pane_id"], "session": session})
+    with sqlite3.connect(os.environ["FAKE_DB"]) as db:
+        db.execute("INSERT INTO session_v2 VALUES (?, ?)", (session, pane["cwd"]))
+    save()
+    if os.environ.get("FAKE_ACK") == "lost": fail("connection lost after the start")
+    out({"ok": True})
 else:
-    sys.exit("unexpected herdr call: " + " ".join(a))
-print(json.dumps({"result": out}))
+    fail("unexpected herdr call: " + " ".join(a))
 '''
 
 
-def setup(tmp_path):
-    fake = tmp_path / "herdr"
-    fake.write_text(FAKE)
-    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
-    state = tmp_path / "herdr.json"
-    state.write_text(json.dumps({"workspaces": [], "tabs": [], "panes": [], "agents": []}))
-    return fake, state, tmp_path / "calls.json", tmp_path / "state.json"
+class Home:
+    def __init__(self, tmp_path, monkeypatch):
+        self.root = tmp_path
+        self.project = tmp_path / "project"
+        self.project.mkdir()
+        fake = tmp_path / "herdr"
+        fake.write_text(FAKE)
+        fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+        self.state, self.calls = tmp_path / "herdr.json", tmp_path / "calls.json"
+        self.state.write_text(json.dumps({"seq": 0, "workspaces": [], "tabs": [], "panes": [], "named": [],
+                                          "created_with": [], "record_at_start": None}))
+        self.record = tmp_path / "state/dbsctr/swarm-home.json"
+        home = tmp_path / "home"
+        (home / ".local/bin").mkdir(parents=True)
+        opencode = home / ".local/bin/opencode"
+        opencode.write_text("#!/bin/sh\necho 'opencode v2.5.1'\n")
+        opencode.chmod(0o755)
+        self.state_root = tmp_path / "root"
+        database = self.state_root / "xdg/data/opencode/opencode.db"
+        database.parent.mkdir(parents=True)
+        with sqlite3.connect(database) as db:
+            db.execute("CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT)")
+            db.execute("CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT)")
+        for name, value in {"HERDR_BIN": str(fake), "FAKE_HERDR_STATE": str(self.state), "FAKE_HERDR_CALLS": str(self.calls),
+                            "FAKE_OWNER_PID": str(os.getpid()), "FAKE_DB": str(database), "SWARM_HOME_STATE": str(self.record),
+                            "XDG_DATA_HOME": str(self.state_root / "xdg/data"),
+                            "HERDR_HOST_BIN": str(tmp_path / "no-herdr-host"), "HOME": str(home),
+                            "DOTFILES_AI_STATE_ROOT": str(self.state_root), "FAKE_ACK": "ok"}.items():
+            monkeypatch.setenv(name, value)
+        loader = importlib.machinery.SourceFileLoader("swarm_home", str(HELPER))
+        self.home = importlib.util.module_from_spec(importlib.util.spec_from_loader("swarm_home", loader))
+        loader.exec_module(self.home)
+        self.routes = {}
+        self.reader = lambda session: dict(self.routes.get(session, {"service": "svc_1", "agent": "swarm",
+                                                                    "directory": str(self.project)}))
+        monkeypatch.setattr(self.home, "service_route", lambda session: self.reader(session))
+
+    def run(self, *arguments):
+        return self.home.main(["open", *arguments])
+
+    def made(self):
+        return json.loads(self.calls.read_text()) if self.calls.exists() else []
+
+    def data(self):
+        return json.loads(self.state.read_text())
+
+    def saved(self):
+        return json.loads(self.record.read_text())
+
+    def started(self, count=1):
+        for _ in range(count):
+            assert self.run(str(self.project))[0] == 0
+        self.calls.unlink()
+        return self.saved()
 
 
-def run(fake, state, calls, record, command="open", herdr=True):
-    env = {**os.environ, "HERDR_BIN": str(fake) if herdr else str(fake) + "-absent",
-           "FAKE_HERDR_STATE": str(state), "FAKE_HERDR_CALLS": str(calls),
-           "SWARM_HOME_STATE": str(record)}
-    done = subprocess.run([sys.executable, "-B", str(HELPER), command], capture_output=True, text=True, env=env, timeout=60)
-    return done.returncode, json.loads(done.stdout), json.loads(calls.read_text()) if calls.exists() else []
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    return Home(tmp_path, monkeypatch)
 
 
-def test_absent_home_is_created_once_and_then_reused(tmp_path):
-    fake, state, calls, record = setup(tmp_path)
-    code, report, made = run(fake, state, calls, record)
-    assert code == 0 and report["status"] == "opened" and report["session"] == "ses_new"
-    assert ["workspace", "create", "--label", "Swarm", "--cwd", str(os.path.expanduser("~"))] in made
-    assert any(c[:2] == ["tab", "rename"] and c[-1] == "Coordinator" for c in made)
-    assert any(c[:2] == ["agent", "start"] and c[-4:] == ["--", "--agent", "swarm"] or c[-3:] == ["--", "--agent", "swarm"] for c in made)
-    saved = json.loads(record.read_text())
-    assert saved["pane"] == "p1" and saved["tab"] == "w1:t1" and saved["session"] == "ses_new" and saved["workspace"] == "w1"
-    before = len(made)
-    code, again, made = run(fake, state, calls, record)
-    assert code == 0 and again["status"] == "reused" and again["session"] == "ses_new"
-    assert not any(c[1] in ("create", "start", "rename") for c in made[before:])
+def kinds(calls):
+    return [tuple(call[:2]) for call in calls]
 
 
-def test_restorable_coordinator_is_reattached_with_its_session(tmp_path):
-    fake, state, calls, record = setup(tmp_path)
-    run(fake, state, calls, record)
-    data = json.loads(state.read_text())
-    data["agents"] = []
-    for pane in data["panes"]:
-        pane["agent_session"] = None
-    state.write_text(json.dumps(data))
-    code, report, made = run(fake, state, calls, record)
-    assert code == 0 and report["status"] == "reattached" and report["session"] == "ses_new"
-    assert any(c[:2] == ["agent", "start"] and "--session" in c and c[-1] == "ses_new" for c in made)
+def test_absent_home_is_opened_once_with_a_verified_binding(home):
+    code, report = home.run(str(home.project))
+    assert code == 0 and report["status"] == "opened"
+    assert (report["session"], report["pane"], report["tab"], report["service"]) == ("ses_0001", "w1:p1", "w1:t1", "svc_1")
+    assert report["directory"] == str(home.project) and report["host"] == socket.gethostname()
+    made = home.made()
+    assert home.data()["created_with"] == [["workspace", "create", "--label", "Swarm", "--cwd", str(home.project), "--no-focus"]]
+    assert [call for call in made if call[:2] == ["tab", "rename"]] == [["tab", "rename", "w1:t1", "Coordinator"]]
+    starts = [call for call in made if call[:2] == ["agent", "start"]]
+    assert len(starts) == 1 and starts[0][-3:] == ["--", "--agent", "swarm"] and "--timeout" in starts[0]
+    saved = home.saved()
+    assert saved["agent"] == starts[0][2] and saved["agent"].startswith("coordinator-")
+    # The launch name is on record before anything starts, so a lost acknowledgement can be recognised.
+    assert home.data()["record_at_start"]["agent"] == saved["agent"]
+    assert (saved["host"], saved["pane"], saved["session"], saved["service"], saved["directory"]) == (
+        socket.gethostname(), "w1:p1", "ses_0001", "svc_1", str(home.project))
 
 
-def test_unexpected_occupant_is_held_without_starting(tmp_path):
-    fake, state, calls, record = setup(tmp_path)
-    run(fake, state, calls, record)
-    data = json.loads(state.read_text())
-    data["agents"] = []
-    data["panes"][0]["agent_session"] = {"kind": "id", "value": "ses_other"}
-    state.write_text(json.dumps(data))
-    before = len(json.loads(calls.read_text()))
-    code, report, made = run(fake, state, calls, record)
+def test_second_run_reuses_the_live_coordinator_and_creates_nothing(home):
+    home.started()
+    code, report = home.run()
+    assert code == 0 and report["status"] == "reused" and report["session"] == "ses_0001"
+    assert not [call for call in home.made() if call[1] in ("create", "start", "rename", "run")]
+
+
+def test_a_lost_acknowledgement_is_settled_by_reading_not_by_a_second_start(home):
+    home.started()
+    saved = home.saved()
+    # The helper ended between the start and its own record: the launch name is all it kept.
+    for key in ("session", "service"):
+        saved.pop(key)
+    home.record.write_text(json.dumps(saved))
+    code, report = home.run()
+    assert code == 0 and report["status"] == "opened" and report["session"] == "ses_0001"
+    assert not [call for call in home.made() if call[1] in ("create", "start", "rename", "run")]
+    assert home.saved()["session"] == "ses_0001" and home.saved()["service"] == "svc_1"
+
+
+def test_a_start_whose_answer_is_lost_is_still_the_same_launch(home, monkeypatch):
+    monkeypatch.setenv("FAKE_ACK", "lost")
+    code, report = home.run(str(home.project))
+    assert code == 0 and report["status"] == "opened" and report["session"] == "ses_0001"
+    assert len([call for call in home.made() if call[:2] == ["agent", "start"]]) == 1
+
+
+def test_an_ended_session_is_reattached_through_the_restore_owner(home):
+    saved = home.started()
+    data = home.data()
+    # The session ended: the pane is a shell again and Herdr no longer lists the launch.
+    data["panes"][0].update(agent=None, agent_session=None)
+    data["named"] = []
+    home.state.write_text(json.dumps(data))
+    code, report = home.run()
+    assert code == 0 and report["status"] == "reattached" and report["session"] == saved["session"]
+    made = home.made()
+    assert not [call for call in made if call[:2] == ["agent", "start"]]
+    runs = [call for call in made if call[:2] == ["pane", "run"]]
+    assert len(runs) == 1 and runs[0][2] == "w1:p1" and "--session ses_0001" in runs[0][3]
+    assert "--pace-start" in runs[0][3] and f"DOTFILES_AI_STATE_ROOT={home.state_root}" in runs[0][3]
+    # The owner's own lock was taken, and the one-entry manifest it worked from is gone again.
+    assert (home.state_root / "herdr/opencode-restore.lock").is_file()
+    assert not [path for path in (home.state_root / "herdr").iterdir() if path.name.startswith("swarm-coordinator-")]
+    assert not [call for call in made if call[:2] == ["workspace", "create"]]
+
+
+def test_the_restore_owner_accepts_the_entry_the_helper_hands_it():
+    loader = importlib.machinery.SourceFileLoader("restore_owner", str(OWNER))
+    owner = importlib.util.module_from_spec(importlib.util.spec_from_loader("restore_owner", loader))
+    loader.exec_module(owner)
+    entry = {"pane_id": "w1:p1", "directory": "/home/tis/Projects/x", "session_id": "ses_0001", "recovery_state": "pending"}
+    assert owner.validate_entries({"schema_version": 3, "sessions": [entry]}) == [entry]
+    assert list(__import__("inspect").signature(owner.restore).parameters) == [
+        "manifest", "entries", "database", "opencode", "check", "qualified_shells"]
+
+
+def test_a_refused_reattachment_is_held_with_the_owner_s_reason(home):
+    saved = home.started()
+    data = home.data()
+    data["panes"][0].update(agent=None, agent_session=None)
+    data["named"] = []
+    home.state.write_text(json.dumps(data))
+    # The service no longer knows the session: the owner must refuse to start anything.
+    subprocess.run([sys.executable, "-I", "-c", "import sqlite3, sys; db = sqlite3.connect(sys.argv[1]); db.execute('DELETE FROM session_v2'); db.commit()",
+                    os.environ["FAKE_DB"]], check=True)
+    code, report = home.run()
+    assert code == 3 and report["status"] == "held" and report["reason"] == "restore_owner_refused"
+    assert "session or directory unavailable" in report["detail"]
+    made = home.made()
+    assert not [call for call in made if call[:2] == ["agent", "start"]] and not [call for call in made if call[:2] == ["pane", "run"]]
+    assert home.saved()["session"] == saved["session"]
+
+
+def test_an_unexpected_occupant_is_held_without_starting(home):
+    home.started()
+    saved = home.saved()
+    for key in ("session", "service", "agent"):
+        saved.pop(key)
+    home.record.write_text(json.dumps(saved))
+    data = home.data()
+    data["panes"][0]["agent_session"]["value"] = "ses_other"
+    home.state.write_text(json.dumps(data))
+    code, report = home.run()
     assert code == 3 and report["status"] == "held" and report["reason"] == "occupant_mismatch"
-    assert not any(c[:2] == ["agent", "start"] for c in made[before:])
+    assert not [call for call in home.made() if call[1] in ("create", "start", "rename", "run")]
+    assert home.saved() == saved
 
 
-def test_herdr_absent_reports_references_or_nothing(tmp_path):
-    fake, state, calls, record = setup(tmp_path)
-    code, report, made = run(fake, state, calls, record, herdr=False)
-    assert code == 0 and report == {"status": "no_coordinator", "reason": "herdr_absent"} and made == []
-    record.write_text(json.dumps({"host": os.uname().nodename, "workspace": "w1", "pane": "p1", "session": "ses_kept"}))
-    code, report, made = run(fake, state, calls, record, herdr=False)
-    assert code == 0 and report["status"] == "references" and report["session"] == "ses_kept" and made == []
+def test_a_foreign_agent_on_the_pane_is_held(home):
+    home.started()
+    saved = home.saved()
+    for key in ("session", "service", "agent"):
+        saved.pop(key)
+    home.record.write_text(json.dumps(saved))
+    data = home.data()
+    data["panes"][0].update(agent="claude", agent_session={"kind": "id", "value": "ses_x"})
+    home.state.write_text(json.dumps(data))
+    code, report = home.run()
+    assert code == 3 and report["reason"] == "occupant_unreadable"
+    assert not [call for call in home.made() if call[1] == "start"]
 
 
-def test_status_changes_nothing(tmp_path):
-    fake, state, calls, record = setup(tmp_path)
-    run(fake, state, calls, record)
-    before = json.loads(calls.read_text())
-    code, report, made = run(fake, state, calls, record, command="status")
-    assert code == 0 and report["record"]["session"] == "ses_new" and report["panes"] == [{"pane_id": "p1", "session": "ses_new"}]
-    assert made[len(before):] == [["pane", "list", "--workspace", "w1"]]
+def test_a_record_of_another_host_is_not_reused(home):
+    home.started()
+    saved = home.saved()
+    saved["host"] = "another-host"
+    home.record.write_text(json.dumps(saved))
+    code, report = home.run()
+    assert code == 3 and report["reason"] == "record_of_another_host"
+    assert home.made() == []
+
+
+def test_a_home_this_helper_did_not_open_is_held(home):
+    data = home.data()
+    data["workspaces"].append({"workspace_id": "w9", "label": "Swarm", "cwd": "/tmp"})
+    data["tabs"].append({"tab_id": "w9:t1", "label": "", "workspace": "w9"})
+    data["panes"].append({"pane_id": "w9:p1", "tab_id": "w9:t1", "workspace_id": "w9", "cwd": "/tmp",
+                          "foreground_cwd": "/tmp", "agent": None, "agent_session": None})
+    home.state.write_text(json.dumps(data))
+    code, report = home.run(str(home.project))
+    assert code == 3 and report["reason"] == "home_without_record"
+    assert not [call for call in home.made() if call[1] in ("create", "start", "rename", "run")]
+    assert not home.record.exists()
+
+
+def test_an_interrupted_launch_names_only_its_own_first_tab(home):
+    home.started()
+    saved = home.saved()
+    # Herdr created the home and the helper ended before it named the tab.
+    for key in ("tab", "pane", "agent", "session", "service"):
+        saved.pop(key)
+    home.record.write_text(json.dumps(saved))
+    data = home.data()
+    data["tabs"][0]["label"] = ""
+    data["panes"][0].update(agent=None, agent_session=None)
+    data["named"] = []
+    home.state.write_text(json.dumps(data))
+    code, report = home.run()
+    assert code == 0 and report["status"] == "opened" and report["tab"] == "w1:t1"
+    assert [call for call in home.made() if call[:2] == ["tab", "rename"]] == [["tab", "rename", "w1:t1", "Coordinator"]]
+
+
+def test_a_home_without_a_coordinator_tab_is_held_and_nothing_is_renamed(home):
+    home.started()
+    saved = home.saved()
+    for key in ("tab", "pane", "agent", "session", "service"):
+        saved.pop(key)
+    home.record.write_text(json.dumps(saved))
+    data = home.data()
+    data["tabs"][0]["label"] = ""
+    data["tabs"].append({"tab_id": "w1:t2", "label": "other", "workspace": "w1"})
+    data["panes"][0].update(agent=None, agent_session=None)
+    data["named"] = []
+    home.state.write_text(json.dumps(data))
+    code, report = home.run()
+    assert code == 3 and report["reason"] == "coordinator_tab_absent"
+    assert not [call for call in home.made() if call[1] in ("create", "start", "rename", "run")]
+
+
+def test_two_homes_are_held(home):
+    data = home.data()
+    for number in ("w8", "w9"):
+        data["workspaces"].append({"workspace_id": number, "label": "Swarm", "cwd": "/tmp"})
+    home.state.write_text(json.dumps(data))
+    code, report = home.run(str(home.project))
+    assert code == 3 and report["reason"] == "multiple_homes"
+    assert kinds(home.made()) == [("workspace", "list")]
+
+
+def test_herdr_absent_reports_references_or_nothing(home, monkeypatch):
+    home.started()
+    monkeypatch.setenv("HERDR_BIN", str(home.root / "absent-herdr"))
+    code, report = home.run(str(home.project))
+    assert code == 0 and report["status"] == "references" and report["session"] == "ses_0001"
+    assert home.made() == []
+    home.record.unlink()
+    code, report = home.run(str(home.project))
+    assert code == 0 and report == {"status": "no_coordinator", "reason": "herdr_absent"}
+    assert home.made() == [] and not home.record.exists()
+
+
+def test_a_slow_herdr_call_is_a_held_report(home, monkeypatch):
+    monkeypatch.setenv("FAKE_SLEEP", "3")
+    home.home.HERDR_TIMEOUT = 0.5
+    code, report = home.run(str(home.project))
+    assert code == 3 and report == {"status": "held", "reason": "herdr_workspace_timeout", "detail": None}
+    assert not home.record.exists()
+
+
+def test_a_concurrent_open_is_held_by_the_lock(home):
+    home.record.parent.mkdir(parents=True)
+    descriptor = os.open(home.record.with_suffix(".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        code, report = home.run(str(home.project))
+    finally:
+        os.close(descriptor)
+    assert code == 3 and report["reason"] == "home_busy"
+    assert home.made() == []
+
+
+@pytest.mark.parametrize("route, reason, detail", [
+    ({"agent": "plan"}, "role_mismatch", "the session runs as plan"),
+    ({"directory": "/elsewhere"}, "directory_mismatch", None),
+    ({"service": "svc_2"}, "service_changed", None),
+])
+def test_a_binding_that_does_not_read_back_is_held(home, route, reason, detail):
+    home.started()
+    home.reader = lambda session: {**route, "service": route.get("service", "svc_1"), "agent": route.get("agent", "swarm"),
+                                   "directory": route.get("directory", str(home.project))}
+    code, report = home.run()
+    assert code == 3 and (report["reason"], report["detail"]) == (reason, detail)
+    assert not [call for call in home.made() if call[1] in ("start", "create", "run")]
+
+
+def test_an_unreadable_service_holds_after_the_start_and_the_next_run_reuses(home):
+    def unavailable(session):
+        raise home.home.Gap("service_unavailable")
+    home.reader = unavailable
+    code, report = home.run(str(home.project))
+    assert code == 3 and report["reason"] == "service_unavailable"
+    assert len([call for call in home.made() if call[:2] == ["agent", "start"]]) == 1
+    assert home.saved()["session"] == "ses_0001" and "service" not in home.saved()
+    home.reader = lambda session: {"service": "svc_1", "agent": "swarm", "directory": str(home.project)}
+    code, report = home.run()
+    assert code == 0 and report["status"] == "reused"
+    assert len([call for call in home.made() if call[:2] == ["agent", "start"]]) == 1
+
+
+@pytest.mark.parametrize("owner", [None, "unreadable"])
+def test_a_session_another_user_runs_is_held(home, monkeypatch, owner):
+    def lookup(pid):
+        if owner == "unreadable":
+            raise OSError("no such process")
+        return os.getuid() + 1
+    monkeypatch.setattr(home.home, "process_owner", lookup)
+    code, report = home.run(str(home.project))
+    assert code == 3 and report["reason"] == ("operator_unreadable" if owner else "operator_mismatch")
+    assert home.saved()["session"] == "ses_0001" and "service" not in home.saved()
+
+
+def test_a_finished_launch_is_not_a_live_coordinator(home):
+    home.started()
+    saved = home.saved()
+    for key in ("session", "service"):
+        saved.pop(key)
+    home.record.write_text(json.dumps(saved))
+    data = home.data()
+    data["panes"][0].update(agent=None, agent_session=None)
+    data["named"][0]["agent_status"] = "done"
+    home.state.write_text(json.dumps(data))
+    code, report = home.run()
+    assert code == 0 and report["status"] == "opened" and report["session"] == "ses_0002"
+    assert home.saved()["agent"] != saved["agent"]  # the new launch has a name of its own
+
+
+def test_the_service_reader_is_the_relay_s_own(home, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "private_dot_config/dotfiles-ai"))
+    relay = pytest.importorskip("integration_coordinator.relay_cli")
+    reads = []
+    fresh = importlib.util.module_from_spec(importlib.util.spec_from_loader(
+        "swarm_home_unpatched", importlib.machinery.SourceFileLoader("swarm_home_unpatched", str(HELPER))))
+    fresh.__loader__.exec_module(fresh)
+
+    class Client:
+        def _session(self, session):
+            reads.append(session)
+            route = type("Route", (), {"service": "svc_9", "agent": "swarm"})()
+            return route, {"location": {"directory": "/home/tis/Projects/x"}}
+    monkeypatch.setattr(relay, "_local_reader", lambda: type("Reader", (), {"client": Client()})())
+    assert fresh.service_route("ses_1") == {"service": "svc_9", "agent": "swarm", "directory": "/home/tis/Projects/x"}
+    assert reads == ["ses_1"]
+
+    def broken():
+        raise RuntimeError("native_service_unavailable")
+    monkeypatch.setattr(relay, "_local_reader", broken)
+    with pytest.raises(fresh.Gap, match="service_unavailable"):
+        fresh.service_route("ses_1")
+
+
+def test_an_unusable_directory_is_a_held_report(home):
+    code, report = home.home.main(["open", str(home.root / "does-not-exist")])
+    assert code == 3 and report == {"status": "held", "reason": "directory_unusable", "detail": None}
+    assert home.made() == [] and not home.record.exists()
+
+
+def test_open_is_the_only_command(home):
+    with pytest.raises(SystemExit) as stopped:
+        home.home.main(["status"])
+    assert stopped.value.code == 2
+    assert home.made() == []

@@ -483,8 +483,8 @@ def test_provider_and_primary_contracts():
     assert plan["bash"]["*dbsctrctl *"] == "deny" and plan["bash"]["*wt *"] == "deny"
     assert plan["bash"]["*dbsctr-rnd*"] == "deny"
     for command in ("status", "audit", "inspect", "initiative-check", "initiative-receipt", "workspace-remove-check"):
-        assert plan["bash"][f"*dbsctrctl {command}*"] == "allow"
-    assert plan["bash"]["*wt list*"] == "allow"
+        assert plan["bash"][f"dbsctrctl {command}*"] == "allow"
+    assert plan["bash"]["wt list*"] == "allow"
     for operation in ("attach-runtime", "phase-span", "execution-benchmark", "execution-dag", "reconcile-target"):
         for form in ("dbsctrctl {}*", "*/dbsctrctl {}*", "env *dbsctrctl {}*", "command *dbsctrctl {}*"):
             assert plan["bash"][form.format(operation)] == "deny"
@@ -513,9 +513,16 @@ def test_swarm_primary_mirrors_plan_and_build_asks_before_opencode_run():
     swarm, plan = agents["swarm"], agents["plan"]
     assert swarm["model"] == plan["model"] == "openai/gpt-6.3-astra"
     assert swarm["variant"] == plan["variant"] == "max"
-    assert swarm["permission"]["edit"] == {"*": "deny", "docs/**": "allow"}
-    assert swarm["permission"]["bash"] == plan["permission"]["bash"]
-    assert swarm["permission"]["task"] == plan["permission"]["task"]
+    # The runtime takes the last match, so order is part of the rule: the deny-all precedes the
+    # document edit, and the two refusals swarm adds follow everything Plan has.
+    assert list(swarm) == list(plan) == ["model", "variant", "permission"]
+    assert "mode" not in swarm and "hidden" not in swarm
+    assert list(swarm["permission"]["edit"]) == ["*", "docs/**"]
+    assert swarm["permission"]["edit"]["docs/**"] == "allow"
+    swarm_rules, plan_rules = swarm["permission"]["bash"], plan["permission"]["bash"]
+    assert list(swarm_rules) == [*plan_rules, "*opencode*run*", "*swarm-home*"]
+    assert swarm_rules["*opencode*run*"] == swarm_rules["*swarm-home*"] == "deny"
+    assert list(swarm["permission"]["task"]) == list(plan["permission"]["task"])
     for name in ("build", "build-rnd"):
         rules = agents[name]["permission"]["bash"]
         assert rules["*opencode*run*"] == "ask"
@@ -523,6 +530,31 @@ def test_swarm_primary_mirrors_plan_and_build_asks_before_opencode_run():
     for name in ("build-gpt.md", "build-claude.md"):
         text = (OC / "agents" / name).read_text()
         assert text.index('"*opencode*run*": ask') > text.index('"*dbsctrctl*session-relay*send*": ask')
+
+
+def test_read_allows_are_anchored_in_the_read_only_primaries():
+    """The runtime matches the raw command text and takes the last match. An allow with a leading
+    wildcard passes any command that carries the text, so a read allow starts at the command."""
+    agents = rendered_config()["agent"]
+    for name in ("plan", "swarm"):
+        rules = agents[name]["permission"]["bash"]
+        allowed = [rule for rule, effect in rules.items() if effect == "allow"]
+        assert allowed and not [rule for rule in allowed if rule.startswith("*")], name
+        for read in ("status", "audit", "inspect", "initiative-check", "initiative-receipt",
+                     "workspace-remove-check", "session-relay search", "session-relay task",
+                     "session-relay status"):
+            assert rules[f"dbsctrctl {read}*"] == "allow", (name, read)
+        order = list(rules)
+        assert order.index("*dbsctrctl *") < order.index("dbsctrctl status*")
+        assert order.index("*wt *") < order.index("wt list*") < order.index("*wt *--config*")
+
+
+def test_swarm_command_runs_open_once_and_grants_nothing():
+    text = (OC / "commands/swarm.md").read_text()
+    front = text.split("---\n")[1]
+    assert [line.partition(":")[0] for line in front.splitlines()] == ["description"]
+    assert text.count("swarm-home open") == 1 and "swarm-home status" not in text
+    assert "Do not start more than one coordinator" in text
 
 
 def test_managed_compaction_preserves_recent_context():
@@ -601,11 +633,11 @@ def test_worker_permission_rules():
     for rule in (*dispatch, "*dbsctrctl*session-relay*send*"):
         assert build[rule] == "ask" and list(build).index(rule) > list(build).index("*dbsctrctl begin*")
         assert rule not in plan
-    lookups = ("*dbsctrctl session-relay search*", "*dbsctrctl session-relay task*",
-               "*dbsctrctl session-relay status*")
+    lookups = ("dbsctrctl session-relay search*", "dbsctrctl session-relay task*",
+               "dbsctrctl session-relay status*")
     for rule in lookups:
         assert plan[rule] == "allow" and list(plan).index(rule) > list(plan).index("*dbsctrctl *")
-    assert not any(rule.startswith("*dbsctrctl session-relay ") and rule not in lookups for rule in plan)
+    assert not any(rule.lstrip("*").startswith("dbsctrctl session-relay ") and rule not in lookups for rule in plan)
     general = config["agent"]["general"]["permission"]["bash"]
     assert general["*dbsctrctl*"] == "deny" and not any("session-relay" in rule for rule in general)
     # Every Build-family primary asks, not only the default one.

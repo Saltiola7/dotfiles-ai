@@ -114,13 +114,15 @@ refuses while one covers a dispatch command. The live prompt is exercised by the
 Linux rollout, not in source.
 
 **SWARM-PRIMARY:** The [Swarm primary specification](features/swarm-primary.md)
-adds a selectable `swarm` primary with Plan's shell rules and document edits,
-and no send, dispatch or implementation. Plan and `swarm` use GPT-6.3 Astra
-Max. Every Build-family agent asks before `opencode run`. The legacy
-`discovery-coordinator` profile leaves managed source; an installed copy
-stays until the paired Linux rollout removes it. `/swarm` opens one
-coordinator per host on explicit use and only restores it afterwards. A real
-home on either host is exercised by the rollout, not in source.
+adds a selectable `swarm` primary with Plan's shell rules and document edits; a relay
+send, a dispatch, a registration and `opencode run` are refused in any form. Plan and
+`swarm` use GPT-6.3 Astra Max. Every Build-family agent asks before `opencode run`. In
+Plan and `swarm` a read allow starts at the command, so a command that carries a read's
+text is refused and a read run by path is no longer allowed. The legacy
+`discovery-coordinator` profile leaves managed source; an installed copy stays until
+the paired Linux rollout removes it. `/swarm` opens one coordinator per host on explicit
+use, reads its binding back, and only reuses or reattaches it afterwards. A real home on
+either host is exercised by the rollout, not in source.
 
 **SSD-OPENCODE-PREFERENCES-1 completion evidence:** Managed native `cli.json`
 binds Tab/Shift+Tab to forward/reverse agent cycling. Chrome DevTools 1.10.1 and

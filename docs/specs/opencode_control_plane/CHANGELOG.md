@@ -1,25 +1,45 @@
 # OpenCode Control Plane Changelog
 
-## SWARM-PRIMARY-001 — Swarm primary, its Herdr home and two amendments
+## SWARM-PRIMARY-001 — Swarm primary, its Herdr home and three amendments
 
-Add a selectable `swarm` primary with Plan's shell rules and edits under
-`docs/**`, read-only on the relay. Move Plan and `swarm` to GPT-6.3 Astra
-Max. Ask before `opencode run` in every Build-family agent, and spell the
-asks without inner spaces. Retire `discovery-coordinator` from managed
-source while an installed copy stays where it is. Add `/swarm` and the
-`swarm-home` helper: one run creates the home if it is absent, starts one
-`swarm` session, reuses or reattaches it, or holds and reports a gap.
+Add a selectable `swarm` primary with Plan's shell rules in Plan's order,
+two more refusals and edits under `docs/**`. A relay send, a dispatch, a
+registration, `opencode run` and `swarm-home` are refused in any form;
+every other command is asked as Plan asks it. Move Plan and `swarm` to
+GPT-6.3 Astra Max. Ask before `opencode run` in every Build-family agent,
+and spell the asks without inner spaces. Retire `discovery-coordinator`
+from managed source while an installed copy stays where it is. Add `/swarm`
+and the `swarm-home` helper: one run creates the home if it is absent,
+starts one named launch, reuses it, reattaches an ended session through the
+restore owner, reads the binding back, or holds and reports a gap.
 
-Discovery import `001865b3` on `bbeb97cc`; one reconciliation with `main` at
-`60ea2ec4` after PR #497; Build Gate Commits for the specification, for the
-rules, for the legacy retirement, for the command and helper, and for this
-entry. Validation on the host on the merged tree: the six affected modules
-pass, 5 cases skipped (stock engine unselected, one live host). The
-stock-engine cases for the new rules run only where the pinned core is
-selected, so required CI is their first execution. Opening a real home, and
-removing an installed legacy copy, belong to the paired Linux rollout. No
-deployment. Intended delivery: draft PR to `main`, complete at verified
-merge.
+**First review, one blocker.** Plan's read allows had a leading wildcard.
+The runtime takes the last rule matching the raw command text, so any
+command carrying a read's text was allowed without a prompt in Plan on
+`main` and in the new `swarm`: a refused `dbsctrctl` verb, `bash -c`,
+`eval`, `rm`, a `python3 -c` one-liner. Checked on the installed runtime's
+own engine text, 2.5.1: 40 of 59 probe forms. Each read allow now starts at
+the command, in Plan and in `swarm`. A read run by path or through a
+wrapper is refused; the skills instruct sessions to call the helper by
+name. The same review found the helper without a binding read-back, a lock
+or a lost-acknowledgement path, and tests that compared rules as mappings,
+which ignores order. The operator decided the three contract changes at
+that review (D8 to D10).
+
+Discovery import `001865b3` on `bbeb97cc`; two reconciliations with `main`,
+at `60ea2ec4` after PR #497 and at `cc3afea4` after PR #498; Build Gate
+Commits for the specification, the
+rules, the legacy retirement, the command and helper, this entry, and the
+first-review corrections. Validation on the host on the merged tree: the
+seven affected modules pass; 7 cases are skipped (native V2 binary, host smoke,
+helper resolution and stock core unselected) and three `bun`-dependent cases
+are deselected. The
+stock-engine cases run only where the pinned core is selected, and nothing
+in required CI selects it: they are not qualification evidence there. All
+81 cases in the file were checked against the installed 2.5.1 engine text
+in review; the file pins 2.0.21. Opening a real home, and removing an
+installed legacy copy, belong to the paired Linux rollout. No deployment.
+Intended delivery: draft PR to `main`, complete at verified merge.
 
 ## WORKER-PERMISSION-001 — Launch decision, remembered allows and ordinary send
 
