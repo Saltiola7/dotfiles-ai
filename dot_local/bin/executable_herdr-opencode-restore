@@ -18,6 +18,9 @@ from pathlib import Path
 HERDR = os.environ.get("HERDR_BIN", "herdr")
 # A hang-up or a quit cancels a paced start as an interrupt or a termination does.
 PACE_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
+# Seconds between one handover and the next; a handover this recent spaces the next start.
+PACE_INTERVAL = 6
+PACE_RECENT = 60
 
 
 def safe_regular(path: Path) -> None:
@@ -59,15 +62,24 @@ def atomic_state(path: Path, value: str) -> None:
             os.unlink(name)
 
 
+def holds_named_lock(descriptor: int, lock: Path) -> bool:
+    """True while the path still names the open lock, which an older wrapper may unlink."""
+    try:
+        details, named = os.fstat(descriptor), lock.lstat()
+    except OSError:
+        return False
+    return stat.S_ISREG(named.st_mode) and (details.st_dev, details.st_ino) == (named.st_dev, named.st_ino)
+
+
 def pace_start(command: list[str]) -> int:
     if not command:
         raise ValueError("paced start requires a command")
     root = Path(os.environ.get("DOTFILES_AI_STATE_ROOT") or os.environ.get("TMPDIR", "/tmp")) / "herdr"
-    owned = False
     lock = root / "opencode-startup.lock"
     timestamp = root / "opencode-startup.timestamp"
     for number in PACE_SIGNALS:
         signal.signal(number, lambda signum, _: sys.exit(128 + signum))
+    lock_handle: int | None = None
     try:
         root.mkdir(exist_ok=True)
         safe_directory(root)
@@ -75,88 +87,54 @@ def pace_start(command: list[str]) -> int:
             raise OSError("pacing directory unavailable")
         started = progress = time.monotonic()
         last_seen = None
-        lock_handle: int | None = None
         while True:
-            if lock.exists() or lock.is_symlink():
-                with contextlib.suppress(FileNotFoundError):
-                    safe_regular(lock)
-            stamp = read_state(timestamp) if timestamp.exists() or timestamp.is_symlink() else "0"
-            if stamp != last_seen:
-                progress, last_seen = time.monotonic(), stamp
-            if sys.platform == "darwin":
-                # A signal must not discard ownership after shlock creates the file.
+            while lock_handle is None:
+                if lock.exists() or lock.is_symlink():
+                    with contextlib.suppress(FileNotFoundError):
+                        safe_regular(lock)
+                stamp = read_state(timestamp) if timestamp.exists() or timestamp.is_symlink() else "0"
+                if stamp != last_seen:
+                    progress, last_seen = time.monotonic(), stamp
+                # The lock is the flock itself and lasts until the handover: the descriptor is
+                # closed at exec, so no start is admitted before the earlier session was handed
+                # over. A signal must not discard ownership after the lock file exists.
                 previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, set(PACE_SIGNALS))
                 try:
-                    result = subprocess.run(["/usr/bin/shlock", "-p", str(os.getpid()), "-f", str(lock)],
-                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
-                    owned = result.returncode == 0
+                    candidate = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+                    try:
+                        fcntl.flock(candidate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        os.close(candidate)
+                    else:
+                        lock_handle = candidate
                 finally:
                     signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
-            else:
-                # Native flock acquisition is atomic in-process; a dead owner
-                # releases automatically and the pid file stays shlock-compatible.
-                held = False
-                if lock.exists() or lock.is_symlink():
-                    try:
-                        owner = read_state(lock).strip()
-                    except (OSError, ValueError):
-                        owner = ""
-                    if owner.isdigit() and int(owner) != os.getpid():
-                        try:
-                            os.kill(int(owner), 0)
-                        except ProcessLookupError:
-                            pass  # stale owner; flock arbitrates real handles
-                        except OSError:
-                            held = True
-                        else:
-                            held = True
-                if not held:
-                    # A signal must not discard ownership after the lock file exists.
-                    previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, set(PACE_SIGNALS))
-                    try:
-                        candidate = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-                        try:
-                            fcntl.flock(candidate, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        except BlockingIOError:
-                            os.close(candidate)
-                        else:
-                            os.lseek(candidate, 0, os.SEEK_SET)
-                            os.truncate(candidate, 0)
-                            os.write(candidate, f"{os.getpid()}\n".encode())
-                            lock_handle = candidate
-                        owned = lock_handle is not None
-                    finally:
-                        signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
-            if owned:
+                if lock_handle is not None:
+                    break
+                now = time.monotonic()
+                if now - progress >= 20 or now - started >= 600:
+                    print("OpenCode start blocked: pacing queue stalled or exceeded ten minutes; "
+                          "retry after pending starts settle", file=sys.stderr)
+                    return 75
+                time.sleep(0.1)
+            admitted = int(time.time())
+            stamp = read_state(timestamp) if timestamp.exists() or timestamp.is_symlink() else "0"
+            last = int(stamp.strip()) if re.fullmatch(r"[0-9]{1,12}\s*", stamp) else 0
+            if 0 <= admitted - last <= PACE_RECENT:
+                time.sleep(PACE_INTERVAL)
+            if holds_named_lock(lock_handle, lock):
                 break
-            now = time.monotonic()
-            if now - progress >= 20 or now - started >= 600:
-                print("OpenCode start blocked: pacing queue stalled or exceeded ten minutes; "
-                      "retry after pending starts settle", file=sys.stderr)
-                return 75
-            time.sleep(0.1)
-        stamp = read_state(timestamp) if timestamp.exists() or timestamp.is_symlink() else "0"
-        last = int(stamp.strip()) if re.fullmatch(r"[0-9]{1,12}\s*", stamp) else 0
-        now = int(time.time())
-        if last <= now:
-            time.sleep(max(0, 6 - now + last))
+            os.close(lock_handle)  # an older wrapper unlinked or replaced the lock while we waited
+            lock_handle = None
         atomic_state(timestamp, str(int(time.time())) + "\n")
-    except (OSError, ValueError, subprocess.SubprocessError):
+        lock_handle = None  # the kernel closes the lock at exec, after this block; nothing closes it earlier
+    except (OSError, ValueError):
         print("OpenCode start blocked: pacing state is unsafe or unavailable; run herdr-host doctor",
               file=sys.stderr)
         return 75
     finally:
         if lock_handle is not None:
             os.close(lock_handle)
-        if owned:
-            # Keep the shared shlock identity for compatibility with older wrappers.
-            try:
-                if read_state(lock).strip() != str(os.getpid()):
-                    raise ValueError("pacing lock owner changed")
-                lock.unlink()
-            except (OSError, ValueError):
-                print("OpenCode start blocked: pacing lock cannot be safely released", file=sys.stderr)
-                raise SystemExit(75)
     os.execvp(command[0], command)
     return 0
 
