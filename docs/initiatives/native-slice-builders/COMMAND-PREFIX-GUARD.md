@@ -102,6 +102,12 @@ new ask twins stand at the head.
 By rule entry the closed count sums to 6,209 because 56 `general` and 84 per
 builder rule rows repeat the same 14 forms; the distinct commands are 5,985.
 
+The carrier row and the review-command row are measurements of the review
+harness, not committed fixtures. The no-less-strict property holds for every
+command because the rules of `main` keep their exact relative order and the
+only added rules are the 71 ask twins ahead of every one of them and the 38
+refuse twins directly after their rules.
+
 ## Behavior
 
 | Given | When | Then |
@@ -177,7 +183,7 @@ deliberately narrow. The source test forbids both.
 | Risk | Handling |
 | --- | --- |
 | A twin turns a refusal into a prompt, or admits a carrier | New ask twins stand ahead of every refuse rule; the six pre-existing ask rules stay where `main` has them; refuse twins only add refusals. Measured: 0 less-strict verdicts in any agent, over prefixes, plain samples, reads and 630 carriers |
-| A command that merely carries an asked command's words is asked, and in `general` and the builders one carrying `git ` is refused | Accepted: the stricter direction. The committed read fixture bounds it (D5) |
+| A command that carries an asked command's words may be asked (or refused where a refuse text is carried too), unless a later allow admits it: `wt list "rm -rf build"` stays allowed in Build as on `main`; in `general` and the builders one carrying `git ` is refused | Accepted: the stricter direction. The committed read fixture bounds it (D5) |
 | A twin overrides a later explicit allow | A refuse twin follows its own rule directly, ahead of later allows. The source test pins the place |
 | The builders' narrow policy widens | Only their own refuses get twins |
 | The quoted command word (D3) | Stated residual. Word-joined rules close it and refuse `git log --grep commit -n 3` in the Build family, and `pytest tests/test_git_commit.py -q` in `general` and the builders |

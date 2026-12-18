@@ -7,7 +7,7 @@ twin at the head of the global block, after the default allow and ahead of
 every refuse rule (71 new twins), so a prefix takes the command's verdict and
 never turns a refusal into a prompt. The six ask rules that already had a
 wildcard ask rule on `main` keep it where `main` has them, after the allow
-rules they override for carriers, so no carrier becomes allowed or asked. Every rule that refuses is followed
+rules they override for carriers, so those carriers keep `main`'s verdict; no command becomes less strict, and carriers of the new ask twins are asked or refused where `main` allowed them. Every rule that refuses is followed
 directly by its own wildcard-led refuse twin: 38 in the global block, 5 in
 `general`, 55 in each builder markdown agent. A command run after assignments,
 a wrapper program or a chain of them, with its words copied inside `bash -c

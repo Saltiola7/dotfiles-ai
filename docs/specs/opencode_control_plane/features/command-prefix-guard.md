@@ -88,7 +88,12 @@ the change is managed configuration and its tests.
   not change. Of the prefixed forms of asked commands, 1,064 in Build are
   asked and 14 are refused: the 14 forms of `acli jira workitem search x`.
   Of the carriers, 92 change in each Build agent, 29 in `general` and 15 in
-  each builder, all to a stricter verdict and none looser.
+  each builder, all to a stricter verdict and none looser (a review
+  measurement; the property holds for every command because `main`'s rules
+  keep their relative order and only the ask twins ahead of them and the
+  refuse twins after their rules are added). The 36-read fixture covers six
+  agents — build, general, builder-openai, builder-vertex, plan and swarm;
+  build-claude, build-gpt and build-rnd match build by engine measurement.
 - **Stock permission engine:** all 348 cases in the file agree with the 2.5.1
   engine text; 32 of them fail on `main`. The cases run in the pinned runtime
   only where its core package and `bun` are selected; nothing in required CI
@@ -111,6 +116,10 @@ the change is managed configuration and its tests.
 - **The `rm` twin asks for two reads:** `git rm --cached x` and a command
   containing `rm` followed by a space, such as `echo confirm done`, in the
   Build family and `general`.
+- **A read that carries an asked command's words is asked or allowed by its
+  place.** `echo "rm -rf build"` is asked in Build where `main` allowed it;
+  `wt list "rm -rf build"` stays allowed because the later `wt list` allow
+  admits it, as on `main`.
 - **In `general` and the builders the twin of `git *` refuses reads that
   quote the word:** `grep -rn "git push" docs/` and `echo "git push"` are
   refused where they were allowed.
