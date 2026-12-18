@@ -4,6 +4,7 @@ Reads committed documents and the helper's offline `initiative-check` only. It
 asserts nothing about other slices' artifacts: later slices import them.
 """
 import json
+import os
 import re
 import subprocess
 import sys
@@ -12,6 +13,19 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def committed_inventory() -> list[str]:
+    """The tested commit's paths: Git in a checkout, the verified snapshot manifest in a staged tree."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("ci_shard_committed", ROOT / "tests/ci_shard.py")
+    assert spec is not None and spec.loader is not None, "CI helper must have an executable module spec"
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.committed_paths(ROOT)
+
+
 HELPER = ROOT / "dot_local/bin/executable_dbsctrctl"
 CONSUMER = "docs/initiatives/dbsctr-forgejo-consumer-auto/MANIFEST.json"
 CONSUMER_SPEC = "docs/initiatives/dbsctr-forgejo-consumer-auto/CONSUMER-AUTO.md"
@@ -82,6 +96,10 @@ def test_follow_up_slice_closure_artifacts_exist_and_are_committed():
     for path in artifacts:
         target = ROOT / path
         assert target.is_file() and not target.is_symlink(), path
+        if os.environ.get("CI_SNAPSHOT_MANIFEST"):
+            # A staged tree is one commit: its verified manifest says what is committed.
+            assert path in committed_inventory(), path
+            continue
         for arguments in (["ls-files", "--error-unmatch", "--", path], ["cat-file", "-e", f"HEAD:{path}"]):
             subprocess.run(["git", *arguments], cwd=ROOT, check=True, capture_output=True, timeout=90)
 

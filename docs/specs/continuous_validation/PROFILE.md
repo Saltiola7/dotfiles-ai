@@ -2,19 +2,19 @@
 
 | Field | Default |
 |---|---|
-| Deliverable | Portable standalone Python runner and versioned repository-adapter protocol for opt-in advisory validation during development |
+| Deliverable | Portable Python runner, versioned repository adapter and repository-owned Dagger checks for advisory development feedback and staged CI qualification |
 | Accountable owner | Dotfiles owner; repository maintainers own check definitions and validation authorities |
-| Languages/frameworks | Python `>=3.12`, Python Dagger SDK for Linux checks, native subprocess backend for required macOS checks, JSON requests/results/events |
-| Applicable modules | Python, Security, and Cloud for the optional dedicated local VM/runtime bootstrap; GCP remains a later slice |
-| Runtime/platform support | Local Apple Silicon macOS controller, optional dedicated ARM64 Lima VM with pinned Linux Dagger execution, and native macOS validation; amd64 and additional platforms require independent qualification |
+| Languages/frameworks | Python `>=3.12`, Python Dagger SDK and native checks, native subprocess backend for host checks, JSON requests/results/events |
+| Applicable modules | Python, Security and Cloud/platform for the executor; Shell when changing shell semantics |
+| Runtime/platform support | Native ARM64 Linux workstation VM with rootless Podman for Dotfiles AI CI. Hosted Linux amd64 and other targets require independent qualification. Consumer-owned remote execution has its own contract below. |
 | Compatibility | Versioned closed runner/adapter protocol; explicit snapshot/check/lane identities; preserve repository-owned test, affected-selection, coverage, and vulnerability authorities |
 | Configuration | Default-off feature flag plus private per-worktree enrollment; distribution owns concrete settings, managed installation, and service configuration |
 | Trust/data | Check definitions execute repository code only after enrollment. Source snapshots, logs, credentials, absolute paths, runtime/session identities, and observation storage remain private. Published documents and summaries are generic and sanitized |
 | Agent boundary | Optional exact-session feedback through the owning control-plane adapter; check output is untrusted diagnostic data; native permissions and approvals remain authoritative |
-| Gate boundary | Observations are advisory. No automatic Gate Ledger mutation, required-check acceptance, merge, delivery, or production authority |
+| Gate boundary | Shadow observations stay advisory. Hosted requirements govern the pilot. Only the approved cutover admits independently verified CI decisions; the runner never owns Gate Ledger mutation, branch protection or merge authority |
 | Release | Initial source slice creates no independently published package or image; later releasable artifacts require the Release gate |
 | Deployment | Source/draft delivery and targeted optional setup are separate; explicit setup owns pinned local runtime resources, and per-worktree enrollment remains default-off |
-| Operations | One host-wide admission budget, local worker bounded to 2 CPUs/4 GiB RAM/40 GiB disk, foreground observations, cancellation/recovery, bounded private retention, and separate enrollment/VM stop controls |
+| Operations | One host-wide admission budget, interactive priority, measured CPU and memory pressure, bounded private storage, explicit stop and recovery; new demand never interrupts committed CI |
 | Maintenance/retirement | Exact supported-version pins and capability reprobes, dependency/EOL intake through existing owners, safe disable/uninstall, and explicit private evidence retention/removal policy |
 | Quality/security authorities | Repository-selected affected pytest, Python compilation, publication/instruction checks, declared coverage and vulnerability authorities, plus real Dagger/native/feedback runtime smokes for activation |
 | Product Intent | Internal developer infrastructure; no separate product-facing document required for the initial slice |
@@ -34,17 +34,35 @@ explicit setup uses reviewed pins. Beta-feature assumptions are not permitted.
 
 | Concern | Current authority and boundary |
 |---|---|
-| Purpose and owner | Disposable optional advisory worker; distribution owns bootstrap and its operator owns activation, cost review, recovery, and disposal |
-| Topology | Mac controller and private immutable snapshots; local ARM64 Lima VM; privileged Dagger engine inside that VM; private Unix socket; native host checks remain separate |
-| Declarative input and state | Reviewed [Lima template](../../../private_dot_config/dotfiles-ai/continuous_validation/engine/lima.yaml), pinned bootstrap constants and SDK lock; private host ownership/configuration receipts, CLI/SDK installation, observations and journals; guest named volume retains Dagger cache |
-| Plan and drift | Read-only `continuous-validation engine plan`; only explicit `engine setup --enable-shadow` creates/starts owned resources. Setup compares owner, resource shape, template/configuration digests, socket, runtime versions and image pins; drift is unavailable rather than silently repaired |
-| Identity and secrets | Exact session UUID is a caller binding; actor/native-session association remains unavailable absent independent proof. No host mounts, host SSH keys, SSH-agent forwarding or implicit project credentials. Runtime artifacts stay under private host permissions; disk-encryption posture is not attested by this source slice |
-| Network | No public host listener or forwarded guest TCP ingress. Private Unix engine socket and Lima control transport have local ownership; outbound HTTPS/package access is used for explicit provisioning and workload dependency resolution |
-| Resource and cost bound | Local VM uses 2 CPUs, 4 GiB RAM and 40 GiB disk; controller/native checks have admission and priority, not hard CPU/RAM quotas. No GCP resource or metered cloud spend is created |
-| Resilience and recovery | Best-effort developer feedback, no availability SLA. Disposable caches need no backup promise; preserve host observations and journals under the retention policy. Unknown process completion blocks admission. Explicit setup validates an owned stopped worker before restarting it |
-| Rollout and health | Default-off source installation, explicit engine setup, one worktree opt-in and bounded `watch --once`/checkpoint smokes precede a two-worktree experiment. Ready engine and synthetic transport evidence do not establish an entire repository or foreground-responsiveness pass |
-| Rollback and retirement | Disable each enrollment, confirm owned work termination, then separately stop the exact owned VM. Preserve private state; wipe/delete requires an authorized retention/disposal decision |
-| Supply chain and maintenance | Dagger CLI/engine/SDK 0.21.10, CLI archive checksum, image digests, SDK lock, selected workload Python/uv versions and supported Lima version are current source authorities. Package/runtime drift requires reviewed requalification; no automatic upgrade during checks |
+| Purpose and owner | Distribution owns the [managed executor](../dotfiles_ai_distribution/features/ci-executor-bootstrap.md). Continuous validation owns admission, snapshots, checks and evidence. The operator controls activation, recovery and disposal. |
+| Topology | The dedicated non-login CI user owns the rootless Podman engine, private Unix socket, named cache volume and receipts. Lingering and generated systemd user units start the engine. The engine's privileged container does not authorize every workload to run privileged. |
+| Declarative input and state | [Installer inventory](../../UPDATES.md), managed installer, frozen SDK project and lock, generated Quadlet definitions and CI-private last-success receipt. The module's workspace lock pins UBI 10 by digest per platform. |
+| Plan and drift | `ci-executor` reports readiness without mutation. Unknown or mismatched pins, owner, platform, storage, socket or runtime prevent execution. Only explicit `ci-executor --apply` provisions or restores the engine. |
+| Identity and secrets | No developer home, SSH agent, host control socket, implicit credentials or publisher/merge credentials in tests. Only verified owner PRs may run privileged locally. Forks and other actors use hosted Dagger. A session identifier alone proves no actor association. |
+| Network | Private engine socket, no public listener. Account for outbound dependency resolution. Test code has no direct publisher or coordinator access. |
+| Resource and cost bound | Start with one expensive execution, preserve foreground responsiveness and measure under the existing VM allocation. Enforce the bootstrap's 25 GiB total CI budget plus 8 GiB free floor independently of cache GC. Unknown capacity blocks growth. |
+| Resilience and recovery | Keep unfinished or uncertain work charged to admission until reconciled. Never replace a running check with a newer request. Keep disposable cache distinct from private journals and receipts. |
+| Rollout and health | Explicit opt-in for the shadow. CI qualification requires observed check execution and teardown on the pinned executor. Engine availability alone proves neither workload parity nor foreground responsiveness. |
+| Rollback and retirement | Stop new admissions, settle work and disable enrollment. Use `ci-executor --stop` for verified engine shutdown even under disk pressure. Preserve private state until separately authorized disposal. Only the owner changes required checks. |
+| Supply chain and maintenance | Dagger CLI/engine/Python SDK `0.21.10`, verified binaries, image digests, frozen runtime and workload dependencies. Reconcile all affected pins and repeat actual apply, capability and affected check qualification on each supported platform before accepting drift. |
+
+### Dotfiles AI CI qualification
+
+The [Dagger CI contract](features/dagger-ci-cutover.md) applies to committed
+work on this executor. The Lima path retired with the macOS workstation.
+The separate remote bridge and review extensions below grant no access to
+the CI identity. Rootful operation needs an evidenced parity gap and a
+separate owner decision. Keep raw logs and private measurements out of Git.
+
+Use the root test group's locked `ty` (`0.0.95`) for changed Python and
+affected callers/tests: `uv run --frozen --group test ty check <paths>`
+with the owning project configuration and target interpreter. Bind SDK
+and module code to their own frozen environments with `--python`; the
+managed SDK uses Python `>=3.12,<3.15` independently of the workload matrix.
+Require successful analysis and passing diagnostics for affected scope.
+Record paths, environments, limitations and results in private cycle evidence.
+Check the publication and instruction contracts, affected pytest suites and
+actual native execution separately. No repository-wide coverage claim follows.
 
 Codex CLI 0.163.0 active delivery and idle wake were exercised in a synthetic open
 interactive fixture using exact computed nonces. Closed noninteractive execution
