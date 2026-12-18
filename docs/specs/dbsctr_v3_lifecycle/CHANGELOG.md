@@ -10,7 +10,8 @@ three from the old, and the same-attempt verifier refused them. Runs
 each after its re-run partition had passed. The operator decided to relax
 the rule: a receipt is accepted when its attempt is positive and not greater
 than the verifying attempt and every other identity field is equal. INT-019
-replaces the rerun clause of INT-002; every other refusal is unchanged.
+replaces both halves of INT-002, its same-attempt rule and its rerun clause;
+every other refusal is unchanged.
 
 Discovery import `f3a6007f` on `60ea2ec4`; one Build Gate Commit for the
 verifier, its tests, the Linux verification contract and this entry.
@@ -18,6 +19,15 @@ Validation covers mixed attempts accepted, an attempt beyond the verifying
 one refused, the earlier refusals, and the native shard tests. No
 exceptions or deployment; the workflow file is unchanged. Intended
 delivery: supervised draft PR to `main`, complete at verified merge.
+
+The follow-up `CI-SUMMARY-RERUN-001-R1` came out of Session B's review of
+the published head. INT-019 had named only the rerun clause of INT-002 and
+now names both halves. The Initiative README's example is corrected: one
+shard was re-run and three kept. The contract states what still fails a
+re-run partition that did not succeed, and that the hosted-validation shadow
+keeps the exact-attempt rule. One two-digit attempt case shows that attempts
+compare as numbers. Discovery import `430d1ab0` on the published head
+`3527161a`.
 
 ## SHARED-LANDING-006 — Decide the origin-outage position within the attempt
 

@@ -29,7 +29,13 @@ stay intact. Security and RHEL workflows and branch protections are unchanged.
   partitions from the later attempt and the others from the attempt that
   produced them. The verifier accepts a receipt whose attempt is positive and
   not greater than its own while every other identity field is equal, so the
-  partial re-run can pass.
+  partial re-run can pass. A partition that was re-run and did not succeed
+  still fails the summary: the summary job needs each partition's result and
+  refuses before it reads any receipt, and each partition is a required
+  context.
+- The hosted-validation shadow keeps the exact-attempt rule. After a partial
+  re-run it reports its evidence as unavailable where the hosted summary
+  passes; it is report-only and changes no required check.
 - Given a Linux summary, its platform describes verification only. It does not
   replace native macOS test execution or assert that tests executed on Linux.
 - Given qualification or verification fails, the existing required check fails;

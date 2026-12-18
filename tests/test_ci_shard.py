@@ -197,6 +197,20 @@ def test_receipt_attempt_beyond_the_verifying_attempt_refuses(core, receipts, at
         core.verify(root, expected, "success")
 
 
+@pytest.mark.parametrize("receipt, verifying, accepted", [("9", "10", True), ("10", "9", False)])
+def test_attempts_compare_as_numbers(core, receipts, receipt, verifying, accepted):
+    # "9" is below "10" as a number and above it as text.
+    root, expected, manifests, _ = receipts
+    manifests[1]["identity"]["attempt"] = receipt
+    write_manifest(root, expected, manifests[1])
+    expected["attempt"] = verifying
+    if accepted:
+        assert core.verify(root, expected, "success")
+    else:
+        with pytest.raises(ValueError):
+            core.verify(root, expected, "success")
+
+
 @pytest.mark.parametrize("version,accepted", [
     ("0.80.0", True), ("0.81.0", True), ("0.83.0", True),
     ("0.82.0", False), ("0.84.0", False), ("0.83", False), ("0.83.0.0", False),
