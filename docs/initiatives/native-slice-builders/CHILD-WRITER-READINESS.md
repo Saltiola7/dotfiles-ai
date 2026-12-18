@@ -20,7 +20,7 @@ repositories. Simultaneous merges are unnecessary.
 
 The [earlier Discovery-Coordinator design](../../specs/opencode_control_plane/features/initiative-launch-atomicity.md)
 already describes opening a Build tab in Herdr. The
-[managed coordinator profile](../../../private_dot_config/opencode/agents/discovery-coordinator.md)
+[managed coordinator profile](SWARM-PRIMARY.md)
 now hands off a preflight and explicitly retires that custom launcher. Keep
 the operator experience as a candidate; selecting a launch mechanism or
 reviving the old implementation is a separate decision.

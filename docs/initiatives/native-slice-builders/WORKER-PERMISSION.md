@@ -29,6 +29,7 @@ runtime:
 | D4 | Plan may run the three read-only relay lookups. General stays denied. |
 | D5 | Only Build may send from an ordinary conversation, and every send asks. A send is always answered `once`. |
 | D6 | A forked session is not a routable recipient. The helper keeps refusing forks. |
+| D7 | Build asks before `opencode run`. The ask follows every allow of its agent, so a dispatch command the helper runs is not asked about twice. Amended by the [Swarm primary contract](SWARM-PRIMARY.md). |
 
 ## What the runtime does
 
@@ -54,7 +55,7 @@ which patterns a request saves for a given command. D2 holds in both cases.
 | Interface | Contract |
 | --- | --- |
 | Dispatch commands | `dbsctrctl draft-worker-batch build`, `dbsctrctl initiative-auto start` and `dbsctrctl initiative-auto resume`. Reading the helper, these are the only command paths that reach the controller's session creation. Build proves that with a test. |
-| Build rules | For each dispatch command, `*dbsctrctl <command>*` is `ask`, placed after the existing allows so the later rule wins. `*dbsctrctl session-relay send*` is `ask`. |
+| Build rules | For each dispatch command the ask is spelled as the runtime matches raw text, with no inner space: `*dbsctrctl*draft-worker-batch*build*`, `*dbsctrctl*initiative-auto*start*` and `*dbsctrctl*initiative-auto*resume*`, each placed after the existing allows so the later rule wins. `*dbsctrctl*session-relay*send*` is `ask` the same way, and so is `*opencode*run*` (D7). |
 | Plan rules | After the deny, `*dbsctrctl session-relay search*`, `*dbsctrctl session-relay task*` and `*dbsctrctl session-relay status*` are `allow`. Nothing wider: never `session-relay *`. |
 | General rules | Unchanged. Every `dbsctrctl` call stays denied. |
 | Send command | `dbsctrctl session-relay send --to SESSION --request KEY --purpose NAME`, with the message text on standard input, at most 6 KiB of UTF-8. |

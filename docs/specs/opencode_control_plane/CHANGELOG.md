@@ -1,5 +1,88 @@
 # OpenCode Control Plane Changelog
 
+## SWARM-PRIMARY-001 — Swarm primary, its Herdr home and six amendments
+
+Add a selectable `swarm` primary with Plan's shell rules in Plan's order,
+two more refusals and edits under `docs/**`. A relay send, a dispatch, a
+registration, `opencode run` and `swarm-home` are refused in any form;
+every other command is asked as Plan asks it. Plan and `swarm` refuse every
+redirection. In Plan, `swarm` and the Build family an allow starts at the
+command, so a command that carries its text is refused or asked. Move Plan and `swarm` to
+GPT-6.3 Astra Max. Ask before `opencode run` in every Build-family agent,
+and spell the asks without inner spaces. Retire `discovery-coordinator`
+from managed source while an installed copy stays where it is. Add `/swarm`
+and the `swarm-home` helper: one run creates the home if it is absent,
+starts one named launch, reuses it, reattaches an ended session through the
+restore owner, reads the binding back, or holds and reports a gap.
+
+**First review, one blocker.** Plan's read allows had a leading wildcard.
+The runtime takes the last rule matching the raw command text, so any
+command carrying a read's text was allowed without a prompt in Plan on
+`main` and in the new `swarm`: a refused `dbsctrctl` verb, `bash -c`,
+`eval`, `rm`, a `python3 -c` one-liner. Checked on the installed runtime's
+own engine text, 2.5.1: 40 of 59 probe forms. Each read allow now starts at
+the command, in Plan and in `swarm`. A read run by path or through a
+wrapper is refused; the skills instruct sessions to call the helper by
+name. The same review found the helper without a binding read-back, a lock
+or a lost-acknowledgement path, and tests that compared rules as mappings,
+which ignores order. The operator decided the three contract changes at
+that review (D8 to D10).
+
+**Second review, no blocker.** Two findings outside D8 to D10, both
+decided by the operator (D11, D12). Each Build-family agent kept six
+allows with a leading wildcard, so `git push "dbsctrctl begin"` was
+allowed where `git push` is asked; they now start at the command, and a
+helper verb wrapped in a path, `env` or `command` is refused for four
+verbs as the global rules already asked. An allowed read could write its
+output anywhere in Plan and `swarm`; four trailing denies refuse every
+redirection there. The helper now checks its own location before it
+changes anything, answers a missing relay package and any unexpected
+error with a held report instead of a traceback, keeps a reason the
+restore owner raises, and records a created home from Herdr's answer
+when the list cannot be read back. The tests hold on 38 of the 39 reasons
+the helper names and on the conditions the review's mutations found
+untested: a shared lock, two foreground processes, a session's source and
+kind, a renamed Coordinator tab, a start confirmed without its launch
+name, and the helper's own reattach confirmation.
+
+**Third review, one blocker.** The Build rows added at the second review
+claimed more than the rules delivered: three allows with a leading
+wildcard in the global block, unchanged by this cycle, let a command
+carrying their text through in every Build-family agent, among it
+`git push --force origin main "/dbsctrctl review-history"`. The operator
+decided the repair (D13): the eight scan allow rules stand beside the
+default allow and `wt list` starts at the command. On the installed
+engine, for all 18 agents, only the four Build agents change. The review
+also named an older route, left for its own cycle and stated as a limit:
+a bare assignment, or `nohup`, `exec` or `xargs`, in front of a command
+defeats every rule that starts at the command, in the Build family,
+`general` and the builders. The helper now checks its location before it
+takes the lock.
+
+**Fourth review, no blocker.** Two wording points, both corrected. Three
+`wt list` carriers of globally denied commands had become asks in the
+Build agents because the `*wt *` ask stood after three unanchored denies;
+the three denies now follow the `wt list` allow, so those carriers are
+denied again and no plain form changes. The row about `wt list` through
+`timeout` or by path names the four Build-family agents: `general`
+refuses it.
+
+Discovery import `001865b3` on `bbeb97cc`; two reconciliations with `main`,
+at `60ea2ec4` after PR #497 and at `cc3afea4` after PR #498; Build Gate
+Commits for the specification, the
+rules, the legacy retirement, the command and helper, this entry, and the
+first-review corrections, the second-review corrections, and the third-review
+ correction. Validation on
+the host on the merged tree: the seven affected modules pass; 7 cases are skipped (native V2 binary, host smoke,
+helper resolution and stock core unselected) and three `bun`-dependent cases
+are deselected. The
+stock-engine cases run only where the pinned core is selected, and nothing
+in required CI selects it: they are not qualification evidence there. All
+99 cases in the file were checked against the installed 2.5.1 engine text
+in review; the file pins 2.0.21. Opening a real home, and removing an
+installed legacy copy, belong to the paired Linux rollout. No deployment.
+Intended delivery: draft PR to `main`, complete at verified merge.
+
 ## WORKER-PERMISSION-001 — Launch decision, remembered allows and ordinary send
 
 Set the three dispatch commands and `session-relay send` to `ask` in every

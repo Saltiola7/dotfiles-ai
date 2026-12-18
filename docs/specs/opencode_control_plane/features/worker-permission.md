@@ -42,7 +42,7 @@ decisions. No custom permission key, new credential or listener is introduced.
 | Interface | Contract |
 | --- | --- |
 | Build-family rules | In `build` and `build-rnd`, and in the `build-gpt` and `build-claude` agent files, after the six allows: `*dbsctrctl*draft-worker-batch*build*`, `*dbsctrctl*initiative-auto*start*`, `*dbsctrctl*initiative-auto*resume*` and `*dbsctrctl*session-relay*send*`, each `ask`. |
-| Plan rules | After `*dbsctrctl *` and the existing allows: `*dbsctrctl session-relay search*`, `*dbsctrctl session-relay task*` and `*dbsctrctl session-relay status*`, each `allow`. Nothing wider. |
+| Plan rules | After `*dbsctrctl *` and the existing allows: `dbsctrctl session-relay search*`, `dbsctrctl session-relay task*` and `dbsctrctl session-relay status*`, each `allow`. Each starts at the command: the runtime takes the last match on the raw text, so an allow with a leading wildcard would pass any command that carries the text. Anchored by `swarm-primary`. Nothing wider. |
 | `dbsctrctl session-relay send --to SESSION --request KEY --purpose NAME [--from SESSION]` | Text on standard input, at most 6 KiB of UTF-8. The request key derives the message ID. A refusal prints its code and detail, never the generic read diagnostic. |
 | Saved permissions | `GET /api/permission/saved` and `DELETE /api/permission/saved/{id}`, added to the service-local transport's allowlist. No other method or path is admitted for them. |
 | `require_fresh_launch_decision` | Runs in `draft-worker-batch build`, before `initiative-auto start` confirms a grant, and before its resume loop. |

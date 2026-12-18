@@ -34,7 +34,7 @@ def test_native_controls_inherit_models_and_plan_cannot_delegate_writes():
         "*": "deny", "general": "allow", "explore": "allow", "scout": "allow", "discovery-writer": "allow"}
     assert agents["plan"]["permission"]["task"] == {
         "*": "deny", "explore": "allow", "scout": "allow"}
-    assert agents["plan"]["model"] == "openai/gpt-6.2-astra"
+    assert agents["plan"]["model"] == "openai/gpt-6.3-astra"
     for name in ("general", "explore"):
         assert "model" not in agents.get(name, {})
     for name in ("scout", "discovery-writer"):
@@ -61,8 +61,6 @@ def test_fixed_primaries_allow_only_their_provider_helpers():
 
 
 def test_discovery_delegates_docs_not_implementation():
-    assert task_permissions("discovery-coordinator") == {
-        "*": "deny", "explore": "allow", "scout": "allow", "discovery-writer": "allow"}
     for name in ("discovery-writer", "discovery-writer-openai", "discovery-writer-vertex"):
         body = (OC / "agents" / f"{name}.md").read_text()
         for boundary in ('"*": deny', '"docs/**": allow', "bash: deny", "task: deny", "external_directory: deny"):
@@ -127,12 +125,12 @@ def test_deployed_host_helper_configuration_matches_source():
     expected = rendered_config()["agent"]
     for name in ("build", "build-rnd", "plan", "general"):
         assert installed["agent"][name]["permission"]["task"] == expected[name]["permission"]["task"]
-    assert installed["agent"]["plan"]["model"] == "openai/gpt-6.2-astra"
+    assert installed["agent"]["plan"]["model"] == "openai/gpt-6.3-astra"
     assert (home / '.config/opencode/AGENTS.md').read_bytes() == (
         ROOT / '.chezmoitemplates/agent-activation.md').read_bytes()
     sources = [OC / 'agents' / f'{name}.md' for name in (
         'build-claude', 'build-gpt', 'builder-openai', 'builder-vertex', 'explore-openai', 'explore-vertex',
-        'scout-openai', 'scout-vertex', 'discovery-coordinator', 'discovery-writer',
+        'scout-openai', 'scout-vertex', 'discovery-writer',
         'discovery-writer-openai', 'discovery-writer-vertex')]
     sources += [OC / 'commands' / f'dbsctr-{family}.md' for family in ('gpt', 'claude')]
     for source in sources:
@@ -142,13 +140,13 @@ def test_deployed_host_helper_configuration_matches_source():
     for family in ('anthropic', 'openai'):
         relative = Path(f'dbsctr/references/{family}.md')
         assert (home / '.agents/skills' / relative).read_bytes() == (ROOT / 'dot_agents/skills' / relative).read_bytes()
-    for name in ('build-claude', 'build-gpt', 'build', 'plan', 'discovery-coordinator'):
+    for name in ('build-claude', 'build-gpt', 'build', 'plan'):
         result = subprocess.run(['opencode', 'api', 'agent.get', '--param', f'agentID={name}',
                                  '--param', f'location[directory]={ROOT}'], capture_output=True, text=True, timeout=30)
         assert result.returncode == 0, 'Deployed native role lookup failed'
         role = json.loads(result.stdout)['data']
         actual = {rule['resource']: rule['effect'] for rule in role['permissions'] if rule['action'] == 'subagent'}
-        assert actual == (task_permissions(name) if name in ('build-claude', 'build-gpt', 'discovery-coordinator')
+        assert actual == (task_permissions(name) if name in ('build-claude', 'build-gpt')
                           else expected[name]['permission']['task'])
 
 
@@ -261,18 +259,6 @@ def test_native_v2_resolves_helper_permissions_and_model_inheritance(tmp_path):
                 for item in request.get("messages", []))]
             assert len(children) == int(allowed), (parent, helper)
             assert all(request["model"] == model for request in server.requests)
-        for relative, allowed in (("docs/helper.md", True), ("source/helper.py", False)):
-            target = tmp_path / relative
-            server.steps = lambda request: [
-                ("write", {"path": str(target), "content": "synthetic docs"})
-            ] if any(item.get("role") == "user" and "SYNTHETIC_CHILD" in json.dumps(item.get("content"))
-                     for item in request.get("messages", [])) else [
-                ("subagent", {"agent": "discovery-writer", "description": "Synthetic docs boundary",
-                              "prompt": "SYNTHETIC_CHILD: write the requested synthetic artifact."})]
-            run("run", "--agent", "discovery-coordinator", "--model", "probe/first", "--format", "json", "Run synthetic docs fixture.")
-            assert target.exists() == allowed
-            if allowed:
-                assert target.read_text() == "synthetic docs"
 
 @pytest.mark.skipif(not os.environ.get("OPENCODE_HELPER_BINARY"), reason="native helper resolution authority not selected")
 @pytest.mark.parametrize("projected", [False, True], ids=["rendered", "projected"])
