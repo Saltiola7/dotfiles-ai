@@ -50,6 +50,21 @@ def policy_digest() -> str:
     return enrollment.policy_digest
 
 
+def refresh_config() -> h.HostedConfig:
+    selected = replace(config(), refresh_right=True)
+    assert selected.enrollment is not None
+    return replace(selected, enrollment=replace(selected.enrollment, policy_digest=h.policy_identity(selected)))
+
+
+def refresh_adapter(selected: h.HostedConfig):
+    assert selected.enrollment is not None
+    adapter = FakeAdapter()
+    adapter.enrollment = selected.enrollment
+    adapter.state = replace(adapter.state, target=replace(adapter.state.target,
+                                                         policy_digest=selected.enrollment.policy_digest))
+    return adapter
+
+
 def context() -> h.HostContext:
     return h.HostContext("example/repo", 1000, 1, "workflow_dispatch", "refs/heads/main", oid(500), oid(701), "example/shared")
 
@@ -100,6 +115,7 @@ class FakeAdapter:
         self.stale_base = False
         self.unknown = False
         self.bad_rules = False
+        self.draft = False
 
     def observe_policy(self) -> g.TargetGuards:
         return g.TargetGuards((g.CheckRequirement("test", 7),), False, h.native_guard_digest(digest(99 if self.bad_rules else 43), digest(44)))
@@ -125,6 +141,11 @@ class FakeAdapter:
         return g.PullFacts(number, "PR_node", self.head, oid(900), "task", "main", self.landed if self.merged else self.tested,
                            self.merged, "2026-01-01T00:00:00Z" if self.merged else None)
 
+    def observe_maintenance(self, number: int) -> g.MaintenanceFacts:
+        return g.MaintenanceFacts(number, "PR_node", self.head, oid(900), "task", "main",
+                                  self.landed if self.merged else self.tested, self.merged,
+                                  "2026-01-01T00:00:00Z" if self.merged else None, self.draft)
+
     def get(self, path: str) -> object:
         if path.startswith("compare/"):
             return {"merge_base_commit": {"sha": oid(899) if self.stale_base else oid(900)}}
@@ -133,6 +154,9 @@ class FakeAdapter:
     def projection(self, source: r.SourceSeries, head: str, base: str) -> r.Projection:
         mapped = tuple(c.CommitPair(entry.oid, entry.oid if head == source.head else oid(100 + n)) for n, entry in enumerate(source.entries))
         return r.Projection(c.identity(source), base, head, mapped, digest(5))
+
+    def maintenance_projection(self, source: r.SourceSeries, head: str, base: str) -> r.Projection:
+        return self.projection(source, head, base)
 
     def candidate(self, ticket: r.Ticket, generation: int, projection: r.Projection) -> r.Candidate:
         return r.Candidate(generation, c.identity(ticket.source), c.identity(projection), projection.head, projection.base,
@@ -148,6 +172,9 @@ class FakeAdapter:
             raise c.Unavailable("native_pending")
         return c.Qualification(c.identity(candidate), candidate.plan_digest, candidate.policy_digest, digest(92),
                                (c.Evidence("check", 7, 8, 1, candidate.tested_oid, digest(8)),))
+
+    def maintenance_qualify(self, candidate: r.Candidate, pr_number: int) -> c.Qualification:
+        return self.qualify(candidate, pr_number)
 
     def refresh(self, ticket: r.Ticket, reservation: r.NativeReservation) -> r.RefreshResult:
         self.refreshes += 1
@@ -171,9 +198,11 @@ class FakeAdapter:
         raise c.Ambiguous("native_request_not_proved_terminal")
 
 
-def run(adapter: FakeAdapter, host: FakeHost | None = None, raw: bytes | None = None) -> h.Report:
+def run(adapter: FakeAdapter, host: FakeHost | None = None, raw: bytes | None = None, *,
+        selected: h.HostedConfig | None = None) -> h.Report:
     chosen = host or FakeHost()
-    return h.run(config(), context, lambda: chosen, lambda: adapter, lambda: envelope() if raw is None else raw)
+    return h.run(selected or config(), context, lambda: chosen, lambda: adapter,
+                 lambda: envelope() if raw is None else raw)
 
 
 def test_disabled_returns_before_context_input_credentials_git_or_provider() -> None:
@@ -847,3 +876,68 @@ def test_validation_repair_archived_duplicate_does_not_resurrect_after_newer_chi
     assert report.status == "accepted" and report.handle == successor.handle
     assert len(adapter.writes) == before and adapter.merges == 1
     assert adapter.state.obligation(child.obligation_handle) == index
+
+
+def refresh_only_envelope(ticket: r.Ticket, selected: h.HostedConfig) -> bytes:
+    assert selected.enrollment is not None
+    return json.dumps({"schema_version": 2, "policy_digest": selected.enrollment.policy_digest,
+                       "ticket": asdict(ticket),
+                       "obligation": asdict(r.Obligation(ticket.obligation_handle, ticket.handle, digest(6)))}).encode()
+
+
+def hosted_refresh_ticket(selected: h.HostedConfig, *, adopt: bool = True) -> r.Ticket:
+    assert selected.enrollment is not None
+    base = replace(requested(), operation="refresh_only", guarded_refresh=False)
+    if not adopt:
+        return base
+    adoption = r.RefreshAdoption(base.source.pr_number, "ready", c.identity(base.source),
+                                 base.source.head, oid(900), selected.enrollment.policy_digest, 1)
+    return replace(base, refresh_adoption=adoption)
+
+
+def test_hosted_dispatch_refresh_only_completes_fresh_without_merge_or_delivery() -> None:
+    selected = refresh_config()
+    adapter = refresh_adapter(selected)
+    adapter.stale_base = True
+    ticket = hosted_refresh_ticket(selected)
+    report = run(adapter, raw=refresh_only_envelope(ticket, selected), selected=selected)
+    assert report.status == "fresh" and report.handle == handle(1)
+    assert adapter.refreshes == 1 and adapter.merges == 0
+    stored = adapter.state.lookup_ticket(handle(1))
+    assert stored.state is r.State.FRESH and stored.delivery is None and stored.freshness is not None
+    assert stored.candidate is not None and stored.freshness.candidate_digest == c.identity(stored.candidate)
+    kinds = [write.state.action.args[2] for write in adapter.writes
+             if write.state.action is not None and write.state.action.kind == "reserve_native"]
+    assert kinds == ["refresh"]
+    for write in adapter.writes:
+        assert all(row.reservation is None or row.reservation.kind == "refresh" for row in write.state.tickets)
+
+
+def test_hosted_refresh_only_requires_policy_refresh_right_and_adoption() -> None:
+    selected = refresh_config()
+    adapter = refresh_adapter(selected)
+    ticket = hosted_refresh_ticket(selected)
+    with pytest.raises(c.Unavailable, match="refresh_operation_not_authorized"):
+        run(adapter, raw=refresh_only_envelope(ticket, config()))
+    assert adapter.writes == [] and adapter.refreshes == 0 and adapter.merges == 0
+    missing = hosted_refresh_ticket(selected, adopt=False)
+    with pytest.raises(c.Conflict, match="refresh_adoption_required"):
+        run(adapter, raw=refresh_only_envelope(missing, selected), selected=selected)
+    assert adapter.writes == [] and adapter.refreshes == 0 and adapter.merges == 0
+
+
+class ExclusionInjectingAdapter(FakeAdapter):
+    def read_control(self, lookup_handles: tuple[str, ...] = ()) -> tuple[str, dict[str, bytes]]:
+        head, rows = super().read_control(lookup_handles)
+        if any(ticket.reservation is not None for ticket in self.state.tickets):
+            claim = r.ExclusionClaim(digest(999), "example/repo", ("refs/heads/main", "refs/heads/task"))
+            rows = {**rows, "integration/v2/target.json": r.encode(
+                replace(self.state.target, exclusions=(claim,)))}
+        return head, rows
+
+
+def test_shared_exclusion_revalidation_refuses_native_call_after_reservation() -> None:
+    adapter = ExclusionInjectingAdapter()
+    with pytest.raises((c.Conflict, c.Invalid, c.Unavailable)):
+        run(adapter)
+    assert adapter.merges == 0 and adapter.refreshes == 0

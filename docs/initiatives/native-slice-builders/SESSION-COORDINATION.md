@@ -96,7 +96,9 @@ or subscription alone cannot supply that authority.
 | Supervised or draft with a refresh right | Use the same target ordering for a refresh-only turn. Retain draft/ready state. Verify fresh CI, report the result and release the turn after reconciliation. Do not wait in the slot for a human merge. A later merge needs its own current review, authority and candidate. |
 | Protected Auto with refresh and merge rights | Retain the final slot through the protected handoff. Recheck all authorities, including independent review and current-base enforcement, before submission. Verify actual inclusion before satisfying dependencies. |
 
-The refresh-only turn is a **new contract to qualify**. The current
+The refresh-only turn is a **new contract to qualify**; the
+[protected-ci contract](PROTECTED-CI.md) defines it, its explicit refresh
+operation right and its exclusion at the reservation boundary. The current
 merge-capable ticket cannot stand in for it. Bind the allowed operation
 through admission, retries and the final effect check; a refresh-only
 ticket must never reach a merge reservation. Bind the operation, PR identity,
@@ -129,9 +131,14 @@ owns #452 in place. Its `shared-landing-offline` slice uses local batch
 custody. The sole authority for membership, source eligibility, evidence,
 invalidation and recovery is **Frozen batch claim**, INT-117–INT-125:
 
-- Discovery commit `45ad97b8732c25e4041ce07439b4a0cfa6c9efe1`
+- Discovery commit `96a80e2e000e2fcd65894c0cddd682618520e841`
 - `docs/specs/dbsctr_v3_lifecycle/features/integration-coordinator.md`
-  at Git blob `ff0e95798a038d625928e69fd6785d1fe96de11d`
+  at Git blob `36e1f2a083f36e82d4386d2262ffe0f1bd473128`
+
+Re-pinned on 12-18 for the [protected-ci contract](PROTECTED-CI.md): since the
+previous pin `ff0e9579` (12-12) the reviewed source gained "Candidate
+retention across polls", the selection witness and version-2 checkpoint
+records (+101/−12), and leaves the consumer cases below as written.
 
 Read that object, not an older copy in a parallel checkout. This is a
 local Discovery reference. It proves neither merged inclusion nor a
@@ -176,7 +183,11 @@ and the actual integration base. If unavailable or materially changed, hold
 promotion and reconcile the reference before a fresh receipt. Reuse any
 delivered guard. Demonstrate mutual exclusion or disjoint refs before
 enabling overlapping operations. A peer verdict is design feedback, never
-gate evidence.
+gate evidence. Before `protected-ci` Build and again before its merge, recheck
+the pinned blob above and the
+[Dagger plan pin](#local-dagger-evidence-for-dotfiles-ai) against the owner's
+latest approved source; if either changed, hold and reconcile before a fresh
+receipt.
 
 The local fixture, worker recovery and relay can be designed independently.
 Serialize shared edits to `executable_dbsctrctl`, its benchmark fingerprint,
@@ -192,8 +203,11 @@ independent.
 
 **Which result may a session report as current?** The Dagger cutover plan
 for this repository is `docs/initiatives/dagger-ci-cutover/README.md`
-at `d51c12b987bb1610d7eb5a91d9927358db6bba7f` (INT-004–006, INT-010–013,
-INT-017, INT-024). Reconcile that reference with the owner's latest
+at `57ce89d164dec6bf11de1653f66cd19982e149b5`, blob
+`b0f19a74b6173a80a1dba3be57bb7a864bf68bd4` (INT-004–006, INT-010–013, INT-017,
+INT-024); re-pinned on 12-18 from `d51c12b9` for the
+[protected-ci contract](PROTECTED-CI.md) and rechecked again before its Build
+and before its merge. Reconcile that reference with the owner's latest
 approved contract before consuming statuses. The plan describes a future
 producer. Existing required checks and native protections govern until
 parity, producer qualification, explicit cutover and rollback rehearsal.

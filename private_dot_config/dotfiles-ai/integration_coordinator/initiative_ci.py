@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+import hashlib
 import json
 import re
 from typing import Literal
@@ -127,6 +128,193 @@ class Observation:
             c._require(self.state == "failed" and self.read_outcome == "verified"
                        and self.check is not None and self.attempt is not None,
                        "initiative_ci_failure_unproved")
+
+
+@dataclass(frozen=True, slots=True)
+class Executor:
+    """Trusted executor identity and tool/image pins for one CI decision."""
+
+    platform: str
+    runner: str
+    tool_pins_digest: str
+    image_pins_digest: str
+
+    def __post_init__(self) -> None:
+        for value in (self.platform, self.runner):
+            c._require(type(value) is str and 1 <= len(value) <= 128 and value.isascii() and value.isprintable(),
+                       "ci_executor_invalid")
+        for value in (self.tool_pins_digest, self.image_pins_digest):
+            c._digest(value)
+        c._size(self)
+
+
+def _decision_ref(value: object) -> None:
+    c._require(type(value) is str and 1 <= len(value) <= 300 and value.isascii()
+               and all(33 <= ord(ch) < 127 for ch in value) and ".." not in value
+               and not value.startswith("/") and not value.endswith("/"), "ci_decision_ref")
+
+
+def _decision_subject(repository: object, ref: object, base: object, head: object, tested_oid: object,
+                      tested_tree: object, tested_parents: object, check_plan_digest: object,
+                      producer_digest: object, executor: object, ticket_handle: object, generation: object,
+                      subject_digest: object) -> None:
+    c._repository(repository)
+    _decision_ref(ref)
+    for value in (base, head, tested_oid, tested_tree):
+        c._oid(value)
+    c._require(len({len(base), len(head), len(tested_oid), len(tested_tree)}) == 1, "mixed_oid_formats")
+    c._tuple(tested_parents, str, 16, 1)
+    for parent in tested_parents:
+        c._oid(parent)
+        c._require(len(parent) == len(base), "mixed_oid_formats")
+    for value in (check_plan_digest, producer_digest, subject_digest):
+        c._digest(value)
+    c._require(type(executor) is Executor, "ci_decision_executor")
+    c._handle(ticket_handle)
+    c._integer(generation)
+
+
+@dataclass(frozen=True, slots=True)
+class ExactCandidateDecision:
+    """Typed, qualified exact-candidate CI decision consumed at the coordinator boundary."""
+
+    repository: str
+    ref: str
+    base: str
+    head: str
+    tested_oid: str
+    tested_tree: str
+    tested_parents: tuple[str, ...]
+    check_plan_digest: str
+    producer_digest: str
+    executor: Executor
+    run_id: int
+    job_id: int
+    attempt: int
+    ticket_handle: str
+    generation: int
+    subject_digest: str
+    success: bool = True
+    reused: bool = False
+    reference: bool = False
+    schema_version: int = 2
+
+    def __post_init__(self) -> None:
+        c._require(type(self.schema_version) is int and self.schema_version == 2, "ci_decision_version")
+        _decision_subject(self.repository, self.ref, self.base, self.head, self.tested_oid, self.tested_tree,
+                          self.tested_parents, self.check_plan_digest, self.producer_digest, self.executor,
+                          self.ticket_handle, self.generation, self.subject_digest)
+        for value in (self.run_id, self.job_id, self.attempt):
+            c._integer(value)
+        c._require(type(self.success) is bool and type(self.reused) is bool and type(self.reference) is bool,
+                   "ci_decision_flags")
+        c._size(self)
+
+
+@dataclass(frozen=True, slots=True)
+class ExactCandidateExpectation:
+    """Trusted local expectation matched against one incoming CI decision."""
+
+    repository: str
+    ref: str
+    base: str
+    head: str
+    tested_oid: str
+    tested_tree: str
+    tested_parents: tuple[str, ...]
+    check_plan_digest: str
+    producer_digest: str
+    executor: Executor
+    ticket_handle: str
+    generation: int
+    subject_digest: str
+
+    def __post_init__(self) -> None:
+        _decision_subject(self.repository, self.ref, self.base, self.head, self.tested_oid, self.tested_tree,
+                          self.tested_parents, self.check_plan_digest, self.producer_digest, self.executor,
+                          self.ticket_handle, self.generation, self.subject_digest)
+        c._size(self)
+
+
+def exact_candidate_expectation(ticket: r.Ticket, candidate: r.Candidate, qualification: c.Qualification, *,
+                                ref: str, executor: Executor, producer_digest: str,
+                                local_claim_identity: str | None = None) -> ExactCandidateExpectation:
+    """Bind the current protected ticket or local claim to one exact candidate expectation."""
+    c._require(type(ticket) is r.Ticket and type(candidate) is r.Candidate and type(qualification) is c.Qualification,
+               "ci_expectation_binding")
+    c._digest(producer_digest)
+    c._require(type(executor) is Executor, "ci_expectation_executor")
+    if local_claim_identity is not None:
+        c._digest(local_claim_identity)
+    if (qualification.candidate_digest != c.identity(candidate)
+            or qualification.plan_digest != candidate.plan_digest
+            or qualification.policy_digest != candidate.policy_digest
+            or ticket.candidate is None or c.identity(ticket.candidate) != c.identity(candidate)
+            or ticket.generation != candidate.generation):
+        raise c.Unavailable("ci_expectation_unqualified")
+    return ExactCandidateExpectation(ticket.source.repository, ref, candidate.base, candidate.head,
+        candidate.tested_oid, candidate.tree, candidate.tested_parents, candidate.plan_digest,
+        producer_digest, executor, ticket.handle, ticket.generation,
+        local_claim_identity if local_claim_identity is not None else c.identity(candidate))
+
+
+def consume_exact_candidate_decision(decision: ExactCandidateDecision,
+                                     expectation: ExactCandidateExpectation) -> ExactCandidateDecision:
+    """Accept only a fresh, current, qualified exact-candidate decision; unreadable is unknown."""
+    if type(decision) is not ExactCandidateDecision or type(expectation) is not ExactCandidateExpectation:
+        raise c.Unavailable("ci_decision_unknown")
+    for field, code in (
+        ("repository", "ci_decision_repository_changed"),
+        ("ref", "ci_decision_ref_changed"),
+        ("base", "ci_decision_stale_base"),
+        ("head", "ci_decision_stale_head"),
+        ("tested_oid", "ci_decision_stale_candidate"),
+        ("tested_tree", "ci_decision_stale_candidate"),
+        ("tested_parents", "ci_decision_stale_candidate"),
+        ("check_plan_digest", "ci_decision_plan_changed"),
+        ("ticket_handle", "ci_decision_subject_changed"),
+        ("generation", "ci_decision_generation_changed"),
+        ("subject_digest", "ci_decision_subject_changed"),
+    ):
+        if getattr(decision, field) != getattr(expectation, field):
+            raise c.Unavailable(code)
+    if decision.producer_digest != expectation.producer_digest:
+        raise c.Unavailable("ci_decision_producer_unqualified")
+    if decision.executor != expectation.executor:
+        raise c.Unavailable("ci_decision_executor_unqualified")
+    if decision.reused:
+        raise c.Unavailable("ci_decision_reuse_unqualified")
+    if decision.reference:
+        raise c.Unavailable("ci_decision_reference_run")
+    if not decision.success:
+        raise c.Unavailable("ci_decision_not_successful")
+    return decision
+
+
+def ci_demand_digest(expectation: ExactCandidateExpectation) -> str:
+    """Deterministic execution demand so two sessions requesting one candidate converge."""
+    c._require(type(expectation) is ExactCandidateExpectation, "ci_expectation_unknown")
+    return hashlib.sha256(c._canonical({
+        "repository": expectation.repository, "ref": expectation.ref, "base": expectation.base,
+        "head": expectation.head, "tested_oid": expectation.tested_oid, "tested_tree": expectation.tested_tree,
+        "tested_parents": list(expectation.tested_parents), "check_plan_digest": expectation.check_plan_digest,
+        "producer_digest": expectation.producer_digest, "executor": asdict(expectation.executor),
+        "ticket_handle": expectation.ticket_handle, "generation": expectation.generation,
+        "subject_digest": expectation.subject_digest})).hexdigest()
+
+
+def converge_ci_execution(existing: ExactCandidateDecision | None, expectation: ExactCandidateExpectation,
+                          incoming: ExactCandidateDecision) -> ExactCandidateDecision:
+    """Converge on one execution owner for one demand; observe an existing run and never preempt it."""
+    if existing is None:
+        return consume_exact_candidate_decision(incoming, expectation)
+    consume_exact_candidate_decision(existing, expectation)
+    accepted = consume_exact_candidate_decision(incoming, expectation)
+    if (existing.producer_digest, existing.run_id, existing.job_id, existing.attempt,
+            existing.executor, existing.ref) == (accepted.producer_digest, accepted.run_id, accepted.job_id,
+            accepted.attempt, accepted.executor, accepted.ref):
+        return existing
+    raise c.Conflict("ci_execution_owner_exists")
 
 
 @dataclass(frozen=True, slots=True)

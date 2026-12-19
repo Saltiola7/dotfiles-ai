@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "private_dot_config/dotfiles-ai"))
 from integration_coordinator import core as c
 from integration_coordinator import github as g
+from integration_coordinator import initiative_ci as ci
 from integration_coordinator import runtime as r
 from integration_coordinator import controller as h
 
@@ -1316,3 +1317,128 @@ def test_without_a_verifier_every_read_keeps_using_the_single_legacy_transport()
     assert api.verifier is None and api.observe_policy().checks == CHECKS
     # One credential reads the policy; no identity binding or refusal probe is added.
     assert PROBE in [path for _method, path, _body in fake.calls] and ("GET", "user", None) not in fake.calls
+
+
+def test_observe_maintenance_reads_drafts_while_merge_route_keeps_refusal() -> None:
+    item = pull(); item["draft"] = True
+    api = FactGitHub(item)
+    with pytest.raises((c.Unavailable, g.SourceChanged)):
+        api.observe_pr(5)
+    facts = api.observe_maintenance(5)
+    assert facts.draft is True and facts.head == oid(10) and facts.base == oid(1)
+    ready = FactGitHub()
+    assert ready.observe_maintenance(5).draft is False and ready.observe_pr(5).head == oid(10)
+    closed = pull(); closed.update(state="closed", draft=True)
+    with pytest.raises(g.SourceChanged):
+        FactGitHub(closed).observe_maintenance(5)
+
+
+def test_refresh_only_ticket_cannot_reach_github_merge_even_with_forged_merge_reservation() -> None:
+    api = QualifiedGitHub(); source = source_series()
+    adoption = r.RefreshAdoption(source.pr_number, "ready", c.identity(source), source.head, oid(1), "d" * 64, 1)
+    ticket = r.Ticket("1" * 32, "2" * 32, source, "3" * 64, operation="refresh_only",
+                      guarded_refresh=False, refresh_adoption=adoption)
+    state = r.RuntimeSnapshot(r.Target("example/repo", "main", oid(900), "d" * 64), (), ())
+    state = r.admit_authenticated(state, ticket, r.Obligation(ticket.obligation_handle, ticket.handle, "4" * 64),
+        c.Admission(c.identity(source), ticket.requester_digest, "d" * 64, "5" * 64))
+    state = r.claim(state, ticket.handle, oid(1), "6" * 64)
+    projection = api.projection(source, oid(10), oid(1))
+    state = r.bind_projection(state, ticket.handle, 1, projection)
+    candidate = api.candidate(state.ticket(ticket.handle), 1, projection)
+    state = r.bind_candidate(state, ticket.handle, 1, candidate)
+    qualification = api.qualify(candidate, 5)
+    forged = replace(state.ticket(ticket.handle), qualification=qualification,
+                     reservation=r.NativeReservation("merge", "a" * 32,
+                         r.Invocation(1001, 2, "7" * 32, "8" * 64), 1, c.identity(candidate), oid(10), oid(1)))
+    api2 = MutationGitHub(replace(state, tickets=(forged,)))
+    with pytest.raises(c.Conflict, match="refresh_only_never_merges"):
+        api2.merge(forged, forged.reservation)
+    assert not api2.writes
+
+
+def ci_expectation_fixture():
+    state = reserved_state()
+    ticket = state.ticket("1" * 32)
+    candidate, qualification_value = ticket.candidate, ticket.qualification
+    assert candidate is not None and qualification_value is not None
+    executor = ci.Executor("github-actions", "ubuntu-24.04", "1" * 64, "2" * 64)
+    producer = "3" * 64
+    ref = "refs/pull/5/merge"
+    expectation = ci.exact_candidate_expectation(ticket, candidate, qualification_value, ref=ref,
+        executor=executor, producer_digest=producer)
+    return ticket, candidate, qualification_value, executor, producer, ref, expectation
+
+
+def ci_decision(expectation, *, run_id=21, job_id=22, attempt=1, **changes):
+    values = dict(repository=expectation.repository, ref=expectation.ref, base=expectation.base,
+                  head=expectation.head, tested_oid=expectation.tested_oid, tested_tree=expectation.tested_tree,
+                  tested_parents=expectation.tested_parents, check_plan_digest=expectation.check_plan_digest,
+                  producer_digest=expectation.producer_digest, executor=expectation.executor, run_id=run_id,
+                  job_id=job_id, attempt=attempt, ticket_handle=expectation.ticket_handle,
+                  generation=expectation.generation, subject_digest=expectation.subject_digest)
+    values.update(changes)
+    return ci.ExactCandidateDecision(**values)
+
+
+def test_ci_consumer_old_green_cannot_qualify_same_head_on_a_new_base() -> None:
+    ticket, candidate, qualification_value, executor, producer, ref, expectation = ci_expectation_fixture()
+    old = ci_decision(expectation)
+    assert g.consume_ci_decision(old, ticket=ticket, candidate=candidate, qualification=qualification_value,
+        ref=ref, executor=executor, producer_digest=producer) is old
+    new_base = oid(2)
+    new_expectation = replace(expectation, base=new_base, tested_parents=(new_base, expectation.head))
+    with pytest.raises(c.Unavailable, match="ci_decision_stale_base"):
+        ci.consume_exact_candidate_decision(old, new_expectation)
+    fresh = ci_decision(new_expectation, run_id=31, job_id=32)
+    assert ci.consume_exact_candidate_decision(fresh, new_expectation) is fresh
+    with pytest.raises(c.Unavailable, match="ci_decision_unknown"):
+        ci.consume_exact_candidate_decision(None, new_expectation)
+    local_expectation = replace(expectation, subject_digest="7" * 64)
+    with pytest.raises(c.Unavailable, match="ci_decision_subject_changed"):
+        ci.consume_exact_candidate_decision(old, local_expectation)
+    local = ci_decision(local_expectation)
+    assert ci.consume_exact_candidate_decision(local, local_expectation) is local
+    with pytest.raises(c.Unavailable, match="ci_decision_stale_candidate"):
+        ci.consume_exact_candidate_decision(ci_decision(expectation, tested_oid=oid(12)), expectation)
+
+
+def test_ci_consumer_converges_two_sessions_and_keeps_late_results_on_original_candidate() -> None:
+    ticket, candidate, qualification_value, executor, producer, ref, expectation = ci_expectation_fixture()
+    first = ci_decision(expectation, run_id=41, job_id=42)
+    same = ci_decision(expectation, run_id=41, job_id=42)
+    assert ci.ci_demand_digest(expectation) == ci.ci_demand_digest(replace(expectation))
+    assert ci.converge_ci_execution(None, expectation, first) is first
+    assert ci.converge_ci_execution(first, expectation, same) is first
+    with pytest.raises(c.Conflict, match="ci_execution_owner_exists"):
+        ci.converge_ci_execution(first, expectation, ci_decision(expectation, run_id=51, job_id=52))
+    new_expectation = replace(expectation, base=oid(2), tested_parents=(oid(2), expectation.head))
+    with pytest.raises(c.Unavailable, match="ci_decision_stale_base"):
+        ci.consume_exact_candidate_decision(first, new_expectation)
+    assert ci.consume_exact_candidate_decision(first, expectation) is first
+
+
+def test_ci_consumer_refuses_other_executor_reference_or_reused_inputs() -> None:
+    ticket, candidate, qualification_value, executor, producer, ref, expectation = ci_expectation_fixture()
+    trusted = ci_decision(expectation)
+    moved_executor = ci.Executor("github-actions", "ubuntu-22.04", "1" * 64, "2" * 64)
+    moved = ci_decision(expectation, executor=moved_executor)
+    with pytest.raises(c.Unavailable, match="ci_decision_executor_unqualified"):
+        ci.consume_exact_candidate_decision(moved, expectation)
+    with pytest.raises(c.Unavailable, match="ci_decision_executor_unqualified"):
+        g.consume_ci_decision(moved, ticket=ticket, candidate=candidate, qualification=qualification_value,
+            ref=ref, executor=executor, producer_digest=producer)
+    with pytest.raises(c.Unavailable, match="ci_decision_reference_run"):
+        ci.consume_exact_candidate_decision(ci_decision(expectation, reference=True), expectation)
+    with pytest.raises(c.Unavailable, match="ci_decision_reuse_unqualified"):
+        ci.consume_exact_candidate_decision(ci_decision(expectation, reused=True), expectation)
+    with pytest.raises(c.Unavailable, match="ci_decision_not_successful"):
+        ci.consume_exact_candidate_decision(ci_decision(expectation, success=False), expectation)
+    with pytest.raises(c.Unavailable, match="ci_decision_producer_unqualified"):
+        ci.consume_exact_candidate_decision(ci_decision(expectation, producer_digest="4" * 64), expectation)
+    with pytest.raises(c.Invalid, match="ci_decision_version"):
+        ci_decision(expectation, schema_version=3)
+    state = reserved_state(); held = state.ticket("1" * 32)
+    assert held.reservation is not None and held.candidate is not None
+    assert held.reservation.kind == "merge" and held.operation == "merge"
+    assert held.reservation.invocation == r.Invocation(1001, 2, "7" * 32, "8" * 64)
+    assert ci.consume_exact_candidate_decision(trusted, expectation) is trusted

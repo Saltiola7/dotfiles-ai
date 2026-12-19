@@ -1,5 +1,70 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## PROTECTED-CI-001 — Shared exclusion, guarded refresh and refresh-only completion
+
+The `protected-ci` slice extends the integration coordinator with shared
+exclusion at the existing `runtime.reserve_native` boundary for every eligible
+caller (hosted merge and refresh, local Initiative and refresh-only turns): a
+reservation carries its full-ref domain, a freeze claim excludes overlapping or
+unknown-visibility effects in both orders, provably disjoint refs are allowed,
+and the exclusion is revalidated before the native call and on the final fence.
+The refresh operation right is bound to policy/local authority: optional
+`HostedConfig.refresh_right` (default off, omitted when false to preserve legacy
+policy digests), `OperatorAuthority.refresh_right` forwarded from the policy by
+the operator, and the `LocalClient.submit` check; hosted refresh-only requires
+the policy right, and local guarded refresh or refresh-only requires both policy
+and authority rights. Every refresh-only ticket carries explicit source-bound
+`RefreshAdoption` binding PR identity, reviewed draft/ready state, original
+source, expected head, observed base, policy and one reservation generation;
+the adopted draft/ready state is rechecked at admission, claim, active steps,
+before the refresh reservation, at the native refresh call and before freshness.
+The local Initiative route admits guarded refresh and the refresh-only turn;
+maintenance reads keep open drafts readable while the merge route keeps its
+draft refusal, and maintenance-specific projection/qualification methods are
+required without fallback. The refresh-only turn completes in terminal `fresh`
+with a `FreshnessResult` or terminal `failed` with a failure digest (releasing
+custody so repair states cannot deadlock), never a merge reservation, delivery
+or inclusion; native rejection recovery uses the maintenance read. The typed
+`ExactCandidateDecision` consumer boundary refuses stale bases and candidates,
+late results, unreadable evidence, preemption of a supplied existing run, other
+or reference executor runs, reused inputs, changed producers and unknown
+versions; durable execution-owner storage and a production producer call path
+remain outside this slice.
+
+Session B's first review of `0c7f2833` found one P1 (missing authority binding
+for refresh-only and local guarded refresh) and four P2 defects (adoption
+bypass through unloaded archives, repair-state deadlock for failed refresh-only
+tickets, merge-route read in native rejection recovery, reviewed state not
+rechecked after claim). All are fixed in the follow-up gate commit with
+regression tests; review also confirmed the shared-exclusion boundary and
+maintenance draft read.
+
+Session B's second review of `31a88205` confirmed the authority, adoption and
+maintenance closures and found two remaining P2 defects: direct refresh-only
+native rejection after a reservation raised `mutation_unresolved` instead of
+terminating failed, and the final freshness read ignored a moved head, base or
+tested merge oid. The next gate commit adds `record_maintenance_rejection` to
+resolve a definite rejection and its refresh reservation into terminal failed
+with the proof retained, archives terminal refresh-only failures in the same
+controller pass with idempotent archived-terminal handling, rechecks observed
+head/base/candidate and the adopted reviewed state, observed base, policy and
+pre-refresh head/generation in the final maintenance read before freshness,
+and refuses stale adoption on the no-refresh path too; feature spec, README and
+this entry match.
+
+Session B's third review of `c431aedf` confirmed both r2 state defects closed
+but found that the second same-pass archive append failed the real GitHub
+adapter's before-image validation because the controller reused the local
+pre-failure snapshot. The next gate commit re-reads the ledger after the
+failure commit before archiving, with a before-image-checking fixture covering
+failed checks and native rejection; feature spec and this entry match.
+
+Discovery import `132ca082` on `9f17dcef`; implementation and new coverage in
+the coordinator modules and the five named test modules. No exceptions or
+deployment; no shared CLI or policy-schema edit; no enrollment, producer
+adapter, Dagger execution or activation. Intended delivery: supervised draft PR
+to `main`, complete at verified merge.
+
 ## CI-SUMMARY-RERUN-001 — Accept receipts from earlier attempts of the same run
 
 For the `linux-ci-cutover` follow-up, the required summary job could never

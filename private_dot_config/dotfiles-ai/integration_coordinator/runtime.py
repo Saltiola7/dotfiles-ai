@@ -36,6 +36,20 @@ def _version(value: object) -> None:
     c._require(type(value) is int and value == 2, "unsupported_version")
 
 
+def _full_ref(ref: str) -> None:
+    c._require(type(ref) is str and len(ref) <= 300 and ref.startswith("refs/heads/"), "invalid_exclusion_ref")
+    c._branch(ref[len("refs/heads/"):])
+
+
+def _reservation_refs(refs: object) -> tuple[str, ...]:
+    c._require(type(refs) in (tuple, list) and len(refs) <= 256, "invalid_exclusion_refs")
+    items = tuple(refs)
+    for ref in items:
+        _full_ref(ref)
+    c._require(len(set(items)) == len(items) and items == tuple(sorted(items)), "exclusion_refs_order")
+    return items
+
+
 @dataclass(frozen=True, slots=True)
 class SourceEntry:
     oid: str
@@ -166,6 +180,32 @@ InvocationIdentity: TypeAlias = Invocation | OperatorInvocation
 
 
 @dataclass(frozen=True, slots=True)
+class RefreshAdoption:
+    """Explicit source-bound adoption of an existing PR for one refresh reservation."""
+
+    pr_number: int
+    reviewed_state: str
+    source_digest: str
+    expected_head: str
+    observed_base: str
+    policy_digest: str
+    generation: int
+    schema_version: int = 2
+
+    def __post_init__(self) -> None:
+        _version(self.schema_version)
+        c._integer(self.pr_number)
+        c._require(self.reviewed_state in {"draft", "ready"}, "refresh_adoption_state")
+        c._digest(self.source_digest)
+        c._oid(self.expected_head)
+        c._oid(self.observed_base)
+        c._require(len(self.expected_head) == len(self.observed_base), "mixed_oid_formats")
+        c._digest(self.policy_digest)
+        c._integer(self.generation)
+        c._size(self)
+
+
+@dataclass(frozen=True, slots=True)
 class NativeReservation:
     kind: str
     operation_id: str
@@ -177,6 +217,7 @@ class NativeReservation:
     retention_digest: str | None = None
     uncertain: bool = False
     schema_version: int = 2
+    refs: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         _version(self.schema_version)
@@ -189,6 +230,7 @@ class NativeReservation:
         c._oid(self.expected_base)
         c._require(len(self.expected_head) == len(self.expected_base), "mixed_oid_formats")
         c._require(type(self.uncertain) is bool, "invalid_uncertainty")
+        object.__setattr__(self, "refs", list(_reservation_refs(self.refs)))
         if self.kind == "refresh":
             c._digest(self.retention_digest)
         else:
@@ -210,6 +252,32 @@ class RefreshResult:
         c._require(type(self.invocation) in {Invocation, OperatorInvocation} and type(self.projection) is Projection)
         c._digest(self.subject_digest)
         c._digest(self.receipt_digest)
+        c._size(self)
+
+
+@dataclass(frozen=True, slots=True)
+class FreshnessResult:
+    """Positive maintenance result: fresh exact candidate, never delivery or inclusion."""
+
+    candidate_digest: str
+    qualification_digest: str
+    head: str
+    base: str
+    plan_digest: str
+    policy_digest: str
+    generation: int
+    receipt_digest: str
+    schema_version: int = 2
+
+    def __post_init__(self) -> None:
+        _version(self.schema_version)
+        for value in (self.candidate_digest, self.qualification_digest, self.plan_digest,
+                      self.policy_digest, self.receipt_digest):
+            c._digest(value)
+        c._oid(self.head)
+        c._oid(self.base)
+        c._require(len(self.head) == len(self.base), "mixed_oid_formats")
+        c._integer(self.generation)
         c._size(self)
 
 
@@ -266,11 +334,13 @@ class State(StrEnum):
     MUTATION_UNCERTAIN = "mutation_uncertain"
     REPAIR_PENDING = "repair_pending"
     DELIVERED = "delivered"
+    FRESH = "fresh"
+    FAILED = "failed"
     REJECTED = "rejected"
     SUPERSEDED = "superseded"
 
 
-TERMINAL = frozenset({State.DELIVERED, State.REJECTED, State.SUPERSEDED})
+TERMINAL = frozenset({State.DELIVERED, State.FRESH, State.FAILED, State.REJECTED, State.SUPERSEDED})
 ACTIVE = frozenset({State.PREPARING, State.QUALIFYING, State.AWAITING_OPERATOR, State.MUTATION_UNCERTAIN})
 
 
@@ -324,6 +394,10 @@ class Ticket:
     delivery_mode: str = "ordinary"
     guarded_refresh: bool = False
     schema_version: int = 2
+    operation: str = "merge"
+    refresh_adoption: RefreshAdoption | None = None
+    freshness: FreshnessResult | None = None
+    operation_version: int = 1
 
     @property
     def current_head(self) -> str:
@@ -337,6 +411,17 @@ class Ticket:
         c._digest(self.requester_digest)
         c._require(self.delivery_mode in {"ordinary", "admin"} and type(self.guarded_refresh) is bool,
                    "task_delivery_permission")
+        c._require(self.operation in {"merge", "refresh_only"}, "task_operation")
+        c._require(type(self.operation_version) is int and self.operation_version == 1, "task_operation_version")
+        if self.operation == "refresh_only":
+            c._require(self.delivery_mode == "ordinary" and self.predecessor is None, "refresh_only_scope")
+        if self.refresh_adoption is not None:
+            c._require(type(self.refresh_adoption) is RefreshAdoption
+                       and self.operation == "refresh_only"
+                       and self.refresh_adoption.pr_number == self.source.pr_number
+                       and self.refresh_adoption.source_digest == identity(self.source)
+                       and self.refresh_adoption.expected_head == self.source.head,
+                       "refresh_adoption_binding")
         if self.predecessor is not None:
             c._handle(self.predecessor)
             c._require(self.predecessor != self.handle, "revision_cycle")
@@ -397,6 +482,28 @@ class Ticket:
                        and tuple(pair.original for pair in self.delivery.mapping)
                        == tuple(pair.landed for pair in self.projection.mapping), "delivery_binding")
         c._require((self.delivery is not None) == (self.state == State.DELIVERED), "delivery_state")
+        if self.operation == "refresh_only":
+            c._require(self.delivery is None and self.state != State.DELIVERED, "refresh_only_delivery")
+        if self.state == State.FRESH:
+            c._require(self.operation == "refresh_only" and self.freshness is not None
+                       and self.candidate is not None and self.qualification is not None
+                       and self.projection is not None and self.reservation is None
+                       and self.delivery is None, "freshness_binding")
+            assert self.freshness is not None and self.candidate is not None and self.qualification is not None
+            assert self.projection is not None
+            c._require(self.freshness.candidate_digest == identity(self.candidate)
+                       and self.freshness.qualification_digest == identity(self.qualification)
+                       and self.freshness.head == self.projection.head
+                       and self.freshness.base == self.base == self.projection.base
+                       and self.freshness.plan_digest == self.candidate.plan_digest
+                       and self.freshness.policy_digest == self.candidate.policy_digest
+                       and self.freshness.generation == self.generation, "freshness_binding")
+        else:
+            c._require(self.freshness is None, "freshness_state")
+        if self.state == State.FAILED:
+            c._require(self.operation == "refresh_only" and self.failure_digest is not None
+                       and self.delivery is None and self.reservation is None
+                       and self.qualification is None and self.freshness is None, "maintenance_failure_binding")
         if self.state == State.REQUESTED:
             c._require(self.sequence is None and self.generation == 0 and self.base is None
                        and self.plan_digest is None and self.candidate is None and self.qualification is None
@@ -415,9 +522,9 @@ class Ticket:
             c._require(self.candidate is not None)
         if self.state == State.MUTATION_UNCERTAIN:
             c._require(self.reservation is not None)
-        if self.state not in ACTIVE and self.state != State.DELIVERED:
+        if self.state not in ACTIVE and self.state not in {State.DELIVERED, State.FRESH}:
             c._require(self.reservation is None and self.qualification is None)
-        if self.state in {State.REPAIR_PENDING, State.REJECTED}:
+        if self.state in {State.REPAIR_PENDING, State.REJECTED, State.FAILED}:
             c._require(self.failure_digest is not None)
         c._size(self)
 
@@ -453,6 +560,24 @@ class Obligation:
 
 
 @dataclass(frozen=True, slots=True)
+class ExclusionClaim:
+    """Shared exclusion claim for a full ref domain owned by one external writer."""
+
+    owner: str
+    repository: str
+    refs: tuple[str, ...]
+    schema_version: int = 2
+
+    def __post_init__(self) -> None:
+        _version(self.schema_version)
+        c._digest(self.owner)
+        c._repository(self.repository)
+        c._tuple(self.refs, str, 256, 1)
+        _reservation_refs(self.refs)
+        c._size(self)
+
+
+@dataclass(frozen=True, slots=True)
 class Target:
     repository: str
     default_branch: str
@@ -465,6 +590,7 @@ class Target:
     retained_count: int = 0
     last_operation: str | None = None
     schema_version: int = 2
+    exclusions: tuple[ExclusionClaim, ...] = ()
 
     def __post_init__(self) -> None:
         _version(self.schema_version)
@@ -472,6 +598,11 @@ class Target:
                  self.generation, self.next_sequence, self.queue, self.active,
                  self.retained_count, self.last_operation)
         c._require(self.retained_count <= MAX_TICKETS, "ticket_count_limit")
+        c._tuple(self.exclusions, ExclusionClaim, 256)
+        c._require(all(claim.repository == self.repository for claim in self.exclusions), "exclusion_repository")
+        c._require(len({claim.owner for claim in self.exclusions}) == len(self.exclusions), "exclusion_owner")
+        claimed = [ref for claim in self.exclusions for ref in claim.refs]
+        c._require(len(claimed) == len(set(claimed)), "exclusion_overlap")
         c._size(self, c.TARGET_LIMIT)
 
 
@@ -539,6 +670,9 @@ class RuntimeSnapshot:
                 c._require(current is not None and current.state == State.REPAIR_PENDING, "repair_owner_binding")
         active = [ticket for ticket in self.tickets if ticket.state in ACTIVE]
         c._require(len(active) <= 1 and (active[0].handle if active else None) == self.target.active, "active_inventory")
+        for ticket in self.tickets:
+            if ticket.reservation is not None and self.target.exclusions:
+                c._require(exclusion_conflict(self, ticket.reservation) is None, "exclusion_reserved_effect")
         if active:
             current = active[0]
             c._require(current.generation == self.target.generation, "active_generation")
@@ -613,10 +747,28 @@ def admit_authenticated(state: RuntimeSnapshot, ticket: Ticket, obligation: Obli
     _admission(state, ticket, admission)
     if ticket.state != State.REQUESTED or ticket.predecessor is not None:
         raise Conflict("new_request_state")
+    if ticket.operation == "refresh_only":
+        if (ticket.delivery_mode != "ordinary" or ticket.predecessor is not None
+                or obligation.repair_count != 0 or obligation.repair_owner is not None):
+            raise Conflict("refresh_only_scope")
+        adoption = ticket.refresh_adoption
+        if adoption is None:
+            # Every refresh-only ticket carries explicit source-bound adoption: the
+            # bounded ledger custody cannot prove a PR is new across other archives.
+            raise Conflict("refresh_adoption_required")
+        if adoption.policy_digest != state.target.policy_digest:
+            raise Conflict("refresh_adoption_policy_changed")
+        existing = [value for value in (*state.tickets, *(entry.ticket for entry in state.archives))
+                    if value.source.repository == ticket.source.repository
+                    and value.source.pr_number == ticket.source.pr_number]
+        if existing and adoption.source_digest not in {identity(value.source) for value in existing}:
+            raise Conflict("refresh_adoption_source_changed")
     for value in (*state.tickets, *(entry.ticket for entry in state.archives)):
         if value.handle == ticket.handle:
-            if (value.source, value.requester_digest, value.obligation_handle, value.delivery_mode, value.guarded_refresh) != (
-                    ticket.source, ticket.requester_digest, ticket.obligation_handle, ticket.delivery_mode, ticket.guarded_refresh):
+            if (value.source, value.requester_digest, value.obligation_handle, value.delivery_mode,
+                    value.guarded_refresh, value.operation, value.refresh_adoption) != (
+                    ticket.source, ticket.requester_digest, ticket.obligation_handle, ticket.delivery_mode,
+                    ticket.guarded_refresh, ticket.operation, ticket.refresh_adoption):
                 raise Conflict("request_identity_changed")
             current = state.obligation(ticket.obligation_handle)
             if current.grant_digest != obligation.grant_digest:
@@ -716,28 +868,53 @@ def _outcome_capacity(ticket: Ticket) -> None:
                 "invocation": asdict(ticket.reservation.invocation), "candidate_digest": "f" * 64,
                 "projection_digest": "f" * 64, "pr_number": ticket.source.pr_number,
                 "merge_oid": "f" * len(ticket.source.head), "mapping": pairs, "receipt_digest": "f" * 64}
+    freshness = {"schema_version": 2, "candidate_digest": "f" * 64, "qualification_digest": "f" * 64,
+                 "head": "f" * len(ticket.source.head), "base": "f" * len(ticket.source.head),
+                 "plan_digest": "f" * 64, "policy_digest": "f" * 64, "generation": ticket.generation,
+                 "receipt_digest": "f" * 64}
     possibilities = [{**body, "reconciliations": [*body["reconciliations"], no_effect]},
                      {**body, "projection": projection, "refresh_results": [*body["refresh_results"], refresh]},
-                     {**body, "delivery": delivery}]
+                     {**body, "delivery": delivery},
+                     {**body, "freshness": freshness}]
     if any(len(c._canonical(value)) > c.RECORD_LIMIT for value in possibilities):
         raise Conflict("outcome_capacity")
 
 
 def reserve_native(state: RuntimeSnapshot, handle: str, generation: int, kind: str, operation_id: str,
                    invocation: InvocationIdentity, *, qualification: c.Qualification | None = None,
-                   retention_digest: str | None = None) -> RuntimeSnapshot:
+                   retention_digest: str | None = None,
+                   exclusion_refs: tuple[str, ...] = ()) -> RuntimeSnapshot:
     ticket = _active(state, handle, generation)
     _unreserved(ticket)
+    refs = _reservation_refs(exclusion_refs)
+    if state.target.exclusions:
+        if not refs:
+            raise Conflict("exclusion_visibility_missing")
+        if any(set(refs) & set(claim.refs) for claim in state.target.exclusions):
+            raise Conflict("exclusion_claim_overlaps")
     if any(value.operation_id == operation_id for value in (*ticket.reconciliations, *ticket.refresh_results)):
         raise Conflict("operation_id_reused")
     if len(ticket.reconciliations) >= 512 or len(ticket.refresh_results) >= 512:
         raise Conflict("native_history_capacity")
     if kind == "refresh":
         if (ticket.state != State.PREPARING or qualification is not None or retention_digest is None
-                or not ticket.guarded_refresh):
+                or not (ticket.guarded_refresh or ticket.operation == "refresh_only")):
             raise Conflict("refresh_binding")
+        if ticket.operation == "refresh_only":
+            adoption = ticket.refresh_adoption
+            if adoption is None:
+                raise Conflict("refresh_adoption_required")
+            if (adoption.pr_number != ticket.source.pr_number
+                    or adoption.source_digest != identity(ticket.source)
+                    or adoption.expected_head != ticket.current_head
+                    or adoption.observed_base != ticket.base
+                    or adoption.policy_digest != state.target.policy_digest
+                    or adoption.generation != generation):
+                raise Conflict("refresh_adoption_changed")
         subject = _refresh_subject(ticket, state.target.policy_digest)
     elif kind == "merge":
+        if ticket.operation != "merge":
+            raise Conflict("refresh_only_never_merges")
         if ticket.state not in {State.QUALIFYING, State.AWAITING_OPERATOR} or ticket.candidate is None or qualification is None:
             raise Conflict("merge_binding")
         if (qualification.candidate_digest != identity(ticket.candidate) or qualification.plan_digest != ticket.plan_digest
@@ -748,12 +925,66 @@ def reserve_native(state: RuntimeSnapshot, handle: str, generation: int, kind: s
         raise Invalid("mutation_kind")
     assert ticket.base is not None
     reservation = NativeReservation(kind, operation_id, invocation, generation, subject, ticket.current_head,
-                                    ticket.base, retention_digest)
+                                    ticket.base, retention_digest, refs=refs)
     updated = replace(ticket, qualification=qualification, reservation=reservation,
                       state=State.PREPARING if kind == "refresh" else State.QUALIFYING)
     _outcome_capacity(updated)
-    return _changed(state, "reserve_native", (handle, generation, kind, operation_id, invocation, qualification, retention_digest),
+    return _changed(state, "reserve_native", (handle, generation, kind, operation_id, invocation, qualification,
+                                              retention_digest, refs),
                     ticket=updated)
+
+
+def _exclusion_conflict_code(state: RuntimeSnapshot, reservation: NativeReservation) -> str | None:
+    if not state.target.exclusions:
+        return None
+    if not reservation.refs:
+        return "exclusion_visibility_missing"
+    if any(set(reservation.refs) & set(claim.refs) for claim in state.target.exclusions):
+        return "exclusion_claim_overlaps"
+    return None
+
+
+def exclusion_conflict(state: RuntimeSnapshot, reservation: NativeReservation) -> str | None:
+    """Return the shared-exclusion refusal for a reservation, or None when allowed."""
+    if type(state) is not RuntimeSnapshot or type(reservation) is not NativeReservation:
+        raise Invalid("exclusion_binding")
+    return _exclusion_conflict_code(state, reservation)
+
+
+def claim_exclusion(state: RuntimeSnapshot, owner: str, repository: str, refs: tuple[str, ...]) -> RuntimeSnapshot:
+    """Reserve an external writer's ref domain in the shared ledger, excluding overlaps."""
+    c._digest(owner)
+    c._repository(repository)
+    if repository != state.target.repository:
+        raise Conflict("exclusion_repository")
+    claim_refs = _reservation_refs(refs)
+    if not claim_refs:
+        raise Conflict("exclusion_refs_required")
+    for claim in state.target.exclusions:
+        if claim.owner == owner:
+            if claim.refs == claim_refs and claim.repository == repository:
+                return state
+            raise Conflict("exclusion_owner_exists")
+        if set(claim_refs) & set(claim.refs):
+            raise Conflict("exclusion_overlap")
+    for ticket in state.tickets:
+        reservation = ticket.reservation
+        if reservation is None:
+            continue
+        if not reservation.refs or set(claim_refs) & set(reservation.refs):
+            raise Conflict("exclusion_reserved_effect")
+    claim = ExclusionClaim(owner, repository, claim_refs)
+    return _changed(state, "claim_exclusion", (claim,),
+                    target=replace(state.target, exclusions=(*state.target.exclusions, claim)))
+
+
+def release_exclusion(state: RuntimeSnapshot, owner: str) -> RuntimeSnapshot:
+    c._digest(owner)
+    if not any(claim.owner == owner for claim in state.target.exclusions):
+        return state
+    return _changed(state, "release_exclusion", (owner,),
+                    target=replace(state.target, exclusions=tuple(
+                        claim for claim in state.target.exclusions if claim.owner != owner)))
 
 
 def mark_uncertain(state: RuntimeSnapshot, handle: str, generation: int, operation_id: str) -> RuntimeSnapshot:
@@ -831,6 +1062,8 @@ def invalidate(state: RuntimeSnapshot, handle: str, generation: int, base: str, 
 
 def record_failure(state: RuntimeSnapshot, handle: str, generation: int, failure_digest: str) -> RuntimeSnapshot:
     ticket = _active(state, handle, generation)
+    if ticket.operation == "refresh_only":
+        raise Conflict("maintenance_failure_required")
     _unreserved(ticket)
     return _changed(state, "failure", (handle, generation, failure_digest),
         ticket=replace(ticket, state=State.REPAIR_PENDING, qualification=None, failure_digest=failure_digest),
@@ -847,10 +1080,67 @@ def wait_for_operator(state: RuntimeSnapshot, handle: str, generation: int) -> R
 def record_delivery(state: RuntimeSnapshot, handle: str, generation: int, proof: Delivery) -> RuntimeSnapshot:
     c._require(type(proof) is Delivery)
     ticket, reservation = _reserved(state, handle, generation, proof.operation_id, proof.invocation, proof.candidate_digest)
-    if reservation.kind != "merge":
+    if reservation.kind != "merge" or ticket.operation != "merge":
         raise Conflict("merge_binding")
     return _changed(state, "delivery", (handle, generation, proof),
                     ticket=replace(ticket, state=State.DELIVERED, delivery=proof, reservation=None),
+                    target=replace(state.target, active=None))
+
+
+def record_freshness(state: RuntimeSnapshot, handle: str, generation: int, proof: FreshnessResult,
+                     qualification: c.Qualification) -> RuntimeSnapshot:
+    """Complete a refresh-only turn with freshness, never a delivery or inclusion claim."""
+    c._require(type(proof) is FreshnessResult and type(qualification) is c.Qualification)
+    ticket = _active(state, handle, generation)
+    _unreserved(ticket)
+    if (ticket.operation != "refresh_only" or ticket.state != State.QUALIFYING
+            or ticket.candidate is None or ticket.projection is None
+            or ticket.delivery is not None):
+        raise Conflict("freshness_binding")
+    if (proof.candidate_digest != identity(ticket.candidate)
+            or proof.qualification_digest != identity(qualification)
+            or qualification.candidate_digest != identity(ticket.candidate)
+            or qualification.plan_digest != ticket.candidate.plan_digest
+            or qualification.policy_digest != ticket.candidate.policy_digest
+            or proof.head != ticket.current_head or proof.base != ticket.base
+            or proof.plan_digest != ticket.candidate.plan_digest
+            or proof.policy_digest != ticket.candidate.policy_digest
+            or proof.generation != ticket.generation):
+        raise Conflict("freshness_binding")
+    return _changed(state, "freshness", (handle, generation, proof, qualification),
+                    ticket=replace(ticket, state=State.FRESH, qualification=qualification, freshness=proof),
+                    target=replace(state.target, active=None))
+
+
+def fail_maintenance(state: RuntimeSnapshot, handle: str, failure_digest: str) -> RuntimeSnapshot:
+    """Terminate an unreserved refresh-only turn with a reported failure."""
+    c._digest(failure_digest)
+    ticket = state.ticket(handle)
+    if ticket.operation != "refresh_only":
+        raise Conflict("maintenance_failure_binding")
+    if ticket.state in TERMINAL:
+        raise Conflict("maintenance_failure_binding")
+    _unreserved(ticket)
+    queue = tuple(value for value in state.target.queue if value != handle)
+    active = None if state.target.active == handle else state.target.active
+    return _changed(state, "maintenance_failed", (handle, failure_digest),
+                    ticket=replace(ticket, state=State.FAILED, failure_digest=failure_digest,
+                                   qualification=None, reservation=None),
+                    target=replace(state.target, active=active, queue=queue))
+
+
+def record_maintenance_rejection(state: RuntimeSnapshot, handle: str, generation: int, proof: NoEffect,
+                                 failure_digest: str) -> RuntimeSnapshot:
+    """Resolve one definite refresh-only rejection and terminate it as failed."""
+    c._require(type(proof) is NoEffect)
+    c._digest(failure_digest)
+    ticket, reservation = _reserved(state, handle, generation, proof.operation_id, proof.invocation, proof.subject_digest)
+    if ticket.operation != "refresh_only" or reservation.kind != "refresh" or ticket.state not in ACTIVE:
+        raise Conflict("maintenance_failure_binding")
+    return _changed(state, "maintenance_rejected", (handle, generation, proof, failure_digest),
+                    ticket=replace(ticket, state=State.FAILED, failure_digest=failure_digest,
+                                   reservation=None, qualification=None,
+                                   reconciliations=(*ticket.reconciliations, proof)),
                     target=replace(state.target, active=None))
 
 
@@ -866,6 +1156,8 @@ def park_queued(state: RuntimeSnapshot, handle: str, failure_digest: str) -> Run
     ticket = state.ticket(handle)
     if ticket.state != State.QUEUED:
         raise Conflict("parking_state")
+    if ticket.operation == "refresh_only":
+        raise Conflict("maintenance_failure_required")
     _unreserved(ticket)
     return _changed(state, "park_queued", (handle, failure_digest),
         ticket=replace(ticket, state=State.REPAIR_PENDING, failure_digest=failure_digest),
@@ -904,7 +1196,8 @@ def supersede(state: RuntimeSnapshot, obligation_handle: str, expected_current_t
         if (current.handle == replacement.handle and current.predecessor == expected_current_ticket
                 and current.source == replacement.source and current.requester_digest == replacement.requester_digest
                 and current.repair_authorization_digest == authorization_digest
-                and current.delivery_mode == replacement.delivery_mode and current.guarded_refresh == replacement.guarded_refresh):
+                and current.delivery_mode == replacement.delivery_mode and current.guarded_refresh == replacement.guarded_refresh
+                and current.operation == replacement.operation and current.refresh_adoption == replacement.refresh_adoption):
             return state
         raise Conflict("repair_predecessor")
     old = state.ticket(expected_current_ticket)
@@ -914,6 +1207,7 @@ def supersede(state: RuntimeSnapshot, obligation_handle: str, expected_current_t
             or replacement.source.repository != old.source.repository or replacement.source.pr_number != old.source.pr_number
             or replacement.requester_digest != old.requester_digest
             or replacement.delivery_mode != old.delivery_mode or replacement.guarded_refresh != old.guarded_refresh
+            or replacement.operation != old.operation or replacement.refresh_adoption != old.refresh_adoption
             or any(value.handle == replacement.handle for value in state.tickets)
             or any(value.ticket.handle == replacement.handle for value in state.archives)):
         raise Conflict("supersession_binding")
@@ -941,6 +1235,8 @@ def validation_repair(state: RuntimeSnapshot, request: ValidationRepair, expecte
     if (expected.handle != actual.handle or expected.grant_digest != actual.grant_digest
             or old.generation != request.expected_generation or old.failure_digest != request.failure_digest):
         raise Conflict("validation_repair_predecessor_changed")
+    if old.operation == "refresh_only":
+        raise Conflict("refresh_only_not_repairable")
     handle = validation_repair_handle(request)
     accepted = next((ticket for ticket in (*state.tickets, *(row.ticket for row in state.archives))
                      if ticket.handle == handle), None)
@@ -951,7 +1247,8 @@ def validation_repair(state: RuntimeSnapshot, request: ValidationRepair, expecte
                 or accepted.obligation_handle != old.obligation_handle or accepted.source != old.source
                 or accepted.requester_digest != old.requester_digest
                 or accepted.repair_authorization_digest != identity(request)
-                or accepted.delivery_mode != old.delivery_mode or accepted.guarded_refresh != old.guarded_refresh):
+                or accepted.delivery_mode != old.delivery_mode or accepted.guarded_refresh != old.guarded_refresh
+                or accepted.operation != old.operation or accepted.refresh_adoption != old.refresh_adoption):
             raise Conflict("validation_repair_successor_changed")
         return state
     observed = lambda value: (value.handle, value.current_ticket, value.grant_digest,
@@ -965,7 +1262,8 @@ def validation_repair(state: RuntimeSnapshot, request: ValidationRepair, expecte
     successor = Ticket(handle, old.obligation_handle, old.source, old.requester_digest, predecessor=old.handle,
         state=State.QUEUED, sequence=state.target.next_sequence, base=old.projection.base, projection=old.projection,
         admission_digest=admission.receipt_digest, repair_authorization_digest=identity(request),
-        delivery_mode=old.delivery_mode, guarded_refresh=old.guarded_refresh)
+        delivery_mode=old.delivery_mode, guarded_refresh=old.guarded_refresh,
+        operation=old.operation, refresh_adoption=old.refresh_adoption)
     retired = replace(old, state=State.SUPERSEDED)
     obligation = replace(actual, current_ticket=handle, repair_count=actual.repair_count + 1,
                          revision_count=actual.revision_count + 1)
@@ -1030,10 +1328,31 @@ def _replay(before: RuntimeSnapshot, action: _Action) -> RuntimeSnapshot:
         c._require(len(a) == 3, "transition_shape")
         return bind_candidate(before, _argument(a, 0, str), _argument(a, 1, int), _argument(a, 2, Candidate))
     if kind == "reserve_native":
-        c._require(len(a) == 7, "transition_shape")
+        c._require(len(a) == 8, "transition_shape")
+        refs = a[7]
+        if type(refs) is not tuple or any(type(value) is not str for value in refs):
+            raise Conflict("transition_shape")
         return reserve_native(before, _argument(a, 0, str), _argument(a, 1, int), _argument(a, 2, str),
             _argument(a, 3, str), _invocation_argument(a, 4), qualification=_optional_argument(a, 5, c.Qualification),
-            retention_digest=_optional_argument(a, 6, str))
+            retention_digest=_optional_argument(a, 6, str), exclusion_refs=refs)
+    if kind == "claim_exclusion":
+        c._require(len(a) == 1, "transition_shape")
+        excluded_claim = _argument(a, 0, ExclusionClaim)
+        return claim_exclusion(before, excluded_claim.owner, excluded_claim.repository, excluded_claim.refs)
+    if kind == "release_exclusion":
+        c._require(len(a) == 1, "transition_shape")
+        return release_exclusion(before, _argument(a, 0, str))
+    if kind == "freshness":
+        c._require(len(a) == 4, "transition_shape")
+        return record_freshness(before, _argument(a, 0, str), _argument(a, 1, int), _argument(a, 2, FreshnessResult),
+                                _argument(a, 3, c.Qualification))
+    if kind == "maintenance_failed":
+        c._require(len(a) == 2, "transition_shape")
+        return fail_maintenance(before, _argument(a, 0, str), _argument(a, 1, str))
+    if kind == "maintenance_rejected":
+        c._require(len(a) == 4, "transition_shape")
+        return record_maintenance_rejection(before, _argument(a, 0, str), _argument(a, 1, int),
+                                             _argument(a, 2, NoEffect), _argument(a, 3, str))
     if kind == "uncertain":
         c._require(len(a) == 3, "transition_shape")
         return mark_uncertain(before, _argument(a, 0, str), _argument(a, 1, int), _argument(a, 2, str))
@@ -1236,10 +1555,46 @@ def _boolean(value: object) -> bool:
 
 
 def _reservation(value: object) -> NativeReservation:
-    v = _obj(value, NativeReservation)
+    if type(value) is not dict:
+        raise Invalid("record_type")
+    base = {"kind", "operation_id", "invocation", "generation", "subject_digest", "expected_head",
+            "expected_base", "retention_digest", "uncertain", "schema_version"}
+    if set(value) == base:
+        refs: list[str] = []
+    elif set(value) == base | {"refs"}:
+        raw_refs = value["refs"]
+        if type(raw_refs) is not list or any(type(item) is not str for item in raw_refs):
+            raise Invalid("record_array")
+        refs = list(raw_refs)
+    else:
+        raise Invalid("record_fields")
+    v = value
     return NativeReservation(c._text(v["kind"]), c._text(v["operation_id"]), _invocation(v["invocation"]), c._int(v["generation"]),
         c._text(v["subject_digest"]), c._text(v["expected_head"]), c._text(v["expected_base"]),
-        None if v["retention_digest"] is None else c._text(v["retention_digest"]), _boolean(v["uncertain"]), c._int(v["schema_version"]))
+        None if v["retention_digest"] is None else c._text(v["retention_digest"]), _boolean(v["uncertain"]),
+        c._int(v["schema_version"]), refs=refs)
+
+
+def _refresh_adoption(value: object) -> RefreshAdoption:
+    v = _obj(value, RefreshAdoption)
+    return RefreshAdoption(c._int(v["pr_number"]), c._text(v["reviewed_state"]), c._text(v["source_digest"]),
+        c._text(v["expected_head"]), c._text(v["observed_base"]), c._text(v["policy_digest"]),
+        c._int(v["generation"]), c._int(v["schema_version"]))
+
+
+def _freshness(value: object) -> FreshnessResult:
+    v = _obj(value, FreshnessResult)
+    return FreshnessResult(c._text(v["candidate_digest"]), c._text(v["qualification_digest"]),
+        c._text(v["head"]), c._text(v["base"]), c._text(v["plan_digest"]), c._text(v["policy_digest"]),
+        c._int(v["generation"]), c._text(v["receipt_digest"]), c._int(v["schema_version"]))
+
+
+def _exclusion_claim(value: object) -> ExclusionClaim:
+    v = _obj(value, ExclusionClaim)
+    refs = v["refs"]
+    if type(refs) is not list or any(type(item) is not str for item in refs):
+        raise Invalid("record_array")
+    return ExclusionClaim(c._text(v["owner"]), c._text(v["repository"]), tuple(refs), c._int(v["schema_version"]))
 
 
 def _no_effect(value: object) -> NoEffect:
@@ -1262,7 +1617,23 @@ def _delivery(value: object) -> Delivery:
 
 
 def _ticket(value: object) -> Ticket:
-    v = _obj(value, Ticket)
+    if type(value) is not dict:
+        raise Invalid("record_type")
+    base = {"handle", "obligation_handle", "source", "requester_digest", "predecessor", "state", "sequence",
+            "generation", "base", "plan_digest", "projection", "candidate", "qualification", "reservation",
+            "delivery", "failure_digest", "admission_digest", "repair_authorization_digest", "reconciliations",
+            "refresh_results", "delivery_mode", "guarded_refresh", "schema_version"}
+    new = {"operation", "refresh_adoption", "freshness", "operation_version"}
+    if set(value) == base:
+        operation, adoption, freshness, operation_version = "merge", None, None, 1
+    elif set(value) == base | new:
+        operation = c._text(value["operation"])
+        adoption = None if value["refresh_adoption"] is None else _refresh_adoption(value["refresh_adoption"])
+        freshness = None if value["freshness"] is None else _freshness(value["freshness"])
+        operation_version = c._int(value["operation_version"])
+    else:
+        raise Invalid("record_fields")
+    v = value
     return Ticket(c._text(v["handle"]), c._text(v["obligation_handle"]), _source(v["source"]), c._text(v["requester_digest"]),
         None if v["predecessor"] is None else c._text(v["predecessor"]), State(c._text(v["state"])),
         None if v["sequence"] is None else c._int(v["sequence"]), c._int(v["generation"]),
@@ -1277,15 +1648,26 @@ def _ticket(value: object) -> Ticket:
         None if v["repair_authorization_digest"] is None else c._text(v["repair_authorization_digest"]),
         tuple(_no_effect(item) for item in _array(v["reconciliations"])),
         tuple(_refresh(item) for item in _array(v["refresh_results"])), c._text(v["delivery_mode"]),
-        _boolean(v["guarded_refresh"]), c._int(v["schema_version"]))
+        _boolean(v["guarded_refresh"]), c._int(v["schema_version"]), operation, adoption, freshness, operation_version)
 
 
 def _target(value: object) -> Target:
-    v = _obj(value, Target)
+    if type(value) is not dict:
+        raise Invalid("record_type")
+    base = {"repository", "default_branch", "root_oid", "policy_digest", "generation", "next_sequence",
+            "queue", "active", "retained_count", "last_operation", "schema_version"}
+    if set(value) == base:
+        exclusions: tuple[ExclusionClaim, ...] = ()
+    elif set(value) == base | {"exclusions"}:
+        exclusions = tuple(_exclusion_claim(item) for item in _array(value["exclusions"]))
+    else:
+        raise Invalid("record_fields")
+    v = value
     return Target(c._text(v["repository"]), c._text(v["default_branch"]), c._text(v["root_oid"]), c._text(v["policy_digest"]),
         c._int(v["generation"]), c._int(v["next_sequence"]), tuple(c._text(item) for item in _array(v["queue"])),
         None if v["active"] is None else c._text(v["active"]), c._int(v["retained_count"]),
-        None if v["last_operation"] is None else c._text(v["last_operation"]), c._int(v["schema_version"]))
+        None if v["last_operation"] is None else c._text(v["last_operation"]), c._int(v["schema_version"]),
+        exclusions=exclusions)
 
 
 def _obligation(value: object) -> Obligation:

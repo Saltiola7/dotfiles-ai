@@ -44,7 +44,9 @@ Eight of these slices — the handoff (#359), the four-worker proofs (#375 to
 (#446) — were still `ready` in the manifest until the `command-prefix-guard`
 import: their cycles were closed at publication, without a merge observation.
 The lifecycle observed each merge on 12-18. Offline overlap has no cycle
-record and is marked on this line and GitHub's merge record.
+record and is marked on this line and GitHub's merge record. `command-prefix-guard`
+merged in #503 as `9f17dcef`; its post-delivery receipt observed that merge,
+and this promote commit marks it `delivered`.
 [Offline overlap](WIRE-OVERLAP-QUALIFICATION.md) (#446) exercises a transport
 double. Approval reuse (#438), ordinary restart composition (#447) and
 interrupted batch recovery (#455) supply individual mechanisms. These results
@@ -73,16 +75,19 @@ pins the local owner's committed contract and the consumer checks.
 | Delivered | `handoff-relay` · [plan](HANDOFF-RELAY.plan.json) | #490 merged at `c7aee21c`. Verified the source through four review rounds. The skill reads and previews in Build; Plan and General wait for the next slice. |
 | Delivered | `worker-permission` · [plan](WORKER-PERMISSION.plan.json) · [contract](WORKER-PERMISSION.md) | #496 merged at `bbeb97cc`. Verified the source through eight review rounds. The dispatch commands and the send ask, and a remembered allow ends with its grant. |
 | Delivered | `swarm-primary` · [plan](SWARM-PRIMARY.plan.json) · [contract](SWARM-PRIMARY.md) | #501 merged at `3b54ddb1`. Verified the source through five review rounds. Plan and `swarm` take GPT-6.3 Astra Max at the next service start; the paired rollout opens the homes. |
-| Ready | `command-prefix-guard` · [plan](COMMAND-PREFIX-GUARD.plan.json) · [contract](COMMAND-PREFIX-GUARD.md) | Import this amendment first. Give each rule that starts at the command and asks a wildcard-led ask twin ahead of every refuse rule (the six that already have one stay where they stand), and each rule that refuses its own refuse twin directly after it, so a prefixed form of the command is asked or refused in the Build family, `general` and the builders. |
-| After relay | `protected-ci` · [plan](PROTECTED-CI.plan.json) | Recheck the INT-037 pin against the target. Test exclusion at the existing mutation boundary. Independent of the agent profile. |
+| Delivered | `command-prefix-guard` · [plan](COMMAND-PREFIX-GUARD.plan.json) · [contract](COMMAND-PREFIX-GUARD.md) | #503 merged at `9f17dcef`. Verified the source through five review rounds. 71 new ask twins stand at the head of the global block ahead of every refuse rule (the six that already have one stay where they stand), and each refuse rule is followed directly by its own twin: 38 in the global block, 5 in `general` and 55 per builder; `plan` and `swarm` untouched. |
+| Ready | `protected-ci` · [plan](PROTECTED-CI.plan.json) · [contract](PROTECTED-CI.md) | Import this amendment first. Put shared exclusion at `runtime.reserve_native` for every eligible caller, add guarded refresh on the local Initiative route and the refresh-only turn under an explicit refresh right that never reaches a merge reservation, and consume the typed qualified exact-candidate CI decision. Recheck the INT-037 and Dagger pins before Build and before merge; controlled transports only, no enrollment or activation. |
 | After the eight source merges | `linux-worker-rollout` · [plan](LINUX-WORKER-ROLLOUT.plan.json) | One reviewed revision for both hosts. Verify activation and operator work separately on each. |
 
 **Text Equivalent.** The policy, recovery and relay share a source and
 custody chain. The handoff relay then makes that chain usable from any
 conversation, permissions add its effects and the Swarm primary adds the
-optional homes. Protected CI has a different owner. The local landing
-design is settled. Overlapping live writers
-still require shared exclusion or proof that they operate on disjoint refs.
+optional homes. Protected CI has a different owner and is ready next: shared
+exclusion at the reservation boundary, guarded refresh, the refresh-only turn
+under an explicit refresh right and the exact-candidate CI consumer boundary,
+rechecking the landing and Dagger pins before Build and before merge. The
+local landing design is settled. Overlapping live writers stay disabled until
+shared exclusion is proven or they operate on disjoint refs.
 The primary updates the [manifest](MANIFEST.json) and this table together
 when dependencies change. See [exclusive writes](WORKER-EXECUTION.md#delivery-ownership-and-validation).
 
