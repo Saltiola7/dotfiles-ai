@@ -1,5 +1,32 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## PROTECTED-CI-001 — Shared exclusion, guarded refresh and refresh-only completion
+
+The `protected-ci` slice extends the integration coordinator with shared
+exclusion at the existing `runtime.reserve_native` boundary for every eligible
+caller (hosted merge and refresh, local Initiative and refresh-only turns): a
+reservation carries its full-ref domain, a freeze claim excludes overlapping or
+unknown-visibility effects in both orders, provably disjoint refs are allowed,
+and the exclusion is revalidated before the native call and on the final fence.
+A refresh-only ticket carries a new explicit operation right (default off,
+operation version 1) bound through one reservation; an existing PR requires
+explicit source-bound `RefreshAdoption` binding PR identity, reviewed
+draft/ready state, original source, expected head, observed base, policy and
+generation. The local Initiative route admits guarded refresh and the
+refresh-only turn; the maintenance read keeps open drafts readable while the
+merge route keeps its draft refusal. The refresh-only turn completes in a new
+terminal `fresh` state with a `FreshnessResult`, never a merge reservation or
+delivery. The typed `ExactCandidateDecision` consumer boundary refuses stale
+bases and candidates, late results, unreadable evidence, preemption of an
+existing run, other or reference executor runs, reused inputs and unknown
+versions.
+
+Discovery import `132ca082` on `9f17dcef`; implementation and new coverage in
+the coordinator modules and the five named test modules. No exceptions or
+deployment; no shared CLI or policy-schema edit; no enrollment, producer
+adapter, Dagger execution or activation. Intended delivery: supervised draft PR
+to `main`, complete at verified merge.
+
 ## CI-SUMMARY-RERUN-001 — Accept receipts from earlier attempts of the same run
 
 For the `linux-ci-cutover` follow-up, the required summary job could never

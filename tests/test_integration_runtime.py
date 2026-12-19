@@ -630,3 +630,181 @@ def test_validation_repair_never_clears_unknown_reservation_or_imposes_lifetime_
     failed = replace(failed, obligations=(index,))
     after = r.validation_repair(failed, validation_request(failed), index, admission(failed.ticket(handle(1))))
     assert (after.obligation(old.obligation_handle).repair_count, after.obligation(old.obligation_handle).revision_count) == (10001, 10002)
+
+
+def refresh_only_preparing() -> r.RuntimeSnapshot:
+    ticket = replace(requested(), operation="refresh_only", guarded_refresh=False)
+    state = r.admit_authenticated(empty(), ticket, r.Obligation(ticket.obligation_handle, ticket.handle, digest(6)),
+                                  admission(ticket))
+    return r.claim(state, handle(1), oid(900), digest(7))
+
+
+def refresh_only_qualified() -> r.RuntimeSnapshot:
+    state = refresh_only_preparing()
+    state = r.bind_projection(state, handle(1), 1, projection(state.ticket(handle(1))))
+    ticket = state.ticket(handle(1))
+    assert ticket.projection is not None
+    candidate = r.Candidate(ticket.generation, c.identity(ticket.source), c.identity(ticket.projection),
+                            ticket.projection.head, oid(900), oid(901), (oid(900), ticket.projection.head),
+                            oid(902), digest(7), digest(2))
+    return r.bind_candidate(state, handle(1), 1, candidate)
+
+
+def qualified_with_claim(refs: tuple[str, ...]) -> r.RuntimeSnapshot:
+    ticket = requested()
+    state = r.claim_exclusion(empty(), digest(50), "example/repo", refs)
+    state = r.admit_authenticated(state, ticket, r.Obligation(ticket.obligation_handle, ticket.handle, digest(6)), admission(ticket))
+    state = r.claim(state, handle(1), oid(900), digest(7))
+    state = r.bind_projection(state, handle(1), 1, projection(state.ticket(handle(1))))
+    ticket = state.ticket(handle(1))
+    assert ticket.projection is not None
+    candidate = r.Candidate(ticket.generation, c.identity(ticket.source), c.identity(ticket.projection),
+                            ticket.projection.head, oid(900), oid(901), (oid(900), ticket.projection.head),
+                            oid(902), digest(7), digest(2))
+    return r.bind_candidate(state, handle(1), 1, candidate)
+
+
+def test_refresh_only_turn_completes_fresh_without_merge_reservation_or_delivery() -> None:
+    qualified_state = refresh_only_qualified()
+    with pytest.raises(c.Conflict, match="refresh_only_never_merges"):
+        r.reserve_native(qualified_state, handle(1), 1, "merge", "a" * 32, invocation(1),
+                         qualification=qualification(qualified_state),
+                         exclusion_refs=("refs/heads/main", "refs/heads/task"))
+    state = refresh_only_preparing()
+    ticket = state.ticket(handle(1))
+    refs = ("refs/heads/main", "refs/heads/task")
+    reserved = r.reserve_native(state, handle(1), 1, "refresh", "a" * 32, invocation(1),
+                                retention_digest=digest(30), exclusion_refs=refs)
+    reservation = reserved.ticket(handle(1)).reservation
+    assert reservation is not None and reservation.kind == "refresh" and tuple(reservation.refs) == refs
+    projection_value = r.Projection(c.identity(ticket.source), oid(900), oid(14),
+                                     projection(ticket).mapping, digest(5))
+    projected = r.record_projection(reserved, handle(1), 1, r.RefreshResult(
+        reservation.operation_id, invocation(1), reservation.subject_digest, projection_value, digest(31)))
+    fresh_ticket = projected.ticket(handle(1))
+    assert projected.target.generation == 2 and fresh_ticket.generation == 2 and fresh_ticket.candidate is None
+    bound = r.bind_candidate(projected, handle(1), 2, r.Candidate(
+        2, c.identity(fresh_ticket.source), c.identity(fresh_ticket.projection), fresh_ticket.projection.head,
+        oid(900), oid(901), (oid(900), fresh_ticket.projection.head), oid(902), digest(7), digest(2)))
+    bound_ticket = bound.ticket(handle(1))
+    candidate = bound_ticket.candidate
+    assert candidate is not None
+    qualification_value = c.Qualification(c.identity(candidate), candidate.plan_digest, candidate.policy_digest,
+                                          digest(9), (c.Evidence("check", 7, 8, 1, candidate.tested_oid, digest(8)),))
+    proof = r.FreshnessResult(c.identity(candidate), c.identity(qualification_value), bound_ticket.current_head,
+                              bound_ticket.base, candidate.plan_digest, candidate.policy_digest, 2, digest(41))
+    with pytest.raises(c.Conflict, match="freshness_binding"):
+        r.record_freshness(bound, handle(1), 2, replace(proof, qualification_digest=digest(99)), qualification_value)
+    finished = r.record_freshness(bound, handle(1), 2, proof, qualification_value)
+    final = finished.ticket(handle(1))
+    assert final.state is r.State.FRESH and final.delivery is None and final.freshness == proof
+    assert finished.target.active is None
+    assert r.archive(finished, handle(1)).lookup_ticket(handle(1)).state is r.State.FRESH
+    with pytest.raises(c.Conflict, match="freshness_binding"):
+        r.record_freshness(qualified(), handle(1), 1, proof, qualification_value)
+
+
+def test_shared_exclusion_at_reservation_boundary_both_orders_and_disjoint_refs(tmp_path) -> None:
+    refs = ("refs/heads/main", "refs/heads/task")
+    other = ("refs/heads/other",)
+    claim_state = r.claim_exclusion(empty(), digest(50), "example/repo", refs)
+    ticket = requested()
+    queued_state = r.admit_authenticated(claim_state, ticket,
+        r.Obligation(ticket.obligation_handle, ticket.handle, digest(6)), admission(ticket))
+    preparing_state = r.claim(queued_state, handle(1), oid(900), digest(7))
+    with pytest.raises(c.Conflict, match="exclusion_claim_overlaps"):
+        r.reserve_native(preparing_state, handle(1), 1, "refresh", "a" * 32, invocation(1),
+                         retention_digest=digest(30), exclusion_refs=refs)
+    with pytest.raises(c.Conflict, match="exclusion_visibility_missing"):
+        r.reserve_native(preparing_state, handle(1), 1, "refresh", "a" * 32, invocation(1), retention_digest=digest(30))
+    disjoint = r.reserve_native(preparing_state, handle(1), 1, "refresh", "a" * 32, invocation(1),
+                                retention_digest=digest(30), exclusion_refs=other)
+    assert disjoint.ticket(handle(1)).reservation is not None
+    claimed_qualified = qualified_with_claim(refs)
+    with pytest.raises(c.Conflict, match="exclusion_claim_overlaps"):
+        r.reserve_native(claimed_qualified, handle(1), 1, "merge", "b" * 32, invocation(1),
+                         qualification=qualification(claimed_qualified), exclusion_refs=refs)
+    disjoint_merge = r.reserve_native(claimed_qualified, handle(1), 1, "merge", "b" * 32, invocation(1),
+                                      qualification=qualification(claimed_qualified), exclusion_refs=other)
+    assert disjoint_merge.ticket(handle(1)).reservation.kind == "merge"
+    base_qualified = qualified()
+    reserved_merge = r.reserve_native(base_qualified, handle(1), 1, "merge", "c" * 32, invocation(1),
+                                      qualification=qualification(base_qualified), exclusion_refs=refs)
+    with pytest.raises(c.Conflict, match="exclusion_reserved_effect"):
+        r.claim_exclusion(reserved_merge, digest(51), "example/repo", refs)
+    unknown = r.reserve_native(base_qualified, handle(1), 1, "merge", "d" * 32, invocation(1),
+                               qualification=qualification(base_qualified))
+    with pytest.raises(c.Conflict, match="exclusion_reserved_effect"):
+        r.claim_exclusion(unknown, digest(51), "example/repo", other)
+    allowed = r.claim_exclusion(reserved_merge, digest(51), "example/repo", other)
+    assert len(allowed.target.exclusions) == 1
+    uncertain = r.mark_uncertain(reserved_merge, handle(1), 1, "c" * 32)
+    with pytest.raises(c.Conflict, match="exclusion_reserved_effect"):
+        r.claim_exclusion(uncertain, digest(51), "example/repo", refs)
+    marker = tmp_path / "local-marker"
+    marker.write_text("refs/heads/main\nrefs/heads/task\n", encoding="utf-8")
+    unclaimed = r.reserve_native(base_qualified, handle(1), 1, "merge", "e" * 32, invocation(1),
+                                 qualification=qualification(base_qualified), exclusion_refs=refs)
+    assert unclaimed.ticket(handle(1)).reservation is not None
+    released = r.release_exclusion(claim_state, digest(50))
+    assert released.target.exclusions == ()
+
+
+def test_refresh_operation_right_defaults_off_and_existing_pr_needs_source_bound_adoption() -> None:
+    base = requested()
+    assert base.operation == "merge" and base.refresh_adoption is None and base.operation_version == 1
+    with pytest.raises(c.Invalid, match="task_operation_version"):
+        replace(base, operation_version=2)
+    with pytest.raises(c.Invalid, match="task_operation"):
+        replace(base, operation="unknown")
+    with pytest.raises(c.Invalid, match="refresh_only_scope"):
+        replace(base, operation="refresh_only", delivery_mode="admin")
+    fresh = replace(requested(), operation="refresh_only", guarded_refresh=False)
+    state = r.admit_authenticated(empty(), fresh, r.Obligation(fresh.obligation_handle, fresh.handle, digest(6)), admission(fresh))
+    assert state.ticket(handle(1)).operation == "refresh_only"
+    existing = r.reject_queued(r.admit_authenticated(empty(), base,
+        r.Obligation(base.obligation_handle, base.handle, digest(6)), admission(base)), handle(1), digest(91))
+    second = replace(fresh, handle=handle(2), obligation_handle=handle(102))
+    second_obligation = r.Obligation(second.obligation_handle, second.handle, digest(66))
+    with pytest.raises(c.Conflict, match="refresh_adoption_required"):
+        r.admit_authenticated(existing, second, second_obligation, admission(second))
+    adoption = r.RefreshAdoption(second.source.pr_number, "ready", c.identity(second.source),
+                                 second.source.head, oid(900), digest(2), 1)
+    adopted = replace(second, refresh_adoption=adoption)
+    accepted = r.admit_authenticated(existing, adopted, second_obligation, admission(adopted))
+    assert accepted.lookup_ticket(handle(2)).refresh_adoption == adoption
+    with pytest.raises(c.Invalid, match="refresh_adoption_binding"):
+        replace(base, refresh_adoption=adoption)
+    single = r.admit_authenticated(empty(), adopted, second_obligation, admission(adopted))
+    claimed = r.claim(single, handle(2), oid(900), digest(7))
+    for changed in (replace(adoption, generation=2), replace(adoption, observed_base=oid(901))):
+        altered = replace(adopted, refresh_adoption=changed)
+        altered_state = r.claim(r.admit_authenticated(empty(), altered, second_obligation, admission(altered)),
+                                handle(2), oid(900), digest(7))
+        with pytest.raises(c.Conflict, match="refresh_adoption_changed"):
+            r.reserve_native(altered_state, handle(2), 1, "refresh", "a" * 32, invocation(1),
+                             retention_digest=digest(30), exclusion_refs=("refs/heads/task",))
+    reserved = r.reserve_native(claimed, handle(2), 1, "refresh", "a" * 32, invocation(1),
+                                retention_digest=digest(30), exclusion_refs=("refs/heads/task",))
+    assert reserved.ticket(handle(2)).reservation is not None and reserved.ticket(handle(2)).reservation.kind == "refresh"
+
+
+def test_new_runtime_fields_default_for_legacy_records_and_reject_unknown_shape() -> None:
+    ticket = requested()
+    full = json.loads(r.encode(ticket))
+    for key in ("operation", "refresh_adoption", "freshness", "operation_version"):
+        del full[key]
+    assert r.decode("ticket", c._canonical(full)) == ticket
+    full["extra"] = True
+    with pytest.raises(c.Invalid):
+        r.decode("ticket", c._canonical(full))
+    target = r.Target("example/repo", "main", oid(999), digest(2))
+    target_data = json.loads(r.encode(target))
+    del target_data["exclusions"]
+    assert r.decode("target", c._canonical(target_data)) == target
+    state = preparing()
+    reserved = r.reserve_native(state, handle(1), 1, "refresh", "a" * 32, invocation(1), retention_digest=digest(30))
+    encoded = json.loads(r.encode(reserved.ticket(handle(1))))
+    del encoded["reservation"]["refs"]
+    decoded = r.decode("ticket", c._canonical(encoded))
+    assert decoded.reservation is not None and decoded.reservation.refs == []

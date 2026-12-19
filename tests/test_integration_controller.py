@@ -100,6 +100,7 @@ class FakeAdapter:
         self.stale_base = False
         self.unknown = False
         self.bad_rules = False
+        self.draft = False
 
     def observe_policy(self) -> g.TargetGuards:
         return g.TargetGuards((g.CheckRequirement("test", 7),), False, h.native_guard_digest(digest(99 if self.bad_rules else 43), digest(44)))
@@ -125,6 +126,11 @@ class FakeAdapter:
         return g.PullFacts(number, "PR_node", self.head, oid(900), "task", "main", self.landed if self.merged else self.tested,
                            self.merged, "2026-01-01T00:00:00Z" if self.merged else None)
 
+    def observe_maintenance(self, number: int) -> g.MaintenanceFacts:
+        return g.MaintenanceFacts(number, "PR_node", self.head, oid(900), "task", "main",
+                                  self.landed if self.merged else self.tested, self.merged,
+                                  "2026-01-01T00:00:00Z" if self.merged else None, self.draft)
+
     def get(self, path: str) -> object:
         if path.startswith("compare/"):
             return {"merge_base_commit": {"sha": oid(899) if self.stale_base else oid(900)}}
@@ -133,6 +139,9 @@ class FakeAdapter:
     def projection(self, source: r.SourceSeries, head: str, base: str) -> r.Projection:
         mapped = tuple(c.CommitPair(entry.oid, entry.oid if head == source.head else oid(100 + n)) for n, entry in enumerate(source.entries))
         return r.Projection(c.identity(source), base, head, mapped, digest(5))
+
+    def maintenance_projection(self, source: r.SourceSeries, head: str, base: str) -> r.Projection:
+        return self.projection(source, head, base)
 
     def candidate(self, ticket: r.Ticket, generation: int, projection: r.Projection) -> r.Candidate:
         return r.Candidate(generation, c.identity(ticket.source), c.identity(projection), projection.head, projection.base,
@@ -148,6 +157,9 @@ class FakeAdapter:
             raise c.Unavailable("native_pending")
         return c.Qualification(c.identity(candidate), candidate.plan_digest, candidate.policy_digest, digest(92),
                                (c.Evidence("check", 7, 8, 1, candidate.tested_oid, digest(8)),))
+
+    def maintenance_qualify(self, candidate: r.Candidate, pr_number: int) -> c.Qualification:
+        return self.qualify(candidate, pr_number)
 
     def refresh(self, ticket: r.Ticket, reservation: r.NativeReservation) -> r.RefreshResult:
         self.refreshes += 1
@@ -847,3 +859,39 @@ def test_validation_repair_archived_duplicate_does_not_resurrect_after_newer_chi
     assert report.status == "accepted" and report.handle == successor.handle
     assert len(adapter.writes) == before and adapter.merges == 1
     assert adapter.state.obligation(child.obligation_handle) == index
+
+
+def test_hosted_dispatch_refresh_only_completes_fresh_without_merge_or_delivery() -> None:
+    adapter = FakeAdapter()
+    adapter.stale_base = True
+    ticket = replace(requested(), operation="refresh_only", guarded_refresh=False)
+    raw = json.dumps({"schema_version": 2, "policy_digest": policy_digest(), "ticket": asdict(ticket),
+                      "obligation": asdict(r.Obligation(ticket.obligation_handle, ticket.handle, digest(6)))}).encode()
+    report = run(adapter, raw=raw)
+    assert report.status == "fresh" and report.handle == handle(1)
+    assert adapter.refreshes == 1 and adapter.merges == 0
+    stored = adapter.state.lookup_ticket(handle(1))
+    assert stored.state is r.State.FRESH and stored.delivery is None and stored.freshness is not None
+    assert stored.candidate is not None and stored.freshness.candidate_digest == c.identity(stored.candidate)
+    kinds = [write.state.action.args[2] for write in adapter.writes
+             if write.state.action is not None and write.state.action.kind == "reserve_native"]
+    assert kinds == ["refresh"]
+    for write in adapter.writes:
+        assert all(row.reservation is None or row.reservation.kind == "refresh" for row in write.state.tickets)
+
+
+class ExclusionInjectingAdapter(FakeAdapter):
+    def read_control(self, lookup_handles: tuple[str, ...] = ()) -> tuple[str, dict[str, bytes]]:
+        head, rows = super().read_control(lookup_handles)
+        if any(ticket.reservation is not None for ticket in self.state.tickets):
+            claim = r.ExclusionClaim(digest(999), "example/repo", ("refs/heads/main", "refs/heads/task"))
+            rows = {**rows, "integration/v2/target.json": r.encode(
+                replace(self.state.target, exclusions=(claim,)))}
+        return head, rows
+
+
+def test_shared_exclusion_revalidation_refuses_native_call_after_reservation() -> None:
+    adapter = ExclusionInjectingAdapter()
+    with pytest.raises((c.Conflict, c.Invalid, c.Unavailable)):
+        run(adapter)
+    assert adapter.merges == 0 and adapter.refreshes == 0

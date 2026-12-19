@@ -4357,3 +4357,15 @@ membership before the first effect, reconciles each sealed result and tests
 the next member against the actual landed tip. Its
 [acceptance and ownership handoff](../../initiatives/dbsctr-delivery-lifecycle/INTEGRATION-COORDINATOR.md#offline-shared-landing)
 keeps local custody separate from protected PR ordering and live CI production.
+
+## Protected CI execution
+
+The [protected CI feature](features/protected-ci.md) implements the
+[protected-ci contract](../../initiatives/native-slice-builders/PROTECTED-CI.md):
+shared exclusion at the existing reservation boundary for every eligible caller
+and freeze claims, guarded refresh on the local Initiative route, the
+refresh-only turn under an explicit refresh operation right and source-bound
+adoption, and the typed exact-candidate CI consumer boundary. Controlled
+transports only; enrollment, the producer adapter, Dagger execution and host
+activation remain separate. The landing and Dagger pins are rechecked before
+Build and before merge.

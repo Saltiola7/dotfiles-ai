@@ -179,6 +179,19 @@ class OperationCustody:
             raise c.Unavailable("operator_prior_custody_unavailable") from None
 
 
+def source_bound_adoption(status: Status, *, reviewed_state: str, generation: int) -> r.RefreshAdoption:
+    """Explicitly adopt an existing PR's reviewed state and custody for one refresh reservation."""
+    c._require(type(status) is Status and type(status.ticket) is r.Ticket, "operator_refresh_adoption")
+    ticket = status.ticket
+    if reviewed_state not in {"draft", "ready"}:
+        raise c.Invalid("refresh_adoption_state")
+    c._integer(generation)
+    if ticket.base is None or ticket.candidate is None:
+        raise c.Conflict("refresh_adoption_unqualified_ticket")
+    return r.RefreshAdoption(ticket.source.pr_number, reviewed_state, c.identity(ticket.source),
+                             ticket.current_head, ticket.base, ticket.candidate.policy_digest, generation)
+
+
 def resume(client: OperatorClient, store: l.Custody, binding: TaskBinding,
            expected_handle: str, expected_generation: int) -> h.Report:
     """Use helper-qualified original task and the existing native client only."""

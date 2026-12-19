@@ -160,3 +160,24 @@ def test_pid_probe_only_treats_native_esrch_as_dead(monkeypatch: pytest.MonkeyPa
     assert o._pid_dead(123) is dead
     with pytest.raises(c.Invalid):
         o._pid_dead(0)
+
+
+def test_source_bound_adoption_binds_existing_pr_reviewed_state_and_generation(
+        setup: tuple[Local, l.Custody, o.TaskBinding]) -> None:
+    client, _store, binding = setup
+    assert o.resume(client, _store, binding, handle(1), 1).status == "delivered"
+    status = client.status(handle(1), binding.obligation_handle)
+    assert status is not None and status.ticket.candidate is not None
+    adoption = o.source_bound_adoption(status, reviewed_state="ready", generation=4)
+    ticket = status.ticket
+    assert adoption.pr_number == ticket.source.pr_number
+    assert adoption.reviewed_state == "ready" and adoption.generation == 4
+    assert adoption.source_digest == c.identity(ticket.source)
+    assert adoption.expected_head == ticket.current_head and adoption.observed_base == ticket.base
+    assert adoption.policy_digest == ticket.candidate.policy_digest
+    queued = r.Ticket(ticket.handle, ticket.obligation_handle, ticket.source, ticket.requester_digest)
+    with pytest.raises(c.Conflict, match="refresh_adoption_unqualified_ticket"):
+        o.source_bound_adoption(Status(status.ledger_head, queued, status.obligation),
+                                reviewed_state="ready", generation=4)
+    with pytest.raises(c.Invalid, match="refresh_adoption_state"):
+        o.source_bound_adoption(status, reviewed_state="merged", generation=4)

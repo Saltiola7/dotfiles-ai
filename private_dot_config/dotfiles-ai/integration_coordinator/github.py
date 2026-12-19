@@ -702,6 +702,41 @@ class PullFacts:
 
 
 @dataclass(frozen=True, slots=True)
+class MaintenanceFacts:
+    """Operation-specific PR facts for an authorized refresh-only turn; drafts stay readable."""
+
+    number: int
+    node_id: str
+    head: str
+    base: str
+    head_ref: str
+    base_ref: str
+    merge_oid: str | None
+    merged: bool
+    merged_at: str | None
+    draft: bool
+    known_conflict: bool = False
+
+    def __post_init__(self) -> None:
+        _integer(self.number)
+        _text(self.node_id, 256)
+        _oid(self.head)
+        _oid(self.base)
+        c._branch(self.head_ref)
+        c._branch(self.base_ref)
+        if self.merge_oid is not None:
+            _oid(self.merge_oid)
+        c._require(type(self.merged) is bool and type(self.draft) is bool and type(self.known_conflict) is bool,
+                   "invalid_maintenance_fact")
+        c._require(len(self.head) == len(self.base), "mixed_oid_formats")
+        if self.merged:
+            c._require(isinstance(self.merged_at, str), "invalid_maintenance_fact")
+            _time(self.merged_at)
+        else:
+            c._require(self.merged_at is None, "invalid_maintenance_fact")
+
+
+@dataclass(frozen=True, slots=True)
 class GitCommit:
     oid: str
     tree: str
@@ -768,20 +803,37 @@ def initiative_transition(request: r.AppendRequest) -> tuple[str, r.Ticket, r.Ob
     else:
         if action.kind not in {"claim", "bind_projection", "bind_candidate", "invalidate", "failure",
                                "park_queued", "reserve_native", "uncertain", "no_effect", "native_rejected",
-                               "no_effect_reprepare", "delivery", "archive"}:
-            raise c.Unavailable("initiative_local_operation_unqualified")
-        if action.kind == "reserve_native" and (
-                action.args[2] != "merge" or not isinstance(action.args[4], r.OperatorInvocation)):
+                               "no_effect_reprepare", "projection", "delivery", "freshness", "archive"}:
             raise c.Unavailable("initiative_local_operation_unqualified")
         handle = action.args[0]
         assert isinstance(handle, str)
         ticket = request.before.ticket(handle)
         obligation = request.before.obligation(ticket.obligation_handle)
+        if action.kind == "reserve_native":
+            kind = action.args[2]
+            if (kind not in {"merge", "refresh"} or not isinstance(action.args[4], r.OperatorInvocation)
+                    or kind == "merge" and ticket.operation != "merge"
+                    or kind == "refresh" and not (ticket.guarded_refresh or ticket.operation == "refresh_only")):
+                raise c.Unavailable("initiative_local_operation_unqualified")
+        if ticket.operation == "refresh_only" and action.kind == "delivery":
+            raise c.Unavailable("initiative_local_operation_unqualified")
         operation = "advance"
-    if (ticket.delivery_mode != "ordinary" or ticket.guarded_refresh or ticket.predecessor is not None
+    if (ticket.delivery_mode != "ordinary" or ticket.predecessor is not None
+            or ticket.operation not in {"merge", "refresh_only"}
             or obligation.current_ticket != ticket.handle or obligation.repair_count or obligation.repair_owner):
         raise c.Unavailable("initiative_local_operation_unqualified")
     return operation, ticket, obligation
+
+
+def consume_ci_decision(decision: initiative_ci.ExactCandidateDecision, *, ticket: r.Ticket,
+                        candidate: r.Candidate, qualification: c.Qualification, ref: str,
+                        executor: initiative_ci.Executor, producer_digest: str,
+                        local_claim_identity: str | None = None) -> initiative_ci.ExactCandidateDecision:
+    """Consume one typed qualified exact-candidate CI decision at the coordinator boundary."""
+    expectation = initiative_ci.exact_candidate_expectation(
+        ticket, candidate, qualification, ref=ref, executor=executor,
+        producer_digest=producer_digest, local_claim_identity=local_claim_identity)
+    return initiative_ci.consume_exact_candidate_decision(decision, expectation)
 
 
 def verify_introduction(values: Sequence[object], repository: str, pr_number: int, merged_at: str) -> str:
@@ -1258,6 +1310,40 @@ class GitHub:
                          None if merge_oid is None else _oid(merge_oid), merged, merged_at,
                          value.get("mergeable") is False and value.get("mergeable_state") == "dirty")
 
+    def observe_maintenance(self, number: int) -> MaintenanceFacts:
+        """Read one PR for an authorized refresh-only turn; open drafts stay readable."""
+        _integer(number); self._repository()
+        value = _object(self.get(f"pulls/{number}"))
+        head, base = _object(value.get("head")), _object(value.get("base"))
+        for side in (head, base):
+            repo = _object(side.get("repo"))
+            if repo.get("id") != self.enrollment.repository_id or repo.get("full_name") != self.enrollment.repository:
+                raise c.Unavailable("native_pr_repository_unbound")
+        head_ref, base_ref = _text(head.get("ref"), 256), _text(base.get("ref"), 256)
+        c._branch(head_ref); c._branch(base_ref)
+        merged, merged_at, draft = value.get("merged"), value.get("merged_at"), value.get("draft")
+        node_id = _text(value.get("node_id"), 256)
+        head_oid, base_oid = _oid(head.get("sha")), _oid(base.get("sha"))
+        if (type(value.get("number")) is not int or value["number"] != number or type(merged) is not bool
+                or type(draft) is not bool or base_ref != self.enrollment.default_branch
+                or head_ref in {self.enrollment.default_branch, self.enrollment.control_branch, "main", "master"}):
+            raise c.Unavailable("native_pr_target_unbound")
+        state = value.get("state")
+        if not merged and state == "closed":
+            raise SourceChanged(_hash({"repository": self.enrollment.repository, "pr": number, "node_id": node_id,
+                "head": head_oid, "base": base_oid, "head_ref": head_ref, "base_ref": base_ref,
+                "state": state, "draft": draft, "merged": False}))
+        if merged:
+            if state != "closed" or not isinstance(merged_at, str):
+                raise c.Unavailable("native_merge_unbound")
+            _time(merged_at)
+        elif state != "open" or merged_at is not None or base_oid != self.ref(self.enrollment.default_branch):
+            raise c.Unavailable("native_pr_base_moved")
+        merge_oid = value.get("merge_commit_sha")
+        return MaintenanceFacts(number, node_id, head_oid, base_oid, head_ref, base_ref,
+                                None if merge_oid is None else _oid(merge_oid), merged, merged_at, draft,
+                                value.get("mergeable") is False and value.get("mergeable_state") == "dirty")
+
     def _interval(self, head: str, base: str, count: int) -> tuple[str, ...]:
         if not 1 <= count <= 1024: raise c.Unavailable("native_interval_limit")
         cursor = _oid(head); reverse: list[str] = []
@@ -1269,9 +1355,9 @@ class GitHub:
         if cursor != base: raise c.Unavailable("native_interval_not_exact")
         return tuple(reversed(reverse))
 
-    def projection(self, source: r.SourceSeries, head: str, base: str) -> r.Projection:
+    def _projection_with(self, source: r.SourceSeries, head: str, base: str, reader) -> r.Projection:
         if source.repository != self.enrollment.repository: raise c.Unavailable("native_source_repository_unbound")
-        native = self.observe_pr(source.pr_number)
+        native = reader(source.pr_number)
         if native.merged or native.head != head or native.base != base: raise c.Unavailable("native_projection_drift")
         comparison = _object(self.get(f"compare/{base}...{head}"))
         if _object(comparison.get("merge_base_commit")).get("sha") != base:
@@ -1286,13 +1372,20 @@ class GitHub:
                 or tuple(pair.original for pair in result.mapping) != tuple(entry.oid for entry in source.entries)
                 or tuple(pair.landed for pair in result.mapping) != interval):
             raise c.Unavailable("native_projection_proof_unbound")
-        if self.observe_pr(source.pr_number) != native: raise c.Unavailable("native_projection_drift")
+        if reader(source.pr_number) != native: raise c.Unavailable("native_projection_drift")
         return result
+
+    def projection(self, source: r.SourceSeries, head: str, base: str) -> r.Projection:
+        return self._projection_with(source, head, base, self.observe_pr)
+
+    def maintenance_projection(self, source: r.SourceSeries, head: str, base: str) -> r.Projection:
+        return self._projection_with(source, head, base, self.observe_maintenance)
 
     def candidate(self, ticket: r.Ticket, generation: int, projection: r.Projection) -> r.Candidate:
         if self.plan is None: raise c.Unavailable("native_check_plan_missing")
         if projection.source_digest != c.identity(ticket.source): raise c.Unavailable("native_projection_source_unbound")
-        native = self.observe_pr(ticket.source.pr_number)
+        native = (self.observe_maintenance(ticket.source.pr_number) if ticket.operation == "refresh_only"
+                  else self.observe_pr(ticket.source.pr_number))
         if native.merged or native.head != projection.head or native.base != projection.base or native.merge_oid is None:
             raise c.Unavailable("native_candidate_unavailable")
         tested = self.git_commit(native.merge_oid)
@@ -1300,8 +1393,8 @@ class GitHub:
         return r.Candidate(generation, c.identity(ticket.source), c.identity(projection), native.head, native.base,
             tested.oid, tested.parents, tested.tree, self.plan.digest, self.enrollment.policy_digest)
 
-    def _candidate_facts(self, candidate: r.Candidate, number: int) -> PullFacts:
-        native = self.observe_pr(number)
+    def _candidate_facts(self, candidate: r.Candidate, number: int, *, maintenance: bool = False) -> PullFacts | MaintenanceFacts:
+        native = self.observe_maintenance(number) if maintenance else self.observe_pr(number)
         if (native.merged or native.head != candidate.head or native.base != candidate.base
                 or native.merge_oid != candidate.tested_oid or candidate.policy_digest != self.enrollment.policy_digest
                 or self.plan is None or candidate.plan_digest != self.plan.digest):
@@ -1420,7 +1513,13 @@ class GitHub:
             _hash({"analysis": item.producer_digest, "run": run, "jobs": jobs, "binding": asdict(binding)})) for item in evidence)
 
     def qualify(self, candidate: r.Candidate, pr_number: int) -> c.Qualification:
-        guards = self.observe_policy(); self._candidate_facts(candidate, pr_number)
+        return self._qualify(candidate, pr_number, maintenance=False)
+
+    def maintenance_qualify(self, candidate: r.Candidate, pr_number: int) -> c.Qualification:
+        return self._qualify(candidate, pr_number, maintenance=True)
+
+    def _qualify(self, candidate: r.Candidate, pr_number: int, *, maintenance: bool) -> c.Qualification:
+        guards = self.observe_policy(); self._candidate_facts(candidate, pr_number, maintenance=maintenance)
         if self.plan is None: raise c.Unavailable("native_check_plan_missing")
         enrolled = {(producer.binding.context, producer.binding.app_id) for producer in self.plan.producers}
         if any((check.context, check.app_id) not in enrolled for check in guards.checks):
@@ -1475,7 +1574,7 @@ class GitHub:
             current = _object(self.get("actions/runs/" + str(_integer(run.get("id")))))
             if current.get("run_attempt") != run.get("run_attempt") or current.get("status") != "completed" or current.get("conclusion") != "success":
                 raise c.Unavailable("native_attempt_changed")
-        self._candidate_facts(candidate, pr_number)
+        self._candidate_facts(candidate, pr_number, maintenance=maintenance)
         if self.observe_policy().digest != guards.digest: raise c.Unavailable("native_guard_drift")
         return c.Qualification(c.identity(candidate), candidate.plan_digest, candidate.policy_digest, guards.digest, tuple(evidence))
 
@@ -1623,6 +1722,9 @@ class GitHub:
                 or c.identity(current) != c.identity(ticket) or current.reservation != reservation
                 or mutation and reservation.uncertain):
             raise c.Conflict("native_reservation_fence_changed")
+        blocked = r.exclusion_conflict(state, reservation)
+        if blocked is not None:
+            raise c.Conflict(blocked)
         retained = tuple(dict.fromkeys((ticket.source.head, ticket.current_head)))
         if not self._proof().excludes_root(self.enrollment.root_oid, retained):
             raise c.Conflict("retention_contains_control_root")
@@ -1631,61 +1733,80 @@ class GitHub:
         return head, local
 
     def _refresh_proof(self, ticket: r.Ticket, reservation: r.NativeReservation) -> r.RefreshResult:
-        native = self.observe_pr(ticket.source.pr_number)
+        maintenance = ticket.operation == "refresh_only"
+        native = (self.observe_maintenance(ticket.source.pr_number) if maintenance
+                  else self.observe_pr(ticket.source.pr_number))
         if native.merged or native.head == reservation.expected_head:
             raise c.Ambiguous("native_refresh_outcome_uncertain")
-        projection = self.projection(ticket.source, native.head, native.base)
+        projection = (self.maintenance_projection(ticket.source, native.head, native.base) if maintenance
+                      else self.projection(ticket.source, native.head, native.base))
         return r.RefreshResult(reservation.operation_id, reservation.invocation, reservation.subject_digest, projection,
             _hash({"operation": c.identity(reservation), "native": asdict(native), "projection": c.identity(projection)}))
 
     def refresh(self, ticket: r.Ticket, reservation: r.NativeReservation) -> r.RefreshResult:
         if reservation.uncertain: raise c.Ambiguous("native_prior_effect_unresolved")
         if reservation.kind != "refresh": raise c.Conflict("native_mutation_kind")
-        try:
-            if not ticket.guarded_refresh: raise c.Unavailable("guarded_refresh_not_authorized")
-            _, local = self._fence(ticket, reservation, mutation=True)
-            if local: raise c.Unavailable("initiative_local_operation_unqualified")
-            native = self.observe_pr(ticket.source.pr_number)
-        except (c.Unavailable, c.Conflict, c.Invalid) as error:
-            raise NativeRejection(_hash({"reservation": c.identity(reservation), "no_call": type(error).__name__})) from None
-        if native.merged or native.head != reservation.expected_head or native.base != reservation.expected_base:
-            raise NativeRejection(_hash({"reservation": c.identity(reservation), "reason": "native_refresh_guard_changed"}))
-        # A native conflict is only a conservative refusal before any request.
-        # It never resolves custody of an already-issued uncertain mutation.
-        if native.known_conflict:
-            raise NativeRejection(_hash({"reservation": c.identity(reservation),
-                "reason": "native_conflict_no_call", "native": asdict(native)}))
-        # Establish supported original/current correspondence before rewriting,
-        # including unsafe attributes, empty phases and unsupported wrappers.
-        # This is read-only proof; a refusal here definitively issued no call.
-        try:
-            prior_base = ticket.projection.base if ticket.projection is not None else ticket.source.base
-            current = self._proof().prove_refresh(ticket.source, native.head, prior_base)
-            if ticket.projection is not None and current != ticket.projection:
-                raise c.Unavailable("native_current_projection_changed")
-        except (c.Unavailable, c.Conflict, c.Invalid) as error:
-            raise NativeRejection(_hash({"reservation": c.identity(reservation),
-                                         "source_no_call": type(error).__name__})) from None
-        variables: dict[str, object] = {"input": {"pullRequestId": native.node_id,
-            "expectedHeadOid": reservation.expected_head, "updateMethod": "REBASE", "clientMutationId": reservation.operation_id}}
-        try:
-            result = _object(self.transport.request("POST", "graphql", {
-                "query": "mutation($input:UpdatePullRequestBranchInput!){updatePullRequestBranch(input:$input){clientMutationId pullRequest{id headRefOid}}}",
-                "variables": variables}))
-        except ApiFailure as error:
-            if error.status in {401, 403, 404, 409, 422}:
-                raise NativeRejection(_hash({"reservation": c.identity(reservation), "status": error.status})) from None
-            raise c.Ambiguous("native_refresh_outcome_uncertain") from None
-        if result.get("errors"): raise c.Ambiguous("native_refresh_outcome_uncertain")
-        payload = _object(_object(result.get("data")).get("updatePullRequestBranch"))
-        pull = _object(payload.get("pullRequest"))
-        if payload.get("clientMutationId") != reservation.operation_id or pull.get("id") != native.node_id:
-            raise c.Ambiguous("native_refresh_outcome_uncertain")
-        actual = _oid(pull.get("headRefOid"))
-        proof = self._refresh_proof(ticket, reservation)
-        if proof.projection.head != actual: raise c.Ambiguous("native_refresh_outcome_uncertain")
-        self._fence(ticket, reservation, mutation=False)
-        return proof
+        with ExitStack() as stack:
+            try:
+                if not (ticket.guarded_refresh or ticket.operation == "refresh_only"):
+                    raise c.Unavailable("guarded_refresh_not_authorized")
+                control_head, local = self._fence(ticket, reservation, mutation=True)
+                guard = self._initiative_access(local)
+                if guard is not None and (ticket.delivery_mode != "ordinary" or ticket.predecessor is not None
+                        or not isinstance(reservation.invocation, r.OperatorInvocation)):
+                    raise c.Unavailable("initiative_local_operation_unqualified")
+                native = (self.observe_maintenance(ticket.source.pr_number) if ticket.operation == "refresh_only"
+                          else self.observe_pr(ticket.source.pr_number))
+                if native.merged or native.head != reservation.expected_head or native.base != reservation.expected_base:
+                    raise NativeRejection(_hash({"reservation": c.identity(reservation), "reason": "native_refresh_guard_changed"}))
+                # A native conflict is only a conservative refusal before any request.
+                # It never resolves custody of an already-issued uncertain mutation.
+                if native.known_conflict:
+                    raise NativeRejection(_hash({"reservation": c.identity(reservation),
+                        "reason": "native_conflict_no_call", "native": asdict(native)}))
+                # Establish supported original/current correspondence before rewriting,
+                # including unsafe attributes, empty phases and unsupported wrappers.
+                # This is read-only proof; a refusal here definitively issued no call.
+                try:
+                    prior_base = ticket.projection.base if ticket.projection is not None else ticket.source.base
+                    current = self._proof().prove_refresh(ticket.source, native.head, prior_base)
+                    if ticket.projection is not None and current != ticket.projection:
+                        raise c.Unavailable("native_current_projection_changed")
+                except (c.Unavailable, c.Conflict, c.Invalid) as error:
+                    raise NativeRejection(_hash({"reservation": c.identity(reservation),
+                                                 "source_no_call": type(error).__name__})) from None
+                if guard is not None:
+                    payload = self.file_at(control_head, "integration/v2/obligations/" + ticket.obligation_handle + ".json")
+                    obligation = None if payload is None else r.decode("obligation", payload)
+                    if (not isinstance(obligation, r.Obligation) or obligation.handle != ticket.obligation_handle
+                            or obligation.current_ticket != ticket.handle or obligation.repair_count
+                            or obligation.repair_owner is not None):
+                        raise c.Conflict("initiative_refresh_obligation_changed")
+                    stack.enter_context(guard("refresh", ticket, obligation, reservation))
+            except NativeRejection:
+                raise
+            except (c.Unavailable, c.Conflict, c.Invalid, OSError) as error:
+                raise NativeRejection(_hash({"reservation": c.identity(reservation), "no_call": type(error).__name__})) from None
+            variables: dict[str, object] = {"input": {"pullRequestId": native.node_id,
+                "expectedHeadOid": reservation.expected_head, "updateMethod": "REBASE", "clientMutationId": reservation.operation_id}}
+            try:
+                result = _object(self.transport.request("POST", "graphql", {
+                    "query": "mutation($input:UpdatePullRequestBranchInput!){updatePullRequestBranch(input:$input){clientMutationId pullRequest{id headRefOid}}}",
+                    "variables": variables}))
+            except ApiFailure as error:
+                if error.status in {401, 403, 404, 409, 422}:
+                    raise NativeRejection(_hash({"reservation": c.identity(reservation), "status": error.status})) from None
+                raise c.Ambiguous("native_refresh_outcome_uncertain") from None
+            if result.get("errors"): raise c.Ambiguous("native_refresh_outcome_uncertain")
+            payload = _object(_object(result.get("data")).get("updatePullRequestBranch"))
+            pull = _object(payload.get("pullRequest"))
+            if payload.get("clientMutationId") != reservation.operation_id or pull.get("id") != native.node_id:
+                raise c.Ambiguous("native_refresh_outcome_uncertain")
+            actual = _oid(pull.get("headRefOid"))
+            proof = self._refresh_proof(ticket, reservation)
+            if proof.projection.head != actual: raise c.Ambiguous("native_refresh_outcome_uncertain")
+            self._fence(ticket, reservation, mutation=False)
+            return proof
 
     def _delivery_proof(self, ticket: r.Ticket, reservation: r.NativeReservation) -> r.Delivery:
         candidate, projection = ticket.candidate, ticket.projection
@@ -1712,13 +1833,14 @@ class GitHub:
     def merge(self, ticket: r.Ticket, reservation: r.NativeReservation) -> r.Delivery:
         if reservation.uncertain: raise c.Ambiguous("native_prior_effect_unresolved")
         if reservation.kind != "merge" or ticket.candidate is None: raise c.Conflict("native_mutation_kind")
+        if ticket.operation != "merge": raise c.Conflict("refresh_only_never_merges")
         candidate = ticket.candidate
         response: dict[str, object] | None = None
         with ExitStack() as stack:
             try:
                 _, local = self._fence(ticket, reservation, mutation=True)
                 guard = self._initiative_access(local)
-                if guard is not None and (ticket.delivery_mode != "ordinary" or ticket.guarded_refresh
+                if guard is not None and (ticket.delivery_mode != "ordinary" or ticket.operation != "merge"
                         or ticket.predecessor is not None or not isinstance(reservation.invocation, r.OperatorInvocation)):
                     raise c.Unavailable("initiative_local_operation_unqualified")
                 if candidate.head != reservation.expected_head or candidate.base != reservation.expected_base:

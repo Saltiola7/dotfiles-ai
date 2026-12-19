@@ -307,6 +307,7 @@ class Adapter(Protocol):
     def read_control(self, lookup_handles: tuple[str, ...] = ()) -> tuple[str, dict[str, bytes]]: ...
     def append(self, request: r.AppendRequest) -> str: ...
     def observe_pr(self, number: int) -> g.PullFacts: ...
+    def observe_maintenance(self, number: int) -> g.MaintenanceFacts: ...
     def get(self, path: str) -> object: ...
     def projection(self, source: r.SourceSeries, head: str, base: str) -> r.Projection: ...
     def candidate(self, ticket: r.Ticket, generation: int, projection: r.Projection) -> r.Candidate: ...
@@ -502,11 +503,28 @@ def run(config: HostedConfig, context_loader: Callable[[], HostContext], host_fa
                          if value.handle == handle), None)
         subject = state.lookup_ticket(item.original_handle) if isinstance(item, r.ValidationRepair) else item
         if existing is None:
-            pr = adapter.observe_pr(subject.source.pr_number)
             assert config.enrollment is not None
-            if (pr.merged or pr.head != subject.current_head or pr.base_ref != config.enrollment.default_branch
-                    or pr.head_ref in {config.enrollment.default_branch, "main", "master", config.enrollment.control_branch}):
-                raise c.Unavailable("dispatch_source_changed")
+            if isinstance(item, r.Ticket) and item.operation == "refresh_only":
+                observed = adapter.observe_maintenance(item.source.pr_number)
+                if observed.merged:
+                    raise c.Unavailable("dispatch_source_changed")
+                adoption = item.refresh_adoption
+                if adoption is not None:
+                    if (adoption.pr_number != observed.number
+                            or adoption.reviewed_state != ("draft" if observed.draft else "ready")
+                            or adoption.expected_head != observed.head
+                            or adoption.observed_base != observed.base
+                            or adoption.expected_head != item.current_head
+                            or adoption.policy_digest != config.enrollment.policy_digest
+                            or adoption.source_digest != c.identity(item.source)):
+                        raise c.Conflict("refresh_adoption_changed")
+                elif observed.head != item.current_head:
+                    raise c.Unavailable("dispatch_source_changed")
+            else:
+                pr = adapter.observe_pr(subject.source.pr_number)
+                if (pr.merged or pr.head != subject.current_head or pr.base_ref != config.enrollment.default_branch
+                        or pr.head_ref in {config.enrollment.default_branch, "main", "master", config.enrollment.control_branch}):
+                    raise c.Unavailable("dispatch_source_changed")
         if isinstance(item, r.ValidationRepair):
             admitted = r.validation_repair(state, item, expected, admission)
             if admitted != state:
@@ -534,6 +552,23 @@ def _initiative_actor(config: HostedConfig, authority: OperatorAuthority) -> Non
         raise c.Unavailable("initiative_requester_not_enrolled")
 
 
+def _refresh_native_check(ticket: r.Ticket, before: r.RuntimeSnapshot, adapter: Adapter) -> None:
+    observed = adapter.observe_maintenance(ticket.source.pr_number)
+    if observed.merged:
+        raise c.Conflict("initiative_admission_native_source_changed")
+    adoption = ticket.refresh_adoption
+    if adoption is not None:
+        if (adoption.pr_number != observed.number
+                or adoption.reviewed_state != ("draft" if observed.draft else "ready")
+                or adoption.expected_head != observed.head or adoption.observed_base != observed.base
+                or adoption.expected_head != ticket.current_head
+                or adoption.source_digest != c.identity(ticket.source)
+                or adoption.policy_digest != before.target.policy_digest):
+            raise c.Conflict("refresh_adoption_changed")
+    elif observed.head != ticket.current_head:
+        raise c.Conflict("initiative_admission_native_source_changed")
+
+
 def admit_initiative(config: HostedConfig, authority: OperatorAuthority, adapter: Adapter,
                      ticket: r.Ticket, obligation: r.Obligation) -> Report:
     """Admit one source from the private lifecycle owner without a hosted handoff."""
@@ -542,7 +577,8 @@ def admit_initiative(config: HostedConfig, authority: OperatorAuthority, adapter
     if (ticket.handle != authority.expected_handle or ticket.obligation_handle != obligation.handle
             or obligation.current_ticket != ticket.handle or ticket.source.repository != config.enrollment.repository
             or ticket.requester_digest != r.requester_digest(config.enrollment.repository, authority.invocation.requester_id)
-            or ticket.delivery_mode != "ordinary" or ticket.guarded_refresh or ticket.predecessor is not None
+            or ticket.delivery_mode != "ordinary" or ticket.operation not in {"merge", "refresh_only"}
+            or ticket.predecessor is not None
             or obligation.repair_count != 0 or obligation.revision_count != 1 or obligation.repair_owner is not None):
         raise c.Conflict("initiative_admission_subject_changed")
     head, before = _read(adapter, config, (ticket.handle, obligation.handle))
@@ -554,11 +590,14 @@ def admit_initiative(config: HostedConfig, authority: OperatorAuthority, adapter
         return Report("accepted", ticket.handle, head)
     if before.target.generation + 1 != authority.expected_generation:
         raise c.Conflict("initiative_admission_generation_changed")
-    pr = adapter.observe_pr(ticket.source.pr_number)
-    if (pr.merged or pr.head != ticket.source.head or pr.base != ticket.source.base
-            or pr.base_ref != config.enrollment.default_branch
-            or pr.head_ref in {config.enrollment.default_branch, "main", "master", config.enrollment.control_branch}):
-        raise c.Conflict("initiative_admission_native_source_changed")
+    if ticket.operation == "refresh_only":
+        _refresh_native_check(ticket, before, adapter)
+    else:
+        pr = adapter.observe_pr(ticket.source.pr_number)
+        if (pr.merged or pr.head != ticket.source.head or pr.base != ticket.source.base
+                or pr.base_ref != config.enrollment.default_branch
+                or pr.head_ref in {config.enrollment.default_branch, "main", "master", config.enrollment.control_branch}):
+            raise c.Conflict("initiative_admission_native_source_changed")
     head = _persist(adapter, config, authority, head, before, after, "admit", ticket.handle)
     return Report("accepted", ticket.handle, head)
 
@@ -570,6 +609,12 @@ def advance_initiative(config: HostedConfig, authority: OperatorAuthority, host_
     c._handle(obligation_handle)
     return _advance(config, authority, host_port, adapter, (authority.expected_handle, obligation_handle),
                     initiative_obligation=obligation_handle)
+
+
+def _observe_ticket_pr(adapter: Adapter, ticket: r.Ticket):
+    if ticket.operation == "refresh_only":
+        return adapter.observe_maintenance(ticket.source.pr_number)
+    return adapter.observe_pr(ticket.source.pr_number)
 
 
 def advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, adapter: Adapter,
@@ -626,7 +671,7 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
                 obligation = state.obligation(initiative_obligation)
                 if (subject.obligation_handle != initiative_obligation or obligation.current_ticket != subject.handle
                         or obligation.repair_count or obligation.repair_owner is not None
-                        or subject.delivery_mode != "ordinary" or subject.guarded_refresh or subject.predecessor is not None
+                        or subject.delivery_mode != "ordinary" or subject.predecessor is not None
                         or subject.requester_digest != r.requester_digest(state.target.repository, host.invocation.requester_id)):
                     raise c.Conflict("initiative_advance_subject_changed")
                 queued_here = first_view and subject.state == r.State.QUEUED
@@ -648,6 +693,8 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
             head = commit(head, state, after, "archive", terminal.handle)
             if terminal.state == r.State.DELIVERED:
                 return Report("delivered", terminal.handle, head)
+            if terminal.state == r.State.FRESH:
+                return Report("fresh", terminal.handle, head)
             if isinstance(host, OperatorAuthority):
                 return Report(terminal.state.value, terminal.handle, head)
             continue
@@ -658,13 +705,18 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
                 return Report("idle", control_head=head)
             ticket = state.ticket(state.target.queue[0])
             try:
-                pr = adapter.observe_pr(ticket.source.pr_number)
+                pr = _observe_ticket_pr(adapter, ticket)
             except g.SourceChanged as changed:
                 return block(head, state, ticket, changed.failure_digest, "native_source_not_admissible")
             if pr.merged or pr.head != ticket.current_head:
                 detail = "native_delivery_requires_reconciliation" if pr.merged else "native_source_changed_without_projection"
                 failure = _hash({"kind": detail, "ticket": c.identity(ticket), "native": asdict(pr)})
                 return block(head, state, ticket, failure, detail)
+            if (ticket.operation == "refresh_only" and ticket.refresh_adoption is not None
+                    and ticket.refresh_adoption.reviewed_state != ("draft" if pr.draft else "ready")):
+                failure = _hash({"kind": "refresh_adoption_review_state_changed",
+                                 "ticket": c.identity(ticket), "reviewed_state": "draft" if pr.draft else "ready"})
+                return block(head, state, ticket, failure, "refresh_adoption_review_state_changed")
             assert config.check_plan is not None
             after = r.claim(state, ticket.handle, pr.base, config.check_plan.digest)
             commit(head, state, after, "claim", ticket.handle)
@@ -684,7 +736,7 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
             commit(head, state, after, "reconcile", ticket.handle)
             continue
         try:
-            pr = adapter.observe_pr(ticket.source.pr_number)
+            pr = _observe_ticket_pr(adapter, ticket)
         except g.SourceChanged as changed:
             return block(head, state, ticket, changed.failure_digest, "native_source_not_admissible")
         if pr.head != ticket.current_head:
@@ -710,7 +762,7 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
             comparison = g._object(adapter.get(f"compare/{pr.base}...{pr.head}"))
             comparison_base = g._oid(g._object(comparison.get("merge_base_commit")).get("sha"))
             if comparison_base != pr.base:
-                if not ticket.guarded_refresh:
+                if not (ticket.guarded_refresh or ticket.operation == "refresh_only"):
                     failure = _hash({"kind": "task_refresh_not_authorized", "ticket": c.identity(ticket),
                                      "native_head": pr.head, "native_base": pr.base})
                     after = r.record_failure(state, ticket.handle, ticket.generation, failure)
@@ -719,7 +771,11 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
                 kind = "refresh"
             elif ticket.projection is None or ticket.projection.base != pr.base:
                 try:
-                    projection = adapter.projection(ticket.source, pr.head, pr.base)
+                    if ticket.operation == "refresh_only":
+                        reader = getattr(adapter, "maintenance_projection", None)
+                        projection = (reader or adapter.projection)(ticket.source, pr.head, pr.base)
+                    else:
+                        projection = adapter.projection(ticket.source, pr.head, pr.base)
                 except g.SourceChanged as changed:
                     return block(head, state, ticket, changed.failure_digest, "native_source_not_admissible")
                 after = r.bind_projection(state, ticket.handle, ticket.generation, projection)
@@ -736,7 +792,11 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
         elif ticket.state == r.State.QUALIFYING:
             assert ticket.candidate is not None
             try:
-                qualification = adapter.qualify(ticket.candidate, ticket.source.pr_number)
+                if ticket.operation == "refresh_only":
+                    reader = getattr(adapter, "maintenance_qualify", None)
+                    qualification = (reader or adapter.qualify)(ticket.candidate, ticket.source.pr_number)
+                else:
+                    qualification = adapter.qualify(ticket.candidate, ticket.source.pr_number)
             except g.SourceChanged as changed:
                 return block(head, state, ticket, changed.failure_digest, "native_source_not_admissible")
             except g.FailedChecks as failure:
@@ -745,14 +805,30 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
                 return Report("repair_pending", ticket.handle, head)
             except c.Unavailable:
                 return Report("waiting", ticket.handle, head, "native_checks_not_qualified")
+            if ticket.operation == "refresh_only":
+                assert ticket.candidate is not None and ticket.base is not None
+                proof = r.FreshnessResult(
+                    candidate_digest=c.identity(ticket.candidate),
+                    qualification_digest=c.identity(qualification),
+                    head=ticket.current_head, base=ticket.base,
+                    plan_digest=ticket.candidate.plan_digest,
+                    policy_digest=ticket.candidate.policy_digest,
+                    generation=ticket.generation,
+                    receipt_digest=_hash({"qualification": c.identity(qualification),
+                                          "candidate": c.identity(ticket.candidate),
+                                          "operation": "refresh_only"}))
+                after = r.record_freshness(state, ticket.handle, ticket.generation, proof, qualification)
+                commit(head, state, after, "freshness", ticket.handle)
+                continue
             kind = "merge"
         else:
             raise c.Unavailable("active_state_not_qualified")
         assert kind is not None
         operation_id = _operation(host, state, kind, ticket.handle)
         retained = _hash({"source_head": ticket.source.head, "current_head": ticket.current_head}) if kind == "refresh" else None
+        refs = tuple(sorted({f"refs/heads/{pr.head_ref}", f"refs/heads/{pr.base_ref}"}))
         after = r.reserve_native(state, ticket.handle, ticket.generation, kind, operation_id, host.invocation,
-                                 qualification=qualification, retention_digest=retained)
+                                 qualification=qualification, retention_digest=retained, exclusion_refs=refs)
         commit(head, state, after, "reserve", ticket.handle)
         # Reobserve the persisted reservation and invocation before the native call.
         head, fenced = _read(adapter, config, handles)
@@ -761,6 +837,9 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
         if (fenced.target.active != ticket.handle or fenced.target.generation != ticket.generation
                 or current.reservation != expected or expected is None or expected.invocation != host.invocation):
             raise c.Conflict("worker_fence_changed")
+        blocked = r.exclusion_conflict(fenced, expected)
+        if blocked is not None:
+            raise c.Conflict(blocked)
         try:
             proof = adapter.refresh(current, expected) if kind == "refresh" else adapter.merge(current, expected)
             result = _outcome(fenced, current, proof)
