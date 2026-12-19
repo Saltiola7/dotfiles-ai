@@ -106,8 +106,12 @@ their context is deliberately migrated.
 
 `dbsctrctl initiative-check --manifest PATH --json` validates the complete
 manifest and returns its canonical SHA-256 digest plus ready slices.
-`dbsctrctl initiative-receipt --manifest PATH --slice ID --json` emits a bounded
-receipt only for a valid ready slice. These commands write no repository files.
+`dbsctrctl initiative-check --auto-waiting --manifest PATH --json` explicitly
+validates a reviewed Auto manifest whose ready slice waits on a ready but
+undelivered prerequisite; default validation and manual receipt issuance retain
+their strict dependency refusal. `dbsctrctl initiative-receipt --manifest PATH
+--slice ID --json` emits a bounded receipt only for a valid ready slice. These
+commands write no repository files.
 
 `V3.38-1` is the one-time self-bootstrap cycle: it creates the manifest validator,
 receipt, launch, and deployment boundaries that could not authorize themselves
@@ -129,6 +133,9 @@ session with the same digest-bound handoff.
 - `ready` slices require a promotable owning context, disposed context and slice
   dependencies, and at least one requirement and artifact. Every
   requirement names an existing non-open, non-blocked material statement.
+  Ordinary validation requires slice dependencies delivered; only the explicit
+  Auto waiting validation mode admits a reviewed ready slice waiting on a ready
+  prerequisite, and manual receipt still refuses that dependency.
 - Receipt artifacts are the deterministic union of slice artifacts and every
   required material statement's artifacts. The manifest and artifacts must be
   committed and clean at one source commit. Historical `tickets` arrays remain

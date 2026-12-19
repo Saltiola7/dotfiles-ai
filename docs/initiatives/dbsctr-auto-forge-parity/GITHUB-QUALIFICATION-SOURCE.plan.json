@@ -1,0 +1,16 @@
+{
+  "profile": "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {"applicability": "not_applicable", "reason": "The helper and contracts ship in the repository without a separately versioned package release."},
+    "deploy": {"applicability": "not_applicable", "reason": "Paired inert and live host qualification require separate installation and activation approval."},
+    "operate": {"applicability": "not_applicable", "reason": "Source tests exercise witness recording and validation. Installed host and GitHub qualification evidence remain separately owned and not claimed here."},
+    "maintain_retire": {"applicability": "required"}
+  }
+}
