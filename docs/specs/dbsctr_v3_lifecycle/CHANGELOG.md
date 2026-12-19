@@ -1,5 +1,25 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## GITHUB-QUALIFICATION-SOURCE-001 — Installed qualification witness and explicit Auto waiting validation
+
+The `github-qualification-source` slice adds the local operator
+`dbsctrctl initiative-auto qualify` command. Without a recipe or grant it
+discovers the owned live loopback OpenCode service, verifies its identity
+through the existing transport, computes the loaded controller and writer
+fingerprints, and atomically records or replaces only a valid owner-only
+schema 1 qualification witness in common-Git custody. Missing, malformed,
+unavailable, mismatched or unsafe existing identity refuses without writing;
+a source change invalidates the witness until requalification.
+
+`dbsctrctl initiative-check --auto-waiting --manifest PATH --json` explicitly
+validates a reviewed Auto manifest with a ready slice waiting on an undelivered
+prerequisite. Default manifest checks, manual readiness receipts and delivery
+guards keep strict dependency refusal; the mode grants no launch or delivery
+authority. Discovery import `af4b58f1` on `89842205`; implementation in the
+helper and focused tests. Source-only draft PR; no host installation,
+credential, enrollment, recipe, grant or live Jira qualification is claimed.
+No exceptions or deployment.
+
 ## PROTECTED-CI-001 — Shared exclusion, guarded refresh and refresh-only completion
 
 The `protected-ci` slice extends the integration coordinator with shared

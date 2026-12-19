@@ -5744,8 +5744,9 @@ def read_initiative_manifest(source, *, raw=None, auto_waiting=False, stacked_pa
     return value, statements, contexts, slices, slice_release_groups, hashlib.sha256(canonical.encode()).hexdigest()
 
 
-def initiative_summary(source):
-    value, _, contexts, slices, release_groups, digest = read_initiative_manifest(source)
+def initiative_summary(source, *, auto_waiting=False):
+    value, _, contexts, slices, release_groups, digest = read_initiative_manifest(
+        source, auto_waiting=auto_waiting)
     return {
         "schema_version": value["schema_version"],
         "initiative_id": value["id"],
@@ -5762,7 +5763,8 @@ def initiative_summary(source):
 
 
 def command_initiative_check(args):
-    print(json.dumps(initiative_summary(args.manifest), sort_keys=True, separators=(",", ":")))
+    print(json.dumps(initiative_summary(args.manifest, auto_waiting=getattr(args, "auto_waiting", False)),
+                     sort_keys=True, separators=(",", ":")))
 
 
 def check_initiative_cycle_occupancy(root, cycle_id, receipt):
@@ -27652,20 +27654,115 @@ class ManagedInitiativeRuntime:
         controller["dbsctrctl"] = digest_file(Path(__file__).absolute())
         return self.owner.digest(controller), installed_writer_digest(package)
 
-    def _transport(self, qualified):
-        from integration_coordinator.initiative_opencode import LoopbackTransport
+    def _discover_service(self):
+        """Return the release and connection of the live loopback service."""
         import runpy
+        from integration_coordinator.initiative_opencode import Qualification
 
         source = Path(self.owner.__file__).resolve().parents[1] / "continuous_validation" / "feedback.py"
         if source.resolve(strict=True) != source or not stat.S_ISREG(source.lstat().st_mode):
             fail("managed Initiative native credential owner is unavailable")
-        connection = runpy.run_path(str(source))["_opencode_connection"](self.root, qualified.version)
+        try:
+            connection = runpy.run_path(str(source))["_opencode_service"](self.root)
+            version = connection["version"]
+            Qualification(connection["endpoint"], connection["pid"], version, "0" * 64)
+            return version, connection
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+            fail("managed Initiative native service qualification is unavailable: the installed OpenCode service "
+                 f"did not answer as an owned loopback service ({type(error).__name__})")
+
+    def _native_service(self):
+        """Discover the live loopback service; each effect still proves it."""
+        return self._discover_service()
+
+    def _transport(self, qualified):
+        from integration_coordinator.initiative_opencode import LoopbackTransport
+
+        version, connection = self._native_service()
+        if version != qualified.version:
+            raise ValueError("native_service_unavailable")
         if connection["endpoint"] != qualified.origin:
             fail("managed Initiative native service identity changed")
         transport = LoopbackTransport(qualified, connection["environment"]["OPENCODE_PASSWORD"])
         if transport.qualification() != qualified:
             fail("managed Initiative native service identity changed")
         return transport
+
+    def _validate_native_qualification_witness(self, value):
+        from integration_coordinator.initiative_opencode import Qualification
+
+        if (not isinstance(value, dict)
+                or set(value) != {"schema_version", "origin", "pid", "version", "writer_digest",
+                                  "controller_digest", "evidence_digest"}
+                or type(value["schema_version"]) is not int or value["schema_version"] != 1):
+            raise ValueError("managed Initiative native qualification witness is invalid")
+        Qualification(value["origin"], value["pid"], value["version"], value["writer_digest"])
+        self.owner.hex_value(value["controller_digest"])
+        self.owner.hex_value(value["evidence_digest"])
+        return value
+
+    def _record_native_qualification(self, witness):
+        path = self.custody.directory / "initiative-native-qualification.json"
+        if os.path.lexists(path):
+            try:
+                existing = json.loads(self.custody._read(path), object_pairs_hook=no_duplicate_keys)
+                self._validate_native_qualification_witness(existing)
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+                fail("managed Initiative existing native qualification witness is invalid")
+        raw = self.owner.canonical(witness)
+        self.custody._directory(path.parent, True)
+        descriptor, name = tempfile.mkstemp(dir=path.parent, prefix="initiative-native-qualification.")
+        temporary = Path(name)
+        try:
+            os.fchmod(descriptor, 0o600)
+            stream = os.fdopen(descriptor, "wb")
+            descriptor = -1
+            with stream:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, path)
+            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        except BaseException:
+            if descriptor != -1:
+                try:
+                    os.close(descriptor)
+                except OSError:
+                    pass
+            raise
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def qualify(self):
+        """Record installed controller and native writer qualification without a recipe or grant."""
+        from integration_coordinator.initiative_opencode import Qualification
+
+        try:
+            version, connection = self._native_service()
+            controller_digest, writer_digest = self.running_identities()
+            qualified = Qualification(connection["endpoint"], connection["pid"],
+                                      version, writer_digest)
+            self._transport(qualified)
+            witness = {
+                "schema_version": 1,
+                "origin": qualified.origin,
+                "pid": qualified.pid,
+                "version": qualified.version,
+                "writer_digest": writer_digest,
+                "controller_digest": controller_digest,
+            }
+            witness["evidence_digest"] = self.owner.digest(witness)
+            witness = self._validate_native_qualification_witness(witness)
+            self._record_native_qualification(witness)
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.SubprocessError):
+            fail("managed Initiative native qualification is unavailable")
+        return witness
 
     def writer(self, _state):
         return ManagedInitiativeWriter(self)
@@ -29041,6 +29138,14 @@ def command_initiative_auto(args):
                 command_github_recipe(args)
         except (OSError, ValueError, RuntimeError, TypeError, KeyError, RecursionError, subprocess.SubprocessError):
             fail("offline GitHub recipe or local enrollment is invalid or unavailable")
+        return
+    if args.initiative_action == "qualify":
+        try:
+            with local_completion_git_context():
+                witness = ManagedInitiativeRuntime(root_dir()).qualify()
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError, RecursionError, subprocess.SubprocessError):
+            fail("managed Initiative native qualification is unavailable")
+        print(json.dumps(witness, sort_keys=True))
         return
     if args.initiative_action == "status":
         owner = integration_lifecycle_owner()
@@ -34035,6 +34140,7 @@ def parser():
     author = auto_actions.add_parser("recipe-author", help="validate and install an owner-only GitHub recipe offline")
     author.add_argument("--from", dest="source", type=Path, required=True, help="owner-only (0600) GitHub recipe JSON")
     auto_actions.add_parser("recipe-preview", help="validate the installed GitHub recipe and preview its local bindings")
+    auto_actions.add_parser("qualify", help="record an installed local controller and native writer qualification")
     auto_start = auto_actions.add_parser("start", help="review and authorize one closed Initiative scope")
     auto_start.add_argument("--slice", action="append", required=True)
     auto_start.add_argument("--expires-at", required=True)
@@ -34051,6 +34157,8 @@ def parser():
     initiative_auto.set_defaults(func=command_initiative_auto)
     initiative_check = commands.add_parser("initiative-check")
     initiative_check.add_argument("--manifest", required=True)
+    initiative_check.add_argument("--auto-waiting", action="store_true",
+                                  help="validate a reviewed Auto manifest with a ready slice waiting on an undelivered prerequisite")
     initiative_check.add_argument("--json", action="store_true", required=True)
     initiative_check.set_defaults(func=command_initiative_check)
     initiative_receipt = commands.add_parser("initiative-receipt")

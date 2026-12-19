@@ -2,6 +2,7 @@
 from contextlib import nullcontext
 from dataclasses import replace
 import json
+import stat
 from types import SimpleNamespace
 
 import pytest
@@ -93,6 +94,164 @@ def test_load_private_installed_writer_witness(launch):
     _, actual = managed._witness()
     assert (actual.origin, actual.pid, actual.version, actual.writer_digest) == (
         value["origin"], value["pid"], value["version"], value["writer_digest"])
+
+
+def qualification_connection(*, version="2.5.0", pid=4321, endpoint="http://127.0.0.1:8400"):
+    return {"endpoint": endpoint, "pid": pid, "version": version,
+            "environment": {"OPENCODE_PASSWORD": "fixture"}, "identity": "a" * 64}
+
+
+def isolated_service(monkeypatch, *values):
+    import runpy
+    from integration_coordinator import initiative_opencode as native
+
+    remaining, observed = list(values), []
+
+    def discover(root):
+        observed.append(root)
+        value = remaining.pop(0) if len(remaining) > 1 else remaining[0]
+        if isinstance(value, BaseException):
+            raise value
+        if isinstance(value, dict):
+            return dict(value)
+        return value
+
+    monkeypatch.setattr(runpy, "run_path", lambda _path: {"_opencode_service": discover})
+    monkeypatch.setattr(native.LoopbackTransport, "qualification", lambda self: self._approved)
+    return observed
+
+
+def test_qualify_records_owner_witness_without_recipe_or_grant(launch, monkeypatch, capsys):
+    helper, fixture, _ = launch
+    managed = helper.ManagedInitiativeRuntime(fixture.native_task)
+    connection = qualification_connection()
+    observed = isolated_service(monkeypatch, connection)
+
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("qualification consulted a recipe, grant, credential or remote effect")
+
+    monkeypatch.setattr(helper.ManagedInitiativeRuntime, "recipe", forbidden)
+    monkeypatch.setattr(helper, "initiative_managed_service", forbidden)
+    monkeypatch.setattr(helper, "github_environment", forbidden)
+    helper.command_initiative_auto(helper.parser().parse_args(["initiative-auto", "qualify"]))
+    report = json.loads(capsys.readouterr().out)
+    path = managed.custody.directory / "initiative-native-qualification.json"
+    assert path.is_file() and stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    assert json.loads(path.read_text()) == report
+    assert observed == [managed.root, managed.root]
+    controller, writer = managed.running_identities()
+    content = {key: report[key] for key in (
+        "schema_version", "origin", "pid", "version", "writer_digest", "controller_digest")}
+    assert report == {
+        "schema_version": 1, "origin": connection["endpoint"], "pid": connection["pid"],
+        "version": connection["version"], "writer_digest": writer,
+        "controller_digest": controller,
+        "evidence_digest": managed.owner.digest(content),
+    }
+    assert sorted(item.name for item in managed.custody.directory.iterdir()) == [
+        "initiative-native-qualification.json"]
+    _, actual = managed._witness()
+    assert (actual.origin, actual.pid, actual.version, actual.writer_digest) == (
+        connection["endpoint"], connection["pid"], connection["version"], writer)
+
+
+def test_qualify_replaces_valid_witness_after_source_changes(launch, monkeypatch, capsys):
+    helper, fixture, _ = launch
+    managed = helper.ManagedInitiativeRuntime(fixture.native_task)
+    isolated_service(monkeypatch, qualification_connection())
+    parser = helper.parser()
+    helper.command_initiative_auto(parser.parse_args(["initiative-auto", "qualify"]))
+    first = capsys.readouterr().out
+    path = managed.custody.directory / "initiative-native-qualification.json"
+    before = path.read_bytes()
+
+    monkeypatch.setattr(helper.ManagedInitiativeRuntime, "running_identities",
+                        lambda self: ("1" * 64, "2" * 64))
+    with pytest.raises(RuntimeError, match="installed source differs from qualification"):
+        managed._witness()
+    helper.command_initiative_auto(parser.parse_args(["initiative-auto", "qualify"]))
+    report = json.loads(capsys.readouterr().out)
+    assert report["controller_digest"] == "1" * 64 and report["writer_digest"] == "2" * 64
+    assert path.read_bytes() != before and stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert json.loads(path.read_text()) == report
+    assert sorted(item.name for item in managed.custody.directory.iterdir()) == [
+        "initiative-native-qualification.json"]
+    _, actual = managed._witness()
+    assert (actual.writer_digest, actual.origin) == ("2" * 64, "http://127.0.0.1:8400")
+
+
+@pytest.mark.parametrize("failure", ["unavailable", "malformed", "version", "endpoint", "transport"])
+def test_failed_qualification_writes_nothing(launch, monkeypatch, capsys, failure):
+    helper, fixture, _ = launch
+    managed = helper.ManagedInitiativeRuntime(fixture.native_task)
+    valid = qualification_connection()
+    if failure == "unavailable":
+        isolated_service(monkeypatch, ValueError("native_service_unavailable"))
+    elif failure == "malformed":
+        isolated_service(monkeypatch, {**valid, "pid": 0})
+    elif failure == "version":
+        isolated_service(monkeypatch, valid, {**valid, "version": "2.5.1"})
+    elif failure == "endpoint":
+        isolated_service(monkeypatch, valid, {**valid, "endpoint": "http://127.0.0.1:8401"})
+    else:
+        isolated_service(monkeypatch, valid)
+        monkeypatch.setattr(helper.ManagedInitiativeRuntime, "_transport",
+                            lambda self, qualified: (_ for _ in ()).throw(
+                                RuntimeError("managed Initiative native service identity changed")))
+    with pytest.raises(RuntimeError, match="native qualification is unavailable"):
+        helper.command_initiative_auto(helper.parser().parse_args(["initiative-auto", "qualify"]))
+    assert capsys.readouterr() == ("", "")
+    assert not managed.custody.directory.exists()
+
+
+@pytest.mark.parametrize("existing", ["malformed", "open", "symlink", "schema"])
+def test_qualify_refuses_to_replace_invalid_existing_witness(launch, monkeypatch, capsys, existing):
+    helper, fixture, _ = launch
+    managed = helper.ManagedInitiativeRuntime(fixture.native_task)
+    isolated_service(monkeypatch, qualification_connection())
+    path = managed.custody.directory / "initiative-native-qualification.json"
+    managed.custody.directory.mkdir(mode=0o700, parents=True)
+    if existing == "malformed":
+        path.write_text("{not json")
+        path.chmod(0o600)
+    elif existing == "open":
+        path.write_text("{}\n")
+        path.chmod(0o644)
+    elif existing == "symlink":
+        target = managed.custody.directory / "target"
+        target.write_text("{}\n")
+        target.chmod(0o600)
+        path.symlink_to(target)
+    else:
+        path.write_text(json.dumps({"schema_version": 2}))
+        path.chmod(0o600)
+    before = path.readlink() if path.is_symlink() else path.read_bytes()
+    mode = None if path.is_symlink() else stat.S_IMODE(path.stat().st_mode)
+    with pytest.raises(RuntimeError, match="native qualification is unavailable"):
+        helper.command_initiative_auto(helper.parser().parse_args(["initiative-auto", "qualify"]))
+    assert capsys.readouterr() == ("", "")
+    if path.is_symlink():
+        assert path.readlink() == before
+    else:
+        assert path.read_bytes() == before and stat.S_IMODE(path.stat().st_mode) == mode
+
+
+def test_failed_requalification_preserves_previous_valid_witness(launch, monkeypatch, capsys):
+    helper, fixture, _ = launch
+    managed = helper.ManagedInitiativeRuntime(fixture.native_task)
+    parser = helper.parser()
+    isolated_service(monkeypatch, qualification_connection())
+    helper.command_initiative_auto(parser.parse_args(["initiative-auto", "qualify"]))
+    capsys.readouterr()
+    path = managed.custody.directory / "initiative-native-qualification.json"
+    before = path.read_bytes()
+    monkeypatch.setattr(helper.ManagedInitiativeRuntime, "running_identities",
+                        lambda self: ("1" * 64, "2" * 64))
+    isolated_service(monkeypatch, ValueError("native_service_unavailable"))
+    with pytest.raises(RuntimeError, match="native qualification is unavailable"):
+        helper.command_initiative_auto(parser.parse_args(["initiative-auto", "qualify"]))
+    assert path.read_bytes() == before and stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
 @pytest.mark.parametrize("mode", [None, "draft_pr", "admin"])

@@ -30,6 +30,38 @@ def test_waiting_approval_cannot_change_manual_receipt(launch):
         helper.initiative_receipt(manifest, "waiting-slice")
 
 
+def test_explicit_auto_waiting_check_preserves_strict_default_and_manual_receipt(launch, capsys):
+    helper, fixture, _ = launch
+    manifest = fixture.repo / "docs/initiatives/test/MANIFEST.json"
+    original = json.loads(manifest.read_text())
+    waiting = deepcopy(original["slices"][0])
+    waiting.update(id="waiting-slice", depends_on=["slice-a"])
+    original["slices"].append(waiting)
+    group = next(group for group in original["release_groups"] if group["id"] == waiting["release_group"])
+    group["members"].append("waiting-slice")
+    manifest.write_text(json.dumps(original))
+
+    parser = helper.parser()
+    with pytest.raises(RuntimeError, match="dependency is not delivered: slice-a"):
+        helper.initiative_summary(manifest)
+    with pytest.raises(RuntimeError, match="dependency is not delivered: slice-a"):
+        helper.command_initiative_check(parser.parse_args(
+            ["initiative-check", "--manifest", str(manifest), "--json"]))
+    summary = helper.initiative_summary(manifest, auto_waiting=True)
+    assert summary["ready_slices"] == ["slice-a", "waiting-slice"]
+    helper.command_initiative_check(parser.parse_args(
+        ["initiative-check", "--auto-waiting", "--manifest", str(manifest), "--json"]))
+    assert json.loads(capsys.readouterr().out) == summary
+    with pytest.raises(RuntimeError, match="dependency is not delivered: slice-a"):
+        helper.initiative_receipt(manifest, "waiting-slice")
+
+    original["slices"][1]["requirements"] = ["INT-999"]
+    manifest.write_text(json.dumps(original))
+    with pytest.raises(RuntimeError, match="unknown material statement"):
+        helper.command_initiative_check(parser.parse_args(
+            ["initiative-check", "--auto-waiting", "--manifest", str(manifest), "--json"]))
+
+
 def test_auto_preflight_is_bound_and_does_not_consume_confirmation(launch, capsys):
     helper, fixture, _ = launch
     seen = []

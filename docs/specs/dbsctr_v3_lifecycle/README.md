@@ -90,7 +90,12 @@ private runtime recipe and installed qualification under common-Git custody.
 The recipe binds the authority checkout, manifest, named operator account,
 writer agent and committed applicability plan for each prepared Worktrunk
 checkout. The qualifier binds the running controller and writer source to
-the exact OpenCode v2 service.
+the exact OpenCode v2 service; `dbsctrctl initiative-auto qualify` records or
+atomically replaces that owner-only schema 1 witness without a recipe or grant.
+A source change invalidates the witness until requalification. For a reviewed
+Auto manifest with a ready slice waiting on an undelivered prerequisite,
+`dbsctrctl initiative-check --auto-waiting --manifest PATH --json` validates
+it explicitly; default checks and manual receipts stay strict.
 
 **Prepare an ordinary GitHub recipe offline.** In the enrolled checkout,
 prepare an owner-only (`0600`) JSON file outside version control. Example for
