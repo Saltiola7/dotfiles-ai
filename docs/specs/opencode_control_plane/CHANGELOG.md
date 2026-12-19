@@ -1,5 +1,35 @@
 # OpenCode Control Plane Changelog
 
+## COMMAND-PREFIX-GUARD-001 — Command prefix guard
+
+Every rule that starts at the command and asks now has a wildcard-led ask
+twin at the head of the global block, after the default allow and ahead of
+every refuse rule (71 new twins), so a prefix takes the command's verdict and
+never turns a refusal into a prompt. The six ask rules that already had a
+wildcard ask rule on `main` keep it where `main` has them, after the allow
+rules they override for carriers, so those carriers keep `main`'s verdict; no command becomes less strict, and carriers of the new ask twins may be asked or refused unless a later allow admits them. Every rule that refuses is followed
+directly by its own wildcard-led refuse twin: 38 in the global block, 5 in
+`general`, 55 in each builder markdown agent. A command run after assignments,
+a wrapper program or a chain of them, with its words copied inside `bash -c
+"…"`, or by a path-qualified command word now takes the command's own verdict
+or a stricter one in the Build family, `general` and the builders. `plan` and
+`swarm` own blocks are untouched and every verdict is as on `main`.
+
+Measured on the installed runtime's engine text, 2.5.1: 5,985 distinct
+prefixed commands allowed on `main` are all asked or refused now (1,227 per
+Build agent, 573 in `general`, 252 per builder); no verdict is less strict
+over prefixes, plain samples, the 36-read fixture and 630 carriers (92 changed
+in each Build agent, 29 in `general`, 15 in each builder, all stricter); no
+refuse becomes an ask; no plain command changes; 32 of 348 stock cases fail
+on `main` and all agree now (33 behavior cases, the 36-read fixture for six
+agents, the older 99). Accepted cost: the `rm` twin asks for `git rm --cached
+x` and `echo confirm done` in the Build family and `general`; in `general`
+and the builders the twin of `git *` refuses reads that quote the word, such
+as `grep -rn "git push" docs/`. A quoted command word stays allowed in the
+Build family. The same import marks nine merged slices `delivered` after the
+lifecycle observed their merges, and makes `linux-worker-rollout` depend on
+this slice.
+
 ## SWARM-PRIMARY-001 — Swarm primary, its Herdr home and six amendments
 
 Add a selectable `swarm` primary with Plan's shell rules in Plan's order,

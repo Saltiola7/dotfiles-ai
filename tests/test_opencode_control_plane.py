@@ -558,13 +558,21 @@ def test_global_read_allows_stand_beside_the_default_allow():
     rules = rendered_config()["permission"]["bash"]
     order = list(rules)
     assert order[0] == "*" and rules["*"] == "allow"
-    scans = [rule for rule in order[1:9] if "incident-scan" in rule or "review-history" in rule]
+    scans = [rule for rule, effect in rules.items() if effect == "allow" and ("incident-scan" in rule or rule.endswith("review-history*"))]
     assert len(scans) == 8 and all(rules[rule] == "allow" for rule in scans)
+    # The eight scan allows follow the ask twins and stand ahead of every refuse rule, so a refused
+    # command carrying a read's text stays refused and an allowed read carrying an ask's text stays allowed.
+    first_deny = min(i for i, (pattern, effect) in enumerate(rules.items()) if effect == "deny")
+    items = list(rules.items())
+    head_len = 1
+    while head_len < len(items) and items[head_len][1] == "ask" and items[head_len][0].startswith("*"):
+        head_len += 1
+    assert all(head_len <= order.index(rule) < first_deny for rule in scans)
     allowed = [rule for rule, effect in rules.items() if effect == "allow"]
     wildcard_allows = [rule for rule in allowed if rule.startswith("*")]
-    # The default allow and the two path-qualified scan forms are the only ones, and all stand first.
+    # The default allow and the two path-qualified scan forms are the only ones, and all stand ahead of every refuse rule.
     assert wildcard_allows == ["*", "*/dbsctrctl incident-scan*", "*/dbsctrctl review-history*"]
-    assert all(order.index(rule) < 9 for rule in wildcard_allows) and "wt list*" in allowed
+    assert all(order.index(rule) < first_deny for rule in wildcard_allows) and "wt list*" in allowed
     # A denied command carrying a read's text stays denied: these three denies follow the wt list allow.
     for deny in ("*dbsctrctl knowledge-export*", "*dbsctrctl history-source-*", "*dksctl *"):
         assert order.index("wt list*") < order.index(deny)
@@ -585,6 +593,58 @@ def test_read_allows_are_anchored_in_the_read_only_primaries():
         order = list(rules)
         assert order.index("*dbsctrctl *") < order.index("dbsctrctl status*")
         assert order.index("*wt *") < order.index("wt list*") < order.index("*wt *--config*")
+
+
+def test_ask_twins_stand_ahead_of_every_refuse_rule_and_refuse_twins_follow_theirs():
+    """A rule that starts at the command cannot see a prefix. Every rule that asks has a wildcard-led
+    ask twin at the head of the global block, ahead of every refuse rule, so a prefix takes the
+    command's verdict and never turns a refusal into a prompt. Every rule that refuses is followed
+    directly by its twin: in the global block, in general and in each builder markdown block.
+    plan and swarm carry no twins of their own."""
+    config = rendered_config()
+    rules = config["permission"]["bash"]
+    items = list(rules.items())
+    assert items[0] == ("*", "allow")
+    anchored_ask = [p for p, v in items if v == "ask" and not p.startswith("*")]
+    anchored_deny = [p for p, v in items if v == "deny" and not p.startswith("*")]
+    assert (len(anchored_ask), len(anchored_deny)) == (77, 38)
+    # Six anchored asks already had a wildcard ask rule on main. It stays where main has it, after the
+    # allow rules it overrides for carriers; moving one ahead of those allows admitted the carrier.
+    old_twins = ("*dbsctrctl improvement-forget*", "*dbsctrctl cycle-retire*", "*pm-jira*", "*pmctl jira publish*",
+                 "*pmctl jira reconcile*", "*pmctl sprint-review*")
+    assert all(rules[key] == "ask" for key in old_twins)
+    new_twins = [("*" + p, "ask") for p in anchored_ask if ("*" + p) not in old_twins]
+    assert len(new_twins) == 71 and items[1:1 + len(new_twins)] == new_twins
+    first_refuse = min(i for i, (p, v) in enumerate(items) if v == "deny")
+    first_anchored = min(i for i, (p, v) in enumerate(items) if not p.startswith("*"))
+    assert first_refuse > len(new_twins) and first_anchored > len(new_twins)
+    assert items.index(("wt list*", "allow")) > len(new_twins)
+    assert all(items.index((key, "ask")) > items.index(("wt list*", "allow")) for key in old_twins)
+    for key in ("*pm-jira*", "*pmctl jira publish*", "*pmctl jira reconcile*", "*pmctl sprint-review*"):
+        assert items.index((key, "ask")) > items.index(("gh pr list *", "allow"))
+    for index, (pattern, effect) in enumerate(items):
+        if effect == "deny" and not pattern.startswith("*"):
+            assert items[index + 1] == ("*" + pattern, effect), pattern
+    general = list(config["agent"]["general"]["permission"]["bash"].items())
+    assert [p for p, v in general if v in ("ask", "deny") and not p.startswith("*")] == [
+        "git *", "gh *", "chezmoi apply*", "dvc push*", "npm publish*"]
+    for index, (pattern, effect) in enumerate(general):
+        if effect in ("ask", "deny") and not pattern.startswith("*"):
+            assert general[index + 1] == ("*" + pattern, effect), pattern
+    for name, count in (("plan", 64), ("swarm", 66)):
+        block = config["agent"][name]["permission"]["bash"]
+        anchored = {p for p, v in block.items() if v in ("ask", "deny") and not p.startswith("*")}
+        assert len(block) == count and len(anchored) == 32, name
+        assert not {("*" + p) for p in anchored} & set(block), name
+    for name in ("builder-openai.md", "builder-vertex.md"):
+        rules = [match.groups() for match in (re.match(r'^    "([^"]+)": (allow|ask|deny)$', line)
+                                              for line in (OC / "agents" / name).read_text().splitlines()) if match]
+        assert rules[0] == ("*", "allow")
+        anchored = [(p, v) for p, v in rules if v in ("ask", "deny") and not p.startswith("*")]
+        assert len(anchored) == 55, name
+        for index, (pattern, effect) in enumerate(rules):
+            if effect in ("ask", "deny") and not pattern.startswith("*"):
+                assert rules[index + 1] == ("*" + pattern, effect), (name, pattern)
 
 
 def test_swarm_command_runs_open_once_and_grants_nothing():
