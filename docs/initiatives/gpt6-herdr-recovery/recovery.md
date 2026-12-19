@@ -251,3 +251,47 @@ outside the wrappers during a hold is no wrapper's behaviour.
 One Lifecycle writer owns the same Build paths, gates and verified-merge plan
 as the follow-ups above: tests first with a recorded red run, one draft PR to
 `main`, Session B's exact-head review and the operator's merge approval.
+
+
+## Recovery Helper Retirement
+
+The operator decided on 2026-12-18 to retire the recovery helper. Its
+original job went to HARNESS-HERDR-INDEPENDENCE on 2026-10-09, when ordinary
+OpenCode launches stopped consulting Herdr Host or invoking recovery pacing;
+what remained was the explicit restore of failed sessions, paced six seconds
+apart. The RHEL target already ignores `herdr-server-owner` and
+`herdr-opencode-restore` in `.chezmoiignore`, because stock Herdr resumes
+agents. On the Omarchy host the installed `opencode` wrapper never calls the
+helper, `herdr.service` starts `omarchy-herdr-server`, no unit, config or
+wrapper starts `herdr-server-owner`, and the helper has left no state: there
+is no `herdr` directory under the state root, no pacing lock or timestamp, no
+process and no journal line. Every pacing cycle above maintained a component
+that nothing starts.
+
+**Retirement of `session-recovery` · `shell_auth_startup` ·
+`recovery-helper-retirement` · INT-030, INT-031, INT-032.**
+
+**Build acceptance:**
+
+1. The helper `dot_local/bin/executable_herdr-opencode-restore`, its owner
+   script `dot_local/bin/executable_herdr-server-owner.tmpl` and
+   `tests/test_herdr_session_recovery.py` are removed from the tree, and so
+   are the tests in `tests/test_herdr_launchagent.py` and elsewhere that
+   drive them directly; every other test passes, among them those asserting
+   that the `opencode` wrapper never named the helper and that the RHEL
+   target never received the scripts.
+2. The knowledge-store source profiles and `.chezmoiignore` no longer name
+   the retired files; the startup README, `OPERATION.md` and the distribution
+   feature docs state the retirement and point to stock Herdr's own resume;
+   and the tickets and handoffs that record the helper's history stay.
+3. The dependent goes first: the reattach path of `swarm-home` (PR #501)
+   loads the helper as its restore owner and is removed in the slice that
+   owns `swarm-home`, before or with this one. Until it is, the helper stays.
+4. Installed copies on a host are removed in a separate operator-approved
+   step after the merge, with their preimages kept. No session is restarted.
+
+One Lifecycle writer owns the Build paths, gates and verified-merge plan as
+the follow-ups above: one draft PR to `main`, Session B's exact-head review
+and the operator's merge approval. A removal has no red run; the evidence is
+that the files are gone, that nothing left names them, and that the remaining
+suite passes.

@@ -65,6 +65,18 @@ new runtime topology. Interaction and state: required transition table in
 `recovery.md`. Schema: not_applicable here; `recovery.md` owns the persistence
 contract. Quantitative: not_applicable; no measured performance benefit claimed.
 
+## Recovery Helper Retirement
+
+The operator retired the recovery helper on 2026-12-18: ordinary launches
+stopped using it on 2026-10-09, the RHEL target already ignores both scripts
+because stock Herdr resumes agents, and nothing on the Omarchy host starts
+its remaining restore path. The `session-recovery` slice is recorded delivered
+and its statements are history; the `recovery-helper-retirement` slice removes
+the helper, its owner script, its tests and its contract once the one
+dependent, the reattach path of `swarm-home`, is cleared. The
+[retirement record](recovery.md#recovery-helper-retirement) carries the scope
+and the build acceptance.
+
 ## Readiness
 
 Source contracts are ready. Exact digest-bound slice approval follows typed Build
