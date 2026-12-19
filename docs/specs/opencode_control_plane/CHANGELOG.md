@@ -1,5 +1,24 @@
 # OpenCode Control Plane Changelog
 
+## SWARM-HOME-HELPER-RETIREMENT-001 — Remove restore-owner reattachment from swarm-home
+
+Remove the restore-owner companion resolution, dynamic import, state-root and
+owner manifest/lock handling, and `reattach` path from
+`dot_local/bin/executable_swarm-home`. Preserve the helper-location guard,
+absent-home open, one named launch, live-coordinator reuse, binding read-back
+and existing holds. A recorded home whose coordinator is no longer live now
+returns `status: held`, `reason: coordinator_missing` with exit 3, unchanged
+record and pane, no replacement start, no pane input and no recovery-owner
+call; an exact recorded session that is live again is still reused and
+verified. Existing records carrying legacy `state_root` remain readable and
+the field is ignored. Remove the real restore-owner fixture and dedicated
+owner-backed cases from `tests/test_swarm_home.py`; add missing-coordinator,
+manual-reuse, legacy-record and no-owner-dependency coverage. Update the
+swarm-primary specification and context README to the revised contract.
+Source-only verified merge; no deployment, service restart, host cleanup or
+rollout contract edit occurs here. The paired Linux rollout must pin the
+combined reviewed tree and amend its contract before live deployment.
+
 ## COMMAND-PREFIX-GUARD-001 — Command prefix guard
 
 Every rule that starts at the command and asks now has a wildcard-led ask
