@@ -52,6 +52,13 @@ pre-refresh head/generation in the final maintenance read before freshness,
 and refuses stale adoption on the no-refresh path too; feature spec, README and
 this entry match.
 
+Session B's third review of `c431aedf` confirmed both r2 state defects closed
+but found that the second same-pass archive append failed the real GitHub
+adapter's before-image validation because the controller reused the local
+pre-failure snapshot. The next gate commit re-reads the ledger after the
+failure commit before archiving, with a before-image-checking fixture covering
+failed checks and native rejection; feature spec and this entry match.
+
 Discovery import `132ca082` on `9f17dcef`; implementation and new coverage in
 the coordinator modules and the five named test modules. No exceptions or
 deployment; no shared CLI or policy-schema edit; no enrollment, producer

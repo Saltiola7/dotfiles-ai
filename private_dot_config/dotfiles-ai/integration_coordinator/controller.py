@@ -680,8 +680,9 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
         else:
             after = r.fail_maintenance(state, ticket.handle, failure_digest)
             head = commit(head, state, after, "maintenance_failure", ticket.handle)
-        archived = r.archive(after, ticket.handle)
-        head = commit(head, after, archived, "archive", ticket.handle)
+        head, current = _read(adapter, config, handles)
+        archived = r.archive(current, ticket.handle)
+        head = commit(head, current, archived, "archive", ticket.handle)
         return Report("failed", ticket.handle, head, detail)
 
     def block(head: str, state: r.RuntimeSnapshot, ticket: r.Ticket,

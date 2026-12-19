@@ -625,3 +625,48 @@ def test_refresh_only_final_freshness_refuses_moved_head_or_base_after_qualifica
     assert stored.state is r.State.FAILED and stored.freshness is None and stored.delivery is None
     assert adapter.state.target.active is None and adapter.state.tickets == ()
     assert adapter.refreshes == 0 and adapter.merges == 0
+
+
+class BeforeImageCheckingAdapter(LocalScheduler):
+    """Mirror the GitHub append before-image check so same-pass archives must re-read."""
+
+    @staticmethod
+    def _rows(state: r.RuntimeSnapshot) -> dict[str, bytes]:
+        rows = {"integration/v2/target.json": r.encode(state.target)}
+        rows.update({f"integration/v2/tickets/{row.handle}.json": r.encode(row) for row in state.tickets})
+        rows.update({f"integration/v2/obligations/{row.handle}.json": r.encode(row) for row in state.obligations})
+        rows.update({f"integration/v2/archive/tickets/{row.ticket.handle}.json": r.encode(row)
+                     for row in state.archives})
+        return rows
+
+    def append(self, request: r.AppendRequest) -> str:
+        assert request.expected_head == self.tip
+        persisted = self._rows(self.state)
+        before = self._rows(request.before)
+        if any(persisted.get(path) != image for path, image in before.items()):
+            raise c.Conflict("control_before_image_changed")
+        return super().append(request)
+
+
+@pytest.mark.parametrize("failure", ["failed_checks", "native_rejection"])
+def test_same_pass_terminal_failure_archive_passes_native_before_image_check(failure: str) -> None:
+    class Adapter(BeforeImageCheckingAdapter):
+        def refresh(self, ticket, reservation):
+            self.refreshes += 1
+            raise g.NativeRejection(digest(95))
+
+    adapter = Adapter()
+    selected, adapter, authority, ticket, obligation = refresh_only_harness(adapter)
+    if failure == "failed_checks":
+        adapter.fail = True
+    else:
+        adapter.stale_base = True
+    assert h.admit_initiative(selected, authority, adapter, ticket, obligation).status == "accepted"
+    report = h.advance_initiative(selected, authority, FakeHost(), adapter, obligation.handle)
+    assert report.status == "failed"
+    assert report.detail == ("native_checks_failed" if failure == "failed_checks" else "native_mutation_rejected")
+    stored = adapter.state.lookup_ticket(ticket.handle)
+    assert stored.state is r.State.FAILED and stored.reservation is None
+    assert adapter.state.tickets == () and adapter.state.target.active is None
+    assert any(entry.ticket.handle == ticket.handle and entry.ticket.state is r.State.FAILED
+               for entry in adapter.state.archives)
