@@ -672,12 +672,22 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
         if isinstance(host, OperatorAuthority):
             generation_fence = after.target.generation
         return result
+    def terminal_failure(head: str, state: r.RuntimeSnapshot, ticket: r.Ticket, failure_digest: str,
+                         detail: str, *, rejection: r.NoEffect | None = None) -> Report:
+        if rejection is not None:
+            after = r.record_maintenance_rejection(state, ticket.handle, ticket.generation, rejection, failure_digest)
+            head = commit(head, state, after, "maintenance_rejected", ticket.handle)
+        else:
+            after = r.fail_maintenance(state, ticket.handle, failure_digest)
+            head = commit(head, state, after, "maintenance_failure", ticket.handle)
+        archived = r.archive(after, ticket.handle)
+        head = commit(head, after, archived, "archive", ticket.handle)
+        return Report("failed", ticket.handle, head, detail)
+
     def block(head: str, state: r.RuntimeSnapshot, ticket: r.Ticket,
               failure_digest: str, detail: str) -> Report:
         if ticket.operation == "refresh_only":
-            after = r.fail_maintenance(state, ticket.handle, failure_digest)
-            updated = commit(head, state, after, "maintenance_failure", ticket.handle)
-            return Report("failed", ticket.handle, updated, detail)
+            return terminal_failure(head, state, ticket, failure_digest, detail)
         if ticket.state == r.State.QUEUED:
             after = r.park_queued(state, ticket.handle, failure_digest)
         else:
@@ -716,8 +726,9 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
             terminal = next((ticket for ticket in state.tickets if ticket.state in r.TERMINAL), None)
         first_view = False
         if terminal is not None:
-            after = r.archive(state, terminal.handle)
-            head = commit(head, state, after, "archive", terminal.handle)
+            if any(row.handle == terminal.handle for row in state.tickets):
+                after = r.archive(state, terminal.handle)
+                head = commit(head, state, after, "archive", terminal.handle)
             if terminal.state == r.State.DELIVERED:
                 return Report("delivered", terminal.handle, head)
             if terminal.state == r.State.FRESH:
@@ -780,9 +791,7 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
             failure = _hash({"kind": "native_source_changed_without_projection", "ticket": c.identity(ticket),
                              "native_head": pr.head, "native_base": pr.base})
             if ticket.operation == "refresh_only":
-                after = r.fail_maintenance(state, ticket.handle, failure)
-                head = commit(head, state, after, "maintenance_failure", ticket.handle)
-                return Report("failed", ticket.handle, head, "native_source_changed_without_projection")
+                return terminal_failure(head, state, ticket, failure, "native_source_changed_without_projection")
             after = r.record_failure(state, ticket.handle, ticket.generation, failure)
             head = commit(head, state, after, "source_changed", ticket.handle)
             return Report("repair_pending", ticket.handle, head, "native_source_changed_without_projection")
@@ -846,9 +855,7 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
                 return block(head, state, ticket, changed.failure_digest, "native_source_not_admissible")
             except g.FailedChecks as failure:
                 if ticket.operation == "refresh_only":
-                    after = r.fail_maintenance(state, ticket.handle, failure.failure_digest)
-                    head = commit(head, state, after, "maintenance_failure", ticket.handle)
-                    return Report("failed", ticket.handle, head, "native_checks_failed")
+                    return terminal_failure(head, state, ticket, failure.failure_digest, "native_checks_failed")
                 after = r.record_failure(state, ticket.handle, ticket.generation, failure.failure_digest)
                 head = commit(head, state, after, "failure", ticket.handle)
                 return Report("repair_pending", ticket.handle, head)
@@ -865,12 +872,32 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
                     failure = _hash({"kind": "native_delivery_requires_reconciliation",
                                      "ticket": c.identity(ticket), "native": asdict(latest)})
                     return block(head, state, ticket, failure, "native_delivery_requires_reconciliation")
+                if latest.head != ticket.current_head:
+                    failure = _hash({"kind": "native_source_changed_without_projection",
+                                     "ticket": c.identity(ticket), "native_head": latest.head,
+                                     "native_base": latest.base})
+                    return block(head, state, ticket, failure, "native_source_changed_without_projection")
+                if (latest.base != ticket.base or ticket.candidate is not None
+                        and not latest.merged and latest.merge_oid != ticket.candidate.tested_oid):
+                    assert config.check_plan is not None
+                    after = r.invalidate(state, ticket.handle, ticket.generation, latest.base,
+                                         config.check_plan.digest)
+                    commit(head, state, after, "invalidate", ticket.handle)
+                    continue
                 observed_state = "draft" if latest.draft else "ready"
                 if (ticket.refresh_adoption is None
                         or ticket.refresh_adoption.reviewed_state != observed_state):
                     failure = _hash({"kind": "refresh_adoption_review_state_changed",
                                      "ticket": c.identity(ticket), "reviewed_state": observed_state})
                     return block(head, state, ticket, failure, "refresh_adoption_review_state_changed")
+                adoption = ticket.refresh_adoption
+                if (adoption.observed_base != ticket.base
+                        or adoption.policy_digest != state.target.policy_digest
+                        or (not ticket.refresh_results and (
+                            adoption.generation != ticket.generation
+                            or adoption.expected_head != ticket.current_head))):
+                    failure = _hash({"kind": "refresh_adoption_changed", "ticket": c.identity(ticket)})
+                    return block(head, state, ticket, failure, "refresh_adoption_changed")
                 assert ticket.candidate is not None and ticket.base is not None
                 proof = r.FreshnessResult(
                     candidate_digest=c.identity(ticket.candidate),
@@ -900,9 +927,7 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
                     or adoption.generation != ticket.generation):
                 failure = _hash({"kind": "refresh_adoption_changed",
                                  "ticket": c.identity(ticket), "reviewed_state": observed_state})
-                after = r.fail_maintenance(state, ticket.handle, failure)
-                head = commit(head, state, after, "maintenance_failure", ticket.handle)
-                return Report("failed", ticket.handle, head, "refresh_adoption_changed")
+                return terminal_failure(head, state, ticket, failure, "refresh_adoption_changed")
         operation_id = _operation(host, state, kind, ticket.handle)
         retained = _hash({"source_head": ticket.source.head, "current_head": ticket.current_head}) if kind == "refresh" else None
         refs = tuple(sorted({f"refs/heads/{pr.head_ref}", f"refs/heads/{pr.base_ref}"}))
@@ -933,9 +958,8 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
                     and current.refresh_adoption.reviewed_state != ("draft" if fresh.draft else "ready")):
                 failure = _hash({"kind": "refresh_adoption_review_state_changed",
                                  "ticket": c.identity(current), "reviewed_state": "draft" if fresh.draft else "ready"})
-                result = r.fail_maintenance(fenced, current.handle, failure)
-                head = commit(head, fenced, result, "maintenance_failure", ticket.handle)
-                return Report("failed", ticket.handle, head, "refresh_adoption_review_state_changed")
+                return terminal_failure(head, fenced, current, failure, "refresh_adoption_review_state_changed",
+                                        rejection=no_effect)
             if (fresh is not None and not fresh.merged and fresh.head == current.current_head
                     and (fresh.base != current.base or current.candidate is not None
                          and fresh.merge_oid != current.candidate.tested_oid)):
@@ -945,9 +969,8 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
                 commit(head, fenced, result, "native_rejection_reprepare", ticket.handle)
                 continue
             if current.operation == "refresh_only":
-                result = r.fail_maintenance(fenced, current.handle, no_effect.receipt_digest)
-                head = commit(head, fenced, result, "maintenance_failure", ticket.handle)
-                return Report("failed", ticket.handle, head, "native_mutation_rejected")
+                return terminal_failure(head, fenced, current, no_effect.receipt_digest,
+                                        "native_mutation_rejected", rejection=no_effect)
             result = r.record_rejection(fenced, current.handle, current.generation, no_effect)
             head = commit(head, fenced, result, "native_rejection", ticket.handle)
             return Report("repair_pending", ticket.handle, head, "native_mutation_rejected")

@@ -804,13 +804,13 @@ def initiative_transition(request: r.AppendRequest) -> tuple[str, r.Ticket, r.Ob
         if action.kind not in {"claim", "bind_projection", "bind_candidate", "invalidate", "failure",
                                "park_queued", "reserve_native", "uncertain", "no_effect", "native_rejected",
                                "no_effect_reprepare", "projection", "delivery", "freshness",
-                               "maintenance_failed", "archive"}:
+                               "maintenance_failed", "maintenance_rejected", "archive"}:
             raise c.Unavailable("initiative_local_operation_unqualified")
         handle = action.args[0]
         assert isinstance(handle, str)
         ticket = request.before.ticket(handle)
         obligation = request.before.obligation(ticket.obligation_handle)
-        if action.kind == "maintenance_failed" and ticket.operation != "refresh_only":
+        if action.kind in {"maintenance_failed", "maintenance_rejected"} and ticket.operation != "refresh_only":
             raise c.Unavailable("initiative_local_operation_unqualified")
         if action.kind == "reserve_native":
             kind = action.args[2]

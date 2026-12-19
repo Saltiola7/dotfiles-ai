@@ -460,6 +460,9 @@ def test_local_refresh_only_revalidates_reviewed_state_after_claim_and_failure_i
     stored = adapter.state.lookup_ticket(ticket.handle)
     assert stored.state is r.State.FAILED and stored.delivery is None and stored.freshness is None
     assert adapter.refreshes == 0 and adapter.merges == 0
+    assert adapter.state.tickets == ()
+    assert any(entry.ticket.handle == ticket.handle and entry.ticket.state is r.State.FAILED
+               for entry in adapter.state.archives)
     archived = h.advance_initiative(selected, authority, FakeHost(), adapter, obligation.handle)
     assert archived.status == "failed"
     assert adapter.state.target.active is None
@@ -476,6 +479,7 @@ def test_local_refresh_only_failed_checks_report_terminal_failure_without_deadlo
     stored = adapter.state.lookup_ticket(ticket.handle)
     assert stored.state is r.State.FAILED and stored.delivery is None
     assert adapter.state.target.active is None and adapter.merges == 0 and adapter.refreshes == 0
+    assert adapter.state.tickets == ()
     archived = h.advance_initiative(selected, authority, FakeHost(), adapter, obligation.handle)
     assert archived.status == "failed"
 
@@ -518,3 +522,106 @@ def test_draft_refresh_only_native_rejection_reprepares_through_maintenance_read
     stored = adapter.state.lookup_ticket(ticket.handle)
     assert stored.generation == 2 and stored.base == oid(901) and stored.state is r.State.FAILED
     assert adapter.refreshes == 1 and adapter.merges == 0
+
+
+def refresh_only_harness(adapter):
+    selected = local_refresh_config()
+    assert selected.enrollment is not None
+    adapter.enrollment = selected.enrollment
+    adapter.state = replace(adapter.state, target=replace(adapter.state.target,
+                                                          policy_digest=selected.enrollment.policy_digest))
+    ticket = replace(requested(), operation="refresh_only", guarded_refresh=False)
+    ticket = replace(ticket, refresh_adoption=refresh_adoption(ticket, selected, reviewed_state="ready"))
+    obligation = r.Obligation(ticket.obligation_handle, ticket.handle, digest(77))
+    authority = h.OperatorAuthority(r.OperatorInvocation(5, handle(900), digest(81), digest(82)),
+                                    digest(83), ticket.handle, 1, refresh_right=True)
+    return selected, adapter, authority, ticket, obligation
+
+
+def test_direct_refresh_only_native_rejection_terminates_failed_and_clears_reservation() -> None:
+    class RejectingAdapter(LocalScheduler):
+        def refresh(self, ticket, reservation):
+            self.refreshes += 1
+            raise g.NativeRejection(digest(95))
+
+    selected, adapter, authority, ticket, obligation = refresh_only_harness(RejectingAdapter())
+    adapter.stale_base = True
+    assert h.admit_initiative(selected, authority, adapter, ticket, obligation).status == "accepted"
+    report = h.advance_initiative(selected, authority, FakeHost(), adapter, obligation.handle)
+    assert report.status == "failed" and report.detail == "native_mutation_rejected"
+    stored = adapter.state.lookup_ticket(ticket.handle)
+    assert stored.state is r.State.FAILED and stored.reservation is None and stored.freshness is None
+    assert stored.failure_digest is not None and stored.reconciliations
+    assert adapter.state.target.active is None and adapter.state.tickets == ()
+    assert adapter.refreshes == 1 and adapter.merges == 0
+
+
+def test_refresh_only_review_mismatch_during_rejection_terminates_failed() -> None:
+    class DraftFlipAfterRejection(LocalScheduler):
+        def __init__(self):
+            super().__init__()
+            self.rejected = False
+
+        def observe_maintenance(self, number):
+            facts = super().observe_maintenance(number)
+            return replace(facts, draft=True) if self.rejected else facts
+
+        def refresh(self, ticket, reservation):
+            self.refreshes += 1
+            self.rejected = True
+            raise g.NativeRejection(digest(95))
+
+    selected, adapter, authority, ticket, obligation = refresh_only_harness(DraftFlipAfterRejection())
+    adapter.stale_base = True
+    assert h.admit_initiative(selected, authority, adapter, ticket, obligation).status == "accepted"
+    report = h.advance_initiative(selected, authority, FakeHost(), adapter, obligation.handle)
+    assert report.status == "failed" and report.detail == "refresh_adoption_review_state_changed"
+    stored = adapter.state.lookup_ticket(ticket.handle)
+    assert stored.state is r.State.FAILED and stored.reservation is None
+    assert adapter.state.target.active is None and adapter.state.tickets == ()
+    assert adapter.refreshes == 1 and adapter.merges == 0
+
+
+class MovingMaintenanceAdapter(LocalScheduler):
+    def __init__(self, move: str, *, no_refresh: bool = False):
+        super().__init__()
+        self.move = move
+        self.no_refresh = no_refresh
+        self.after_qualify = False
+
+    def maintenance_qualify(self, candidate, pr_number):
+        result = super().maintenance_qualify(candidate, pr_number)
+        self.after_qualify = True
+        return result
+
+    def observe_maintenance(self, number):
+        facts = super().observe_maintenance(number)
+        if self.after_qualify:
+            if self.move == "head":
+                return replace(facts, head=oid(150))
+            if self.move == "base":
+                return replace(facts, base=oid(901))
+        return facts
+
+    def get(self, path):
+        if self.after_qualify and self.move == "base" and self.no_refresh and path.startswith("compare/"):
+            return {"merge_base_commit": {"sha": oid(901)}}
+        return super().get(path)
+
+
+@pytest.mark.parametrize(("move", "no_refresh", "detail"), [
+    ("head", False, "native_source_changed_without_projection"),
+    ("base", False, "refresh_adoption_changed"),
+    ("base", True, "refresh_adoption_changed"),
+])
+def test_refresh_only_final_freshness_refuses_moved_head_or_base_after_qualification(
+        move: str, no_refresh: bool, detail: str) -> None:
+    adapter = MovingMaintenanceAdapter(move, no_refresh=no_refresh)
+    selected, adapter, authority, ticket, obligation = refresh_only_harness(adapter)
+    assert h.admit_initiative(selected, authority, adapter, ticket, obligation).status == "accepted"
+    report = h.advance_initiative(selected, authority, FakeHost(), adapter, obligation.handle)
+    assert report.status == "failed" and report.detail == detail
+    stored = adapter.state.lookup_ticket(ticket.handle)
+    assert stored.state is r.State.FAILED and stored.freshness is None and stored.delivery is None
+    assert adapter.state.target.active is None and adapter.state.tickets == ()
+    assert adapter.refreshes == 0 and adapter.merges == 0

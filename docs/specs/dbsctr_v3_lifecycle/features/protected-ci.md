@@ -30,8 +30,8 @@ Discovery approval or subscription never supplies either.
 | A new supervised or draft plan names the refresh operation | A refresh-only ticket is admitted | The ticket carries `operation = "refresh_only"` (explicit; the default is `"merge"`) and `operation_version = 1`; it never carries admin delivery or a predecessor, and it can never reserve merge or record delivery. |
 | Any refresh-only ticket is admitted | Admission runs without source-bound adoption | Refused (`refresh_adoption_required`), independent of which prior tickets are loaded: the bounded ledger custody cannot prove a PR is new across other archives. With explicit `RefreshAdoption` binding PR identity, reviewed draft/ready state, original source digest, expected head, observed base, policy digest and one reservation generation, admission and the single refresh reservation accept it; mismatches refuse (`refresh_adoption_changed`). |
 | A refresh-only ticket is admitted, queued, claimed, retried, restarted or finishing | The native maintenance read observes a different draft/ready state than `RefreshAdoption.reviewed_state` | Refused with a failure result (`refresh_adoption_review_state_changed`); it never completes fresh or stores the mismatched reviewed state. Admission, claim, each active step, before a refresh reservation, before the native refresh call and before recording freshness check the native draft flag; a changed observed base or generation before the reservation also refuses (`refresh_adoption_changed`). |
-| A refresh-only ticket reaches qualification | Required checks pass | The ticket records a `FreshnessResult` (candidate, qualification, head, base, plan, policy, generation, receipt) and the terminal `fresh` state with no delivery and no merge reservation. Pending checks wait. |
-| A refresh-only turn fails checks, is natively rejected or loses source permission | The failure is reported | The turn records a terminal `failed` state with a failure digest and no delivery, freshness, qualification or reservation, releases its queue/active custody and is archivable (`fail_maintenance`); `record_failure`, `park_queued` and `validation_repair` refuse refresh-only tickets so they cannot deadlock in repair states. A native rejection observes the maintenance read; if a moved base makes the adoption stale, the fresh eligibility check refuses rather than adopting silently. |
+| A refresh-only ticket reaches qualification | Required checks pass and the final maintenance read matches the candidate | The final read rechecks the native head and base/candidate tested merge oid; a moved head terminates failed, and a moved base or tested oid invalidates and requalifies (or refuses a stale adoption). The read also rechecks the reviewed state and adoption binding (observed base, policy, and expected head/generation before any refresh). Only then does the ticket record a `FreshnessResult` (candidate, qualification, head, base, plan, policy, generation, receipt) and the terminal `fresh` state with no delivery and no merge reservation. Pending checks wait. |
+| A refresh-only turn fails checks, is natively rejected or loses source permission | The failure is reported | The turn records a terminal `failed` state with a failure digest and no delivery, freshness, qualification or reservation, releases its queue/active custody, and is archived in the same controller pass (`fail_maintenance` when unreserved; `record_maintenance_rejection` atomically resolves the refresh reservation for a definite native rejection). `record_failure`, `park_queued` and `validation_repair` refuse refresh-only tickets so they cannot deadlock in repair states. Native rejection recovery observes the maintenance read; if a moved base makes the adoption stale, the fresh eligibility check refuses rather than adopting silently. |
 | A refresh-only ticket reaches the GitHub adapter | Merge or delivery is requested | The adapter refuses before any native call (`refresh_only_never_merges`); the merge route keeps its open-draft refusal. |
 | A maintenance read is used | The PR is an open draft | `observe_maintenance` returns the exact facts including draft state while `observe_pr` still refuses drafts. Maintenance projection, candidate and qualification require the maintenance-specific adapter methods (no fallback to merge-route methods); native rejection recovery uses the same read; local native effects hold the private initiative guard for one exact request (`refresh`). |
 | Two sessions demand one exact candidate and obligation | Both request execution and a recorded existing decision is supplied | The same deterministic `ci_demand_digest` identifies one demand; `converge_ci_execution` returns an existing decision and refuses a competing run/job/attempt/executor/ref (`ci_execution_owner_exists`), so an observed run is not preempted. A late result is accepted only for its original candidate expectation and refused for the new one. Durable execution-owner storage and concurrent first-claim arbitration belong to the CI producer boundary outside this slice. |
@@ -55,11 +55,17 @@ Discovery approval or subscription never supplies either.
   source digest, expected head, observed base, policy digest and generation;
   the reservation rechecks the binding against the one reservation generation.
 - **Freshness and failure results.** `record_freshness` accepts only a bound
-  qualification and candidate for a refresh-only ticket in qualification, sets
-  terminal `fresh` and clears the active slot. `fail_maintenance` sets terminal
-  `failed` with a failure digest, removes the ticket from any queue and clears
-  the active slot; it refuses merge tickets, and repair transitions refuse
-  refresh-only tickets. `record_delivery` and `reserve_native(kind="merge")`
+  qualification and candidate for a refresh-only ticket in qualification, after
+  the controller's final maintenance read confirms the current head/base and
+  candidate tested merge oid and the reviewed/adoption binding, sets terminal
+  `fresh` and clears the active slot. `fail_maintenance` sets terminal `failed`
+  with a failure digest, removes the ticket from any queue and clears the active
+  slot (unreserved failures); `record_maintenance_rejection` atomically resolves
+  a matching refresh reservation with its definite no-effect proof and sets the
+  same terminal `failed` state. Both refuse merge tickets, and repair
+  transitions refuse refresh-only tickets. The controller archives a terminal
+  refresh-only failure in the same pass, and already archived terminal results
+  are handled idempotently. `record_delivery` and `reserve_native(kind="merge")`
   refuse refresh-only tickets.
 - **Shared exclusion.** `Target.exclusions` holds non-overlapping
   `ExclusionClaim` values keyed by owner digest, repository and sorted unique
@@ -109,8 +115,12 @@ transports only:
    permission with zero native effects, and idempotent admission.
 5. Reviewed state is revalidated after claim at the active step and before
    freshness; failed checks and native rejections terminate in terminal
-   `failed`, release custody and archive; draft refresh-only native rejection
-   uses the maintenance read and reaches reprepare generation 2.
+   `failed`, release custody and archive in the same controller pass; direct
+   refresh-only native rejection and review-mismatch rejection both clear the
+   reservation and archive; draft refresh-only native rejection uses the
+   maintenance read and reaches reprepare generation 2; final freshness refuses
+   a moved head, refuses a moved base or stale adoption binding in both the
+   refresh-requiring and no-refresh paths, and never records stale freshness.
 6. Refresh-only never reserves merge or records delivery; freshness/failure
    binding; operation right defaults off; legacy decode defaults; unknown
    versions.

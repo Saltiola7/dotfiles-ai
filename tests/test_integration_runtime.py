@@ -840,3 +840,20 @@ def test_refresh_only_failure_is_terminal_and_archivable() -> None:
         r.record_failure(preparing, handle(1), 1, digest(80))
     with pytest.raises(c.Conflict, match="maintenance_failure_required"):
         r.park_queued(queued, handle(1), digest(81))
+
+
+def test_maintenance_rejection_clears_reservation_and_terminates_failed() -> None:
+    preparing = refresh_only_preparing()
+    reserved = r.reserve_native(preparing, handle(1), 1, "refresh", "a" * 32, invocation(1),
+                                retention_digest=digest(30), exclusion_refs=("refs/heads/task",))
+    reservation = reserved.ticket(handle(1)).reservation
+    assert reservation is not None
+    proof = r.NoEffect("a" * 32, invocation(1), reservation.subject_digest, digest(95))
+    failed = r.record_maintenance_rejection(reserved, handle(1), 1, proof, digest(96))
+    ticket = failed.ticket(handle(1))
+    assert ticket.state is r.State.FAILED and ticket.reservation is None
+    assert ticket.reconciliations == (proof,) and ticket.failure_digest == digest(96)
+    assert failed.target.active is None
+    with pytest.raises(c.Conflict, match="mutation_unresolved"):
+        r.fail_maintenance(reserved, handle(1), digest(97))
+    assert r.archive(failed, handle(1)).lookup_ticket(handle(1)).state is r.State.FAILED

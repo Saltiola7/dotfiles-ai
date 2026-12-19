@@ -39,6 +39,19 @@ rechecked after claim). All are fixed in the follow-up gate commit with
 regression tests; review also confirmed the shared-exclusion boundary and
 maintenance draft read.
 
+Session B's second review of `31a88205` confirmed the authority, adoption and
+maintenance closures and found two remaining P2 defects: direct refresh-only
+native rejection after a reservation raised `mutation_unresolved` instead of
+terminating failed, and the final freshness read ignored a moved head, base or
+tested merge oid. The next gate commit adds `record_maintenance_rejection` to
+resolve a definite rejection and its refresh reservation into terminal failed
+with the proof retained, archives terminal refresh-only failures in the same
+controller pass with idempotent archived-terminal handling, rechecks observed
+head/base/candidate and the adopted reviewed state, observed base, policy and
+pre-refresh head/generation in the final maintenance read before freshness,
+and refuses stale adoption on the no-refresh path too; feature spec, README and
+this entry match.
+
 Discovery import `132ca082` on `9f17dcef`; implementation and new coverage in
 the coordinator modules and the five named test modules. No exceptions or
 deployment; no shared CLI or policy-schema edit; no enrollment, producer

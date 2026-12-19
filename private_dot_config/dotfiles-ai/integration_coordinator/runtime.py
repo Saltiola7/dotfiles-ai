@@ -1113,7 +1113,7 @@ def record_freshness(state: RuntimeSnapshot, handle: str, generation: int, proof
 
 
 def fail_maintenance(state: RuntimeSnapshot, handle: str, failure_digest: str) -> RuntimeSnapshot:
-    """Terminate a refresh-only turn with a reported failure and release its custody."""
+    """Terminate an unreserved refresh-only turn with a reported failure."""
     c._digest(failure_digest)
     ticket = state.ticket(handle)
     if ticket.operation != "refresh_only":
@@ -1127,6 +1127,21 @@ def fail_maintenance(state: RuntimeSnapshot, handle: str, failure_digest: str) -
                     ticket=replace(ticket, state=State.FAILED, failure_digest=failure_digest,
                                    qualification=None, reservation=None),
                     target=replace(state.target, active=active, queue=queue))
+
+
+def record_maintenance_rejection(state: RuntimeSnapshot, handle: str, generation: int, proof: NoEffect,
+                                 failure_digest: str) -> RuntimeSnapshot:
+    """Resolve one definite refresh-only rejection and terminate it as failed."""
+    c._require(type(proof) is NoEffect)
+    c._digest(failure_digest)
+    ticket, reservation = _reserved(state, handle, generation, proof.operation_id, proof.invocation, proof.subject_digest)
+    if ticket.operation != "refresh_only" or reservation.kind != "refresh" or ticket.state not in ACTIVE:
+        raise Conflict("maintenance_failure_binding")
+    return _changed(state, "maintenance_rejected", (handle, generation, proof, failure_digest),
+                    ticket=replace(ticket, state=State.FAILED, failure_digest=failure_digest,
+                                   reservation=None, qualification=None,
+                                   reconciliations=(*ticket.reconciliations, proof)),
+                    target=replace(state.target, active=None))
 
 
 def original_to_landed(ticket: Ticket) -> tuple[c.CommitPair, ...]:
@@ -1334,6 +1349,10 @@ def _replay(before: RuntimeSnapshot, action: _Action) -> RuntimeSnapshot:
     if kind == "maintenance_failed":
         c._require(len(a) == 2, "transition_shape")
         return fail_maintenance(before, _argument(a, 0, str), _argument(a, 1, str))
+    if kind == "maintenance_rejected":
+        c._require(len(a) == 4, "transition_shape")
+        return record_maintenance_rejection(before, _argument(a, 0, str), _argument(a, 1, int),
+                                             _argument(a, 2, NoEffect), _argument(a, 3, str))
     if kind == "uncertain":
         c._require(len(a) == 3, "transition_shape")
         return mark_uncertain(before, _argument(a, 0, str), _argument(a, 1, int), _argument(a, 2, str))
