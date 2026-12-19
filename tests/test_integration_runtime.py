@@ -632,8 +632,18 @@ def test_validation_repair_never_clears_unknown_reservation_or_imposes_lifetime_
     assert (after.obligation(old.obligation_handle).repair_count, after.obligation(old.obligation_handle).revision_count) == (10001, 10002)
 
 
+def refresh_only_adoption(ticket: r.Ticket) -> r.RefreshAdoption:
+    return r.RefreshAdoption(ticket.source.pr_number, "ready", c.identity(ticket.source),
+                             ticket.source.head, oid(900), digest(2), 1)
+
+
+def refresh_only_ticket() -> r.Ticket:
+    base = replace(requested(), operation="refresh_only", guarded_refresh=False)
+    return replace(base, refresh_adoption=refresh_only_adoption(base))
+
+
 def refresh_only_preparing() -> r.RuntimeSnapshot:
-    ticket = replace(requested(), operation="refresh_only", guarded_refresh=False)
+    ticket = refresh_only_ticket()
     state = r.admit_authenticated(empty(), ticket, r.Obligation(ticket.obligation_handle, ticket.handle, digest(6)),
                                   admission(ticket))
     return r.claim(state, handle(1), oid(900), digest(7))
@@ -760,25 +770,25 @@ def test_refresh_operation_right_defaults_off_and_existing_pr_needs_source_bound
     with pytest.raises(c.Invalid, match="refresh_only_scope"):
         replace(base, operation="refresh_only", delivery_mode="admin")
     fresh = replace(requested(), operation="refresh_only", guarded_refresh=False)
-    state = r.admit_authenticated(empty(), fresh, r.Obligation(fresh.obligation_handle, fresh.handle, digest(6)), admission(fresh))
-    assert state.ticket(handle(1)).operation == "refresh_only"
+    with pytest.raises(c.Conflict, match="refresh_adoption_required"):
+        r.admit_authenticated(empty(), fresh, r.Obligation(fresh.obligation_handle, fresh.handle, digest(6)), admission(fresh))
+    adoption = r.RefreshAdoption(fresh.source.pr_number, "ready", c.identity(fresh.source),
+                                 fresh.source.head, oid(900), digest(2), 1)
+    adopted = replace(fresh, refresh_adoption=adoption)
+    state = r.admit_authenticated(empty(), adopted, r.Obligation(adopted.obligation_handle, adopted.handle, digest(6)), admission(adopted))
+    assert state.ticket(handle(1)).operation == "refresh_only" and state.ticket(handle(1)).refresh_adoption == adoption
     existing = r.reject_queued(r.admit_authenticated(empty(), base,
         r.Obligation(base.obligation_handle, base.handle, digest(6)), admission(base)), handle(1), digest(91))
-    second = replace(fresh, handle=handle(2), obligation_handle=handle(102))
+    second = replace(adopted, handle=handle(2), obligation_handle=handle(102))
     second_obligation = r.Obligation(second.obligation_handle, second.handle, digest(66))
-    with pytest.raises(c.Conflict, match="refresh_adoption_required"):
-        r.admit_authenticated(existing, second, second_obligation, admission(second))
-    adoption = r.RefreshAdoption(second.source.pr_number, "ready", c.identity(second.source),
-                                 second.source.head, oid(900), digest(2), 1)
-    adopted = replace(second, refresh_adoption=adoption)
-    accepted = r.admit_authenticated(existing, adopted, second_obligation, admission(adopted))
+    accepted = r.admit_authenticated(existing, second, second_obligation, admission(second))
     assert accepted.lookup_ticket(handle(2)).refresh_adoption == adoption
     with pytest.raises(c.Invalid, match="refresh_adoption_binding"):
         replace(base, refresh_adoption=adoption)
-    single = r.admit_authenticated(empty(), adopted, second_obligation, admission(adopted))
+    single = r.admit_authenticated(empty(), second, second_obligation, admission(second))
     claimed = r.claim(single, handle(2), oid(900), digest(7))
     for changed in (replace(adoption, generation=2), replace(adoption, observed_base=oid(901))):
-        altered = replace(adopted, refresh_adoption=changed)
+        altered = replace(second, refresh_adoption=changed)
         altered_state = r.claim(r.admit_authenticated(empty(), altered, second_obligation, admission(altered)),
                                 handle(2), oid(900), digest(7))
         with pytest.raises(c.Conflict, match="refresh_adoption_changed"):
@@ -808,3 +818,25 @@ def test_new_runtime_fields_default_for_legacy_records_and_reject_unknown_shape(
     del encoded["reservation"]["refs"]
     decoded = r.decode("ticket", c._canonical(encoded))
     assert decoded.reservation is not None and decoded.reservation.refs == []
+
+
+def test_refresh_only_failure_is_terminal_and_archivable() -> None:
+    state = refresh_only_qualified()
+    failed = r.fail_maintenance(state, handle(1), digest(77))
+    ticket = failed.ticket(handle(1))
+    assert ticket.state is r.State.FAILED and ticket.failure_digest == digest(77)
+    assert failed.target.active is None
+    archived = r.archive(failed, handle(1))
+    assert archived.lookup_ticket(handle(1)).state is r.State.FAILED
+    queued = r.admit_authenticated(empty(), refresh_only_ticket(),
+                                   r.Obligation(refresh_only_ticket().obligation_handle, handle(1), digest(6)),
+                                   admission(refresh_only_ticket()))
+    queued_failed = r.fail_maintenance(queued, handle(1), digest(78))
+    assert queued_failed.target.queue == () and queued_failed.ticket(handle(1)).state is r.State.FAILED
+    with pytest.raises(c.Conflict, match="maintenance_failure_binding"):
+        r.fail_maintenance(qualified(), handle(1), digest(79))
+    preparing = refresh_only_preparing()
+    with pytest.raises(c.Conflict, match="maintenance_failure_required"):
+        r.record_failure(preparing, handle(1), 1, digest(80))
+    with pytest.raises(c.Conflict, match="maintenance_failure_required"):
+        r.park_queued(queued, handle(1), digest(81))

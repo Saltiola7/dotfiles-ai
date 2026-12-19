@@ -4364,8 +4364,10 @@ The [protected CI feature](features/protected-ci.md) implements the
 [protected-ci contract](../../initiatives/native-slice-builders/PROTECTED-CI.md):
 shared exclusion at the existing reservation boundary for every eligible caller
 and freeze claims, guarded refresh on the local Initiative route, the
-refresh-only turn under an explicit refresh operation right and source-bound
-adoption, and the typed exact-candidate CI consumer boundary. Controlled
-transports only; enrollment, the producer adapter, Dagger execution and host
-activation remain separate. The landing and Dagger pins are rechecked before
-Build and before merge.
+refresh-only turn under an explicit policy/local-authority refresh right and
+mandatory source-bound adoption, terminal fresh or failed maintenance results,
+draft/ready revalidation across the turn, and the typed exact-candidate CI
+consumer boundary. Controlled transports only; enrollment, the producer
+adapter, Dagger execution, a production freeze caller, durable execution-owner
+storage and host activation remain separate. The landing and Dagger pins are
+rechecked before Build and before merge.

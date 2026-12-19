@@ -8,18 +8,36 @@ caller (hosted merge and refresh, local Initiative and refresh-only turns): a
 reservation carries its full-ref domain, a freeze claim excludes overlapping or
 unknown-visibility effects in both orders, provably disjoint refs are allowed,
 and the exclusion is revalidated before the native call and on the final fence.
-A refresh-only ticket carries a new explicit operation right (default off,
-operation version 1) bound through one reservation; an existing PR requires
-explicit source-bound `RefreshAdoption` binding PR identity, reviewed
-draft/ready state, original source, expected head, observed base, policy and
-generation. The local Initiative route admits guarded refresh and the
-refresh-only turn; the maintenance read keeps open drafts readable while the
-merge route keeps its draft refusal. The refresh-only turn completes in a new
-terminal `fresh` state with a `FreshnessResult`, never a merge reservation or
-delivery. The typed `ExactCandidateDecision` consumer boundary refuses stale
-bases and candidates, late results, unreadable evidence, preemption of an
-existing run, other or reference executor runs, reused inputs and unknown
-versions.
+The refresh operation right is bound to policy/local authority: optional
+`HostedConfig.refresh_right` (default off, omitted when false to preserve legacy
+policy digests), `OperatorAuthority.refresh_right` forwarded from the policy by
+the operator, and the `LocalClient.submit` check; hosted refresh-only requires
+the policy right, and local guarded refresh or refresh-only requires both policy
+and authority rights. Every refresh-only ticket carries explicit source-bound
+`RefreshAdoption` binding PR identity, reviewed draft/ready state, original
+source, expected head, observed base, policy and one reservation generation;
+the adopted draft/ready state is rechecked at admission, claim, active steps,
+before the refresh reservation, at the native refresh call and before freshness.
+The local Initiative route admits guarded refresh and the refresh-only turn;
+maintenance reads keep open drafts readable while the merge route keeps its
+draft refusal, and maintenance-specific projection/qualification methods are
+required without fallback. The refresh-only turn completes in terminal `fresh`
+with a `FreshnessResult` or terminal `failed` with a failure digest (releasing
+custody so repair states cannot deadlock), never a merge reservation, delivery
+or inclusion; native rejection recovery uses the maintenance read. The typed
+`ExactCandidateDecision` consumer boundary refuses stale bases and candidates,
+late results, unreadable evidence, preemption of a supplied existing run, other
+or reference executor runs, reused inputs, changed producers and unknown
+versions; durable execution-owner storage and a production producer call path
+remain outside this slice.
+
+Session B's first review of `0c7f2833` found one P1 (missing authority binding
+for refresh-only and local guarded refresh) and four P2 defects (adoption
+bypass through unloaded archives, repair-state deadlock for failed refresh-only
+tickets, merge-route read in native rejection recovery, reviewed state not
+rechecked after claim). All are fixed in the follow-up gate commit with
+regression tests; review also confirmed the shared-exclusion boundary and
+maintenance draft read.
 
 Discovery import `132ca082` on `9f17dcef`; implementation and new coverage in
 the coordinator modules and the five named test modules. No exceptions or

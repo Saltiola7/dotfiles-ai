@@ -224,14 +224,15 @@ def resume(client: OperatorClient, store: l.Custody, binding: TaskBinding,
     if store.revoked(status.obligation.grant_digest):
         raise c.Unavailable("operator_grant_revoked")
     authority = _invocation(store, binding, enrollment, actor, status, obligation_digest,
-                            head, expected_generation)
+                            head, expected_generation, refresh_right=config.refresh_right)
     current = Status(head, ticket, view.obligation(binding.obligation_handle))
     return h.advance(config, authority, OperationCustody(client, store, binding, config, current), native,
                      (expected_handle, binding.obligation_handle))
 
 
 def _invocation(store: l.Custody, binding: TaskBinding, enrollment: g.Enrollment, actor: int,
-                status: Status, obligation_digest: str, head: str, generation: int) -> h.OperatorAuthority:
+                status: Status, obligation_digest: str, head: str, generation: int,
+                *, refresh_right: bool = False) -> h.OperatorAuthority:
     ticket = status.ticket
     record: dict[str, object] = {"obligation_digest": obligation_digest, "grant_digest": status.obligation.grant_digest,
         "original_task_digest": binding.original_task_digest, "task_custody_digest": _task_custody(binding),
@@ -244,7 +245,7 @@ def _invocation(store: l.Custody, binding: TaskBinding, enrollment: g.Enrollment
     invocation = r.OperatorInvocation(actor, l.hex_value(record["invocation_id"], tuple(range(16, 65))),
                                       custody_digest, l.hex_value(record["scope_digest"]))
     return h.OperatorAuthority(invocation, _hash({"custody": custody_digest, "ledger_head": head}),
-                               ticket.handle, generation)
+                               ticket.handle, generation, refresh_right)
 
 
 def initiative_tick(client: OperatorClient, store: l.Custody, binding: TaskBinding,
@@ -276,7 +277,8 @@ def initiative_tick(client: OperatorClient, store: l.Custody, binding: TaskBindi
     status = observed or Status(head, requested, obligation)
     digest, _ = _private_scope(store, binding, status)
     if observed is None:
-        authority = _invocation(store, binding, enrollment, actor, status, digest, head, target.generation + 1)
+        authority = _invocation(store, binding, enrollment, actor, status, digest, head, target.generation + 1,
+                                refresh_right=config.refresh_right)
         before_admission()
         return h.admit_initiative(config, authority, native, requested, obligation)
     if status.ticket.state in r.TERMINAL:
@@ -289,6 +291,7 @@ def initiative_tick(client: OperatorClient, store: l.Custody, binding: TaskBindi
         generation = target.generation
     else:
         return h.Report("waiting", requested.handle, head, "initiative_local_ticket_parked")
-    authority = _invocation(store, binding, enrollment, actor, status, digest, head, generation)
+    authority = _invocation(store, binding, enrollment, actor, status, digest, head, generation,
+                            refresh_right=config.refresh_right)
     return h.advance_initiative(config, authority, OperationCustody(client, store, binding, config, status),
                                 native, obligation.handle)

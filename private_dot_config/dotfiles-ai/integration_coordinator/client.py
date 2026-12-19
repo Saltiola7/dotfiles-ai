@@ -202,6 +202,7 @@ class LocalClient:
                 or ticket.obligation_handle != obligation.handle
                 or repair is None and ticket.state != r.State.REQUESTED
                 or ticket.guarded_refresh and not self.guarded_refresh
+                or ticket.operation == "refresh_only" and not config.refresh_right
                 or ticket.delivery_mode == "admin" and not config.enrollment.review_exception):
             raise c.Conflict("source_request_binding")
         try:

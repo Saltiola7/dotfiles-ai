@@ -181,3 +181,17 @@ def test_source_bound_adoption_binds_existing_pr_reviewed_state_and_generation(
                                 reviewed_state="ready", generation=4)
     with pytest.raises(c.Invalid, match="refresh_adoption_state"):
         o.source_bound_adoption(status, reviewed_state="merged", generation=4)
+
+
+def test_operator_authority_forwards_the_policy_refresh_right(
+        setup: tuple[Local, l.Custody, o.TaskBinding]) -> None:
+    client, store, binding = setup
+    status = client.status(handle(1), binding.obligation_handle)
+    assert status is not None
+    cfg = config()
+    assert cfg.enrollment is not None
+    plain = o._invocation(store, binding, cfg.enrollment, 5, status, digest(11), client.adapter.tip, 1)
+    assert plain.refresh_right is False
+    allowed = o._invocation(store, binding, cfg.enrollment, 5, status, digest(11), client.adapter.tip, 1,
+                            refresh_right=True)
+    assert allowed.refresh_right is True

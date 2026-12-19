@@ -803,12 +803,15 @@ def initiative_transition(request: r.AppendRequest) -> tuple[str, r.Ticket, r.Ob
     else:
         if action.kind not in {"claim", "bind_projection", "bind_candidate", "invalidate", "failure",
                                "park_queued", "reserve_native", "uncertain", "no_effect", "native_rejected",
-                               "no_effect_reprepare", "projection", "delivery", "freshness", "archive"}:
+                               "no_effect_reprepare", "projection", "delivery", "freshness",
+                               "maintenance_failed", "archive"}:
             raise c.Unavailable("initiative_local_operation_unqualified")
         handle = action.args[0]
         assert isinstance(handle, str)
         ticket = request.before.ticket(handle)
         obligation = request.before.obligation(ticket.obligation_handle)
+        if action.kind == "maintenance_failed" and ticket.operation != "refresh_only":
+            raise c.Unavailable("initiative_local_operation_unqualified")
         if action.kind == "reserve_native":
             kind = action.args[2]
             if (kind not in {"merge", "refresh"} or not isinstance(action.args[4], r.OperatorInvocation)
@@ -1757,6 +1760,13 @@ class GitHub:
                     raise c.Unavailable("initiative_local_operation_unqualified")
                 native = (self.observe_maintenance(ticket.source.pr_number) if ticket.operation == "refresh_only"
                           else self.observe_pr(ticket.source.pr_number))
+                if ticket.operation == "refresh_only":
+                    adoption = ticket.refresh_adoption
+                    if adoption is None:
+                        raise c.Unavailable("refresh_adoption_required")
+                    if adoption.reviewed_state != ("draft" if native.draft else "ready"):
+                        raise NativeRejection(_hash({"reservation": c.identity(reservation),
+                            "reason": "refresh_adoption_review_state_changed"}))
                 if native.merged or native.head != reservation.expected_head or native.base != reservation.expected_base:
                     raise NativeRejection(_hash({"reservation": c.identity(reservation), "reason": "native_refresh_guard_changed"}))
                 # A native conflict is only a conservative refusal before any request.

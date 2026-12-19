@@ -19,6 +19,34 @@ def local_config() -> h.HostedConfig:
     return replace(selected, enrollment=replace(selected.enrollment, policy_digest=h.policy_identity(selected)))
 
 
+def local_refresh_config() -> h.HostedConfig:
+    selected = replace(config(), initiative_local=True, refresh_right=True)
+    assert selected.enrollment is not None
+    return replace(selected, enrollment=replace(selected.enrollment, policy_digest=h.policy_identity(selected)))
+
+
+def refresh_adoption(ticket: r.Ticket, selected: h.HostedConfig, *, reviewed_state: str = "ready",
+                     observed_base: str | None = None, generation: int = 1) -> r.RefreshAdoption:
+    assert selected.enrollment is not None
+    return r.RefreshAdoption(ticket.source.pr_number, reviewed_state, c.identity(ticket.source),
+                             ticket.source.head, observed_base or oid(900),
+                             selected.enrollment.policy_digest, generation)
+
+
+def test_refresh_right_policy_is_digest_bound_and_default_off() -> None:
+    legacy = config()
+    local = local_config()
+    refresh = local_refresh_config()
+    assert "refresh_right" not in h._config_data(legacy) and "refresh_right" not in h._config_data(local)
+    assert h._config_data(refresh)["refresh_right"] is True
+    assert h.policy_identity(refresh) != h.policy_identity(local)
+    assert h.parse_config(c._canonical(h._config_data(refresh))) == refresh
+    changed = h._config_data(refresh)
+    changed["refresh_right"] = False
+    with pytest.raises(c.Invalid):
+        h.parse_config(c._canonical(changed))
+
+
 def test_local_enrollment_is_digest_bound_and_old_shape_stays_unchanged() -> None:
     legacy = config()
     local = local_config()
@@ -215,6 +243,20 @@ def local_subject() -> tuple[h.HostedConfig, LocalScheduler, h.OperatorAuthority
     return selected, adapter, authority, ticket, obligation
 
 
+def refresh_subject() -> tuple[h.HostedConfig, LocalScheduler, h.OperatorAuthority, r.Ticket, r.Obligation]:
+    selected = local_refresh_config()
+    assert selected.enrollment is not None
+    adapter = LocalScheduler()
+    adapter.enrollment = selected.enrollment
+    adapter.state = replace(adapter.state, target=replace(adapter.state.target,
+                                                          policy_digest=selected.enrollment.policy_digest))
+    ticket = replace(requested(), guarded_refresh=False)
+    obligation = r.Obligation(ticket.obligation_handle, ticket.handle, digest(77))
+    authority = h.OperatorAuthority(r.OperatorInvocation(5, handle(900), digest(81), digest(82)),
+                                    digest(83), ticket.handle, 1, refresh_right=True)
+    return selected, adapter, authority, ticket, obligation
+
+
 def test_local_admission_and_scoped_advance_share_protected_scheduler() -> None:
     selected, adapter, authority, ticket, obligation = local_subject()
     assert h.admit_initiative(selected, authority, adapter, ticket, obligation).status == "accepted"
@@ -290,7 +332,9 @@ def test_local_refresh_guard_holds_one_exact_native_request(operation) -> None:
     ticket = state.ticket("1" * 32)
     assert ticket.reservation is not None
     if operation == "refresh_only":
-        ticket = replace(ticket, operation="refresh_only", guarded_refresh=False)
+        adoption = r.RefreshAdoption(ticket.source.pr_number, "ready", c.identity(ticket.source),
+                                     ticket.source.head, oid(1), "d" * 64, 1)
+        ticket = replace(ticket, operation="refresh_only", guarded_refresh=False, refresh_adoption=adoption)
         state = replace(state, tickets=(ticket,))
     api = LocalRefreshGitHub(state)
     transport = RefreshTransport(api)
@@ -304,7 +348,7 @@ def test_local_refresh_guard_holds_one_exact_native_request(operation) -> None:
 
 
 def test_local_guarded_refresh_route_refreshes_stale_ticket_then_merges() -> None:
-    selected, adapter, authority, ticket, obligation = local_subject()
+    selected, adapter, authority, ticket, obligation = refresh_subject()
     ticket = replace(ticket, guarded_refresh=True)
     assert h.admit_initiative(selected, authority, adapter, ticket, obligation).status == "accepted"
     adapter.stale_base = True
@@ -318,9 +362,12 @@ def test_local_guarded_refresh_route_refreshes_stale_ticket_then_merges() -> Non
 
 
 def test_local_refresh_only_turn_completes_fresh_with_zero_merge_reservations() -> None:
-    selected, adapter, authority, ticket, obligation = local_subject()
-    ticket = replace(ticket, operation="refresh_only", guarded_refresh=False)
+    selected, adapter, authority, ticket, obligation = refresh_subject()
+    ticket = replace(ticket, operation="refresh_only", guarded_refresh=False,
+                     refresh_adoption=refresh_adoption(ticket, selected))
     assert h.admit_initiative(selected, authority, adapter, ticket, obligation).status == "accepted"
+    assert h.admit_initiative(selected, authority, adapter, ticket, obligation).status == "accepted"
+    assert len(adapter.writes) == 1
     adapter.stale_base = True
     report = h.advance_initiative(selected, authority, FakeHost(), adapter, obligation.handle)
     assert report.status == "fresh"
@@ -336,6 +383,25 @@ def test_local_refresh_only_turn_completes_fresh_with_zero_merge_reservations() 
     assert loaded.lookup_ticket(ticket.handle).state is r.State.FRESH
 
 
+def test_local_refresh_right_requires_policy_and_authority_binding() -> None:
+    selected, adapter, authority, ticket, obligation = local_subject()
+    adoption = refresh_adoption(ticket, local_refresh_config())
+    refresh_only = replace(ticket, operation="refresh_only", guarded_refresh=False, refresh_adoption=adoption)
+    for candidate in (refresh_only, replace(ticket, guarded_refresh=True)):
+        with pytest.raises((c.Unavailable, c.Conflict), match="refresh_operation_not_authorized"):
+            h.admit_initiative(selected, authority, adapter, candidate, obligation)
+        with pytest.raises((c.Unavailable, c.Conflict), match="refresh_operation_not_authorized"):
+            h.admit_initiative(selected, replace(authority, expected_generation=1, refresh_right=True),
+                               adapter, candidate, obligation)
+    assert adapter.writes == [] and adapter.refreshes == 0 and adapter.merges == 0
+    selected, adapter, authority, ticket, obligation = refresh_subject()
+    adopted = replace(ticket, operation="refresh_only", guarded_refresh=False,
+                      refresh_adoption=refresh_adoption(ticket, selected))
+    with pytest.raises(c.Unavailable, match="refresh_operation_not_authorized"):
+        h.admit_initiative(selected, replace(authority, refresh_right=False), adapter, adopted, obligation)
+    assert adapter.writes == []
+
+
 def test_absent_or_revoked_refresh_permission_produces_no_native_write() -> None:
     selected, adapter, authority, ticket, obligation = local_subject()
     assert h.admit_initiative(selected, authority, adapter, ticket, obligation).status == "accepted"
@@ -343,8 +409,9 @@ def test_absent_or_revoked_refresh_permission_produces_no_native_write() -> None
     report = h.advance_initiative(selected, authority, FakeHost(), adapter, obligation.handle)
     assert (report.status, report.detail) == ("repair_pending", "task_refresh_not_authorized")
     assert adapter.refreshes == 0 and adapter.merges == 0
-    selected, adapter, authority, ticket, obligation = local_subject()
-    ticket = replace(ticket, operation="refresh_only", guarded_refresh=False)
+    selected, adapter, authority, ticket, obligation = refresh_subject()
+    ticket = replace(ticket, operation="refresh_only", guarded_refresh=False,
+                     refresh_adoption=refresh_adoption(ticket, selected))
     assert h.admit_initiative(selected, authority, adapter, ticket, obligation).status == "accepted"
     adapter.stale_base = True
     adapter.initiative_guard = Guard(False)
@@ -355,7 +422,7 @@ def test_absent_or_revoked_refresh_permission_produces_no_native_write() -> None
 
 
 def test_local_refresh_only_existing_pr_requires_source_bound_adoption() -> None:
-    selected, adapter, authority, first, obligation = local_subject()
+    selected, adapter, authority, first, obligation = refresh_subject()
     admission = c.Admission(c.identity(first.source), first.requester_digest,
                             selected.enrollment.policy_digest, digest(4))
     state = r.reject_queued(r.admit_authenticated(adapter.state, first, obligation, admission),
@@ -368,8 +435,7 @@ def test_local_refresh_only_existing_pr_requires_source_bound_adoption() -> None
     with pytest.raises(c.Conflict, match="refresh_adoption_required"):
         h.admit_initiative(selected, subject, adapter, second, second_obligation)
     assert adapter.writes == []
-    adoption = r.RefreshAdoption(second.source.pr_number, "ready", c.identity(second.source),
-                                 second.source.head, oid(900), selected.enrollment.policy_digest, 1)
+    adoption = refresh_adoption(second, selected)
     mismatch = replace(second, refresh_adoption=replace(adoption, reviewed_state="draft"))
     with pytest.raises(c.Conflict, match="refresh_adoption_changed"):
         h.admit_initiative(selected, subject, adapter, mismatch, second_obligation)
@@ -377,3 +443,78 @@ def test_local_refresh_only_existing_pr_requires_source_bound_adoption() -> None
     adopted = replace(second, refresh_adoption=adoption)
     assert h.admit_initiative(selected, subject, adapter, adopted, second_obligation).status == "accepted"
     assert len(adapter.writes) == 1
+
+
+def test_local_refresh_only_revalidates_reviewed_state_after_claim_and_failure_is_terminal() -> None:
+    selected, adapter, authority, ticket, obligation = refresh_subject()
+    ticket = replace(ticket, operation="refresh_only", guarded_refresh=False,
+                     refresh_adoption=refresh_adoption(ticket, selected))
+    assert h.admit_initiative(selected, authority, adapter, ticket, obligation).status == "accepted"
+    adapter.pending = True
+    assert h.advance_initiative(selected, authority, FakeHost(), adapter, obligation.handle).status == "waiting"
+    assert adapter.state.ticket(ticket.handle).generation == 1
+    adapter.pending = False
+    adapter.draft = True
+    report = h.advance_initiative(selected, authority, FakeHost(), adapter, obligation.handle)
+    assert report.status == "failed" and report.detail == "refresh_adoption_review_state_changed"
+    stored = adapter.state.lookup_ticket(ticket.handle)
+    assert stored.state is r.State.FAILED and stored.delivery is None and stored.freshness is None
+    assert adapter.refreshes == 0 and adapter.merges == 0
+    archived = h.advance_initiative(selected, authority, FakeHost(), adapter, obligation.handle)
+    assert archived.status == "failed"
+    assert adapter.state.target.active is None
+
+
+def test_local_refresh_only_failed_checks_report_terminal_failure_without_deadlock() -> None:
+    selected, adapter, authority, ticket, obligation = refresh_subject()
+    ticket = replace(ticket, operation="refresh_only", guarded_refresh=False,
+                     refresh_adoption=refresh_adoption(ticket, selected))
+    assert h.admit_initiative(selected, authority, adapter, ticket, obligation).status == "accepted"
+    adapter.fail = True
+    report = h.advance_initiative(selected, authority, FakeHost(), adapter, obligation.handle)
+    assert report.status == "failed" and report.detail == "native_checks_failed"
+    stored = adapter.state.lookup_ticket(ticket.handle)
+    assert stored.state is r.State.FAILED and stored.delivery is None
+    assert adapter.state.target.active is None and adapter.merges == 0 and adapter.refreshes == 0
+    archived = h.advance_initiative(selected, authority, FakeHost(), adapter, obligation.handle)
+    assert archived.status == "failed"
+
+
+def test_draft_refresh_only_native_rejection_reprepares_through_maintenance_read() -> None:
+    class DraftRejectingAdapter(LocalScheduler):
+        def __init__(self):
+            super().__init__()
+            self.rejected = False
+
+        def observe_maintenance(self, number):
+            return g.MaintenanceFacts(number, "PR_node", self.head, oid(901) if self.rejected else oid(900),
+                                      "task", "main", self.landed if self.merged else self.tested,
+                                      self.merged, "2026-01-01T00:00:00Z" if self.merged else None, self.draft)
+
+        def observe_pr(self, number):
+            raise AssertionError("draft refresh-only must use the maintenance read")
+
+        def refresh(self, ticket, reservation):
+            self.refreshes += 1
+            self.rejected = True
+            raise g.NativeRejection(digest(95))
+
+    selected = local_refresh_config()
+    assert selected.enrollment is not None
+    adapter = DraftRejectingAdapter()
+    adapter.enrollment = selected.enrollment
+    adapter.draft = True
+    adapter.state = replace(adapter.state, target=replace(adapter.state.target,
+                                                          policy_digest=selected.enrollment.policy_digest))
+    adapter.stale_base = True
+    ticket = replace(requested(), operation="refresh_only", guarded_refresh=False)
+    ticket = replace(ticket, refresh_adoption=refresh_adoption(ticket, selected, reviewed_state="draft"))
+    obligation = r.Obligation(ticket.obligation_handle, ticket.handle, digest(77))
+    authority = h.OperatorAuthority(r.OperatorInvocation(5, handle(900), digest(81), digest(82)),
+                                    digest(83), ticket.handle, 1, refresh_right=True)
+    assert h.admit_initiative(selected, authority, adapter, ticket, obligation).status == "accepted"
+    report = h.advance_initiative(selected, authority, FakeHost(), adapter, obligation.handle)
+    assert report.status == "failed" and report.detail == "refresh_adoption_changed"
+    stored = adapter.state.lookup_ticket(ticket.handle)
+    assert stored.generation == 2 and stored.base == oid(901) and stored.state is r.State.FAILED
+    assert adapter.refreshes == 1 and adapter.merges == 0

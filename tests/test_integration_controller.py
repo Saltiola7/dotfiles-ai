@@ -50,6 +50,21 @@ def policy_digest() -> str:
     return enrollment.policy_digest
 
 
+def refresh_config() -> h.HostedConfig:
+    selected = replace(config(), refresh_right=True)
+    assert selected.enrollment is not None
+    return replace(selected, enrollment=replace(selected.enrollment, policy_digest=h.policy_identity(selected)))
+
+
+def refresh_adapter(selected: h.HostedConfig):
+    assert selected.enrollment is not None
+    adapter = FakeAdapter()
+    adapter.enrollment = selected.enrollment
+    adapter.state = replace(adapter.state, target=replace(adapter.state.target,
+                                                         policy_digest=selected.enrollment.policy_digest))
+    return adapter
+
+
 def context() -> h.HostContext:
     return h.HostContext("example/repo", 1000, 1, "workflow_dispatch", "refs/heads/main", oid(500), oid(701), "example/shared")
 
@@ -183,9 +198,11 @@ class FakeAdapter:
         raise c.Ambiguous("native_request_not_proved_terminal")
 
 
-def run(adapter: FakeAdapter, host: FakeHost | None = None, raw: bytes | None = None) -> h.Report:
+def run(adapter: FakeAdapter, host: FakeHost | None = None, raw: bytes | None = None, *,
+        selected: h.HostedConfig | None = None) -> h.Report:
     chosen = host or FakeHost()
-    return h.run(config(), context, lambda: chosen, lambda: adapter, lambda: envelope() if raw is None else raw)
+    return h.run(selected or config(), context, lambda: chosen, lambda: adapter,
+                 lambda: envelope() if raw is None else raw)
 
 
 def test_disabled_returns_before_context_input_credentials_git_or_provider() -> None:
@@ -861,13 +878,29 @@ def test_validation_repair_archived_duplicate_does_not_resurrect_after_newer_chi
     assert adapter.state.obligation(child.obligation_handle) == index
 
 
+def refresh_only_envelope(ticket: r.Ticket, selected: h.HostedConfig) -> bytes:
+    assert selected.enrollment is not None
+    return json.dumps({"schema_version": 2, "policy_digest": selected.enrollment.policy_digest,
+                       "ticket": asdict(ticket),
+                       "obligation": asdict(r.Obligation(ticket.obligation_handle, ticket.handle, digest(6)))}).encode()
+
+
+def hosted_refresh_ticket(selected: h.HostedConfig, *, adopt: bool = True) -> r.Ticket:
+    assert selected.enrollment is not None
+    base = replace(requested(), operation="refresh_only", guarded_refresh=False)
+    if not adopt:
+        return base
+    adoption = r.RefreshAdoption(base.source.pr_number, "ready", c.identity(base.source),
+                                 base.source.head, oid(900), selected.enrollment.policy_digest, 1)
+    return replace(base, refresh_adoption=adoption)
+
+
 def test_hosted_dispatch_refresh_only_completes_fresh_without_merge_or_delivery() -> None:
-    adapter = FakeAdapter()
+    selected = refresh_config()
+    adapter = refresh_adapter(selected)
     adapter.stale_base = True
-    ticket = replace(requested(), operation="refresh_only", guarded_refresh=False)
-    raw = json.dumps({"schema_version": 2, "policy_digest": policy_digest(), "ticket": asdict(ticket),
-                      "obligation": asdict(r.Obligation(ticket.obligation_handle, ticket.handle, digest(6)))}).encode()
-    report = run(adapter, raw=raw)
+    ticket = hosted_refresh_ticket(selected)
+    report = run(adapter, raw=refresh_only_envelope(ticket, selected), selected=selected)
     assert report.status == "fresh" and report.handle == handle(1)
     assert adapter.refreshes == 1 and adapter.merges == 0
     stored = adapter.state.lookup_ticket(handle(1))
@@ -878,6 +911,19 @@ def test_hosted_dispatch_refresh_only_completes_fresh_without_merge_or_delivery(
     assert kinds == ["refresh"]
     for write in adapter.writes:
         assert all(row.reservation is None or row.reservation.kind == "refresh" for row in write.state.tickets)
+
+
+def test_hosted_refresh_only_requires_policy_refresh_right_and_adoption() -> None:
+    selected = refresh_config()
+    adapter = refresh_adapter(selected)
+    ticket = hosted_refresh_ticket(selected)
+    with pytest.raises(c.Unavailable, match="refresh_operation_not_authorized"):
+        run(adapter, raw=refresh_only_envelope(ticket, config()))
+    assert adapter.writes == [] and adapter.refreshes == 0 and adapter.merges == 0
+    missing = hosted_refresh_ticket(selected, adopt=False)
+    with pytest.raises(c.Conflict, match="refresh_adoption_required"):
+        run(adapter, raw=refresh_only_envelope(missing, selected), selected=selected)
+    assert adapter.writes == [] and adapter.refreshes == 0 and adapter.merges == 0
 
 
 class ExclusionInjectingAdapter(FakeAdapter):

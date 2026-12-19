@@ -335,11 +335,12 @@ class State(StrEnum):
     REPAIR_PENDING = "repair_pending"
     DELIVERED = "delivered"
     FRESH = "fresh"
+    FAILED = "failed"
     REJECTED = "rejected"
     SUPERSEDED = "superseded"
 
 
-TERMINAL = frozenset({State.DELIVERED, State.FRESH, State.REJECTED, State.SUPERSEDED})
+TERMINAL = frozenset({State.DELIVERED, State.FRESH, State.FAILED, State.REJECTED, State.SUPERSEDED})
 ACTIVE = frozenset({State.PREPARING, State.QUALIFYING, State.AWAITING_OPERATOR, State.MUTATION_UNCERTAIN})
 
 
@@ -499,6 +500,10 @@ class Ticket:
                        and self.freshness.generation == self.generation, "freshness_binding")
         else:
             c._require(self.freshness is None, "freshness_state")
+        if self.state == State.FAILED:
+            c._require(self.operation == "refresh_only" and self.failure_digest is not None
+                       and self.delivery is None and self.reservation is None
+                       and self.qualification is None and self.freshness is None, "maintenance_failure_binding")
         if self.state == State.REQUESTED:
             c._require(self.sequence is None and self.generation == 0 and self.base is None
                        and self.plan_digest is None and self.candidate is None and self.qualification is None
@@ -519,7 +524,7 @@ class Ticket:
             c._require(self.reservation is not None)
         if self.state not in ACTIVE and self.state not in {State.DELIVERED, State.FRESH}:
             c._require(self.reservation is None and self.qualification is None)
-        if self.state in {State.REPAIR_PENDING, State.REJECTED}:
+        if self.state in {State.REPAIR_PENDING, State.REJECTED, State.FAILED}:
             c._require(self.failure_digest is not None)
         c._size(self)
 
@@ -746,17 +751,18 @@ def admit_authenticated(state: RuntimeSnapshot, ticket: Ticket, obligation: Obli
         if (ticket.delivery_mode != "ordinary" or ticket.predecessor is not None
                 or obligation.repair_count != 0 or obligation.repair_owner is not None):
             raise Conflict("refresh_only_scope")
+        adoption = ticket.refresh_adoption
+        if adoption is None:
+            # Every refresh-only ticket carries explicit source-bound adoption: the
+            # bounded ledger custody cannot prove a PR is new across other archives.
+            raise Conflict("refresh_adoption_required")
+        if adoption.policy_digest != state.target.policy_digest:
+            raise Conflict("refresh_adoption_policy_changed")
         existing = [value for value in (*state.tickets, *(entry.ticket for entry in state.archives))
                     if value.source.repository == ticket.source.repository
                     and value.source.pr_number == ticket.source.pr_number]
-        adoption = ticket.refresh_adoption
-        if adoption is not None:
-            if adoption.policy_digest != state.target.policy_digest:
-                raise Conflict("refresh_adoption_policy_changed")
-            if existing and adoption.source_digest not in {identity(value.source) for value in existing}:
-                raise Conflict("refresh_adoption_source_changed")
-        elif existing:
-            raise Conflict("refresh_adoption_required")
+        if existing and adoption.source_digest not in {identity(value.source) for value in existing}:
+            raise Conflict("refresh_adoption_source_changed")
     for value in (*state.tickets, *(entry.ticket for entry in state.archives)):
         if value.handle == ticket.handle:
             if (value.source, value.requester_digest, value.obligation_handle, value.delivery_mode,
@@ -894,8 +900,10 @@ def reserve_native(state: RuntimeSnapshot, handle: str, generation: int, kind: s
         if (ticket.state != State.PREPARING or qualification is not None or retention_digest is None
                 or not (ticket.guarded_refresh or ticket.operation == "refresh_only")):
             raise Conflict("refresh_binding")
-        if ticket.refresh_adoption is not None:
+        if ticket.operation == "refresh_only":
             adoption = ticket.refresh_adoption
+            if adoption is None:
+                raise Conflict("refresh_adoption_required")
             if (adoption.pr_number != ticket.source.pr_number
                     or adoption.source_digest != identity(ticket.source)
                     or adoption.expected_head != ticket.current_head
@@ -1054,6 +1062,8 @@ def invalidate(state: RuntimeSnapshot, handle: str, generation: int, base: str, 
 
 def record_failure(state: RuntimeSnapshot, handle: str, generation: int, failure_digest: str) -> RuntimeSnapshot:
     ticket = _active(state, handle, generation)
+    if ticket.operation == "refresh_only":
+        raise Conflict("maintenance_failure_required")
     _unreserved(ticket)
     return _changed(state, "failure", (handle, generation, failure_digest),
         ticket=replace(ticket, state=State.REPAIR_PENDING, qualification=None, failure_digest=failure_digest),
@@ -1102,6 +1112,23 @@ def record_freshness(state: RuntimeSnapshot, handle: str, generation: int, proof
                     target=replace(state.target, active=None))
 
 
+def fail_maintenance(state: RuntimeSnapshot, handle: str, failure_digest: str) -> RuntimeSnapshot:
+    """Terminate a refresh-only turn with a reported failure and release its custody."""
+    c._digest(failure_digest)
+    ticket = state.ticket(handle)
+    if ticket.operation != "refresh_only":
+        raise Conflict("maintenance_failure_binding")
+    if ticket.state in TERMINAL:
+        raise Conflict("maintenance_failure_binding")
+    _unreserved(ticket)
+    queue = tuple(value for value in state.target.queue if value != handle)
+    active = None if state.target.active == handle else state.target.active
+    return _changed(state, "maintenance_failed", (handle, failure_digest),
+                    ticket=replace(ticket, state=State.FAILED, failure_digest=failure_digest,
+                                   qualification=None, reservation=None),
+                    target=replace(state.target, active=active, queue=queue))
+
+
 def original_to_landed(ticket: Ticket) -> tuple[c.CommitPair, ...]:
     if ticket.delivery is None or ticket.projection is None:
         raise Conflict("delivery_missing")
@@ -1114,6 +1141,8 @@ def park_queued(state: RuntimeSnapshot, handle: str, failure_digest: str) -> Run
     ticket = state.ticket(handle)
     if ticket.state != State.QUEUED:
         raise Conflict("parking_state")
+    if ticket.operation == "refresh_only":
+        raise Conflict("maintenance_failure_required")
     _unreserved(ticket)
     return _changed(state, "park_queued", (handle, failure_digest),
         ticket=replace(ticket, state=State.REPAIR_PENDING, failure_digest=failure_digest),
@@ -1191,6 +1220,8 @@ def validation_repair(state: RuntimeSnapshot, request: ValidationRepair, expecte
     if (expected.handle != actual.handle or expected.grant_digest != actual.grant_digest
             or old.generation != request.expected_generation or old.failure_digest != request.failure_digest):
         raise Conflict("validation_repair_predecessor_changed")
+    if old.operation == "refresh_only":
+        raise Conflict("refresh_only_not_repairable")
     handle = validation_repair_handle(request)
     accepted = next((ticket for ticket in (*state.tickets, *(row.ticket for row in state.archives))
                      if ticket.handle == handle), None)
@@ -1300,6 +1331,9 @@ def _replay(before: RuntimeSnapshot, action: _Action) -> RuntimeSnapshot:
         c._require(len(a) == 4, "transition_shape")
         return record_freshness(before, _argument(a, 0, str), _argument(a, 1, int), _argument(a, 2, FreshnessResult),
                                 _argument(a, 3, c.Qualification))
+    if kind == "maintenance_failed":
+        c._require(len(a) == 2, "transition_shape")
+        return fail_maintenance(before, _argument(a, 0, str), _argument(a, 1, str))
     if kind == "uncertain":
         c._require(len(a) == 3, "transition_shape")
         return mark_uncertain(before, _argument(a, 0, str), _argument(a, 1, int), _argument(a, 2, str))

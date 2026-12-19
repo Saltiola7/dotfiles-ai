@@ -1335,7 +1335,9 @@ def test_observe_maintenance_reads_drafts_while_merge_route_keeps_refusal() -> N
 
 def test_refresh_only_ticket_cannot_reach_github_merge_even_with_forged_merge_reservation() -> None:
     api = QualifiedGitHub(); source = source_series()
-    ticket = r.Ticket("1" * 32, "2" * 32, source, "3" * 64, operation="refresh_only", guarded_refresh=False)
+    adoption = r.RefreshAdoption(source.pr_number, "ready", c.identity(source), source.head, oid(1), "d" * 64, 1)
+    ticket = r.Ticket("1" * 32, "2" * 32, source, "3" * 64, operation="refresh_only",
+                      guarded_refresh=False, refresh_adoption=adoption)
     state = r.RuntimeSnapshot(r.Target("example/repo", "main", oid(900), "d" * 64), (), ())
     state = r.admit_authenticated(state, ticket, r.Obligation(ticket.obligation_handle, ticket.handle, "4" * 64),
         c.Admission(c.identity(source), ticket.requester_digest, "d" * 64, "5" * 64))
