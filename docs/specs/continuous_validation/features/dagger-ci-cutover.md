@@ -2,8 +2,8 @@
 
 The [delivery DAG](../../../initiatives/dagger-ci-cutover/README.md#delivery-dag)
 assigns three sequential draft PRs to continuous validation. **Foundation**
-is ready after #485. **Parity** and **Publication** are Discovery contracts;
-each needs its own readiness review against the delivered predecessor.
+landed in #500. **Parity** has a separate gate plan and launch review.
+**Publication** needs readiness review after Parity is delivered.
 All three are elevated risk under the [Engineering Profile](../PROFILE.md).
 Hosted requirements govern throughout. The runner owns execution, the
 publisher owns CI statuses and Lifecycle owns independent verification.
@@ -363,16 +363,19 @@ engine stop, upgrade and disposal belong to the bootstrap owner.
 ## Parity
 
 `dagger-ci-parity` (INT-004, 006–008, 013, 014, 022, 028, 029, 031–033).
-Reconcile F2 gaps and choose measured admission limits and a nightly window
-before launch. The check names below are module obligations, independent
-of the eventual protected context names.
+The [Parity gate plan](../../../initiatives/dagger-ci-cutover/PARITY.plan.json)
+uses the continuous validation Engineering Profile, elevated risk and draft
+PR delivery. Existing required checks remain authoritative. Parity qualifies
+an advisory candidate policy; trusted publication and protection changes are
+later slices. The check names below are module obligations, independent of the
+eventual protected context names.
 
 | Workstream | Deliverable and proof |
 |---|---|
-| P1 — complete coverage | Run `shard-0` through `shard-3`, `aggregate`, `contracts` and `full`. Preserve 3.14 PR/main and weekly/manual 3.12–3.15, RHEL install/render, real systemd boot/restart and advisory dependency audit. Reconcile exact trigger, test identity, outcomes and skips with hosted evidence on the same tested tree. |
+| P1 — complete coverage | Run `shard-0` through `shard-3`, `aggregate`, `contracts` and `full` through the actual engine; Foundation did not run `aggregate` or `full` end to end. Preserve 3.14 PR/main and weekly/manual 3.12–3.15, RHEL install/render, real systemd boot/restart and advisory dependency audit. Reconcile exact trigger, test identity, outcomes and skips with hosted evidence on the same tested tree. |
 | P2 — affected selection | Extend [existing ownership](../../../../.github/validation-ownership.json) and [selector](shift-left-affected-validation.md) with demonstrated dependencies. A local commit immediately requests its affected set. Compare selections to P1; any unknown input, incomplete dependency coverage or miss broadens validation until corrected. |
-| P3 — scheduling | Equivalent commit, PR and session demand joins one owner per candidate/check/input/lane. Queue different work. Never cancel a running check on newer demand. Remove supersession cancellation from adapted `test` and `validation-shadow` workflows. Keep late results attached to the original attempt. |
-| P4 — hosted execution | Forks and other actors run the same Dagger checks hosted. Retry invalid owner evidence locally first. If local execution is unavailable, settle its ownership before hosted takeover. Real failures remain failures. Run the same module nightly on hosted x86 as a separate advisory lane. |
+| P3 — scheduling | Route committed demand through the existing runner and dedicated CI user without granting developers the private engine socket. The runner and Foundation's executor command share one admission owner before either can start work. Equivalent commit, PR and session demand joins by exact candidate, check, validated inputs and lane. Queue different work; give interactive requests priority at admission, never by cancelling an admitted run. Committed CI is separate from edit supersession. Remove supersession cancellation from adapted `test` and `validation-shadow` workflows without changing required contexts. Keep late results attached to the original attempt. |
+| P4 — hosted execution | Qualify native Linux amd64 with independently verified image/tool digests and a frozen lock, then run the same module nightly on hosted x86 as an advisory lane. Forks and other actors use hosted Dagger without local privilege or access to publisher or merge credentials. Retry invalid owner evidence locally first. If local execution is unavailable, settle its ownership before hosted takeover. Real failures remain failures. ARM64 cannot satisfy an amd64-pinned target. |
 | P5 — matched measurements | Compare P1 and P2 on identical inputs. Include P3 waits, P4 fallback and the [telemetry contract](../../../initiatives/dagger-ci-cutover/README.md#workflow-coverage-and-telemetry). Preserve Unix OTLP handling. Keep raw measurements private; report counts, denominators, unavailable data and platform differences. |
 
 Run a blocking full nightly on the current base. For waiting PRs missing
@@ -381,6 +384,66 @@ nightly blocks until a subsequent qualifying full success on the current
 base. Test concurrent demands, base movement, restart, late results,
 incomplete comparisons and hosted takeover. An advisory x86 result cannot
 clear a blocking failure. Qualify this policy in shadow before enforcement.
+
+### Foundation evidence and remaining qualification
+
+- #500 delivered the Linux ARM64 module, staged snapshot and executor entry
+  point. The ARM64 lanes collected 10,006 tests exactly once across the four
+  shards on Foundation's final code revision: 9,909 passed and 97 skipped.
+  This is prior evidence for sizing and inventory. A Parity result must
+  qualify the actual Parity candidate. Preserve the hosted retry verifier's
+  same-run attempt behavior from #499 alongside snapshot collection.
+- Resolve the two partition-0 transient-user-service credential skips with
+  proof of a real manager, boot/linger/restart and successful delivery of
+  fixture credentials. A rendered unit, a live bus and a skipped test cannot
+  qualify service coverage. Reconcile the history-dependent skip without
+  embedding `.git` in staged source. If coverage cannot be preserved, bring
+  the exact exception and its owner to review before declaring parity.
+  Rootful fallback requires its own evidence and owner decision.
+- Review the Foundation follow-ups at the evidence boundary: distinguish
+  snapshot source validation from receipt-only verification, document typed
+  refusals and hosted version ranges accurately, and exercise cancellation
+  through evidence export, output privacy, missing export, bounded logs and
+  stale admission recovery. A successful test process without valid evidence
+  cannot qualify a run.
+
+### Admission and nightly baseline
+
+Start with **one expensive execution**. Count internal work in `aggregate`
+and `full` toward the same budget; initial qualification runs their
+memory-intensive partitions serially. Use **02:00–06:00 UTC** as the proposed
+nightly window for launch review. Queue work if the slot is occupied; a
+window boundary never stops an admitted run. Report a missed window and
+reconcile outstanding base demand with the same exact-base owner.
+
+Before any engine-heavy qualification, measure free space on each affected
+filesystem and total managed CI footprint, including images, cache, stages,
+temporary outputs and retained evidence. Admit only with a measured or
+conservatively bounded peak: total CI use plus new growth stays at or below
+25 GiB, and available space on the affected filesystems minus predicted
+growth stays at or above 8 GiB. Do not count on cache GC, presumed deletion
+or a warm cache. Unknown capacity holds the job.
+
+Foundation's individual measurements reached about 3 GiB peak CI memory;
+they do not bound `aggregate`, `full` or simultaneous work. With one slot,
+measure cold and warm work, internal fan-out, executor cgroup limits, guest
+available memory, swap activity, disk peaks and interactive responsiveness.
+Retain one slot until matched measurements support a higher limit without
+crossing disk, memory and responsiveness bounds. Test coalescing, restart,
+unsettled takeover and arriving interactive requests without assuming
+simultaneous expensive runs.
+
+### Readiness review
+
+The local launch scope is P1–P5 in one Build with one writer. Coverage,
+hosted fallback and shared admission can be investigated independently,
+but their evidence must join on the same source and matched workload inputs
+before comparisons count. Reuse Foundation evidence for context and run
+only outstanding obligations on the current candidate. Keep protected-lane
+coordination separate from offline work; hosted dispatch, live changes and
+publication require their own authorization. Publication consumes the
+per-check inputs and immutable evidence for #453. Parity does not credit
+an unproven reuse claim, a cache hit or an advisory result.
 
 ## Publication
 

@@ -1,10 +1,12 @@
 # Dagger-only CI cutover
 
-Discovery revision 2026-12-15, reconciled with `main` at `0ef38004`.
-**1 of 6 delivered.** [Executor bootstrap](../../specs/dotfiles_ai_distribution/features/ci-executor-bootstrap.md)
-landed in #485. The managed ARM64 executor passed apply, no-op reapply,
-stop, restart and reboot qualification. Only [Foundation](../../specs/continuous_validation/features/dagger-ci-cutover.md#foundation)
-is ready for Build. Hosted CI still decides whether a PR may merge.
+Parity Discovery reviewed against `main` at `b2ce06d0`.
+**2 of 6 delivered.** [Executor bootstrap](../../specs/dotfiles_ai_distribution/features/ci-executor-bootstrap.md)
+landed in #485 and [Foundation](../../specs/continuous_validation/features/dagger-ci-cutover.md#foundation)
+landed in #500 (`145dc5fc`), with its post-delivery receipt verified.
+[Parity](../../specs/continuous_validation/features/dagger-ci-cutover.md#parity)
+is specified for a separate Build launch review. Hosted CI still decides
+whether a PR may merge.
 
 ## Mandate
 
@@ -96,8 +98,8 @@ Related Initiatives, deliberately not duplicated:
 | Slice | Context | State | Requirements | Depends on | Outcome |
 |---|---|---|---|---|---|
 | `ci-executor-bootstrap` | `dotfiles_ai_distribution` | delivered | INT-002, INT-015, INT-016, INT-026, INT-027 | none | Repeatable managed installation and recovery |
-| `dagger-ci-foundation` | `continuous_validation` | ready | INT-001, INT-008, INT-019, INT-020, INT-022, INT-025, INT-032, INT-033, INT-034 | `ci-executor-bootstrap` | Inventory, module, toolchain and one partition end to end |
-| `dagger-ci-parity` | `continuous_validation` | discovering | INT-004, INT-006, INT-007, INT-013, INT-014, INT-022, INT-028, INT-029, INT-031, INT-032, INT-033 | `dagger-ci-foundation` | All checks, selection, cadence, fallback and measured comparison |
+| `dagger-ci-foundation` | `continuous_validation` | delivered | INT-001, INT-008, INT-019, INT-020, INT-022, INT-025, INT-032, INT-033, INT-034 | `ci-executor-bootstrap` | Inventory, module, toolchain and one partition end to end |
+| `dagger-ci-parity` | `continuous_validation` | ready | INT-004, INT-006, INT-007, INT-013, INT-014, INT-022, INT-028, INT-029, INT-031, INT-032, INT-033 | `dagger-ci-foundation` | All checks, selection, cadence, fallback and measured comparison |
 | `dagger-ci-publication` | `continuous_validation` | discovering | INT-005, INT-011, INT-012, INT-013, INT-021, INT-029, INT-030, INT-031, INT-033 | `dagger-ci-parity` | Qualified receipts, CI identity and publisher |
 | `dagger-ci-status-consumption` | `dbsctr_v3_lifecycle` | discovering | INT-005, INT-006, INT-010, INT-011, INT-030, INT-031, INT-033 | `dagger-ci-publication` | Coordinator verification and the lifecycle half of #453 |
 | `dagger-ci-cutover` | `dbsctr_v3_lifecycle` | discovering | INT-003, INT-009, INT-014, INT-017, INT-024, INT-031, INT-032, INT-033 | `dagger-ci-status-consumption` | Owner protection transition and rollback rehearsal |
@@ -166,14 +168,12 @@ the cutover. Retiring the hosted reference is a later owner decision.
 
 ### Delegation handoff
 
-- **Now:** the validation owner reconciles F1–F3 under the
-  [Foundation plan](FOUNDATION.plan.json). The [producer contract](../../specs/continuous_validation/features/dagger-ci-cutover.md)
-  assigns inputs, paths and acceptance tests. Prepare R and I against the
-  candidate rules below. The census informs H; deployment of new privileges
-  always requires a separate decision.
-  Carry every named census gap, starting with the history-dependent test,
-  into the owner review as an explicit exception.
-- **Next:** compare P2 selections with P1 full results, exercise P3 and P4
+- **Now:** the validation owner prepares launch review using the
+  [Parity gate plan](PARITY.plan.json) and
+  [producer contract](../../specs/continuous_validation/features/dagger-ci-cutover.md#parity).
+  That contract carries forward the Foundation census gaps and operational
+  findings. The census informs H; new privileges require a separate decision.
+- **During Parity:** compare P2 selections with P1 full results, exercise P3 and P4
   together for takeover, and use all four as P5 inputs. Prepare coordinator
   refusal cases (A) during Parity and Publication, and the reverse edit (T)
   during status consumption. Start collecting timings in Foundation.
@@ -356,9 +356,9 @@ privileged test code needs independent proof under INT-009 before cutover.
   repository history, skips in the staged lane as a named census gap. The hosted lane
   still runs it; the cutover review decides whether the staged lane must cover it.
 
-Foundation specifies the toolchain and census; their real results are Build
-obligations. Resolve measured admission limits and nightly window at Parity,
-the receipt schema and registered identity at Publication, producer binding
+Foundation qualified the ARM64 toolchain and individual checks. Parity starts
+with one expensive execution and measures capacity before raising admission.
+Resolve the receipt schema and registered identity at Publication, producer binding
 and coordinator placement at status consumption, and exact context names,
 hardening and the comparison record before the owner transition.
 
