@@ -153,9 +153,13 @@ separator handling without automatic `--auto` after `--`. Fork A owns setup and 
 The [remote OpenCode boot service](features/remote-opencode-service.md) starts the
 native shared service through the lingering user's default target without
 restarting healthy sessions during foundation reapply.
-On managed [Omarchy desktops](features/remote-opencode-service.md#omarchy-desktop-startup),
-distribution provides bounded shared-service readiness. Personal host
-configuration owns when graphical login requests the unit.
+On managed [Omarchy and Arch Linux ARM desktops](features/remote-opencode-service.md#omarchy-desktop-startup),
+distribution owns bounded shared-service readiness. Personal host configuration
+owns when graphical login requests the unit. The
+[managed upgrade contract](features/opencode-managed-upgrades.md) defines
+`opencode-upgrade` for these desktops and RHEL remote users: keep the address
+stable, refuse busy or uncertain transitions and verify reconnection in the
+original terminals. See the [delivery and rollout gates](../../initiatives/opencode-managed-upgrades/README.md).
 The [remote agent idle contract](features/remote-agent-idle.md) covers stable
 attachment, report-only orphan detection, and bounded holds for active work.
 On an enrolled host, a separate opt-in distinguishes a fresh idle observation
