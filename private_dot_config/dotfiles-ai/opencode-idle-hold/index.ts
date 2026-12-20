@@ -8,6 +8,8 @@ const eventTypes = [
   "session.execution.failed", "session.execution.interrupted",
   "session.shell.started", "session.shell.ended", "shell.created", "shell.exited",
   "experimental.job.updated",
+  "permission.asked", "permission.replied",
+  "form.created", "form.replied", "form.cancelled",
 ] as const
 
 function coordinator(args: string[]) {
