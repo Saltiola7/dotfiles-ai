@@ -1,5 +1,29 @@
 # dotfiles-ai Distribution Changelog
 
+## OCIDLE-PROMPT-001 — Prompt-blocked OpenCode session idle classification
+
+Sessions waiting solely on unanswered `permission` or `form` (`question`)
+prompts stay listed in `/api/session/active` as `running`, previously renewing
+enrolled `agent` keep-awake holds every minute indefinitely.
+
+- Extend `dot_local/share/dotfiles-ai/remote-agent-hold.py` (`allowed_activity_route`,
+  `session_activity`, `global_activity`) with bounded `^ses_[A-Za-z0-9]+$` routes
+  (`/inbox`, `/permission`, `/form`, `/message?limit=1`), a 64-session active cap,
+  `O(1)` busy short-circuits on non-empty inbox or empty blocker sets, and strict
+  fail-safe `unknown` (`exit 75`) handling on HTTP/schema/size/deadline errors.
+- Subscribe `private_dot_config/dotfiles-ai/opencode-idle-hold/index.ts` to
+  `permission.asked`, `permission.replied`, `form.created`, `form.replied`, and
+  `form.cancelled` so answering or cancelling a prompt re-samples immediately.
+- Pin `remote-agent-hold.py` SHA-256 `c6d26df04ff08b89c370ce7f1c519a1e8d87a2a124903ddf2bdef6b1d4b62f39`
+  in `tests/test_remote_agent_hold.py` and add native `opencode serve` parallel
+  shell + permission and form proofs in `tests/remote_opencode_systemd/verify-user.py`.
+- Validation: `pytest` (61 passed across `tests/test_remote_agent_hold.py` and
+  publication hygiene), `ty` (zero diagnostics), isolated native `opencode v2.5.1`
+  `verify_prompt_wait_idle` proof, plus hosted `test` (Bun plugin tests) and
+  `remote-opencode-service` systemd CI. Deployment deferred until enrolled hosts
+  qualify the new presenter digest alongside predecessors; intended Final Push
+  target is draft PR to `Saltiola7/dotfiles-ai` `main`.
+
 ## RECOVERY-HELPER-RETIREMENT-001 — Native Herdr agent resume
 
 Remove the legacy recovery helper, its owner script, and their dedicated tests
