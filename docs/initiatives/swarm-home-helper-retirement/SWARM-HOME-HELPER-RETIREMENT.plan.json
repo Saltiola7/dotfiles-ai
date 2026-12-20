@@ -1,0 +1,17 @@
+{
+  "profile": "docs/specs/opencode_control_plane/PROFILE.md",
+  "completion": {"schema_version": 1, "contract": "verified_merge"},
+  "gates": {
+    "domain": {"applicability":"required"},
+    "behavior": {"applicability":"required"},
+    "spec": {"applicability":"required"},
+    "contract": {"applicability":"required"},
+    "test_driven_implementation": {"applicability":"required"},
+    "refactor": {"applicability":"required"},
+    "review_integrate": {"applicability":"required"},
+    "release": {"applicability":"not_applicable","reason":"The corrective helper and contract ship with managed source; no independent artifact is published."},
+    "deploy": {"applicability":"not_applicable","reason":"Focused tests use disposable roots; the separately approved Linux rollout owns installation and host behavior."},
+    "operate": {"applicability":"not_applicable","reason":"Installed OpenCode and Swarm-home verification belongs to the paired Linux rollout after its separate approval."},
+    "maintain_retire": {"applicability":"required"}
+  }
+}

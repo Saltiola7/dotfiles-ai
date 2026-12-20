@@ -1,16 +1,13 @@
 #!/usr/bin/env python3
-"""Open once, or reuse or reattach, the one Swarm home's coordinator on this host.
+"""Open once, or reuse, the one Swarm home's coordinator on this host.
 
 Grants nothing. Herdr is driven through HERDR_BIN, default `herdr`. The binding is read back
-through the relay's service-local reader, and a reattachment is the restore owner's start.
-Output is one JSON object on stdout. A gap is held: exit 3.
+through the relay's service-local reader. A missing coordinator is held; this helper never
+loads or calls a recovery owner. Output is one JSON object on stdout. A gap is held: exit 3.
 """
 import argparse
 import contextlib
 import fcntl
-import importlib.machinery
-import importlib.util
-import io
 import json
 import os
 import re
@@ -47,8 +44,8 @@ def record_path() -> Path:
     return Path(os.environ.get("SWARM_HOME_STATE") or default)
 
 
-def companions() -> tuple[Path, Path]:
-    """This helper generation's restore owner and relay package, from the source or installed tree."""
+def relay_package() -> Path:
+    """This helper generation's relay package, from the source or installed tree."""
     location = Path(__file__).absolute()
     source = location.name == "executable_swarm-home" and location.parent.name == "bin" and location.parent.parent.name == "dot_local"
     installed = location == Path.home() / ".local/bin/swarm-home"
@@ -56,8 +53,8 @@ def companions() -> tuple[Path, Path]:
         raise Gap("helper_location_unmanaged")
     root = location.parents[2] if source else Path.home()
     if source:
-        return root / "dot_local/bin/executable_herdr-opencode-restore", root / "private_dot_config/dotfiles-ai"
-    return root / ".local/bin/herdr-opencode-restore", root / ".config/dotfiles-ai"
+        return root / "private_dot_config/dotfiles-ai"
+    return root / ".config/dotfiles-ai"
 
 
 def call(*args: str) -> str:
@@ -179,7 +176,7 @@ def start(record: dict) -> str:
 
 def service_route(session: str) -> dict:
     """The session's service identity, role and directory, read by the relay's own local reader."""
-    _, package = companions()
+    package = relay_package()
     previous = sys.path[:]
     try:
         sys.path.insert(0, str(package))
@@ -219,47 +216,8 @@ def verify(record: dict) -> dict:
     return {**record, "service": route["service"]}
 
 
-def reattach(record: dict) -> None:
-    """The restore owner owns the start of an earlier session; it gets this home's one entry."""
-    owner_path, _ = companions()
-    root = os.environ.get("DOTFILES_AI_STATE_ROOT") or record.get("state_root")
-    if not owner_path.is_file():
-        raise Gap("restore_owner_unavailable")
-    if not root:
-        raise Gap("restore_owner_unconfigured")
-    report = io.StringIO()
-    manifest = Path(root) / "herdr" / f"swarm-coordinator-{os.getpid()}.json"
-    try:
-        manifest.parent.mkdir(mode=0o755, parents=True, exist_ok=True)  # the owner's own lock lives beside its manifest
-        owner = importlib.util.module_from_spec(importlib.util.spec_from_loader(
-            "swarm_home_restore_owner", importlib.machinery.SourceFileLoader("swarm_home_restore_owner", str(owner_path))))
-        owner.__loader__.exec_module(owner)
-        if not owner.tui_restore_enabled():
-            raise Gap("restore_disabled")
-        owner.preflight_host()
-        entry = {"pane_id": record["pane"], "directory": record["directory"],
-                 "session_id": record["session"], "recovery_state": "pending"}
-        shell = result("pane", "process-info", "--pane", record["pane"])["process_info"].get("shell_pid")
-        with contextlib.redirect_stdout(report), contextlib.redirect_stderr(report):
-            with owner.recovery_lock(manifest):
-                owner.save_manifest(manifest, [entry])
-                code = owner.restore(
-                    manifest, [entry], Path(os.environ.get("XDG_DATA_HOME", Path(root) / "xdg/data")) / "opencode/opencode.db",
-                    Path.home() / ".local/bin/opencode", False, qualified_shells={record["pane"]: shell} if type(shell) is int else {})
-        if code:
-            raise Gap("restore_owner_refused", report.getvalue().strip()[-200:] or None)
-    except Gap:
-        raise
-    except UNREADABLE as error:
-        # The owner prints some refusals and raises others; a raised one is kept as the detail.
-        raise Gap("restore_owner_refused", report.getvalue().strip()[-200:] or str(error)[:200] or None) from None
-    finally:
-        with contextlib.suppress(OSError):
-            manifest.unlink(missing_ok=True)
-
-
 def open_home(directory: str) -> dict:
-    companions()  # An unmanaged copy must hold before it changes anything.
+    relay_package()  # An unmanaged copy must hold before it changes anything.
     host = socket.gethostname()
     record = load()
     if record.get("host") not in (None, host):
@@ -292,8 +250,7 @@ def open_home(directory: str) -> dict:
                     homes = [made]
             if len(homes) != 1:
                 raise Gap("home_create_unreadable")
-        record = save({"host": host, "workspace": homes[0]["workspace_id"], "directory": directory,
-                       "state_root": os.environ.get("DOTFILES_AI_STATE_ROOT")})
+        record = save({"host": host, "workspace": homes[0]["workspace_id"], "directory": directory})
     workspace = record["workspace"]
     named = [tab for tab in tabs(workspace) if tab.get("label") == TAB]
     if len(named) > 1:
@@ -328,14 +285,10 @@ def open_home(directory: str) -> dict:
             raise Gap("occupant_mismatch")
     else:
         if record.get("session"):
-            reattach(record)
-            if pane_session(coordinator_pane(record)) != record["session"]:
-                raise Gap("reattach_unconfirmed")
-            status = "reattached"
-        else:
-            record = save({**record, "agent": "coordinator-" + secrets.token_hex(4)})  # a name no earlier launch has
-            record = save({**record, "session": start(record)})
-            status = "opened"
+            raise Gap("coordinator_missing")
+        record = save({**record, "agent": "coordinator-" + secrets.token_hex(4)})  # a name no earlier launch has
+        record = save({**record, "session": start(record)})
+        status = "opened"
     record = save(verify(record))
     return {"status": status, "host": host, "workspace": record["workspace"], "tab": record["tab"],
             "pane": record["pane"], "session": record["session"], "service": record["service"],
@@ -348,7 +301,7 @@ def main(argv: list[str] | None = None) -> tuple[int, dict]:
     parser.add_argument("directory", nargs="?", help="the coordinator's directory; default: this directory")
     args = parser.parse_args(argv)
     try:
-        companions()  # An unmanaged copy holds before it makes a lock file or changes anything.
+        relay_package()  # An unmanaged copy holds before it makes a lock file or changes anything.
         try:
             directory = Path(args.directory or os.getcwd()).resolve(strict=True)
         except OSError:
