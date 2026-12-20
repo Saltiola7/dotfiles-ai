@@ -72,6 +72,17 @@ still match. A changed scope, unsupported launch or unavailable approval
 returns to explicit review. Record the resulting derived approval and run the
 existing lifecycle and delivery checks.
 
+For a separately qualified `reviewed_launch` handoff, use the native owner
+to present the complete selected graph once. On continue, resolve the exact
+task-linked selection and generation; ask which selection only if ambiguous.
+Use the private ordinary Begin consumer for eligible members. It can advance
+a clean unregistered checkout once and obtain fresh exact proof. Respect
+`waiting_base` until a later authorized turn and reconcile `uncertain` before
+any retry. Approval has no time limit; recheck withdrawal, permission, policy,
+dependencies and impact before effects. Until paired qualification, report
+`review_unavailable` and offer exact review separately. Never translate a
+message, form response or terminal digest into a verified decision.
+
 Resume an already registered matching cycle without renewed registration consent.
 Local same-repository Discovery does not need its own published upstream or
 separate documentation PR for draft delivery.

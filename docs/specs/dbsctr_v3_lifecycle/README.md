@@ -1,5 +1,9 @@
 # DBSCTR V3 Lifecycle
 
+The [reviewed ordinary launch](features/reviewed-ordinary-launch.md) consumer
+binds a verified selection to one fresh registration per member, including a
+bounded checkout catch-up. Its controlled source tests grant no live authority.
+
 The [ordinary Begin restart contract](../../initiatives/dbsctr-auto-forge-parity/ORDINARY-BEGIN-RESTART.md)
 binds a protected retained-approval checkpoint to native Begin. No live startup
 trigger or fresh approval issuer is provided.
@@ -3039,6 +3043,9 @@ only the feature branch, and create a draft pull request. If the target is alrea
 integrated, reconciliation makes no change.
 
 ## Visual Evidence
+
+The [ordinary launch record and transition tables](features/reviewed-ordinary-launch.md#visual-evidence)
+extend the boundary, interaction, state, data/trust and schema evidence below.
 
 | Concern | Decision | Review question | Canonical source | Owner/change trigger |
 |---|---|---|---|---|
