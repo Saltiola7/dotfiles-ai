@@ -99,3 +99,64 @@ console.log(JSON.stringify({{ retainedAfterEviction, abortedAllLocations }}));
     parsed = json.loads(result.stdout.strip())
     assert parsed == {'retainedAfterEviction': True, 'abortedAllLocations': True}
     assert len(log.read_text()) >= 2
+
+
+def test_plugin_subscribes_to_prompt_lifecycle_events_and_samples(tmp_path):
+    bun = shutil.which('bun')
+    assert bun is not None
+    entry = ROOT / 'private_dot_config/dotfiles-ai/opencode-idle-hold/index.ts'
+    share = tmp_path / '.local/share/dotfiles-ai'
+    share.mkdir(parents=True)
+    log = tmp_path / 'samples'
+    presenter = share / 'remote-agent-hold.py'
+    presenter.write_text(
+        'import pathlib, sys\n'
+        f'p = pathlib.Path({str(log)!r})\n'
+        'p.write_text(p.read_text() + "1" if p.exists() else "1")\n'
+        'sys.stderr.write("observation=idle reason=none elapsed_ms=12 locations=0\\n")\n'
+    )
+    prompt_events = [
+        'permission.asked',
+        'permission.replied',
+        'form.created',
+        'form.replied',
+        'form.cancelled',
+    ]
+    script = f"""
+import {{ mock }} from "bun:test";
+mock.module("@opencode/plugin", () => ({{ Plugin: {{ define: x => x }} }}));
+const mod = await import({json.dumps(str(entry))});
+let subscribed = [];
+const events = {json.dumps(prompt_events)};
+const ctx = {{
+  event: {{
+    async *subscribe({{ types, signal }}) {{
+      subscribed = [...types];
+      for (const type of events) {{
+        if (signal.aborted) break;
+        await Bun.sleep(40);
+        yield {{ type }};
+      }}
+      await new Promise((resolve) => signal.addEventListener("abort", resolve, {{ once: true }}));
+    }},
+  }},
+}};
+const stop = mod.default.setup(ctx);
+await Bun.sleep(350);
+stop();
+console.log(JSON.stringify({{ subscribed }}));
+"""
+    env = {
+        **os.environ,
+        'HOME': str(tmp_path),
+        'DOTFILES_AI_IDLE_HOLD_ENABLED': '1',
+        'DOTFILES_AI_IDLE_HOLD_STATE': str(tmp_path / 'state'),
+        'DOTFILES_AI_IDLE_HOLD_SPOOL': str(tmp_path / 'spool'),
+        'DOTFILES_AI_IDLE_HOLD_REQUESTS': str(tmp_path / 'requests'),
+        'DOTFILES_AI_IDLE_HOLD_REGISTRATION': str(tmp_path / 'service.json'),
+    }
+    result = subprocess.run([bun, '--no-install', '-e', script], env=env, text=True, capture_output=True, check=True)
+    parsed = json.loads(result.stdout.strip())
+    for event_name in prompt_events:
+        assert event_name in parsed['subscribed']
+    assert len(log.read_text()) >= 3
