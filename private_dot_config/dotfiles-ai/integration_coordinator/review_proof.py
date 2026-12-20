@@ -67,7 +67,8 @@ def _opaque(value: object) -> bool:
 def _validate_envelope(version: int, reference: str, binding: ReviewBinding) -> None:
     core._require(type(version) is int and version == 1, "unknown_review_proof_version")
     core._require(_opaque(reference) and isinstance(binding, ReviewBinding), "invalid_review_binding")
-    core._require(binding.purpose == "reviewed_launch" and all(_opaque(value) for value in (
+    core._require(type(binding.purpose) is str and binding.purpose == "reviewed_launch", "invalid_review_purpose")
+    core._require(all(_opaque(value) for value in (
         binding.issuer, binding.service, binding.conversation, binding.operator, binding.challenge,
     )), "invalid_review_binding")
     core._digest(binding.proposal_digest)
@@ -94,7 +95,9 @@ def resolve_review_proof(
         _validate_envelope(decision.schema_version, decision.reference, decision.binding)
         if not _opaque(decision.decision_id) or not isinstance(decision.disposition, Outcome):
             return unavailable
-    except (core.Invalid, core.Unavailable, OSError):
+        if type(decision.action) is not str or decision.action not in ("approve", "decline"):
+            return unavailable
+    except (core.Unavailable, OSError, ValueError):
         return unavailable
     except core.Conflict:
         return conflict

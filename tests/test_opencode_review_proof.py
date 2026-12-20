@@ -38,11 +38,11 @@ def test_resolve_only_reads_the_private_reference_and_returns_same_binding():
         return OBSERVATION
 
     first = proof.resolve_review_proof(REQUEST, owner=owner)
-    after_restart = proof.resolve_review_proof(REQUEST, owner=owner)
+    repeated_read = proof.resolve_review_proof(REQUEST, owner=owner)
 
     assert first.outcome is proof.Outcome.VERIFIED
     assert first.binding == proof.VerifiedBinding(REQUEST, OBSERVATION.decision_id)
-    assert first == after_restart
+    assert first == repeated_read
     assert calls == [REQUEST.reference, REQUEST.reference]
     assert "private-reference" not in repr(first)
     assert "fixture-operator" not in repr(first)
@@ -96,6 +96,7 @@ def test_unknown_request_version_does_not_consult_owner(request_version):
 @pytest.mark.parametrize("observation", [
     replace(OBSERVATION, schema_version=2),
     replace(OBSERVATION, decision_id=""),
+    replace(OBSERVATION, action="cancel"),
     replace(OBSERVATION, binding=replace(BINDING, proposal_digest="malformed")),
 ])
 def test_malformed_or_unknown_observation_returns_no_binding(observation):
@@ -123,6 +124,7 @@ def test_resume_rereads_current_disposition_and_drops_the_binding(action, outcom
     (core.Unavailable, proof.Outcome.UNAVAILABLE),
     (core.Conflict, proof.Outcome.CONFLICT),
     (OSError, proof.Outcome.UNAVAILABLE),
+    (ValueError, proof.Outcome.UNAVAILABLE),
 ])
 def test_missing_or_conflicting_owner_read_never_leaks_private_evidence(failure, outcome):
     def owner(_: str) -> proof.OwnerDecision:

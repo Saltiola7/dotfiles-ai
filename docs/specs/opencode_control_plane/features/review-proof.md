@@ -48,7 +48,11 @@ The owner contract requires a single current snapshot from private native
 custody. The owner checks that the review was fully presented, that the
 operator-only action followed it, and that the challenge and decision are
 unique and current. A cancelled challenge yields no proof. The owner reports
-conflicting custody rather than choosing among observations. This source
+conflicting custody as `core.Conflict` rather than choosing among observations.
+Missing evidence returns `None` or raises `core.Unavailable`; read and
+decoding failures reported as `OSError` or `ValueError` also become
+`unavailable` without exposing failure details. An adapter must translate
+its other expected read failures to `core.Unavailable`. This source
 interface supplies no live owner, store, network route, or registration
 authority. A future consumer must resolve again at its effect boundary, use
 its existing exclusive registration claim, and recheck native actor, scope,
@@ -58,10 +62,10 @@ an effect boundary.
 Keep references and identity fields in private custody. Public diagnostics
 contain outcome codes only. Run controlled-owner fixtures for the exact
 binding, all refusals and disposition changes across repeated reads. These
-fixtures establish resolver behavior; they cannot qualify an installed issuer
-or substitute for the paired live qualification. If no independently
-distinguishable native operator action is available, reopen issuer design
-before enabling the route.
+fixtures establish resolver behavior; owner custody and unique consumption
+across restart or in-flight cancellation and revocation need separate evidence.
+If no independently distinguishable native operator action is available,
+reopen issuer design before enabling the route.
 
 ## Visual Evidence
 
