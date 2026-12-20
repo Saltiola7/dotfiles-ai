@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import asdict
 import json
 from pathlib import PurePosixPath
@@ -161,9 +162,15 @@ def journal(custody, grant, key, create=False):
     return open_execution(_Journal(custody, grant, key, create), create=create)
 
 
-def claim_lock(custody):
-    """Both Auto reservation and draft acceptance consult the same inventory."""
-    return authority.initiative_effect_lock(custody, l.digest("draft-batch-acceptance"))
+@contextmanager
+def claim_lock(custody, *, ordinary=False):
+    """Auto and draft writers cannot refresh across a pending ordinary effect."""
+    with authority.initiative_effect_lock(custody, l.digest("draft-batch-acceptance")):
+        if not ordinary and (custody.directory / "ordinary-launch").exists():
+            from .ordinary_launch import pending
+            if any(event["status"] != "registered" for _, _, event in pending(custody)):
+                raise core.Conflict("ordinary_launch_pending")
+        yield
 
 
 def retained_workers(custody, skip=None):

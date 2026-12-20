@@ -3193,14 +3193,16 @@ def native_workspace_execution(record):
 
 
 def validate_initiative_approval(value, *, root: Path | None = None, cycle_id: str | None = None, record=None):
-    if isinstance(value, dict) and type(value.get("schema_version")) is int and value["schema_version"] == 4:
+    if isinstance(value, dict) and type(value.get("schema_version")) is int and value["schema_version"] in (4, 5):
+        reviewed = value["schema_version"] == 5
         if (root is None or cycle_id is None
                 or set(value) != {"schema_version", "method", "launch_digest", "authorization_digest"}
-                or value["method"] != "discovery_reuse"):
+                or value["method"] != ("reviewed_launch" if reviewed else "discovery_reuse")):
             fail("Discovery reuse approval requires controlled private custody")
         try:
-            covered = discovery_approval_owner().verify_registration(common_git_dir(root).resolve(), cycle_id,
-                value["launch_digest"], value["authorization_digest"])
+            proof = common_git_dir(root).resolve(), cycle_id, value["launch_digest"], value["authorization_digest"]
+            covered = (ordinary_launch_owner().verify_registration(*proof, record) if reviewed
+                       else discovery_approval_owner().verify_registration(*proof))
             if record is not None:
                 receipt = record["initiative"]
                 delivery = record["delivery"]
@@ -3383,7 +3385,7 @@ def validate_schema6_record(root, record):
                 "dvc_preservation", "local_completion", "completed_at", "source_sync",
                 "initiative_amendments", "initiative_authority_checkpoints", "completion_reconciliation"}
     approval = record.get("initiative_approval")
-    if isinstance(approval, dict) and approval.get("method") == "discovery_reuse":
+    if isinstance(approval, dict) and approval.get("method") in ("discovery_reuse", "reviewed_launch"):
         optional.add("risk_history")
     if (not required <= set(record) or not set(record) <= required | optional
             or not native_workspace_execution(record) or record["execution"]["origin"] != "registered"
@@ -5977,10 +5979,11 @@ def initiative_deferred_selectors(identifier, item, statements, contexts, slices
     return sorted(documents, key=lambda entry: entry["path"])
 
 
-def initiative_receipt(source, slice_id, root=None, *, committed=None, auto_waiting=False, stacked_parent_slice=None):
+def initiative_receipt(source, slice_id, root=None, *, committed=None, auto_waiting=False, stacked_parent_slice=None,
+                       ordinary_review=False):
     raw = git(root, "show", f"{committed}:{source}").stdout.encode() if committed is not None else None
     value, statements, contexts, slices, release_groups, digest = read_initiative_manifest(
-        source, raw=raw, auto_waiting=auto_waiting, stacked_parent_slice=stacked_parent_slice)
+        source, raw=raw, auto_waiting=auto_waiting or ordinary_review, stacked_parent_slice=stacked_parent_slice)
     item = slices.get(slice_id)
     if item is None:
         fail(f"unknown Initiative slice: {slice_id}")
@@ -8455,7 +8458,7 @@ def require_registration_available(root, cycle_id):
 
 
 @contextlib.contextmanager
-def registration_lock(root, args):
+def registration_lock(root, args, *, reviewed=False):
     require_native_checkout(root, args, clean=False)
     if not isinstance(args.cycle_id, str) or not OPAQUE_ID.fullmatch(args.cycle_id):
         fail("cycle ID must be a bounded simple filename")
@@ -8464,6 +8467,13 @@ def registration_lock(root, args):
     with contextlib.ExitStack() as stack:
         for key in sorted({checkout, args.cycle_id}):
             stack.enter_context(evidence_lock(root, key, timeout=2))
+        if not reviewed and os.path.lexists(cycle_dir(root) / "integration/ordinary-launch"):
+            store = integration_lifecycle_owner().Custody(common_git_dir(root).resolve())
+            for _, member, event in ordinary_launch_owner().pending(store):
+                if event["status"] != "registered" and (
+                        member["checkout"] == str(root.resolve())
+                        or member["preview"]["plan"]["cycle_id"] == args.cycle_id):
+                    fail("reviewed launch already owns the checkout or cycle")
         yield
 
 
@@ -8895,8 +8905,14 @@ def discovery_approval_owner():
     return discovery_approval
 
 
+def ordinary_launch_owner():
+    integration_lifecycle_owner()
+    from integration_coordinator import ordinary_launch
+    return ordinary_launch
+
+
 def discovery_launch_scope(authority: Path, profile_source: Path, receipt: dict, plan: dict,
-                           launch: dict, remote_branch: str) -> dict:
+                           launch: dict, remote_branch: str, *, material_out=None) -> dict:
     owner = integration_lifecycle_owner()
     from integration_coordinator.initiative_authority import material_snapshot
 
@@ -8934,6 +8950,8 @@ def discovery_launch_scope(authority: Path, profile_source: Path, receipt: dict,
     selected = snapshot["slices"][slice_id]
     if not selected["clear"]:
         fail("Discovery scope is unclear or has no complete approval material")
+    if material_out is not None:
+        material_out.update(snapshot)
 
     # Whole-file material alone omits section selections and deferrals.
     # Alongside selection metadata retain each referenced Git identity, while
@@ -9132,6 +9150,273 @@ def begin_upstream(root, args, *, comparison_remote=None, stacked_on=None):
     return target, remote, remote_branch
 
 
+def ordinary_policy(root):
+    policy = activated_workflow_policy(root)
+    if (policy is None or not workflow_policy_discovery_reuse(policy)
+            or policy["policy_digest"] != workflow_policy_authority_digest(policy)):
+        fail("reviewed launch policy unavailable")
+    return policy["reuse_discovery_approval"]["digest"]
+
+
+def ordinary_history(root):
+    common = common_git_dir(root).resolve()
+    if (os.path.lexists(common / "info/grafts") or os.path.lexists(common / "shallow")
+            or inspect_git(root, "for-each-ref", "--count=1", "refs/replace/").stdout):
+        fail("reviewed launch requires complete unreplaced history")
+
+
+def ordinary_launch_member(root, args, *, write_set, shared_resources, inputs):
+    """Prepare a bounded native review. No reservation across human review."""
+    api = ordinary_launch_owner()
+    if (args.command != "begin" or args.delivery_intent not in ("local", "draft_pr")
+            or getattr(args, "integration_mode", None) != ("off" if args.delivery_intent == "local" else "draft_pr")
+            or not args.initiative_source or args.plan == "-" or args.approval != "interactive"
+            or any(getattr(args, key, None) for key in (
+                "discovery_approval", "preflight", "review_discovery", "expected_launch_digest",
+                "follow_up_pr", "stacked_on", "resume_existing", "integration_authorization",
+                "validation_feedback_target", "draft_batch_forbidden"))):
+        fail("reviewed launch requires fresh explicit ordinary Begin")
+    root = Path(root).resolve(strict=True)
+    with contextlib.chdir(root):
+        source = repo_root(args.initiative_source)
+        if source.resolve() == root:
+            fail("reviewed launch cannot move Discovery")
+        for repo in (source, root):
+            ordinary_history(repo)
+        policy = ordinary_policy(root)
+        arguments = {key: value for key, value in vars(args).items() if key != "func"}
+        arguments.update(initiative_source=str(source), plan=str(Path(args.plan).resolve(strict=True)))
+        current = argparse.Namespace(**arguments)
+        current.preflight = current.review_discovery = True
+        snapshot = {}
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            begin_registration(current, material_out=snapshot)
+        preview = json.loads(output.getvalue())
+        member = {"schema_version": 1, "checkout": str(root), "arguments": arguments,
+                  "preview": preview, "validation": read_plan(current.plan, current.expected_plan_digest),
+                  "snapshot": snapshot,
+                  "policy": policy, "write_set": write_set, "shared_resources": shared_resources,
+                  "inputs": inputs, "upstream": upstream(root)}
+        return api.validate_member(member)
+
+
+def ordinary_position(root, args, turn, head):
+    """Check the reserved physical position, even when consent has since ended."""
+    require_native_checkout(root, args)
+    require_registration_available(root, args.cycle_id)
+    ordinary_history(root)
+    identity = continuation_digest([str(common_git_dir(root).resolve()), str(git_dir(root).resolve()), str(root.resolve())])
+    checkout = turn.plan["checkout"]
+    if (identity != checkout["identity_digest"] or branch(root) != checkout["branch"]
+            or inspect_git(root, "rev-parse", "HEAD").stdout.strip() != head
+            or any(entry and not entry.startswith("H ") for entry in inspect_git(
+                root, "ls-files", "-v", "-z").stdout.split("\0"))):
+        fail("reviewed checkout changed")
+
+
+def ordinary_checkout(root, args, turn, *, exact=False, imported=None):
+    member = turn.member
+    plan = turn.plan
+    target = member["upstream"]
+    ordinary_position(root, args, turn, imported or turn.event["head"])
+    ordinary_history(Path(args.initiative_source))
+    if (upstream(root) != target or configured_upstream(root) != remote_for_upstream(root, target)
+            or ordinary_policy(root) != member["policy"]
+            or initiative_delivery_digest(root, target, args, plan["receipt"]) != plan["delivery_digest"]):
+        fail("reviewed checkout authority changed")
+    if exact and inspect_git(root, "rev-parse", target).stdout.strip() != turn.event["observed"]:
+        fail("reviewed target changed")
+    if exact and (inspect_git(Path(args.initiative_source), "rev-parse", "HEAD").stdout.strip()
+                  != turn.current["source_commit"] or read_plan(args.plan, args.expected_plan_digest) != member["validation"]):
+        fail("reviewed authority changed")
+    turn.check()
+
+
+def ordinary_feature(root, args, turn):
+    remote, _ = configured_upstream(root)
+    feature = "refs/heads/" + branch(root)
+    if args.delivery_intent == "draft_pr":
+        url = github_remote_url(root, remote, args.github_repository)
+        published = github_remote_head(root, url, feature, github_environment(args.github_account))
+    elif forgejo_selection(args) is not None:
+        # The typed local-only fetch cannot attest an absent remote feature.
+        # Require that separate read from the qualified provider owner.
+        published = turn.owner.unpublished(turn.member, feature) is not True
+    else:
+        published = git(root, "ls-remote", "--heads", remote, feature).stdout
+    if published:
+        fail("reviewed launch requires an unpublished task branch")
+
+
+def ordinary_comparison(root, args, turn, plan, scope, snapshot):
+    ordinary_checkout(root, args, turn)
+    ordinary_feature(root, args, turn)
+    if (inspect_git(root, "rev-parse", turn.member["upstream"]).stdout.strip() != plan["base_head"]
+            or inspect_git(Path(args.initiative_source), "rev-parse", "HEAD").stdout.strip() != plan["source_commit"]):
+        fail("reviewed comparison changed")
+    # A contraction requires equality at the destination, not just omission by
+    # a new merge base or a changed source inventory.
+    remaining = {item["path"] for item in plan["artifacts"]}
+    for item in turn.plan["artifacts"]:
+        name = item["path"]
+        if name not in remaining:
+            entry = inspect_git(root, "--literal-pathspecs", "ls-tree", "-z", plan["base_head"], "--", name).stdout
+            if entry != f'{item["mode"]} blob {item["blob"]}\t{name}\0':
+                fail("reviewed import did not land intact")
+        else:
+            destination = root / name
+            if (destination.resolve() != destination
+                    or (os.path.lexists(destination) and not inspect_git(
+                        root, "--literal-pathspecs", "ls-files", "-z", "--", name).stdout)):
+                fail("reviewed import could overwrite private work")
+    previous = turn.event.get("observed", turn.event["head"])
+    if previous != plan["base_head"] and inspect_git(
+            root, "merge-base", "--is-ancestor", previous, plan["base_head"], check=False).returncode:
+        fail("reviewed target rewound")
+    turn.inspect(scope, snapshot, plan)
+
+
+def ordinary_advance(root, args, turn, *, moved):
+    before, after = turn.event["head"], turn.event["observed"]
+    if inspect_git(root, "merge-base", "--is-ancestor", before, after, check=False).returncode:
+        fail("reviewed target is not a descendant")
+    changed = set(filter(None, inspect_git(root, "diff", "--no-renames", "--name-only", "-z",
+                                          before, after).stdout.split("\0")))
+    member = turn.member
+    reviewed = turn.plan
+    landed = {item["path"] for item in reviewed["artifacts"]} - {item["path"] for item in turn.current["artifacts"]}
+    protected = {Path(name.casefold()) for name in (
+        *member["write_set"], *member["inputs"], *reviewed["receipt"]["artifacts"],
+        reviewed["receipt"]["manifest_path"], read_plan(args.plan, args.expected_plan_digest)["profile"])}
+    for name in changed:
+        path = Path(name.casefold())
+        if name not in landed and any(path == p or p in path.parents or path in p.parents for p in protected):
+            fail("reviewed launch inputs changed")
+        if os.path.lexists(root / name) and path_is_ignored(root, name) and not inspect_git(
+                root, "--literal-pathspecs", "ls-files", "-z", "--", name).stdout:
+            fail("reviewed launch would overwrite ignored work")
+    if moved:
+        turn.save("waiting_base")
+        return False
+    turn.permit("advance", sorted(changed - landed))
+    ordinary_feature(root, args, turn)
+    ordinary_checkout(root, args, turn, exact=True)
+    turn.save("advancing")
+    git(root, "--no-replace-objects", "merge", "--ff-only", "--no-overwrite-ignore", "--no-autostash", after)
+    if inspect_git(root, "rev-parse", "HEAD").stdout.strip() != after:
+        fail("reviewed fast-forward readback changed")
+    turn.save("preparing", head=after)
+    return True
+
+
+def ordinary_record(root, member, event):
+    plan = member["preview"]["plan"]
+    cycle = plan["cycle_id"]
+    path = cycle_dir(root) / "cycles" / (cycle + ".json")
+    managed_directory(root, path.parent)
+    continuation_private(path)
+    record = read_cycle_record(root, path, historical=True)
+    proof = record["initiative_approval"]
+    identity = continuation_digest([str(common_git_dir(root).resolve()), str(native_git_directory(root, record)),
+                                    member["checkout"]])
+    if (record["cycle_id"] != cycle or proof.get("method") != "reviewed_launch"
+            or proof["authorization_digest"] != event["proof"] or proof["launch_digest"] != event["launch"]
+            or identity != plan["checkout"]["identity_digest"]):
+        fail("reviewed registration readback changed")
+    return record
+
+
+def ordinary_readback(root, args, turn):
+    record = ordinary_record(root, turn.member, turn.event)
+    if native_git_directory(root, record) != git_dir(root).resolve():
+        fail("reviewed checkout identity changed")
+    if turn.event["status"] != "registered":
+        _, active = load(root)
+        if active != record or record["state"] != "active":
+            fail("reviewed registration is not active")
+        verify_discovery_import(root, record)
+        expected = record.get("discovery_import", {}).get("commit", turn.event["head"])
+        if (inspect_git(root, "rev-parse", "HEAD").stdout.strip() != expected
+                or branch(root) != record["git"]["branch"]):
+            fail("reviewed registration head changed")
+        turn.save("registered")
+    return {"status": "registered", "cycle_id": record["cycle_id"], "generation": turn.event["generation"]}
+
+
+def ordinary_recover(root, args, turn):
+    """Read back a possible effect under the original locks; never retry it here."""
+    event = turn.event
+    path = cycle_dir(root) / "cycles" / (args.cycle_id + ".json")
+    if event["status"] == "registered" or os.path.lexists(path):
+        return ordinary_readback(root, args, turn)
+    if event["status"] == "advancing" and inspect_git(root, "rev-parse", "HEAD").stdout.strip() == event["observed"]:
+        ordinary_position(root, args, turn, event["observed"])
+        turn.save("waiting_base", head=event["observed"])
+        return {"status": "waiting_base", "generation": event["generation"], "observed": event["observed"]}
+    if (turn.owner.no_effect(turn.request, dict(event)) is not True
+            or any(os.path.lexists(pointer) for pointer in (
+                active_path(root), legacy_active_path(root), legacy_cycle_dir(root) / "active"))):
+        return {"status": "uncertain"}
+    ordinary_position(root, args, turn, event["head"])
+    turn.save("retry_ready")
+    return {"status": "retry_ready", "generation": event["generation"]}
+
+
+def ordinary_launch(request, *, owner=None):
+    """Private entry point for a qualified single-threaded owner. Never a CLI flag."""
+    if owner is None:
+        return {"status": "review_unavailable"}
+    api = ordinary_launch_owner()
+    turn = None
+    try:
+        approval, member = api.lookup(request)
+        root = Path(member["checkout"])
+        args = argparse.Namespace(**member["arguments"])
+        store = integration_lifecycle_owner().Custody(common_git_dir(root).resolve())
+        turn = api.Turn(request, owner, store, approval, member)
+
+        def completed(other, event):
+            record = ordinary_record(root, other, event)
+            return record["state"] == "completed" and owner.terminal(other, record) is True
+
+        with contextlib.chdir(root), registration_lock(root, args, reviewed=True), owner.fence(request):
+            turn.claim(completed)
+            if turn.event["status"] in ("registering", "registered", "advancing"):
+                return ordinary_recover(root, args, turn)
+            try:
+                for moved in (False, True):
+                    source = Path(args.initiative_source)
+                    _, _, _, slices, _, args.initiative_digest = read_initiative_manifest(
+                        source / args.initiative_manifest, auto_waiting=True)
+                    if any(slices[dep]["state"] != "delivered" for dep in turn.plan["receipt"]["depends_on"]):
+                        raise api.Hold("waiting_dependency")
+                    args.preflight = True
+                    args.expected_launch_digest = None
+                    try:
+                        fresh = begin_registration(args, reviewed_launch=turn)
+                        args.expected_launch_digest = fresh["launch_digest"]
+                        args.preflight = False
+                        turn.save("preparing", launch=args.expected_launch_digest)
+                        begin_registration(args, reviewed_launch=turn)
+                        return ordinary_readback(root, args, turn)
+                    except api.Moved:
+                        if not ordinary_advance(root, args, turn, moved=moved):
+                            return {"status": "waiting_base", "generation": turn.event["generation"],
+                                    "observed": turn.event["observed"]}
+            except (api.Hold, *api.ERRORS) as error:
+                if turn.event["status"] in ("advancing", "registering", "registered"):
+                    return {"status": "uncertain"}
+                status = error.status if isinstance(error, api.Hold) else "review_required"
+                turn.save(status)
+                return {"status": status, "generation": turn.event["generation"]}
+    except api.Hold as error:
+        return {"status": error.status}
+    except api.ERRORS:
+        if turn is not None and turn.event.get("status") in ("registering", "advancing", "registered"):
+            return {"status": "uncertain"}
+    return {"status": "review_unavailable"}
+
+
 def ordinary_begin_restart(root, args, *, checkpoint_fd, checkpoint_pin, operator, run, clock):
     """Internal restart for a qualified owner in its own single-threaded process."""
     from copy import deepcopy
@@ -9187,7 +9472,7 @@ def require_begin_digest(value, option):
         fail(f"{option} must be a 64-character lowercase hexadecimal digest")
 
 
-def begin_registration(args, *, auto_launch=None):
+def begin_registration(args, *, auto_launch=None, reviewed_launch=None, material_out=None):
     source = root_dir()
     forge = forgejo_selection(args)
     require_native_checkout(source, args, clean=not args.resume_existing)
@@ -9205,13 +9490,15 @@ def begin_registration(args, *, auto_launch=None):
     stacked_on = resolve_stacked_parent(source, stacked_parent_id, args.base_branch) if stacked_parent_id is not None else None
     discovery_reuse = getattr(args, "discovery_approval", None)
     review_discovery = getattr(args, "review_discovery", False)
-    if review_discovery or discovery_reuse is not None:
+    if review_discovery or discovery_reuse is not None or reviewed_launch is not None:
         if (not all(initiative_values) or auto_launch is not None or follow_up_number is not None
                 or args.resume_existing or getattr(args, "integration_authorization", None) is not None
                 or getattr(args, "approval", "interactive") != "interactive"
                 or args.delivery_intent not in {None, "local", "draft_pr"}
                 or getattr(args, "integration_mode", None) not in {None, "inherit", "off", "draft_pr"}
-                or (review_discovery and (not args.preflight or discovery_reuse is not None))):
+                or (review_discovery and (not args.preflight or discovery_reuse is not None))
+                or (reviewed_launch is not None and (review_discovery or discovery_reuse is not None
+                                                     or stacked_on is not None))):
             fail("Discovery approval requires a fresh ordinary local or Draft PR Initiative launch")
         if discovery_reuse is not None:
             require_begin_digest(discovery_reuse, "--discovery-approval")
@@ -9273,7 +9560,8 @@ def begin_registration(args, *, auto_launch=None):
         initiative_source = repo_root(args.initiative_source) if args.initiative_source else source
         initiative = initiative_receipt(
             initiative_source / args.initiative_manifest, args.initiative_slice, initiative_source,
-            auto_waiting=auto_launch is not None or review_discovery,
+            auto_waiting=auto_launch is not None or (review_discovery and material_out is None),
+            ordinary_review=review_discovery and material_out is not None,
             stacked_parent_slice=stacked_on["parent_slice_id"] if stacked_on is not None else None)
         initiative["manifest_path"] = args.initiative_manifest
         if initiative["manifest_digest"] != args.initiative_digest:
@@ -9346,6 +9634,8 @@ def begin_registration(args, *, auto_launch=None):
         comparison_remote = "origin"
     target, remote, remote_branch = begin_upstream(source, args, comparison_remote=comparison_remote, stacked_on=stacked_on)
     normalize_begin_delivery(source, args, remote_branch)
+    if reviewed_launch is not None:
+        ordinary_checkout(source, args, reviewed_launch)
     if plain_follow_up and not repository_equal(args.github_repository, args.expected_repository):
         fail("follow-up expected repository does not match the configured GitHub repository")
     if forge is not None:
@@ -9379,10 +9669,13 @@ def begin_registration(args, *, auto_launch=None):
         launch_plan = initiative_launch_plan(source, initiative_source, initiative, plan, target, args, follow_up, stacked_on)
         if auto_launch is not None:
             launch_plan["initiative_grant_digest"] = integration_lifecycle_owner().hex_value(auto_launch.grant_digest)
-        if review_discovery or discovery_reuse is not None:
+        if review_discovery or discovery_reuse is not None or reviewed_launch is not None:
+            snapshot = {} if reviewed_launch is not None else material_out
             discovery_scope = discovery_launch_scope(
-                initiative_source, profile_source, initiative, plan, launch_plan, remote_branch)
+                initiative_source, profile_source, initiative, plan, launch_plan, remote_branch, material_out=snapshot)
             launch_plan["discovery_scope_digest"] = integration_lifecycle_owner().digest(discovery_scope)
+            if reviewed_launch is not None:
+                ordinary_comparison(source, args, reviewed_launch, launch_plan, discovery_scope, snapshot)
             if discovery_reuse is not None:
                 discovered_authority = stored_discovery_authority(source, discovery_reuse, discovery_scope)
                 launch_plan["discovery_approval_digest"] = discovery_reuse
@@ -9391,6 +9684,8 @@ def begin_registration(args, *, auto_launch=None):
         launch_digest = continuation_digest(launch_plan)
         if getattr(args, "preflight", False):
             report = {"schema_version": 1, "launch_digest": launch_digest, "plan": launch_plan}
+            if reviewed_launch is not None:
+                return report
             if review_discovery:
                 report["discovery_scope"] = discovery_scope
             print(json.dumps(report, sort_keys=True))
@@ -9470,7 +9765,7 @@ def begin_registration(args, *, auto_launch=None):
     approved_comparison = None
     if initiative is not None:
         agent_confirmed = getattr(args, "approval", "interactive") == "agent-confirmed"
-        if (inherited_approval is None and discovered_authority is None and auto_launch is None
+        if (inherited_approval is None and discovered_authority is None and auto_launch is None and reviewed_launch is None
                 and not agent_confirmed and not sys.stdin.isatty()):
             fail("Initiative registration requires interactive operator confirmation")
         approval_view = {"initiative": initiative["initiative_id"], "slice": initiative["slice_id"],
@@ -9485,7 +9780,9 @@ def begin_registration(args, *, auto_launch=None):
         if launch_plan is not None and "deferred_documents" in launch_plan:
             approval_view["deferred_documents"] = launch_plan["deferred_documents"]
         confirmation = f"BEGIN {args.cycle_id} {launch_digest}"
-        if auto_launch is not None:
+        if reviewed_launch is not None:
+            reviewed_launch.check()
+        elif auto_launch is not None:
             print(json.dumps(approval_view, sort_keys=True)
                   + "\nAuthorization: " + getattr(auto_launch, "label", "Initiative Auto grant"), file=sys.stderr)
         elif inherited_approval is not None:
@@ -9518,6 +9815,8 @@ def begin_registration(args, *, auto_launch=None):
             fail("Initiative authority or checkout changed during confirmation; request fresh preflight")
         check_initiative_cycle_occupancy(source, args.cycle_id, current)
         require_registration_available(source, args.cycle_id)
+        if reviewed_launch is not None:
+            ordinary_checkout(source, args, reviewed_launch)
         if forge is not None:
             fetch_forgejo_branch(source, remote, initiative["repository"], remote_branch,
                                  forge["account"], forge["credential_source"])
@@ -9535,6 +9834,13 @@ def begin_registration(args, *, auto_launch=None):
             if git(source, "rev-parse", f"refs/remotes/{remote}/{args.base_branch}").stdout.strip() != fresh_follow_up["observed_base"]:
                 fail("follow-up default changed during confirmation")
         fresh_launch = initiative_launch_plan(source, initiative_source, current, fresh_plan, target, args, fresh_follow_up, stacked_on)
+        if reviewed_launch is not None:
+            fresh_snapshot = {}
+            fresh_scope = discovery_launch_scope(initiative_source, profile_source, current, fresh_plan,
+                                                 fresh_launch, remote_branch, material_out=fresh_snapshot)
+            fresh_launch["discovery_scope_digest"] = integration_lifecycle_owner().digest(fresh_scope)
+            ordinary_comparison(source, args, reviewed_launch, fresh_launch, fresh_scope, fresh_snapshot)
+            approved_comparison = (fresh_launch["base_head"], [], fresh_launch["delivery_digest"], branch_name)
         if auto_launch is not None:
             auto_launch.verify_scope(source, initiative_source, args.initiative_manifest, current, args.base_branch)
             fresh_launch["initiative_grant_digest"] = integration_lifecycle_owner().hex_value(auto_launch.grant_digest)
@@ -9575,6 +9881,11 @@ def begin_registration(args, *, auto_launch=None):
             })
             initiative_approval = {"schema_version": 3, "method": "initiative_auto",
                                    "launch_digest": launch_digest, "authorization_digest": authorization}
+        elif reviewed_launch is not None:
+            initiative_approval = reviewed_launch.registration(fresh_launch, fresh_scope, fresh_snapshot, launch_digest)
+            ordinary_feature(source, args, reviewed_launch)
+            ordinary_checkout(source, args, reviewed_launch, exact=True)
+            reviewed_launch.save("registering", proof=initiative_approval["authorization_digest"])
         elif discovered_authority is not None:
             proof = discovery_approval_owner().registration(common_git_dir(source).resolve(), args.cycle_id,
                 launch_digest, discovery_reuse, discovered_authority, discovery_scope)
@@ -9588,14 +9899,32 @@ def begin_registration(args, *, auto_launch=None):
     if launch_plan and launch_plan["artifacts"]:
         paths = [entry["path"] for entry in launch_plan["artifacts"]]
         git(worktree, "restore", "--source", launch_plan["source_commit"], "--staged", "--worktree", "--", *paths)
+        if reviewed_launch is not None:
+            reviewed_launch.check()
         git(worktree, "commit", "-m", "docs(discovery): import approved slice authority")
         discovery_import = {key: launch_plan[key] for key in ("base_head", "source_commit", "artifacts")}
         discovery_import["commit"] = git(worktree, "rev-parse", "HEAD").stdout.strip()
+    if reviewed_launch is not None:
+        if discovery_import is not None:
+            if forge is not None:
+                fetch_forgejo_branch(source, remote, reviewed_launch.plan["repository"], remote_branch,
+                                     forge["account"], forge["credential_source"])
+            elif args.delivery_intent == "draft_pr":
+                fetch_github_branch(source, remote, current_url, remote_branch, delivery_env)
+            else:
+                git(source, "fetch", remote, remote_branch)
+            ordinary_feature(source, args, reviewed_launch)
+            reviewed_launch.permit("register", [])
+            ordinary_checkout(source, args, reviewed_launch, exact=True, imported=discovery_import["commit"])
+            verify_discovery_import(source, {"initiative": initiative, "discovery_import": discovery_import})
+        reviewed_launch.check()
     record = start_cycle(worktree, args, plan, git_env=delivery_env,
                           discovery_import=discovery_import, initiative=initiative,
                           initiative_approval=initiative_approval, follow_up=follow_up,
                           auto_base=launch_plan["base_head"] if auto_launch is not None else None,
                           approved_comparison=approved_comparison, stacked_on=stacked_on)
+    if reviewed_launch is not None:
+        return record
     print(json.dumps({
         "cycle_id": record["cycle_id"], "branch": branch_name,
         "worktree": str(worktree), "upstream": target,
