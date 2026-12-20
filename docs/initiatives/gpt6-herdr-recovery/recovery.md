@@ -251,3 +251,69 @@ outside the wrappers during a hold is no wrapper's behaviour.
 One Lifecycle writer owns the same Build paths, gates and verified-merge plan
 as the follow-ups above: tests first with a recorded red run, one draft PR to
 `main`, Session B's exact-head review and the operator's merge approval.
+
+
+## Recovery Helper Retirement
+
+The operator decided on 2026-12-18 to retire the recovery helper. Its
+original job went to HARNESS-HERDR-INDEPENDENCE on 2026-10-09, when ordinary
+OpenCode launches stopped consulting Herdr Host or invoking recovery pacing;
+what remained was the explicit restore of failed sessions, paced six seconds
+apart. The RHEL target already ignores `herdr-server-owner` and
+`herdr-opencode-restore` in `.chezmoiignore`, because stock Herdr resumes
+agents. On the Omarchy host the installed `opencode` wrapper never calls the
+helper, `herdr.service` starts `omarchy-herdr-server`, no unit, config or
+wrapper starts `herdr-server-owner`, and the helper has left no state: there
+is no `herdr` directory under the state root, no pacing lock or timestamp, no
+process and no journal line during the inspection. This is evidence for that
+host on 2026-12-18, not proof that every installed copy is idle.
+
+**Retirement of `session-recovery` · `shell_auth_startup` ·
+`recovery-helper-retirement` · INT-030, INT-031, INT-032.**
+
+**Build acceptance:**
+
+1. The helper `dot_local/bin/executable_herdr-opencode-restore`, its owner
+   script `dot_local/bin/executable_herdr-server-owner.tmpl` and
+   `tests/test_herdr_session_recovery.py` are removed from the tree.
+   `tests/test_opencode_v2_session_recovery.py` imports the deleted fixture
+   and exercises only the retired helper. Remove it and both suites' entries
+   in `tests/ci_shard_allocation.json`. Remove direct owner/helper cases in
+   launch and distribution tests. Retain coverage for independent OpenCode
+   launch arguments, state routing, native resume and guarded maintenance.
+2. The knowledge-store source profiles and `.chezmoiignore` no longer name
+   the retired files; the startup README, `OPERATION.md` and the distribution
+   feature docs state the retirement and point to stock Herdr's own resume;
+   and the tickets and handoffs that record the helper's history stay.
+3. Check the rendered managed inventories for Omarchy and RHEL: neither
+   may include either command. Negative assertions, stale-install cleanup
+   paths and historical records may name the files. No supported runtime
+   may depend on them.
+4. After merge, check the installed generation and active consumers again.
+   Stop on any remaining use. Cleanup requires separate operator approval,
+   retained preimages and a receipt. Preserve live sessions and any existing
+   recovery data. Do not roll out a replacement helper.
+
+**External dependency and sequencing (2026-12-19):**
+
+At `main` `89842205`, `swarm-home` from PR #501 still loads the helper for
+reattachment. `tests/test_swarm_home.py` exercises the real owner. Linux
+worker rollout Discovery at `85b05f94` still promises reattachment. The
+`opencode_control_plane` owner must clear the dependency and reconcile the
+rollout contract. Preserving open and live reuse while holding on a missing
+coordinator is a proposal pending that owner's scope decision, not an
+approved behavior change here.
+
+| Step | Exit evidence |
+|---|---|
+| Local removal | Affected tests and both target inventories pass; this alone does not qualify Swarm |
+| Dependent change | Confirm the owning change on protected `main` and the matching rollout contract |
+| Integration | Reconcile against that base; run the full Swarm file and affected suites; verify no supported consumer loads the helper |
+| Publication and landing | Complete Review/Integrate and Maintain/Retire, obtain exact-head approvals and follow the coordinated protected route |
+| Host cleanup | Separate post-merge approval and reversible cleanup on the inspected host |
+
+One Lifecycle writer owns the Build paths, gates and verified-merge plan as
+the follow-ups above: one draft PR to `main`, Session B's exact-head review
+and the operator's merge approval. A removal has no red run; verify the
+tracked deletions, absence from managed targets, removal of live dependencies
+and passing remaining tests.

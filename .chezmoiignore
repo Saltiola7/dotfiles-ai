@@ -154,9 +154,6 @@ enable-atuin-server.sh
 install-starship.sh
 install-atuin.sh
 install-bash-preexec.sh
-# Retired on the RHEL target with the herdr-host restore path (stock Herdr resumes agents).
-.local/bin/herdr-server-owner
-.local/bin/herdr-opencode-restore
 {{ if not .dotfiles_ai.personal_ai.enabled }}
 # Personal AI is optional on the RHEL target (INT-097).
 .local/bin/codex

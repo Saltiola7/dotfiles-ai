@@ -1,6 +1,10 @@
 # Native V2 session recovery admission
 
-Status: source contract. Risk: critical. Owner: project maintainers.
+Status: historical contract for the retired `herdr-opencode-restore` helper.
+Supported hosts use native Herdr agent resume. This contract does not govern
+native resume or the separate guarded maintenance command.
+
+Historical risk: critical. Owner: project maintainers.
 Profile: ../PROFILE.md. Product Intent: ../PRODUCT.md.
 Authority: opencode-rolling-stable INT-012, INT-013, INT-015 and INT-033.
 Modules: Python, Security, Cloud. No production restart in this source slice.
@@ -31,12 +35,12 @@ qualified launch policy; the new maintenance command never invokes that launch p
 
 ## Interface and ownership
 
-Update `herdr-opencode-restore` and its existing session-recovery tests. Preserve
-capture, manifest serialization, pacing, locks, pane checks and existing native
-argv handling. Use the selected managed wrapper's bounded `--version` result to
-select V1 or V2; accept observed bare stable V1 and `opencode v2.x.y` forms only.
-Do not invoke an alternate binary, enumerate message bodies, change provider
-selection, manufacture actor identity or introduce continuation orchestration.
+The retired helper preserved capture, manifest serialization, pacing, locks,
+pane checks and native argv handling. It used the managed wrapper's bounded
+`--version` result to select V1 or V2 and accepted only observed bare stable V1
+and `opencode v2.x.y` forms. It did not invoke an alternate binary, enumerate
+message bodies, change provider selection, manufacture actor identity or
+orchestrate continuation.
 
 SQLite reads use read-only URI mode, bounded busy timeout/progress deadline and
 one consistent read transaction. Require actual tables rather than views.

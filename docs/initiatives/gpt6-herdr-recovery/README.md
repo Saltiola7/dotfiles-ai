@@ -1,6 +1,13 @@
 # GPT-6 Routing And Durable Herdr Recovery
 
-## Current Maintenance Authority
+## Current scope
+
+Only Omarchy and RHEL are supported (INT-026). The active source change is
+[recovery helper retirement](#recovery-helper-retirement). Earlier maintenance,
+rollout and restart decisions below describe their original cycles. They do
+not authorize deployment, host cleanup or a restart during this retirement.
+
+## Historical Maintenance Authority
 
 The [post-macOS upgrade maintenance contract](maintenance.md) supersedes the
 original restart hold conditionally and reopens readiness for native implicit
@@ -65,8 +72,17 @@ new runtime topology. Interaction and state: required transition table in
 `recovery.md`. Schema: not_applicable here; `recovery.md` owns the persistence
 contract. Quantitative: not_applicable; no measured performance benefit claimed.
 
+## Recovery Helper Retirement
+
+The operator decided on 2026-12-18 to retire the helper. `session-recovery`
+was delivered; `recovery-helper-retirement` is a separate source change.
+The [retirement record](recovery.md#recovery-helper-retirement) defines
+acceptance and the external dependency on `swarm-home` from PR #501.
+
 ## Readiness
 
-Source contracts are ready. Exact digest-bound slice approval follows typed Build
-preflight. The no-restart constraint is not permission to bypass a live gate;
-rollout remains a separate Discovery-owned, non-launchable slice.
+The manifest's `ready` state permits local Build. Publication is blocked by
+INT-032 until the dependent change lands and integrated validation passes.
+The dependency crosses Initiatives, so it is not a local `depends_on` edge.
+The two captured maintenance slices are outside retirement scope. The second
+helper rollout remains held; host cleanup is a separate post-merge decision.
