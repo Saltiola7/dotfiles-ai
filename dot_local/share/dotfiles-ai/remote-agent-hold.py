@@ -31,6 +31,9 @@ ReadActivity = Callable[[str, dict[str, str] | None], object]
 SHELL_STATES = {"running", "exited", "timeout", "killed"}
 Send = Callable[[tuple[str, int], int, str, str, str, float], object]
 ACTIVITY_ROUTES = {"/api/session/active", "/api/experimental/job", "/api/debug/location", "/api/shell"}
+SESSION_ID = re.compile(r"ses_[A-Za-z0-9]+")
+SESSION_ROUTE = re.compile(r"/api/session/(ses_[A-Za-z0-9]+)/(inbox|permission|form|message)")
+MAX_ACTIVE_SESSIONS = 64
 IDLE_RECORD = re.compile(rb"idle-v1 [0-9a-f]{32} (?:0|[1-9][0-9]{0,15})\n")
 MAX_OBSERVATION_MS = 90_000
 
@@ -142,6 +145,15 @@ def registered_service(registration: Path) -> Service:
     return Service(("127.0.0.1", endpoint.port), pid, auth)
 
 
+def allowed_activity_route(route: str, query: dict[str, str] | None) -> bool:
+    if route in ACTIVITY_ROUTES:
+        return True
+    match = SESSION_ROUTE.fullmatch(route)
+    if match is None:
+        return False
+    return query == {"limit": "1"} if match.group(2) == "message" else query is None
+
+
 def authenticated_reader(service: Service, send: Send) -> ReadActivity:
     """Authenticate directly to the registered loopback service without proxy or redirect."""
     deadline = time.monotonic() + 15
@@ -158,7 +170,7 @@ def authenticated_reader(service: Service, send: Send) -> ReadActivity:
         raise IdentityMismatch("native service identity mismatch")
 
     def read(route: str, query: dict[str, str] | None) -> object:
-        if route not in ACTIVITY_ROUTES:
+        if not allowed_activity_route(route, query):
             raise ValueError("not an activity route")
         return get(route, query)
 
@@ -207,14 +219,96 @@ def loaded_locations(value: object) -> frozenset[str]:
     return frozenset(directories)
 
 
+def session_activity(read: ReadActivity, session_id: str) -> Activity:
+    """Classify one active session: idle only when solely blocked on permission/form prompts."""
+    inbox = response_data(read(f"/api/session/{session_id}/inbox", None))
+    if not isinstance(inbox, list):
+        return "unknown"
+    if inbox:
+        return "busy"
+    permissions = response_data(read(f"/api/session/{session_id}/permission", None))
+    forms = response_data(read(f"/api/session/{session_id}/form", None))
+    if not isinstance(permissions, list) or not isinstance(forms, list):
+        return "unknown"
+    blockers: set[tuple[str, str]] = set()
+    for item in permissions:
+        if not isinstance(item, dict):
+            return "busy"
+        source = item.get("source")
+        if isinstance(source, dict) and source.get("type") == "tool":
+            msg_id, call_id = source.get("messageID"), source.get("id")
+            if isinstance(msg_id, str) and msg_id and isinstance(call_id, str) and call_id:
+                blockers.add((msg_id, call_id))
+    for item in forms:
+        if not isinstance(item, dict):
+            return "busy"
+        metadata = item.get("metadata")
+        tool = metadata.get("tool") if isinstance(metadata, dict) else None
+        if isinstance(tool, dict):
+            msg_id, call_id = tool.get("messageID"), tool.get("id")
+            if isinstance(msg_id, str) and msg_id and isinstance(call_id, str) and call_id:
+                blockers.add((msg_id, call_id))
+    if not blockers:
+        return "busy"
+    messages = response_data(read(f"/api/session/{session_id}/message", {"limit": "1"}))
+    if not isinstance(messages, list) or not messages or not isinstance(messages[0], dict):
+        return "unknown"
+    message = messages[0]
+    msg_id = message.get("id")
+    msg_time = message.get("time")
+    if (
+        message.get("type") != "assistant"
+        or not isinstance(msg_id, str)
+        or not msg_id
+        or not isinstance(msg_time, dict)
+    ):
+        return "busy"
+    streamed = msg_time.get("streamed")
+    if (
+        not isinstance(streamed, (int, float))
+        or isinstance(streamed, bool)
+        or msg_time.get("completed") is not None
+    ):
+        return "busy"
+    content = message.get("content")
+    if not isinstance(content, list):
+        return "unknown"
+    running: list[dict[str, object]] = []
+    for item in content:
+        if not isinstance(item, dict):
+            return "unknown"
+        state = item.get("state")
+        if isinstance(state, dict) and state.get("status") == "running":
+            running.append(item)
+    if not running:
+        return "busy"
+    for item in running:
+        call_id = item.get("id")
+        if item.get("type") != "tool" or not isinstance(call_id, str) or not call_id:
+            return "busy"
+        if (msg_id, call_id) not in blockers:
+            return "busy"
+    return "idle"
+
+
 def global_activity(read: ReadActivity) -> Activity:
     sessions = response_data(read("/api/session/active", None))
-    if not isinstance(sessions, dict) or any(
-        not isinstance(entry, dict) or entry.get("type") != "running" for entry in sessions.values()
+    if (
+        not isinstance(sessions, dict)
+        or len(sessions) > MAX_ACTIVE_SESSIONS
+        or any(
+            not isinstance(sid, str)
+            or SESSION_ID.fullmatch(sid) is None
+            or not isinstance(entry, dict)
+            or entry.get("type") != "running"
+            for sid, entry in sessions.items()
+        )
     ):
         return "unknown"
-    if sessions:
-        return "busy"
+    for sid in sorted(sessions):
+        state = session_activity(read, sid)
+        if state != "idle":
+            return state
     jobs = response_data(read("/api/experimental/job", {"status": "running"}))
     if not isinstance(jobs, list) or any(
         not isinstance(entry, dict) or entry.get("status") != "running" for entry in jobs

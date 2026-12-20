@@ -114,8 +114,12 @@ def test_unrecognized_sources_and_out_of_bounds_expiries_do_not_write(paths, sou
     assert not list(state.iterdir())
 
 
-def runtime(locations, shells, sessions=None, jobs=None):
+def runtime(locations, shells, sessions=None, jobs=None, session_data=None, seen_routes=None):
+    session_data = {} if session_data is None else session_data
+
     def read(route, query: dict[str, str] | None = None):
+        if seen_routes is not None:
+            seen_routes.append((route, query))
         if route == '/api/session/active':
             return {'data': {} if sessions is None else sessions}
         if route == '/api/experimental/job':
@@ -123,6 +127,13 @@ def runtime(locations, shells, sessions=None, jobs=None):
             return {'data': [] if jobs is None else jobs}
         if route == '/api/debug/location':
             return [{'directory': directory} for directory in next(locations)]
+        if route.startswith('/api/session/'):
+            _, _, _, session_id, leaf = route.split('/')
+            record = session_data.get(session_id, {})
+            value = record.get(leaf, [])
+            if callable(value):
+                return value(query)
+            return {'data': value}
         assert route == '/api/shell' and query is not None
         directory = query['location[directory]']
         return {'location': {'directory': directory}, 'data': shells[directory]}
@@ -469,7 +480,11 @@ def test_idle_marker_uses_start_of_complete_sample_and_yields_to_every_deadline(
     assert sample() == 'idle'
     assert request.read_text() == f'idle-v1 {tag} 1234\n'
     def busy(*args):
-        return {'data': {'fixture': {'type': 'running'}}} if args[3] == '/api/session/active' else idle(*args)
+        if args[3] == '/api/session/active':
+            return {'data': {'ses_fixture': {'type': 'running'}}}
+        if args[3].startswith('/api/session/ses_fixture/'):
+            return {'data': []}
+        return idle(*args)
     assert sample(busy) == 'busy' and request.read_bytes() == b'100600\n'
     PRESENT(state, spool, request, 'manual', 1800, clock['wall'])
     assert sample() == 'idle' and request.read_bytes() == b'101800\n'
@@ -564,7 +579,7 @@ def test_interrupted_publication_cannot_replace_or_refresh_previous_record(paths
 def test_presenter_digest_remains_pinned_for_host_writers():
     presenter = ROOT / 'dot_local/share/dotfiles-ai/remote-agent-hold.py'
     assert sha256(presenter.read_bytes()).hexdigest() == (
-        'f5ac3546171aade258f7a499359b57a8fc535fe0ee783a72f407376486550e08'
+        'c6d26df04ff08b89c370ce7f1c519a1e8d87a2a124903ddf2bdef6b1d4b62f39'
     )
 
 
@@ -710,3 +725,291 @@ def test_heartbeat_tick_publishes_zero_location_marker_and_logs_only_state_trans
         finally:
             server.shutdown()
             worker.join()
+
+
+def _blocked_session(kind, message_id='msg_1', call_id='call_1', extra_content=()):
+    permission = (
+        [{'id': 'perm_1', 'source': {'type': 'tool', 'messageID': message_id, 'id': call_id}}]
+        if kind == 'permission' else []
+    )
+    form = (
+        [{'id': 'form_1', 'metadata': {'tool': {'messageID': message_id, 'id': call_id}}}]
+        if kind == 'form' else []
+    )
+    content = [
+        {'type': 'tool', 'id': call_id, 'executed': False, 'state': {'status': 'running'}},
+        *extra_content,
+    ]
+    return {
+        'inbox': [],
+        'permission': permission,
+        'form': form,
+        'message': [{
+            'id': message_id,
+            'type': 'assistant',
+            'time': {'created': 1_700_000_000, 'streamed': 1_700_000_001, 'completed': None},
+            'content': content,
+        }],
+    }
+
+
+@pytest.mark.parametrize('cases', [
+    {'ses_perm1': _blocked_session('permission')},
+    {'ses_form1': _blocked_session('form', message_id='msg_2', call_id='call_2')},
+    {
+        'ses_perm1': _blocked_session('permission', message_id='msg_1', call_id='call_1'),
+        'ses_form2': _blocked_session('form', message_id='msg_2', call_id='call_2'),
+    },
+])
+def test_prompt_blocked_sessions_classify_idle_and_publish_marker(paths, native, cases):
+    _, _, request = paths
+    sample, idle, _, tag, _, _ = native
+
+    def send(*args):
+        path = args[3]
+        if path == '/api/session/active':
+            return {'data': {sid: {'type': 'running'} for sid in cases}}
+        if path.startswith('/api/session/'):
+            route, _, query = path.partition('?')
+            _, _, _, sid, leaf = route.split('/')
+            if leaf == 'message':
+                assert query == 'limit=1'
+            else:
+                assert query == ''
+            return {'data': cases[sid][leaf]}
+        return idle(*args)
+
+    assert sample(send) == 'idle'
+    assert request.read_text() == f'idle-v1 {tag} 1234\n'
+
+
+def test_unblocked_and_transitioning_sessions_stay_busy_and_short_circuit():
+    # Empty blocker set short-circuits to busy without fetching /message.
+    short_seen = []
+    short_read = runtime(
+        iter([]), {},
+        sessions={'ses_active1': {'type': 'running'}},
+        session_data={'ses_active1': {'inbox': [], 'permission': [], 'form': []}},
+        seen_routes=short_seen,
+    )
+    assert OBSERVE(short_read) == 'busy'
+    assert not any(route.endswith('/message') for route, _ in short_seen)
+
+    # Non-empty inbox short-circuits to busy before /message.
+    inbox_seen = []
+    inbox_data = _blocked_session('permission') | {'inbox': [{'id': 'inb_1'}]}
+    inbox_read = runtime(
+        iter([]), {},
+        sessions={'ses_inbox1': {'type': 'running'}},
+        session_data={'ses_inbox1': inbox_data},
+        seen_routes=inbox_seen,
+    )
+    assert OBSERVE(inbox_read) == 'busy'
+    assert not any(route.endswith('/message') for route, _ in inbox_seen)
+
+    # Non-dict permission/form entry fails safe as busy without reading /message.
+    nondict_seen = []
+    nondict_perm = _blocked_session('permission') | {'permission': ['not-a-dict']}
+    nondict_read = runtime(
+        iter([]), {},
+        sessions={'ses_nondict': {'type': 'running'}},
+        session_data={'ses_nondict': nondict_perm},
+        seen_routes=nondict_seen,
+    )
+    assert OBSERVE(nondict_read) == 'busy'
+    assert not any(route.endswith('/message') for route, _ in nondict_seen)
+
+    # Parallel sibling running tool without matching blocker stays busy.
+    parallel = _blocked_session(
+        'permission',
+        extra_content=[{'type': 'tool', 'id': 'call_sibling', 'executed': False, 'state': {'status': 'running'}}],
+    )
+    assert OBSERVE(runtime(
+        iter([]), {},
+        sessions={'ses_par1': {'type': 'running'}},
+        session_data={'ses_par1': parallel},
+    )) == 'busy'
+
+    # Non-tool running content stays busy.
+    non_tool = _blocked_session(
+        'permission',
+        extra_content=[{'type': 'reasoning', 'id': 'r_1', 'state': {'status': 'running'}}],
+    )
+    assert OBSERVE(runtime(
+        iter([]), {},
+        sessions={'ses_nontool': {'type': 'running'}},
+        session_data={'ses_nontool': non_tool},
+    )) == 'busy'
+
+    # Unstreamed turn (missing or bool streamed), completed message, non-assistant, or zero running items stay busy.
+    for mutate in (
+        lambda m: m['time'].pop('streamed'),
+        lambda m: m['time'].__setitem__('streamed', True),
+        lambda m: m['time'].__setitem__('completed', 1_700_000_009),
+        lambda m: m.__setitem__('type', 'user'),
+        lambda m: m.__setitem__('content', [{'type': 'tool', 'id': 'call_1', 'state': {'status': 'completed'}}]),
+    ):
+        record = _blocked_session('permission')
+        mutate(record['message'][0])
+        assert OBSERVE(runtime(
+            iter([]), {},
+            sessions={'ses_trans': {'type': 'running'}},
+            session_data={'ses_trans': record},
+        )) == 'busy'
+
+    # Mixed multi-session: one prompt-blocked + one unblocked stays busy.
+    assert OBSERVE(runtime(
+        iter([]), {},
+        sessions={'ses_blocked1': {'type': 'running'}, 'ses_active2': {'type': 'running'}},
+        session_data={
+            'ses_blocked1': _blocked_session('permission'),
+            'ses_active2': {'inbox': [], 'permission': [], 'form': []},
+        },
+    )) == 'busy'
+
+    # Prompt-blocked session still yields busy when a job or location shell is running.
+    blocked = {'ses_perm1': _blocked_session('permission')}
+    assert OBSERVE(runtime(
+        iter([]), {},
+        sessions={'ses_perm1': {'type': 'running'}},
+        jobs=[{'status': 'running'}],
+        session_data=blocked,
+    )) == 'busy'
+    assert OBSERVE(runtime(
+        iter([['/work'], ['/work']]),
+        {'/work': [{'status': 'running'}]},
+        sessions={'ses_perm1': {'type': 'running'}},
+        session_data=blocked,
+    )) == 'busy'
+
+
+def test_session_route_allowlist_cap_404_and_malformed_shapes_fail_unknown(tmp_path):
+    # Invalid session IDs return unknown.
+    for bad_id in ('fixture', 'ses_', 'ses_../x', 'ses_a/b', 'ses_a?x=1', 'ses_bad-id'):
+        assert OBSERVE(runtime(iter([]), {}, sessions={bad_id: {'type': 'running'}})) == 'unknown'
+
+    # > 64 active sessions return unknown.
+    too_many = {f'ses_{i}': {'type': 'running'} for i in range(65)}
+    assert OBSERVE(runtime(iter([]), {}, sessions=too_many)) == 'unknown'
+
+    # Mid-sample 404 (OSError) returns unknown with bounded reason and no session ID leakage.
+    def vanished(_query):
+        raise OSError('local OpenCode response unavailable')
+
+    note = {'reason': 'none', 'locations': 0}
+    assert OBSERVE(runtime(
+        iter([]), {},
+        sessions={'ses_secret123': {'type': 'running'}},
+        session_data={'ses_secret123': {'inbox': [], 'permission': vanished}},
+    ), note) == 'unknown'
+    assert note == {'reason': 'response', 'locations': 0}
+
+    # Malformed envelopes and content shapes return unknown.
+    for bad_data in (
+        {'inbox': 'not-a-list'},
+        {'inbox': [], 'permission': 'not-a-list', 'form': []},
+        {'inbox': [], 'permission': [], 'form': {}},
+        _blocked_session('permission') | {'message': []},
+        _blocked_session('permission') | {'message': ['not-a-dict']},
+        _blocked_session('permission') | {'message': [{
+            'id': 'msg_1', 'type': 'assistant',
+            'time': {'streamed': 1, 'completed': None},
+            'content': 'not-a-list',
+        }]},
+        _blocked_session('permission') | {'message': [{
+            'id': 'msg_1', 'type': 'assistant',
+            'time': {'streamed': 1, 'completed': None},
+            'content': ['not-a-dict'],
+        }]},
+    ):
+        assert OBSERVE(runtime(
+            iter([]), {},
+            sessions={'ses_malformed1': {'type': 'running'}},
+            session_data={'ses_malformed1': bad_data},
+        )) == 'unknown'
+
+    # authenticated_reader enforces exact session route allowlist and query shapes.
+    reg = tmp_path / 'service.json'
+    reg.write_text('{"pid":200,"url":"http://127.0.0.1:24000","password":"fixture-only"}')
+    reg.chmod(0o600)
+    read = READ_RUNTIME(reg, send=lambda *_args: {'pid': 200, 'version': '2.5.1', 'data': []})
+    for route, query in (
+        ('/api/session/ses_abc123/inbox', None),
+        ('/api/session/ses_abc123/permission', None),
+        ('/api/session/ses_abc123/form', None),
+        ('/api/session/ses_abc123/message', {'limit': '1'}),
+    ):
+        assert read(route, query)['data'] == []
+    for route, query in (
+        ('/api/session/ses_abc123/inbox', {'limit': '1'}),
+        ('/api/session/ses_abc123/permission', {'a': '1'}),
+        ('/api/session/ses_abc123/form', {}),
+        ('/api/session/ses_abc123/message', None),
+        ('/api/session/ses_abc123/message', {'limit': '2'}),
+        ('/api/session/ses_abc123/shell', None),
+        ('/api/session/bad_id/inbox', None),
+        ('/api/session/ses_../inbox', None),
+    ):
+        with pytest.raises(ValueError, match='activity route'):
+            read(route, query)
+
+
+def test_oversized_session_response_fails_unknown_with_bounded_stderr(paths, tmp_path):
+    state, spool, slot = paths
+    request = slot.with_name(str(os.getuid()))
+    oversized = b'{"data":[{"id":"msg_1","blob":"' + b'x' * (1_048_576 + 64) + b'"}]}'
+
+    with socket.create_server(('127.0.0.1', 0)) as server:
+        server.settimeout(0.2)
+        stop = Event()
+
+        def serve():
+            while not stop.is_set():
+                try:
+                    conn, _ = server.accept()
+                except TimeoutError:
+                    continue
+                with conn:
+                    conn.settimeout(5)
+                    path = read_request(conn).split(b' ', 2)[1].decode()
+                    if path == '/api/info':
+                        reply(conn, {'pid': os.getpid(), 'version': '2.5.1'})
+                    elif path == '/api/session/active':
+                        reply(conn, {'data': {'ses_oversized99': {'type': 'running'}}})
+                    elif path == '/api/session/ses_oversized99/inbox':
+                        reply(conn, {'data': []})
+                    elif path == '/api/session/ses_oversized99/permission':
+                        reply(conn, {'data': [{'source': {'type': 'tool', 'messageID': 'msg_1', 'id': 'call_1'}}]})
+                    elif path == '/api/session/ses_oversized99/form':
+                        reply(conn, {'data': []})
+                    else:
+                        conn.sendall(
+                            b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n'
+                            b'Content-Length: %d\r\nConnection: close\r\n\r\n' % len(oversized) + oversized
+                        )
+
+        thread = Thread(target=serve, daemon=True)
+        thread.start()
+        try:
+            reg = tmp_path / 'service.json'
+            reg.write_text(json.dumps({
+                'pid': os.getpid(),
+                'url': f'http://127.0.0.1:{server.getsockname()[1]}',
+                'password': 'fixture-oversized-password',
+            }))
+            reg.chmod(0o600)
+            command = [
+                sys.executable, '-I', str(ROOT / 'dot_local/share/dotfiles-ai/remote-agent-hold.py'),
+                '--state', str(state), '--spool', str(spool), '--requests', str(request.parent),
+                '--registration', str(reg),
+            ]
+            env = dict(os.environ, DOTFILES_AI_IDLE_HOLD_ENABLED='1', DOTFILES_AI_IDLE_OBSERVATION_V1='1')
+            result = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
+        finally:
+            stop.set()
+            thread.join(5)
+
+    assert (result.returncode, result.stdout) == (75, 'unknown\n')
+    assert re.fullmatch(r'observation=unknown reason=response elapsed_ms=\d+ locations=0\n', result.stderr)
+    assert 'ses_oversized99' not in result.stderr
+    assert not request.exists() or b'idle' not in request.read_bytes()

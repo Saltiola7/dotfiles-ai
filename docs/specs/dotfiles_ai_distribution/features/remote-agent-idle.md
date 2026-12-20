@@ -3,6 +3,7 @@
 **Status: numeric holds, the report-only watchdog and the default-off enrolled idle
 observation shipped. [Observation latency, peer verification and diagnostics](#observation-latency-peer-verification-and-diagnostics)
 shipped in PR #461. [Location-independent heartbeat and eviction continuity](#location-independent-heartbeat-and-eviction-continuity)
+shipped in PR #464. [Prompt-blocked session idle classification](#prompt-blocked-session-idle-classification)
 is specified; its Build awaits registration approval.** The distribution owns the user service, managed launcher,
 user-level orphan watchdog and OpenCode activity plugin on the generic RHEL target. The host
 owner decides whether to consume a hold or stop the guest. The [Engineering Profile](../PROFILE.md),
@@ -76,7 +77,7 @@ without it. No privileged service queries a user API or reads conversation conte
 |---|---|
 | Any turn executing or waiting on its provider, retrying, running a tool or owning unfinished child work | Request a hold immediately; renew every minute to ten minutes ahead. |
 | Parent returns while a tool or owned child still runs; overlapping sessions or projects | Keep renewing until the **last** protected work ends. Duplicates and out-of-order terminal events cannot release another hold. |
-| Explicit wait for the next user prompt, attached UI without a turn, or parked pane; no outstanding work | No new agent hold. An existing one lapses; a parked UI cannot renew it. |
+| Explicit wait for the next user prompt, unanswered `permission` or `form` (`question`) prompt with no unblocked running tool/stream/inbox/job/shell, attached UI without a turn, or parked pane; no outstanding work | No new agent hold. An existing one lapses; a parked UI or stalled interactive prompt cannot renew it; answering the prompt re-acquires the hold immediately. |
 | Plugin/service starts, reconnects, or misses lifecycle events | Reconcile in-flight work from the supported runtime before declaring idle. Unknown is not an idle verdict. Surface loss of signal; do not renew forever from stale busy state. |
 | User cancels or work fails; producer exits or crashes | Reconcile surviving work; without a live renewal the automated request expires. No background client may extend it merely by existing. |
 
@@ -257,7 +258,7 @@ accounting don't change.
 
 ## Location-independent heartbeat and eviction continuity
 
-**Specified (INT-029); Build awaits registration approval. Elevated risk, draft PR.**
+**Shipped in OCIDLE-HEARTBEAT-001 (PR #464). Elevated risk, draft PR.**
 
 **Field finding (2026-12-09, OpenCode 2.3.2 and 2.4.6, managed RHEL 10 host).**
 OpenCode plugins (`Plugin.define`) run per loaded project location, not once per
@@ -333,8 +334,111 @@ over an hour, or shell work while OpenCode sits untouched), therefore left
 - **Plugin:** tests verify that evicting all locations (`release()` down to zero
   active locations) aborts that location's event stream without aborting an
   in-flight sample or breaking later location re-instantiation.
-- **Byte identity:** a check pins `dot_local/share/dotfiles-ai/remote-agent-hold.py`
-  to SHA-256 `f5ac3546171aade258f7a499359b57a8fc535fe0ee783a72f407376486550e08`.
+- **Byte identity (historical slice):** for `OCIDLE-HEARTBEAT-001`, a check pinned
+  `dot_local/share/dotfiles-ai/remote-agent-hold.py` to SHA-256
+  `f5ac3546171aade258f7a499359b57a8fc535fe0ee783a72f407376486550e08`; the
+  prompt-blocked amendment below advances that pin in lockstep with host
+  presenter qualification.
+
+## Prompt-blocked session idle classification
+
+**Specified; Build awaits registration approval. Elevated risk, draft PR.**
+
+**Field finding (OpenCode 2.5.1, managed RHEL 10 host).** `GET /api/session/active`
+reports a session waiting on an unanswered interactive `permission` approval or
+`form` (`question` tool) prompt as `{"type": "running"}`. When an unattended batch
+pauses on a `permission` or `form` prompt and every sibling tool has finished, the
+predecessor presenter treats that `running` entry as `"busy"` and renews the
+10-minute `agent` hold every minute indefinitely. Note that `"executed": false` on
+a message tool item indicates harness-side (non-provider) tool execution rather
+than an unapproved prompt: actively running `shell` tools also carry
+`"executed": false`, so inspection must bind pending `permission` and `form`
+records by `(messageID, callID)`.
+
+**Contract.**
+1. **Bounded route allowlist and peer verification.** Keep the `GET `-then-peer-verify
+   byte order, 3-second per-request timeout, 15-second observation deadline, 1 MiB
+   response limit, and bounded stderr grammar unchanged. Extend allowed activity
+   routes to permit, in addition to `/api/session/active`, `/api/experimental/job`,
+   `/api/debug/location` and `/api/shell`, only session routes whose `sessionID`
+   matches `^ses_[A-Za-z0-9]+$`:
+   - `GET /api/session/{sessionID}/inbox` (no query),
+   - `GET /api/session/{sessionID}/permission` (no query),
+   - `GET /api/session/{sessionID}/form` (no query), and
+   - `GET /api/session/{sessionID}/message` with query `{"limit": "1"}` only.
+2. **Active-session classification (`global_activity`).**
+   - If `/api/session/active` has more than `64` entries, or any entry key fails
+     `^ses_[A-Za-z0-9]+$` or lacks `{"type": "running"}`, return `"unknown"`.
+   - For each active `sessionID` in sorted order, inspect prompt-block status:
+     1. Read `/api/session/{sessionID}/inbox`: `data` must be a list; if non-empty,
+        return `"busy"` immediately.
+     2. Read `/api/session/{sessionID}/permission` and `/api/session/{sessionID}/form`:
+        `data` must be lists. Collect `(messageID, callID)` blockers from permission
+        items whose `source` is `{"type": "tool", "messageID": str, "id": str}` (non-empty
+        strings) and form items whose `metadata.tool` is `{"messageID": str, "id": str}`
+        (non-empty strings). If any item is not a dict or the combined blocker set is
+        empty, return `"busy"` immediately without reading `/message` (`O(1)`
+        short-circuit on active unblocked execution).
+     3. Read `/api/session/{sessionID}/message?limit=1`: `data` must be a non-empty
+        list whose first item `M` is a dict. If `M.get("type") != "assistant"`,
+        `M.get("id")` is not a non-empty string, `M.get("time")` is not a dict,
+        `M["time"].get("streamed")` is not an `int` or `float` (excluding `bool`),
+        or `M["time"].get("completed") is not None`, return `"busy"` (provider still
+        streaming or turn transitioning).
+     4. `M.get("content")` must be a list. Collect every dict item in `M["content"]`
+        whose `state` is a dict with `state.get("status") == "running"`. If any
+        `M["content"]` entry is not a dict, return `"unknown"`. If the `running` list
+        is empty, or any `running` item is not `type == "tool"` with a non-empty
+        string `id` where `(M["id"], item["id"])` is in the session's blocker set,
+        return `"busy"` (sibling tool still running or state in transition).
+   - Only when **every** session in `/api/session/active` is proven prompt-blocked
+     does `global_activity` proceed to check `/api/experimental/job?status=running`
+     (returning `"busy"` if non-empty, else `"idle"`), followed by the existing
+     location enumeration, per-location `/api/shell` check, location-set recheck, and
+     second `global_activity` snapshot in `observe_activity`.
+   - Any HTTP error (including `404` if a session disappears mid-sample), malformed
+     envelope, response above 1 MiB, or timeout returns `"unknown"` (`exit 75`),
+     never `"idle"`. No extra grace window is added beyond the unexpired `<= 10 m`
+     agent hold and the host's own idle window. Never log or persist prompt text,
+     commands, paths, or session IDs.
+3. **Plugin prompt-lifecycle events** (`private_dot_config/dotfiles-ai/opencode-idle-hold/index.ts`).
+   Add `"permission.asked"`, `"permission.replied"`, `"form.created"`,
+   `"form.replied"` and `"form.cancelled"` to `eventTypes` so replying to or
+   cancelling a prompt triggers an immediate sample and renews the hold without
+   waiting for the next 60-second tick.
+4. **Presenter digest pin and deployment order.** Update
+   `tests/test_remote_agent_hold.py::test_presenter_digest_remains_pinned_for_host_writers`
+   to pin the new `dot_local/share/dotfiles-ai/remote-agent-hold.py` SHA-256. On an
+   enrolled host that checks presenter digests, qualify and install the new digest
+   alongside its predecessor on the host **before** applying the updated presenter
+   and plugin to any enrolled user's `$HOME`. Applying the presenter and plugin does
+   not restart a healthy `opencode-shared.service`: the updated presenter takes
+   effect on the next 60-second tick without interrupting active turns, while the
+   updated plugin event list loads on the next natural service or host restart.
+
+**Acceptance.**
+- **Unit (`tests/test_remote_agent_hold.py`, `tests/test_remote_idle_hold_plugin.py`):**
+  1. Single and multi-session `permission`-blocked and `form` (`question`)-blocked
+     sessions return `"idle"` and emit a valid `idle-v1` marker when jobs and shells
+     are idle.
+  2. Parallel sibling `running` tool without a matching `permission`/`form` blocker,
+     unstreamed assistant turn (`time.streamed` absent), completed assistant message
+     (`time.completed` set), non-empty `/inbox`, empty blocker set (`O(1)`
+     short-circuit without calling `/message`), running `/experimental/job`, or
+     running location `/shell` each return `"busy"` and renew the 10-minute hold.
+  3. Invalid session IDs, `> 64` active sessions, mid-sample `404`, malformed JSON
+     shapes, oversized responses, and foreign-peer / byte-order checks return
+     `"unknown"` (`exit 75`) without leaking paths, commands, or session IDs.
+  4. Plugin test verifies `eventTypes` subscribes to `permission.asked`,
+     `permission.replied`, `form.created`, `form.replied`, and `form.cancelled` and
+     triggers `sample()` on each.
+  5. `test_presenter_digest_remains_pinned_for_host_writers` pins the exact new
+     `remote-agent-hold.py` SHA-256.
+- **Disposable native service (`tests/remote_opencode_systemd/verify-user.py`):**
+  against native `opencode serve` with the synthetic local provider, prove a turn
+  blocked on a `shell` permission ask and/or `question` form publishes `idle-v1`
+  once no sibling tool or shell is running, while a parallel running shell tool
+  keeps renewing the numeric hold until that shell finishes.
 
 ## Qualification and recovery
 
@@ -368,10 +472,15 @@ over an hour, or shell work while OpenCode sits untouched), therefore left
 | Schema | Required: the observation/writer table distinguishes the existing numeric deadline from the enrolled-only idle record. The diagnostic grammar above is the only new payload. |
 | Interaction (request byte order) | Required: the request-step table above. A sequence diagram would repeat its single ordering rule. |
 | Interaction and lifecycle (heartbeat) | Required: the contract list in the heartbeat section covers the timer and plugin → `observer.lock` → presenter boundary and the zero-location and eviction lifecycle. A sequence diagram would repeat its single rule: the timer never depends on a loaded location. |
-| Quantitative | Not applicable: age and duration limits are acceptance boundaries, not measured trends. |
+| State and interaction (prompt-blocked sessions) | Required: the state/action table and numbered active-session classification steps above specify exact transitions between active work (`busy`), sole `permission`/`form` prompt wait (`idle`), and observation failure (`unknown`). |
+| Quantitative | Not applicable: age, session-count (`64`) and duration limits are acceptance boundaries, not measured trends. |
 
 **Text equivalent:** A managed client can reconnect to its user's service. A confirmed orphan
-is reported and retained for its owner. Live work renews a bounded hold. Only a successful idle
-observation may publish the proposed idle record. A user timer, not a loaded
-location, sustains that observation every minute. Owner: distribution maintainer;
-source: this contract and the remote boot service. Revisit on runtime, launcher or hold-protocol changes.
+is reported and retained for its owner. Live work renews a bounded hold, whereas a session
+whose streamed turn is blocked solely on unanswered `permission` or `form` prompts with an
+empty inbox and no running sibling tools, jobs or shells does not renew the hold and allows
+an enrolled `idle-v1` observation; replying to the prompt immediately re-samples and renews
+the hold. Only a successful idle observation may publish the idle record. A user timer, not
+a loaded location, sustains that observation every minute. Host presenter qualification
+precedes user-home apply on enrolled hosts. Owner: distribution maintainer; source: this
+contract and the remote boot service. Revisit on runtime, launcher or hold-protocol changes.

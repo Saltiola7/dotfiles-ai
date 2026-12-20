@@ -456,6 +456,187 @@ def verify_provider_wait_hold(pid, server):
             thread.join()
 
 
+def verify_prompt_wait_idle(pid, server):
+    """Prove prompt-blocked permission/form turns publish idle-v1 once sibling tools settle."""
+    env = service_environment(pid, server)
+    api = (str(NATIVE), 'api', '--server', server)
+    presenter = runpy.run_path(str(HOME / '.local/share/dotfiles-ai/remote-agent-hold.py'))
+    sample_registered = presenter['sample_registered']
+    registration = HOME / '.local/state/opencode/service.json'
+
+    with tempfile.TemporaryDirectory(dir=HOME) as root:
+        work = Path(root)
+        release = work / 'release'
+        started = work / 'started'
+        state, spool, slots = (work / name for name in ('state', 'spool', 'requests'))
+        for directory in (state, spool, slots):
+            directory.mkdir(mode=0o700)
+        slot = slots / str(os.getuid())
+        mode = {'kind': 'permission'}
+
+        class PromptProvider(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *_args: object) -> None:
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                tools = [t.get('function', {}).get('name') for t in body.get('tools', [])]
+                shell_tool = 'shell' if 'shell' in tools else 'bash'
+                if mode['kind'] == 'permission':
+                    cmd_allowed = (
+                        f'touch {shlex.quote(str(started))}; '
+                        f'while [ ! -e {shlex.quote(str(release))} ]; do sleep 0.1; done'
+                    )
+                    tool_calls = [
+                        {'index': 0, 'id': 'call_allowed', 'type': 'function',
+                         'function': {'name': shell_tool, 'arguments': json.dumps({
+                             'command': cmd_allowed, 'description': 'fixture allowed',
+                         })}},
+                        {'index': 1, 'id': 'call_ask', 'type': 'function',
+                         'function': {'name': shell_tool, 'arguments': json.dumps({
+                             'command': 'echo fixture_ask_permission', 'description': 'fixture ask',
+                         })}},
+                    ]
+                else:
+                    tool_calls = [
+                        {'index': 0, 'id': 'call_q', 'type': 'function',
+                         'function': {'name': 'question', 'arguments': json.dumps({'questions': [{
+                             'header': 'Fixture', 'question': 'Proceed?',
+                             'options': [{'label': 'Yes', 'description': 'Continue'}],
+                         }]})}},
+                    ]
+                chunks = [
+                    {'id': 'chatcmpl-prompt', 'object': 'chat.completion.chunk', 'created': 1_700_000_000,
+                     'model': 'mock', 'choices': [{'index': 0, 'delta': {
+                         'role': 'assistant', 'tool_calls': tool_calls,
+                     }, 'finish_reason': None}]},
+                    {'id': 'chatcmpl-prompt', 'object': 'chat.completion.chunk', 'created': 1_700_000_000,
+                     'model': 'mock', 'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'tool_calls'}]},
+                ]
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/event-stream')
+                self.send_header('Cache-Control', 'no-cache')
+                self.end_headers()
+                for chunk in chunks:
+                    self.wfile.write(f'data: {json.dumps(chunk)}\n\n'.encode())
+                self.wfile.write(b'data: [DONE]\n\n')
+                self.wfile.flush()
+
+        with ThreadingHTTPServer(('127.0.0.1', 0), PromptProvider) as provider:
+            thread = Thread(target=provider.serve_forever, daemon=True)
+            thread.start()
+            try:
+                base = f'http://127.0.0.1:{provider.server_port}/v1'
+                (work / 'opencode.json').write_text(json.dumps({
+                    'enabled_providers': ['fixture'], 'model': 'fixture/mock', 'small_model': 'fixture/mock',
+                    'permission': {
+                        'shell': {'*': 'allow', 'echo fixture_ask_permission': 'ask'},
+                        'bash': {'*': 'allow', 'echo fixture_ask_permission': 'ask'},
+                    },
+                    'provider': {'fixture': {
+                        'npm': '@ai-sdk/openai-compatible',
+                        'options': {'baseURL': base, 'apiKey': 'fixture-only'},
+                        'models': {'mock': {'limit': {'context': 32000, 'output': 1000}}},
+                    }},
+                }))
+                wall = int(time.time())
+
+                # Phase 1: parallel running shell + permission ask stays busy; sole permission ask turns idle.
+                resp = json.loads(run(*api, 'post', '/api/session', '--data', json.dumps({
+                    'title': 'Prompt permission fixture', 'location': {'directory': str(work)},
+                    'model': {'providerID': 'fixture', 'id': 'mock'},
+                }), timeout=5, env=env))
+                perm_sid = resp.get('data', resp).get('id')
+                require(isinstance(perm_sid, str) and perm_sid.startswith('ses_'), 'permission fixture session unavailable')
+                with subprocess.Popen(
+                    (*api, 'post', f'/api/session/{perm_sid}/prompt', '--data', '{"text":"run parallel tools"}'),
+                    cwd=HOME, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                ) as prompt:
+                    try:
+                        deadline = time.monotonic() + 15
+                        perms = []
+                        while time.monotonic() < deadline:
+                            perms = json.loads(run(*api, 'get', f'/api/session/{perm_sid}/permission',
+                                                   timeout=5, env=env)).get('data', [])
+                            if started.exists() and perms:
+                                break
+                            time.sleep(0.2)
+                        require(started.exists() and bool(perms), 'parallel shell + permission ask did not appear')
+                        require(
+                            sample_registered(state, spool, slot, registration, wall=lambda: wall) == 'busy'
+                            and int(slot.read_bytes()) == wall + 600,
+                            'parallel running shell alongside permission ask did not stay busy',
+                        )
+                        release.touch()
+                        deadline = time.monotonic() + 15
+                        while time.monotonic() < deadline:
+                            msg = json.loads(run(*api, 'get', f'/api/session/{perm_sid}/message?limit=1',
+                                                 timeout=5, env=env))['data'][0]
+                            statuses = {
+                                item.get('id'): item.get('state', {}).get('status')
+                                for item in msg.get('content', []) if item.get('type') == 'tool'
+                            }
+                            if statuses.get('call_allowed') != 'running' and statuses.get('call_ask') == 'running':
+                                break
+                            time.sleep(0.2)
+                        start = time.monotonic_ns() // 1_000_000
+                        require(
+                            sample_registered(state, spool, slot, registration, wall=lambda: wall + 601) == 'idle'
+                            and idle_record(slot, pid, earliest=start),
+                            'sole permission-blocked session did not publish idle-v1',
+                        )
+                    finally:
+                        release.touch(exist_ok=True)
+                        run(*api, 'post', f'/api/session/{perm_sid}/interrupt', timeout=5, env=env)
+                        if prompt.poll() is None:
+                            prompt.terminate()
+                deadline = time.monotonic() + 15
+                while perm_sid in json.loads(run(*api, 'get', '/api/session/active', timeout=5, env=env))['data']:
+                    require(time.monotonic() < deadline, 'permission fixture did not settle')
+                    time.sleep(0.1)
+
+                # Phase 2: sole question form prompt publishes idle-v1.
+                mode['kind'] = 'form'
+                resp = json.loads(run(*api, 'post', '/api/session', '--data', json.dumps({
+                    'title': 'Prompt form fixture', 'location': {'directory': str(work)},
+                    'model': {'providerID': 'fixture', 'id': 'mock'},
+                }), timeout=5, env=env))
+                form_sid = resp.get('data', resp).get('id')
+                require(isinstance(form_sid, str) and form_sid.startswith('ses_'), 'form fixture session unavailable')
+                with subprocess.Popen(
+                    (*api, 'post', f'/api/session/{form_sid}/prompt', '--data', '{"text":"ask question"}'),
+                    cwd=HOME, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                ) as prompt:
+                    try:
+                        deadline = time.monotonic() + 15
+                        forms = []
+                        while time.monotonic() < deadline:
+                            forms = json.loads(run(*api, 'get', f'/api/session/{form_sid}/form',
+                                                   timeout=5, env=env)).get('data', [])
+                            if forms:
+                                break
+                            time.sleep(0.2)
+                        require(bool(forms), 'question form prompt did not appear')
+                        start = time.monotonic_ns() // 1_000_000
+                        require(
+                            sample_registered(state, spool, slot, registration, wall=lambda: wall + 602) == 'idle'
+                            and idle_record(slot, pid, earliest=start),
+                            'sole form-blocked session did not publish idle-v1',
+                        )
+                    finally:
+                        run(*api, 'post', f'/api/session/{form_sid}/interrupt', timeout=5, env=env)
+                        if prompt.poll() is None:
+                            prompt.terminate()
+                deadline = time.monotonic() + 15
+                while form_sid in json.loads(run(*api, 'get', '/api/session/active', timeout=5, env=env))['data']:
+                    require(time.monotonic() < deadline, 'form fixture did not settle')
+                    time.sleep(0.1)
+            finally:
+                release.touch(exist_ok=True)
+                provider.shutdown()
+                thread.join()
+
+
 def verify_many_locations(pid, server):
     """The native listener defers accept until data; sample time must not grow per location."""
     env = service_environment(pid, server)
@@ -643,7 +824,8 @@ def verify():
     attach(new_pid, new_server, session_id)
     verify_quiet_shell_hold(new_pid, new_server)
     verify_provider_wait_hold(new_pid, new_server)
-    print('F01: bounded activity holds verified for second-workspace shell and local provider wait', flush=True)
+    verify_prompt_wait_idle(new_pid, new_server)
+    print('F01: bounded activity holds verified for second-workspace shell, local provider wait and prompt-wait idle', flush=True)
     verify_many_locations(new_pid, new_server)
     verify_retention(new_pid, new_server, session_id, lambda: systemctl('stop', UNIT))
     require(systemctl('show', TIMER_UNIT, '-p', 'ActiveState', '--value') == 'inactive',
