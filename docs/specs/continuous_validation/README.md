@@ -24,8 +24,8 @@ feedback; an advisory observation cannot satisfy CI.
 [`.github/ci/dagger`](../../../.github/ci/dagger/dagger.json) is the
 repository's Dagger module: `contracts`, `shard-0` to `shard-3`, `aggregate`
 and `full`, each argument-free and defined once. Its workspace lock pins the
-UBI 10 and uv image tags by digest; `dagger --lock=frozen` refuses anything
-else. A check never reads a working copy. It runs against a staged snapshot
+UBI 10 and uv image tags by digest for `linux/arm64` and `linux/amd64`;
+`dagger --lock=frozen` refuses anything else. A check never reads a working copy. It runs against a staged snapshot
 of one commit, produced by `tests/ci_shard.py snapshot`, whose manifest the
 shard runner and the publication check verify before and after the tests.
 A test that needs to know what is committed asks `committed_paths` there:
@@ -36,8 +36,18 @@ repository history skips in the staged lane and is a named gap.
 one check on the managed executor as the CI user. It proves the checkout,
 admits one run at a time, requires the pinned CLI, SDK and engine, and
 returns the result with the partition's evidence. It installs nothing.
-The repository adapter and runner are unchanged: the shadow still serves
-edit feedback, and its handoff to the executor is the Parity slice's work.
+
+The repository adapter and runner carry the Parity scheduling boundary. The
+ownership table maps the validation adapter, lifecycle helper,
+continuous-validation runtime and Dagger CI module; `commit` is a closed
+trigger beside `edit`, `affected`, `checkpoint` and `manual`; a moving `HEAD`
+in `watch` requests the affected set immediately with a deterministic request
+id, so equivalent commit demand joins one owner. Committed requests are not
+superseded by newer source or `HEAD` movement. The executor-run owner and the
+runner share one host-wide admission Budget before staging or execution.
+`test.yml` and `validation-shadow.yml` keep running work queued instead of
+cancelling it on newer demand. Hosted x86 qualification and the
+selection-versus-full comparison remain qualification work.
 
 **Status:** implemented default-off local advisory shadow with explicit checkpoint
 hooks, complete test-identity receipts, typed Codex/OpenCode CLI feedback and
@@ -47,9 +57,12 @@ owner module answers lifecycle `validate` and `applicability` requests for one
 explicitly enrolled task
 ([affected validation](features/shift-left-affected-validation.md)).
 Native transports and local ARM execution have bounded synthetic qualification;
-exact runtime evidence remains private. Qualification does not cover closed
-noninteractive sessions, arbitrary versions, production tasks, native amd64,
-GCP or measured performance improvements.
+exact runtime evidence remains private. The module now admits `linux/amd64` and
+the ownership selector maps the continuous-validation runtime and Dagger module;
+real hosted amd64 qualification, the selection-versus-full comparison and
+nightly measurements remain pending. Qualification does not cover closed
+noninteractive sessions, arbitrary versions, production tasks, GCP or measured
+performance improvements.
 
 The [native remote-engine Discovery contract](features/remote-ci-bridge.md)
 selects a default-off extension for trusted jobs on an existing consumer-owned

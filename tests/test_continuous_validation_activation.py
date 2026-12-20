@@ -85,6 +85,26 @@ def test_watcher_drains_checkpoint_before_edit_request(configured, monkeypatch):
     assert runner.watch(path, once=True)["checkpoint_event"] == "first"
 
 
+def test_watcher_requests_the_affected_set_when_a_local_commit_moves_head(configured, monkeypatch):
+    path, value = configured
+    calls = []
+    original_git = runner.git
+    heads = iter([b"a" * 40, b"b" * 40])
+
+    def moved_head(root, *arguments, **kwargs):
+        if arguments == ("rev-parse", "HEAD"):
+            return next(heads)
+        return original_git(root, *arguments, **kwargs)
+
+    monkeypatch.setattr(runner, "git", moved_head)
+    monkeypatch.setattr(runner, "run_request", lambda payload: calls.append(payload) or {"status": "passed"})
+    assert runner.watch(path, once=True) == {"status": "passed"}
+    assert len(calls) == 1
+    assert calls[0]["trigger"] == "commit" and calls[0]["enrollment"] == str(path)
+    assert calls[0]["request_id"] == "commit-" + runner.digest({
+        "base": value["base"], "head": "b" * 40, "repository": value["repository_id"]})
+
+
 @pytest.mark.parametrize("change", ["missing_receipt", "malformed_receipt", "wrong_manifest"])
 def test_native_cache_cannot_bypass_new_identity_contract(configured, change):
     path, value = configured

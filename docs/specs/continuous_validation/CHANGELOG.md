@@ -1,5 +1,24 @@
 # Continuous Validation Changelog
 
+## 2026-12-20 — DAGGER-CI-CUTOVER-003: parity scheduling, selection and amd64 module support
+
+Initiative `dagger-ci-cutover`, slice `dagger-ci-parity`. The Dagger module
+admits `linux/amd64` beside `linux/arm64`: the workspace lock pins both image
+tags for both platforms by index digest, and the toolchain data selects every
+release archive by architecture. The affected ownership table adds the
+continuous-validation runtime and the Dagger CI module, with one dependency
+edge from the runtime to the validation adapter. The runner gains the closed
+`commit` trigger, `watch` requests the affected set immediately when `HEAD`
+moves with a deterministic request id, and committed requests are not
+superseded by newer source or `HEAD` movement. The executor-run owner acquires
+one expensive slot from the runner's host-wide admission Budget before staging
+or execution, so the executor command and the developer runner share one
+admission owner. `test.yml` and `validation-shadow.yml` no longer cancel
+running work on newer demand.
+
+- Validation: the affected module, executor-run, continuous-validation
+  adapter/runner, shadow and lifecycle tests passed. Target: draft PR to `main`.
+
 ## 2026-12-17 — CV-ROUTING-001: portable validation target routing and cross-architecture guard
 
 - Added `continuous_validation/target_routing.py` and `continuous-validation resolve-target` supporting `[data.dotfiles_ai.validation]` (`schema_version = 1`, `default_target = "auto" | "local-podman" | "vm-podman" | "remote-gke"`, rootless `podman.sock` discovery, and per-repository `target` / `required_arch` / `adapter_command` overrides).

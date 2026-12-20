@@ -22,9 +22,33 @@
       "check_ids": [
         "dotfiles.lifecycle"
       ]
+    },
+    {
+      "id": "continuous-validation-runtime",
+      "owned_path_patterns": [
+        "private_dot_config/dotfiles-ai/continuous_validation/**"
+      ],
+      "check_ids": [
+        "dotfiles.portable"
+      ]
+    },
+    {
+      "id": "dagger-ci-module",
+      "owned_path_patterns": [
+        ".github/ci/dagger/**",
+        "tests/test_dagger_ci_module.py"
+      ],
+      "check_ids": [
+        "dotfiles.full"
+      ]
     }
   ],
-  "dependencies": [],
+  "dependencies": [
+    {
+      "consumer": "validation-adapter",
+      "dependency": "continuous-validation-runtime"
+    }
+  ],
   "broad_check_ids": [
     "dotfiles.syntax",
     "dotfiles.instructions",

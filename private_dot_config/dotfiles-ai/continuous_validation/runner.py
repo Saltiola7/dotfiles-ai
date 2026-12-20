@@ -38,7 +38,7 @@ MAX_RECORDS = 200
 MAX_PRIVATE_RECORD = 8 * 1024 * 1024
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
 DIGEST = re.compile(r"[a-f0-9]{64}\Z")
-TRIGGERS = ("edit", "affected", "checkpoint", "manual")
+TRIGGERS = ("edit", "affected", "checkpoint", "manual", "commit")
 BASES = ("affected", "broad", "full")
 ENROLLMENT_FIELDS = {
     "schema_version", "enabled", "mode", "worktree", "adapter", "adapter_digest",
@@ -1614,6 +1614,7 @@ def preview_selection(enrollment_path, stored):
 
 def _run_request(request):
     _validate_request(request)
+    committed_commit = request["trigger"] == "commit"
     request_id = identifier(request.get("request_id", uuid.uuid4().hex))
     enrollment_path = no_alias(Path(request["enrollment"]))
     enrollment_source_digest = digest(read_private(enrollment_path))
@@ -1645,7 +1646,7 @@ def _run_request(request):
         preparation_started = time.monotonic()
         manifest, patterns, snapshot = prepare_selection(enrollment, state, detached_describe="selection_pin" in request)
         _require_checkpoint_head(request, root, snapshot["head"])
-        if inventory(root, patterns) != snapshot["files"]:
+        if not committed_commit and inventory(root, patterns) != snapshot["files"]:
             raise Interrupted("superseded")
         source_signature = inventory(root, patterns, content=False)
     preparation_seconds = time.monotonic() - preparation_started
@@ -1661,9 +1662,10 @@ def _run_request(request):
             expected_current = ({"request_id": request_id, "snapshot_id": snapshot["id"], "generation": generation}
                                 if admitted else expected_generation)
             canceled = (digest(latest) != enrollment_source_digest
-                        or generation_token(current) != expected_current
-                        or inventory(root, patterns, content=False) != source_signature
-                        or git(root, "rev-parse", "HEAD").decode().strip() != snapshot["head"])
+                        or (not committed_commit and (
+                            generation_token(current) != expected_current
+                            or inventory(root, patterns, content=False) != source_signature
+                            or git(root, "rev-parse", "HEAD").decode().strip() != snapshot["head"])))
             if time.monotonic() - cancel_state["cycle_checked"] >= 5:
                 open_now = cycle_open(enrollment, binding=binding)
                 # Measured from the END of the check: a slow status never makes the next poll immediate.
@@ -1715,7 +1717,7 @@ def _run_request(request):
         identities[check_id] = identity
     if preparation_canceled() or not cycle_open(enrollment, binding=binding):
         raise Interrupted("superseded")
-    if (inventory(root, patterns) != snapshot["files"]
+    if not committed_commit and (inventory(root, patterns) != snapshot["files"]
             or git(root, "rev-parse", "HEAD").decode().strip() != snapshot["head"]):
         raise Interrupted("selection_changed" if "selection_pin" in request else "superseded")
     if "selection_pin" in request and (
@@ -1795,8 +1797,10 @@ def _run_request(request):
                 validate_test_identity(receipt, result["test_ids"], declaration, result["status"])
             if inventory(Path(snapshot["path"]), patterns) != snapshot["files"]:
                 raise ValidationError("snapshot_modified_by_check")
-            if (cancel() or not cycle_open(enrollment, binding=binding) or inventory(root, patterns) != snapshot["files"]
-                    or git(root, "rev-parse", "HEAD").decode().strip() != snapshot["head"]):
+            if (cancel() or not cycle_open(enrollment, binding=binding)
+                    or (not committed_commit and (
+                        inventory(root, patterns) != snapshot["files"]
+                        or git(root, "rev-parse", "HEAD").decode().strip() != snapshot["head"]))):
                 raise Interrupted("superseded")
         except Deferred as error:
             pending.append(check_id)
@@ -2015,6 +2019,7 @@ def watch(enrollment_path, once=False):
     patterns = [*manifest["input_patterns"], enrollment["adapter"]]
     previous = None
     first_change = last_change = None
+    observed_head = git(Path(enrollment["worktree"]), "rev-parse", "HEAD").decode().strip()
     while True:
         current = load_enrollment(enrollment_path)
         if not current["enabled"] or not cycle_open(current):
@@ -2023,9 +2028,22 @@ def watch(enrollment_path, once=False):
             from . import checkpoints
             checkpoint = checkpoints.drain_one(enrollment_path, run_request)
             if checkpoint is not None:
+                observed_head = git(Path(enrollment["worktree"]), "rev-parse", "HEAD").decode().strip()
                 if once:
                     return checkpoint
                 print(json.dumps(checkpoint), flush=True)
+        new_head = git(Path(enrollment["worktree"]), "rev-parse", "HEAD").decode().strip()
+        if new_head != observed_head:
+            observed_head = new_head
+            previous = None
+            first_change = last_change = None
+            result = run_request({"schema_version": 1, "enrollment": str(enrollment_path), "trigger": "commit",
+                                  "request_id": "commit-" + digest({"base": current["base"], "head": new_head,
+                                                                    "repository": current["repository_id"]})})
+            if once:
+                return result
+            print(json.dumps(result), flush=True)
+            continue
         value = digest(inventory(Path(enrollment["worktree"]), patterns, content=False))
         if value != previous:
             previous = value

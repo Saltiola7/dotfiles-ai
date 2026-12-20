@@ -37,9 +37,9 @@ BUBBLEWRAP = "0.9.0"
 # builds the same release into /usr/local, the first trusted path the transport reads.
 GIT = "2.56.1"
 
-# Only the platform this slice qualifies. Another platform fails closed until
-# its own lock entries and qualification are added.
-QUALIFIED_PLATFORM = "linux/arm64"
+# Platforms the module qualifies. Any other platform fails closed until its own
+# lock entries and real qualification are added.
+QUALIFIED_PLATFORMS = ("linux/arm64", "linux/amd64")
 
 # Each release names its architectures its own way.
 ASSET_ARCH = {
@@ -227,23 +227,27 @@ def artifact_name(shard: int, python: str = LANE_PYTHON, worktrunk: str = WORKTR
     return f"pytest-{python}-{worktrunk}-{shard}"
 
 
-def lock_entries(platform: str = QUALIFIED_PLATFORM) -> list[tuple]:
-    """The workspace lock as data: one ``container.from`` entry per pinned tag."""
+def lock_entries(platforms: str | tuple[str, ...] = QUALIFIED_PLATFORMS) -> list[tuple]:
+    """The workspace lock as data: one ``container.from`` entry per pinned tag and qualified platform."""
+    selected = (platforms,) if isinstance(platforms, str) else tuple(platforms)
+    if not selected or any(platform not in QUALIFIED_PLATFORMS for platform in selected):
+        raise ValueError(f"unsupported platform: {platforms}")
     return sorted(
         (("", "container.from", [image, platform], digest, "pin")
+         for platform in selected
          for image, digest in ((UBI_IMAGE, UBI_INDEX_DIGEST), (UV_IMAGE, UV_INDEX_DIGEST))),
         key=lambda entry: entry[2],
     )
 
 
-def lock_lines(platform: str = QUALIFIED_PLATFORM) -> str:
+def lock_lines(platforms: str | tuple[str, ...] = QUALIFIED_PLATFORMS) -> str:
     """Exactly the bytes the Dagger CLI writes for ``lock_entries``.
 
     The first line is a one-element array holding the version pair. The reader
     decodes that line as an array, requires exactly one element, and only then
     reads that element as the ``["version", "1"]`` pair.
     """
-    rows = [[["version", "1"]], *[list(entry) for entry in lock_entries(platform)]]
+    rows = [[["version", "1"]], *[list(entry) for entry in lock_entries(platforms)]]
     return "\n".join(json.dumps(row, separators=(",", ":")) for row in rows)
 
 

@@ -646,6 +646,44 @@ class StopRequest:
                 pass  # the run has already ended; its answer is what is recorded
 
 
+ADMISSION_TIMEOUT_SECONDS = 30
+
+
+def admission_root() -> Path:
+    """The host-wide admission directory the developer runner also uses."""
+    return Path.home() / ".local/state/dotfiles-ai/continuous-validation/admission"
+
+
+class _SharedAdmission:
+    """One expensive slot from the runner's Budget owner before any staging or run starts."""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.context = None
+        self.owner = None
+
+    def __enter__(self):
+        import importlib.util
+        path = Path(__file__).resolve().parents[1] / "continuous_validation/runner.py"
+        spec = importlib.util.spec_from_file_location("dotfiles_admission_owner", path)
+        self.owner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.owner)
+        try:
+            self.context = self.owner.Budget(self.root).slot("expensive", timeout=ADMISSION_TIMEOUT_SECONDS)
+            self.context.__enter__()
+        except (self.owner.Deferred, self.owner.Interrupted, self.owner.ValidationError):
+            raise Refused("executor_busy") from None
+        return self
+
+    def __exit__(self, kind, value, traceback):
+        return self.context.__exit__(kind, value, traceback)
+
+
+def shared_admission():
+    """The one admission owner: the developer runner's Budget, shared by both entry points."""
+    return _SharedAdmission(admission_root())
+
+
 def owner(args, *, run=subprocess.run, popen=subprocess.Popen) -> dict:
     checkout = Path(args.checkout).resolve(strict=True)
     output = Path(args.output).absolute()
@@ -654,6 +692,11 @@ def owner(args, *, run=subprocess.run, popen=subprocess.Popen) -> dict:
     if not re.fullmatch(r"[1-9][0-9]{0,19}", args.run_id) or not re.fullmatch(r"[1-9][0-9]{0,5}", args.attempt):
         raise Refused("invalid_run_identity")
     head, repository = owner_checkout(checkout, args.commit, run=run)
+    with shared_admission():
+        return _owner_admitted(args, checkout, output, head, repository, run=run, popen=popen)
+
+
+def _owner_admitted(args, checkout: Path, output: Path, head: str, repository: str, *, run, popen) -> dict:
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".stage-", dir=output) as scratch:
         scratch = Path(scratch)

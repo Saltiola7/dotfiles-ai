@@ -86,6 +86,13 @@ def test_edit_still_defers_expensive_checks(bound):
     assert executed(result) == [("quick", "passed", True)]
 
 
+def test_commit_trigger_runs_the_affected_obligation(bound):
+    path, _ = bound
+    result = runner.run_request(request(path, "commit", request_id="commit-fixture"))
+    assert result["status"] == "passed" and result["pending_checks"] == []
+    assert executed(result) == [("quick", "passed", True), ("slow", "passed", True)]
+
+
 @pytest.mark.parametrize("config, basis", [({}, None), ({"basis": "broad", "incomplete": True}, "broad"),
                                            ({"basis": "affected", "incomplete": True}, "affected")])
 def test_selection_basis_is_accepted_and_bound_into_the_selection_identity(bound, config, basis):

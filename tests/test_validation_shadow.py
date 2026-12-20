@@ -106,7 +106,7 @@ def test_workflow_keeps_comparison_read_only_and_on_trusted_source():
     assert "persist-credentials: false" in compare
     assert "head_sha }}" not in compare and "actions/download-artifact" not in compare
     assert 'python3 -I .github/validation_shadow.py compare' in compare
-    assert "timeout-minutes: 15" in affected and "cancel-in-progress: true" in affected
+    assert "timeout-minutes: 15" in affected and "cancel-in-progress: false" in affected
 
 
 def test_workflow_reserves_time_for_partial_result_upload():

@@ -25,7 +25,7 @@ jobs:
     timeout-minutes: 15
     concurrency:
       group: ${{ github.workflow }}-affected-${{ github.event.pull_request.number || inputs.pull_request }}
-      cancel-in-progress: true
+      cancel-in-progress: false
     env:
       PYTHON_VERSION: "3.14"
     steps:

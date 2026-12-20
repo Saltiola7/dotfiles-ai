@@ -104,12 +104,19 @@ def test_workspace_lock_is_exactly_the_pinned_tags(toolchain):
     lines = raw.decode().splitlines()
     assert lines[0] == '[["version","1"]]', "The header is a one-element array holding the version pair"
     rows = [json.loads(line) for line in lines[1:]]
-    assert [row[0] for row in rows] == ["", ""]
+    assert [row[0] for row in rows] == ["", "", "", ""]
     assert {row[2][0] for row in rows} == {toolchain.UBI_IMAGE, toolchain.UV_IMAGE}
-    assert {row[2][1] for row in rows} == {toolchain.QUALIFIED_PLATFORM}
+    assert {row[2][1] for row in rows} == set(toolchain.QUALIFIED_PLATFORMS)
     assert all(row[1] == "container.from" and row[4] == "pin" for row in rows)
-    digests = {row[2][0]: row[3] for row in rows}
-    assert digests == {toolchain.UBI_IMAGE: toolchain.UBI_INDEX_DIGEST, toolchain.UV_IMAGE: toolchain.UV_INDEX_DIGEST}
+    digests = {(row[2][0], row[2][1]): row[3] for row in rows}
+    assert digests == {
+        (toolchain.UBI_IMAGE, platform): toolchain.UBI_INDEX_DIGEST
+        for platform in toolchain.QUALIFIED_PLATFORMS
+    } | {
+        (toolchain.UV_IMAGE, platform): toolchain.UV_INDEX_DIGEST
+        for platform in toolchain.QUALIFIED_PLATFORMS
+    }
+    assert "linux/arm64" in runbook and "linux/amd64" in runbook
     # A lock entry records the tag's index digest, never one platform's manifest.
     for digest in digests.values():
         assert re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
@@ -157,11 +164,12 @@ def lookup(entries: dict, image: str, platform: str):
 def test_workspace_lock_answers_the_lookups_the_runtime_makes(toolchain):
     """The two tag lookups a module load performs must resolve; nothing else may."""
     entries = read_lock((MODULE / ".dagger/lock").read_bytes())
-    assert lookup(entries, toolchain.UV_IMAGE, "linux/arm64") == (toolchain.UV_INDEX_DIGEST, "pin")
-    assert lookup(entries, toolchain.UBI_IMAGE, "linux/arm64") == (toolchain.UBI_INDEX_DIGEST, "pin")
-    assert lookup(entries, toolchain.UBI_IMAGE, "linux/amd64") is None, "another platform has no entry"
+    for platform in toolchain.QUALIFIED_PLATFORMS:
+        assert lookup(entries, toolchain.UV_IMAGE, platform) == (toolchain.UV_INDEX_DIGEST, "pin")
+        assert lookup(entries, toolchain.UBI_IMAGE, platform) == (toolchain.UBI_INDEX_DIGEST, "pin")
+    assert lookup(entries, toolchain.UBI_IMAGE, "linux/riscv64") is None, "an unqualified platform has no entry"
     assert lookup(entries, toolchain.UV_IMAGE.rsplit(":", 1)[0], "linux/arm64") is None, "a tagless ref is a miss"
-    assert len(entries) == 2
+    assert len(entries) == 4
 
 
 HEADER = '[["version","1"]]'
@@ -187,7 +195,7 @@ def test_the_lock_reader_rejects_malformed_lines(toolchain, data, message):
         return
     with pytest.raises(AssertionError, match=message):
         read_lock(data.encode())
-    assert len(read_lock(toolchain.lock_lines().encode())) == 2, "the lock we ship is read without complaint"
+    assert len(read_lock(toolchain.lock_lines().encode())) == 4, "the lock we ship is read without complaint"
 
 
 def test_module_manifest_pins_the_sdk_and_the_runtime_uv(toolchain):
@@ -228,7 +236,7 @@ def test_every_check_is_registered_argument_free_and_documented(toolchain, objec
 def test_only_the_recorded_checks_run_with_root_capabilities(toolchain):
     """Owner decisions of 2026-12-16: partition 0 for one qualification run, then partitions 1 to 3
     and the contracts check, each on evidence that its tests need the evidence sandbox."""
-    assert toolchain.QUALIFIED_PLATFORM == "linux/arm64"
+    assert tuple(toolchain.QUALIFIED_PLATFORMS) == ("linux/arm64", "linux/amd64")
     assert toolchain.PRIVILEGED_PARTITIONS == frozenset({0, 1, 2, 3})
     assert toolchain.PRIVILEGED_CHECKS == frozenset({"contracts"})
     contract = (ROOT / "docs/specs/continuous_validation/features/dagger-ci-cutover.md").read_text()
@@ -421,21 +429,23 @@ def test_the_lane_runs_its_tests_as_an_ordinary_user(staged, toolchain):
     assert "test -x /usr/lib/podman/quadlet" in script, "one test of partition 1 dry-runs the Quadlet generator"
 
 
-def test_toolchain_script_verifies_every_download_before_using_it(toolchain):
-    script = toolchain.toolchain_script("arm64")
+@pytest.mark.parametrize("arch", ["arm64", "amd64"])
+def test_toolchain_script_verifies_every_download_before_using_it(toolchain, arch):
+    script = toolchain.toolchain_script(arch)
+    other = "amd64" if arch == "arm64" else "arm64"
     assert script.startswith("set -euo pipefail\n")
     assert " ".join(toolchain.DNF_PACKAGES) in script
     for name, spec in toolchain.DOWNLOADS.items():
         url = spec["url"].format(version={"node": toolchain.NODE, "bun": toolchain.BUN,
                                           "chezmoi": toolchain.CHEZMOI, "worktrunk": toolchain.WORKTRUNK}[name],
-                                 asset=toolchain.ASSET_ARCH["arm64"][name])
+                                 asset=toolchain.ASSET_ARCH[arch][name])
         archive = url.rsplit("/", 1)[1]
         fetch = script.index(url)
-        check = script.index(f'"{spec["sha256"]["arm64"]}" "{archive}" | sha256sum --check --strict -')
+        check = script.index(f'"{spec["sha256"][arch]}" "{archive}" | sha256sum --check --strict -')
         use = min(script.index(token, check) for token in (f'-xzf "{archive}"', f'-xJf "{archive}"', f'-q "{archive}"')
                   if token in script)
         assert fetch < check < use, f"{name} must be verified before extraction"
-        assert spec["sha256"]["amd64"] not in script, "Another architecture's digest cannot be used here"
+        assert spec["sha256"][other] not in script, "Another architecture's digest cannot be used here"
     for version, probe in ((toolchain.NODE, "node/bin/node --version"), (toolchain.BUN, "bun/bin/bun --version"),
                            (toolchain.CHEZMOI, 'chezmoi/chezmoi" --version'), (toolchain.WORKTRUNK, "worktrunk/wt --version"),
                            (toolchain.OPENCODE, "bin/opencode --version"), (toolchain.PYTHON, "uv python find")):
@@ -556,6 +566,26 @@ def test_dependencies_come_from_the_committed_tree_not_the_module(staged):
     installed = {args[0]: args[1].path for method, args, _ in container.calls
                  if method == "with_file" and args[0].startswith("/deps/")}
     assert installed == {"/deps/pyproject.toml": "source/pyproject.toml", "/deps/uv.lock": "source/uv.lock"}
+
+
+def test_qualified_platforms_include_amd64_and_refuse_others(staged, monkeypatch, toolchain):
+    main, container, _, _ = staged
+
+    async def amd64():
+        return "linux/amd64"
+
+    monkeypatch.setattr(main.dag, "default_platform", amd64)
+    stage = asyncio.run(main._stage())
+    assert stage["platform"] == "linux/amd64"
+    execs = [args[0] for method, args, _ in container.calls if method == "with_exec"]
+    assert ["bash", "-c", toolchain.toolchain_script("amd64")] in execs
+
+    async def riscv64():
+        return "linux/riscv64"
+
+    monkeypatch.setattr(main.dag, "default_platform", riscv64)
+    with pytest.raises(ValueError):
+        asyncio.run(main._stage())
 
 
 def test_root_capabilities_are_requested_for_exactly_the_recorded_partitions(staged, toolchain):

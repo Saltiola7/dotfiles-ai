@@ -49,11 +49,13 @@ def tool():
 
 
 @pytest.fixture(autouse=True)
-def executor_floor(tool):
+def executor_floor(tool, monkeypatch):
     """The host's temporary filesystem owes the tests no 8 GiB; one test raises the floor again."""
+    import contextlib
     tool.FREE_FLOOR = 0
     tool._STOP.clear()
     tool._STOP_REASON.clear()
+    monkeypatch.setattr(tool, "shared_admission", lambda: contextlib.nullcontext())
     yield
     tool.FREE_FLOOR = 8 << 30
     tool._STOP.clear()
@@ -627,6 +629,31 @@ def test_owner_and_ci_sides_agree_on_the_handoff_argument_vector(tool, tmp_path,
     with pytest.raises(SystemExit) as stopped:
         tool.main(["--as-ci", "run", "--check", "shard-0"])
     assert stopped.value.code == 2
+
+
+def test_owner_shares_the_runner_budget_admission_before_starting(tool, committed, tmp_path, monkeypatch):
+    """The executor owner queues behind the runner's host-wide Budget: one admission owner."""
+    from continuous_validation import runner
+    root = tmp_path / "shared-budget"
+    monkeypatch.setattr(tool, "admission_root", lambda: root)
+    monkeypatch.setattr(tool, "shared_admission", lambda: tool._SharedAdmission(tool.admission_root()))
+    monkeypatch.setattr(tool, "ADMISSION_TIMEOUT_SECONDS", 0.1)
+    started = []
+    monkeypatch.setattr(tool, "_owner_admitted", lambda *args, **kwargs: started.append(True))
+    args = SimpleNamespace(checkout=str(committed.path), commit="HEAD", output=str(tmp_path / "out"), check="shard-0",
+                           run_id="987654", attempt="1", base=None, keep=False)
+    with runner.Budget(root).slot("expensive"):
+        with pytest.raises(tool.Refused, match="executor_busy"):
+            tool.owner(args, run=subprocess.run)
+    assert started == []
+    tool.owner(args, run=subprocess.run)
+    assert started == [True]
+    with runner.Budget(root).slot("expensive", timeout=0.1):
+        pass  # released admission is reusable by the next owner
+    with tool._SharedAdmission(root):
+        with pytest.raises(runner.Deferred):
+            with runner.Budget(root).slot("expensive", timeout=0.1):
+                raise AssertionError("one host-wide expensive slot is already held")
 
 
 def test_owner_checkout_must_be_the_requested_clean_commit_with_a_github_origin(tool, committed):

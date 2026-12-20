@@ -505,6 +505,37 @@ def test_unknown_termination_keeps_admission_blocked(tmp_path):
             raise AssertionError('must not admit')
 
 
+def test_commit_request_is_not_interrupted_by_a_newer_head(configured, monkeypatch):
+    import threading
+    import time
+    path, value = configured
+    private_json(path, {**value, "adapter_config": {"delay": 0.8}})
+    moved = threading.Event()
+
+    def newer_demand():
+        deadline = time.monotonic() + 10
+        logs = Path(value["state_dir"]) / "logs"
+        while time.monotonic() < deadline:
+            if logs.exists() and any("started" in item.read_text() for item in logs.glob("*.log")):
+                git(value["worktree"], "commit", "--allow-empty", "-m", "newer demand")
+                moved.set()
+                return
+            time.sleep(0.02)
+        raise AssertionError("fixture check never started")
+
+    timer = threading.Thread(target=newer_demand)
+    timer.start()
+    try:
+        result = runner.run_request({"schema_version": 1, "enrollment": str(path), "trigger": "commit",
+                                     "request_id": "commit-late-result"})
+    finally:
+        timer.join(12)
+    assert moved.is_set()
+    assert result["request_id"] == "commit-late-result" and result["status"] == "passed"
+    assert [(item["check_id"], item["status"], item["executed"]) for item in result["observations"]] == [
+        ("quick", "passed", True), ("slow", "passed", True)]
+
+
 def test_interrupted_request_id_is_not_automatically_reexecuted(configured):
     path, value = configured
     payload = {**request(path), 'request_id': 'interrupted-operation'}

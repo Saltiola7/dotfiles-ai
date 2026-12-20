@@ -16,7 +16,7 @@ from .toolchain import (
     PREPARE,
     PRIVILEGED_CHECKS,
     PRIVILEGED_PARTITIONS,
-    QUALIFIED_PLATFORM,
+    QUALIFIED_PLATFORMS,
     RESULTS,
     SCRATCH,
     SNAPSHOT,
@@ -57,8 +57,8 @@ async def _stage() -> dict:
     against every file inside the check's container.
     """
     platform = str(await dag.default_platform())
-    if platform != QUALIFIED_PLATFORM:
-        raise ValueError(f"this module is qualified only for {QUALIFIED_PLATFORM}, not {platform}")
+    if platform not in QUALIFIED_PLATFORMS:
+        raise ValueError(f"this module is qualified only for {', '.join(QUALIFIED_PLATFORMS)}, not {platform}")
     source = dag.current_module().source()
     raw = await source.file("snapshot/snapshot.json").contents()
     run = json.loads(await source.file("snapshot/run.json").contents())

@@ -29,10 +29,10 @@ INSTRUCTIONS = [
 PORTABLE = ["uv", "run", "--frozen", "--no-sync", "pytest", "tests/test_continuous_validation.py", "tests/test_continuous_validation_feedback.py", "tests/test_continuous_validation_dagger.py", "tests/test_continuous_validation_identity.py", "tests/test_continuous_validation_activation.py", "tests/test_dotfiles_validation_adapter.py", "-q"]
 ADAPTER_TESTS = [*UV, "pytest", "tests/test_continuous_validation_dotfiles_adapter.py", "tests/test_dotfiles_validation_adapter.py", "-q"]
 LIFECYCLE_TESTS = [*UV, "pytest", "tests/test_dbsctrctl.py", "tests/test_evidence_reuse.py", "-q"]
-TRIGGERS = ("edit", "affected", "checkpoint", "manual")
+TRIGGERS = ("edit", "affected", "checkpoint", "manual", "commit")
 BASES = ("affected", "broad", "full")
 OWNERSHIP = "validation-ownership.json"
-OWNERSHIP_DIGEST = "63c40ce2111c918b873dfde1f8edd2f8fcfa3cc92f440e310fa35e19268d8e07"
+OWNERSHIP_DIGEST = "36c481765c3854b5f9a3e922b64e15ec4e3eddfb03419660d07d933f018b6814"
 OWNERSHIP_FIELDS = {"schema_version", "components", "dependencies", "broad_check_ids"}
 # Changed paths that select the broad set even when a later table maps them.
 ALWAYS_BROAD = (".github/workflows/**", ".github/actions/**", "uv.lock", "pyproject.toml",

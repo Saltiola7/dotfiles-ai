@@ -445,6 +445,24 @@ publication require their own authorization. Publication consumes the
 per-check inputs and immutable evidence for #453. Parity does not credit
 an unproven reuse claim, a cache hit or an advisory result.
 
+### Parity Build implementation notes
+
+The module admits `linux/arm64` and `linux/amd64`; the workspace lock carries
+both image tags for both platforms and `toolchain.py` selects the release
+archive by architecture. Hosted amd64 qualification remains the P4 nightly
+run. `runner.watch` requests `trigger=commit` when `HEAD` moves, with a
+request id derived from the enrollment base, new head and repository, so
+equivalent commit demand shares one request. Committed requests are not
+superseded by newer source or `HEAD` movement. The executor-run owner and the
+runner share the runner's host-wide admission Budget before staging or
+execution. The ownership table maps the validation adapter, lifecycle helper,
+continuous-validation runtime and Dagger CI module; `commit` is a closed
+trigger in both the runner and repository adapter. `test.yml` and
+`validation-shadow.yml` keep running work queued. The affected
+`test_dagger_ci_module.py`, `test_ci_executor_run.py`,
+`test_continuous_validation*.py`, `test_validation_shadow.py` and
+`test_dbsctr_lifecycle.py` tests cover these paths.
+
 ## Publication
 
 `dagger-ci-publication` (INT-005, 011–013, 021, 029–031, 033). Prepare R and

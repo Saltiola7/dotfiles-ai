@@ -112,8 +112,13 @@ def test_shipped_table_maps_adapter_and_lifecycle_components(adapter):
             for component in table["components"]] == [
                 ("validation-adapter", ADAPTER_PATHS, ["dotfiles.adapter"]),
                 ("lifecycle-helper", LIFECYCLE_PATHS, ["dotfiles.lifecycle"]),
+                ("continuous-validation-runtime",
+                 ["private_dot_config/dotfiles-ai/continuous_validation/**"], ["dotfiles.portable"]),
+                ("dagger-ci-module", [".github/ci/dagger/**", "tests/test_dagger_ci_module.py"], ["dotfiles.full"]),
             ]
-    assert table["dependencies"] == [] and table["broad_check_ids"] == BROAD
+    assert table["dependencies"] == [
+        {"consumer": "validation-adapter", "dependency": "continuous-validation-runtime"}
+    ] and table["broad_check_ids"] == BROAD
     check = _check(adapter, "dotfiles.adapter")
     assert check["class"] == "cheap" and check["configuration"]["test_identity"] == "pytest-junit-v1"
     assert check["configuration"]["argv"][-4:] == ["pytest", *ADAPTER_PATHS[1:], "-q"]
@@ -150,6 +155,10 @@ def test_repository_keeps_no_second_ownership_table(adapter):
 @pytest.mark.parametrize("path, basis, checks", [
     (".github/continuous_validation.py", "affected", ["dotfiles.adapter"]),
     ("tests/test_dotfiles_validation_adapter.py", "affected", ["dotfiles.adapter"]),
+    ("private_dot_config/dotfiles-ai/continuous_validation/runner.py", "affected",
+     ["dotfiles.adapter", "dotfiles.portable"]),
+    (".github/ci/dagger/src/dotfiles_ci/main.py", "affected", ["dotfiles.full"]),
+    ("tests/test_dagger_ci_module.py", "affected", ["dotfiles.full"]),
     ("dot_agents/skills/dbsctr/SKILL.md", "broad", BROAD),
     (".github/workflows/test.yml", "broad", BROAD),
     (".github/actions/integration-coordinator/action.yml", "broad", BROAD),
@@ -184,6 +193,11 @@ def test_lifecycle_changes_do_not_override_broad_fallback(adapter, path):
 def test_selection_without_changed_paths_selects_nothing(adapter):
     value = _select(adapter, "affected", [])
     assert (value["basis"], value["checks"], value["complete"]) == ("affected", [], False)
+
+
+def test_commit_trigger_selects_the_affected_ownership(adapter):
+    value = _select(adapter, "commit", [".github/continuous_validation.py"])
+    assert (value["basis"], value["checks"], value["complete"]) == ("affected", ["dotfiles.adapter"], False)
 
 
 def test_changes_request_cheap_checks_and_keep_full_validation_pending(adapter):
