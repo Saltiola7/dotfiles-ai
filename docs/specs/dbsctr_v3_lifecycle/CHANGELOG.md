@@ -1,5 +1,22 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## ORDINARY-LAUNCH-001 — Keep reviewed launches valid across base advances
+
+`ff4e81d1` imported Discovery, `bf4f6c39` defined the private Begin contract
+and `d4e5c9e2` implemented it. One verified decision covers a fixed set of
+members without a time limit. Each member can advance a clean, unregistered
+checkout once per turn, then must pass fresh exact checks. A second move
+waits. Uncertain writes require readback before retry. Keep prior approval
+readers and registration evidence when retiring the route.
+
+`167085d1` reconciled `main` at `9fe72df8` without conflicts. Validation
+included disposable Git and Forgejo fixtures, five peer-review fixes and
+67 paired checks with the controlled resolver. The Final Push fixture ran
+separately because it creates its own evidence sandbox. No exceptions or
+deployment. Intended delivery: draft PR to `main`, with verified merge
+required for completion. Live admission stays disabled pending native
+operator provenance and paired installation qualification.
+
 ## PROTECTED-CI-001 — Shared exclusion, guarded refresh and refresh-only completion
 
 The `protected-ci` slice extends the integration coordinator with shared
