@@ -3174,7 +3174,7 @@ def native_workspace_execution(record):
             or value["attribution"] != {"status": "unavailable", "reason": "native_identity_not_collected"}):
         fail("invalid native workspace execution metadata")
     if value["origin"] == "registered":
-        if type(record.get("schema_version")) is not int or record["schema_version"] not in (5, 6) or value["adoption"] is not None:
+        if type(record.get("schema_version")) is not int or record["schema_version"] not in (5, 6, 7) or value["adoption"] is not None:
             fail("invalid native workspace execution registration")
     elif value["origin"] == "adopted":
         adoption = value["adoption"]
@@ -3310,8 +3310,14 @@ def read_cycle_record(root, path, label="Cycle Record", *, historical=False, max
         fail(f"{label} must be an object")
     if "schema_version" in record:
         schema_version = record["schema_version"]
-        if type(schema_version) is not int or schema_version not in (1, 2, 3, 4, 5, 6):
+        if type(schema_version) is not int or schema_version not in (1, 2, 3, 4, 5, 6, 7):
             fail("unsupported Cycle Record schema")
+        if schema_version == 7:
+            with local_completion_git_context():
+                if wave_source_json(path) != record:
+                    fail("wave source Cycle Record changed during read")
+                validate_wave_source_record(root, path, record)
+            return record
     native = native_workspace_execution(record)
     if "initiative_approval" in record:
         if (isinstance(record["initiative_approval"], dict) and record["initiative_approval"].get("schema_version") == 2
@@ -3447,6 +3453,37 @@ def validate_schema6_record(root, record):
     if not isinstance(receipt.get("manifest_digest"), str) or not re.fullmatch(r"[0-9a-f]{64}", receipt["manifest_digest"]):
         fail("invalid local-only Initiative digest")
     validate_initiative_approval(record["initiative_approval"], root=root, cycle_id=record.get("cycle_id"), record=record)
+    commits = validate_local_source_ledger(root, record, oid, utc)
+    terminal = {"local_completion", "completed_at", "source_sync"}
+    if record["state"] == "active":
+        if terminal & set(record):
+            fail("active local-only record contains completion state")
+        return
+    completion = record.get("local_completion")
+    if (not terminal <= set(record) or not isinstance(completion, dict)
+            or set(completion) != {"schema_version", "cycle_id", "repository", "base_head", "head", "tree", "recorded_commits", "completed_at", "manual_delivery"}
+            or type(completion["schema_version"]) is not int or completion["schema_version"] != 1
+            or completion["cycle_id"] != record["cycle_id"] or completion["repository"] != identity
+            or completion["base_head"] != delivery["base_head"] or not oid(completion["head"])
+            or not oid(completion["tree"]) or not commits or completion["head"] != commits[-1]
+            or completion["recorded_commits"] != commits or not utc(completion["completed_at"])
+            or completion["completed_at"] != record["completed_at"]
+            or completion["manual_delivery"] != {"status": "pending"}
+            or record["source_sync"] != {"status": "not_applicable", "reason": "local_only_completion"}):
+        fail("invalid local-only completion")
+    if any(gate["applicability"] == "required" and gate["result"] != "passed"
+           and not (gate["result"] in {"failed", "unavailable"} and valid_gate_exception(gate))
+           for gate in record["gates"].values()):
+        fail("completed local-only record has incomplete gates")
+    for name, review in record["artifact_reviews"].items():
+        if (not isinstance(review, dict) or review.get("result") not in {"changed", "unchanged"}
+                or not isinstance(review.get("reason"), str) or not review["reason"].strip()
+                or not utc(review.get("reviewed_at"))):
+            fail("completed local-only record has incomplete artifact reviews")
+    completion_artifact_check(record)
+
+
+def validate_local_source_ledger(root, record, oid, utc):
     profile, plan = record["engineering_profile"], record["applicability_plan"]
     if (not isinstance(profile, dict) or set(profile) != {"path", "blob"} or not oid(profile["blob"])
             or not isinstance(profile["path"], str) or not profile["path"].startswith("docs/specs/")
@@ -3541,33 +3578,7 @@ def validate_schema6_record(root, record):
             fail("invalid local-only recorded commits")
         commits.append(entry["id"])
     validate_schema5_runtime(root, record, historical=True)
-    terminal = {"local_completion", "completed_at", "source_sync"}
-    if record["state"] == "active":
-        if terminal & set(record):
-            fail("active local-only record contains completion state")
-        return
-    completion = record.get("local_completion")
-    if (not terminal <= set(record) or not isinstance(completion, dict)
-            or set(completion) != {"schema_version", "cycle_id", "repository", "base_head", "head", "tree", "recorded_commits", "completed_at", "manual_delivery"}
-            or type(completion["schema_version"]) is not int or completion["schema_version"] != 1
-            or completion["cycle_id"] != record["cycle_id"] or completion["repository"] != identity
-            or completion["base_head"] != delivery["base_head"] or not oid(completion["head"])
-            or not oid(completion["tree"]) or not commits or completion["head"] != commits[-1]
-            or completion["recorded_commits"] != commits or not utc(completion["completed_at"])
-            or completion["completed_at"] != record["completed_at"]
-            or completion["manual_delivery"] != {"status": "pending"}
-            or record["source_sync"] != {"status": "not_applicable", "reason": "local_only_completion"}):
-        fail("invalid local-only completion")
-    if any(gate["applicability"] == "required" and gate["result"] != "passed"
-           and not (gate["result"] in {"failed", "unavailable"} and valid_gate_exception(gate))
-           for gate in record["gates"].values()):
-        fail("completed local-only record has incomplete gates")
-    for name, review in record["artifact_reviews"].items():
-        if (not isinstance(review, dict) or review.get("result") not in {"changed", "unchanged"}
-                or not isinstance(review.get("reason"), str) or not review["reason"].strip()
-                or not utc(review.get("reviewed_at"))):
-            fail("completed local-only record has incomplete artifact reviews")
-    completion_artifact_check(record)
+    return commits
 
 
 def schema5_opencode_adapter(opencode):
@@ -3611,7 +3622,7 @@ def git_worktrees(root):
 def native_git_directory(root, record, *, common=None):
     """Use Git's existing per-worktree metadata, never a branch-name routing index."""
     details = record.get("worktree")
-    if record.get("schema_version") in (4, 5, 6):
+    if record.get("schema_version") in (4, 5, 6, 7):
         locator_path(details.get("locator") if isinstance(details, dict) else None,
                      {"cycle_worktree": None, "dbsctr_worktrees": None}, "cycle worktree", validate_only=True)
     value = details.get("git_dir") if isinstance(details, dict) else None
@@ -3759,6 +3770,8 @@ def load(root, *, bindings=True):
 
 
 def save(path, record):
+    if record.get("schema_version") == 7:
+        fail("wave sources are writable only through offline custody")
     if "lineage_recovery" in record:
         with local_completion_git_context():
             validate_lineage_recovery(root_dir(), record)
@@ -3791,8 +3804,19 @@ def target_lock(root, record):
     if not target:
         target = delivery_lock_id(record["git"]["remote"].get("push_url"), record["git"]["upstream"])
     path = cycle_dir(root) / "locks" / f"{target}.lock"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a+", encoding="utf-8") as handle:
+    wave = record.get("schema_version") == 7
+    if wave:
+        managed_directory(root, path.parent, create=True)
+        descriptor = os.open(path, os.O_NOFOLLOW | os.O_CREAT | os.O_RDWR | os.O_NONBLOCK, 0o600)
+        stream = os.fdopen(descriptor, "a+", encoding="utf-8")
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.open("a+", encoding="utf-8")
+    with stream as handle:
+        details = os.fstat(handle.fileno())
+        if wave and (not stat.S_ISREG(details.st_mode) or details.st_uid != os.getuid()
+                     or details.st_nlink != 1 or details.st_mode & 0o022):
+            fail("unsafe delivery target lock")
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -12859,6 +12883,8 @@ def local_cli_mutation_guard(args, selected):
     before = read_cycle_record(root, path, historical=True)
     if not native_workspace_execution(before):
         fail("native dispatch selection changed")
+    if before.get("schema_version") == 7 and args.command not in CONTINUATION_READ_COMMANDS:
+        fail("offline wave sources have no ordinary mutation or delivery authority")
     if args.command in CONTINUATION_READ_COMMANDS or (
             local_only_cycle(before) and args.command in {"final-push", "reconcile-target"}):
         yield
@@ -13505,6 +13531,9 @@ def workspace_remove_check(root):
                             for record in records)
     except (RuntimeError, OSError, ValueError, TypeError, KeyError, TimeoutError, subprocess.SubprocessError):
         unavailable = True
+    if any(record.get("schema_version") == 7 for record in records):
+        return {"schema_version": 2, "eligible": False, "reasons": ["unpublished_wave_source"],
+                "state_digest": None, "reservation_id": None}
     if any(local_only_cycle(record) for record in records):
         return {"schema_version": 2, "eligible": False,
                 "reasons": ["unpublished_local_completion"],
@@ -13736,6 +13765,9 @@ def legacy_workspace_remove_check(root, *, strict=False, immediate=False):
             related.append(record["cycle_id"])
             if not strict and record.get("external_completion", {}).get("proof") == "rebased_commits":
                 reasons.append("git_default_unavailable")
+            if record.get("schema_version") == 7:
+                return {"schema_version": 1, "eligible": False,
+                        "reasons": ["unpublished_wave_source"], "cycle_ids": related}
             if local_only_cycle(record):
                 return {"schema_version": 1, "eligible": False,
                         "reasons": ["unpublished_local_completion"], "cycle_ids": related}
@@ -29538,7 +29570,7 @@ def require_completion_source(root, record, *, recapturing_runtime=False):
         decisions = published_runtime_dispositions(root, record)
     else:
         decisions = require_completion_bindings(root, record) if policy is not None else {}
-    if record.get("schema_version") in (3, 4, 5, 6):
+    if record.get("schema_version") in (3, 4, 5, 6, 7):
         final_head = git(root, "rev-parse", "HEAD").stdout.strip()
         for name, gate in record["gates"].items():
             if gate["applicability"] == "required" and gate["result"] in ("passed", "failed", "unavailable"):
@@ -29580,6 +29612,378 @@ def local_completion_source(root, record):
         fail("reviewed CHANGELOG path is not committed in this cycle")
     return (git(root, "rev-parse", "HEAD").stdout.strip(),
             git(root, "rev-parse", "HEAD^{tree}").stdout.strip(), commits)
+
+
+def wave_digest(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def wave_identifier(value):
+    return (isinstance(value, str) and OPAQUE_ID.fullmatch(value)
+            and ".." not in value and not value.endswith((".", ".lock")))
+
+
+def validate_wave_source_record(root, path, record):
+    """Read schema 7 without making it a delivery or general mutation target."""
+    try:
+        fields = {"method_revision", "schema_version", "created_at", "cycle_id", "context", "risk",
+                  "delivery_intent", "engineering_profile", "applicability_plan", "git", "worktree",
+                  "delivery", "state", "commits", "gates", "evidence", "metrics", "artifact_reviews",
+                  "runtime", "preservation_policy", "execution", "initiative", "initiative_approval", "wave"}
+        optional = {"discovery_import", "graphify_check", "dvc_push", "dvc_preservation", "profile_history",
+                    "initiative_amendments", "initiative_authority_checkpoints"}
+        if record["state"] == "source_ready":
+            fields.add("wave_source")
+        if (not fields <= set(record) <= fields | optional
+                or record["schema_version"] != 7 or type(record["schema_version"]) is not int
+                or not native_workspace_execution(record) or record["execution"]["origin"] != "registered"
+                or record["delivery_intent"] != "local" or record["state"] not in {"active", "source_ready"}
+                or not wave_identifier(record["cycle_id"]) or path.name != f"{record['cycle_id']}.json"
+                or not wave_identifier(record["context"]) or not external_timestamp(record["created_at"])
+                or record["risk"] not in RISK_RANK):
+            fail("invalid wave source record identity")
+        delivery, baseline, worktree = (record[key] for key in ("delivery", "git", "worktree"))
+        if (set(delivery) != {"mode", "github", "upstream", "remote", "branch", "base_branch", "base_head", "lock_id"}
+                or delivery["mode"] != "wave_source" or set(delivery["github"]) != {"host", "repository", "account"}
+                or delivery["github"]["host"] != "github.com" or not wave_identifier(delivery["github"]["account"])
+                or delivery["remote"] != "origin" or delivery["branch"] == delivery["base_branch"]
+                or set(baseline) != {"head", "branch", "upstream", "dirty_paths", "pre_cycle_ahead_commits", "remote"}
+                or not external_oid(baseline["head"]) or not external_oid(delivery["base_head"], len(baseline["head"]))
+                or baseline["dirty_paths"] != [] or baseline["pre_cycle_ahead_commits"] != []
+                or set(worktree) != {"id", "locator", "git_dir", "branch", "base_commit", "created_by_dbsctr"}
+                or worktree["created_by_dbsctr"] is not False or worktree["base_commit"] != baseline["head"]
+                or worktree["locator"] != {"root": "cycle_worktree", "path": "."}
+                or not re.fullmatch(r"[0-9a-f]{16}", worktree["id"])
+                or worktree["branch"] != baseline["branch"] or baseline["branch"] != delivery["branch"]
+                or baseline["upstream"] != delivery["upstream"]
+                or delivery["upstream"] != f"origin/{delivery['base_branch']}"
+                or delivery["lock_id"] != delivery_lock_id(
+                    baseline["remote"]["push_url"], delivery["upstream"])):
+            fail("invalid wave source checkout or delivery identity")
+        wave = record["wave"]
+        if (set(wave) != {"path", "digest", "position", "plan_path", "plan_digest",
+                          "policy_generation", "prerequisites"}
+                or not wave_digest(wave["digest"]) or not wave_digest(wave["plan_digest"])
+                or not wave_identifier(wave["policy_generation"])
+                or type(wave["position"]) is not int or not 0 <= wave["position"] < 32
+                or not isinstance(wave["prerequisites"], list) or len(wave["prerequisites"]) > wave["position"]):
+            fail("invalid wave source registration binding")
+        initiative_paths([wave["path"], wave["plan_path"]], "wave source authority")
+        for prerequisite in wave["prerequisites"]:
+            if (not isinstance(prerequisite, dict) or set(prerequisite) != {"cycle_id", "head", "result_digest"}
+                    or not wave_identifier(prerequisite["cycle_id"]) or not external_oid(prerequisite["head"])
+                    or not wave_digest(prerequisite["result_digest"])):
+                fail("invalid wave source prerequisite binding")
+        validate_initiative_approval(record["initiative_approval"], root=root, cycle_id=record["cycle_id"], record=record)
+        validate_local_source_ledger(root, record, external_oid, external_timestamp)
+        if "initiative_amendments" in record or "initiative_authority_checkpoints" in record:
+            validate_initiative_amendments(root, record, historical=True)
+        validate_record_evidence_bindings(root, record)
+        if record["state"] == "source_ready":
+            result = record["wave_source"]
+            if (not isinstance(result, dict) or set(result) != {"schema_version", "binding_digest", "start",
+                    "head", "tree", "recorded_commits", "import_digest", "evidence_digest",
+                    "review_digest", "sealed_at", "retention_ref"}
+                    or type(result["schema_version"]) is not int or result["schema_version"] != 1
+                    or not external_timestamp(result["sealed_at"])):
+                fail("invalid retained wave source result")
+    except (KeyError, TypeError, ValueError, AttributeError):
+        fail("invalid wave source Cycle Record")
+
+
+def wave_source_binding(root, record):
+    """Bind registration to its original clone and all approved static inputs."""
+    common = common_git_dir(root).resolve()
+    identity = common.stat()
+    return continuation_digest({
+        "common_git_dir": [str(common), identity.st_dev, identity.st_ino],
+        **{key: record[key] for key in ("schema_version", "cycle_id", "context", "risk", "delivery_intent",
+           "git", "worktree", "delivery", "initiative", "initiative_approval", "engineering_profile",
+           "applicability_plan", "preservation_policy", "wave")},
+        "discovery_import": record.get("discovery_import"),
+        "initiative_amendments": record.get("initiative_amendments"),
+    })
+
+
+def wave_source_review(record, head):
+    return continuation_digest({"head": head, "commits": record["commits"],
+        "artifacts": record["artifact_reviews"], "gates": record["gates"], "evidence": record["evidence"]})
+
+
+def wave_source_json(path):
+    try:
+        return json.loads(pr_review_private_bytes(path, 16 * 1024 * 1024), object_pairs_hook=no_duplicate_keys)
+    except (RuntimeError, ValueError):
+        raise RuntimeError("wave source custody file is missing, unreadable, or invalid") from None
+
+
+def wave_source_record(root, identifier):
+    if not wave_identifier(identifier):
+        fail("invalid wave source cycle ID")
+    path = cycle_dir(root) / "cycles" / f"{identifier}.json"
+    managed_directory(root, path.parent)
+    record = wave_source_json(path)
+    if not isinstance(record, dict) or record.get("schema_version") != 7:
+        fail("wave source requires Cycle Record schema 7")
+    validate_wave_source_record(root, path, record)
+    return path, record
+
+
+def wave_source_plan(root, record):
+    receipt, binding, delivery = (record[key] for key in ("initiative", "wave", "delivery"))
+    revision, manifest = receipt["manifest_commit"], receipt["manifest_path"]
+    if (not external_oid(revision) or not wave_identifier(receipt["slice_id"])
+            or not re.fullmatch(r"docs/initiatives/[a-z0-9][a-z0-9-]*/MANIFEST\.json", manifest)):
+        fail("invalid wave Initiative provenance")
+    actual = initiative_receipt(manifest, receipt["slice_id"], root, committed=revision)
+    if (receipt != {**actual, "manifest_path": manifest} or receipt["schema_version"] != 1
+            or receipt["context"] != record["context"]
+            or receipt["repository"] != delivery["github"]["repository"]):
+        fail("wave Initiative receipt changed")
+    documents = []
+    for path in (binding["path"], binding["plan_path"]):
+        if path not in receipt["artifacts"]:
+            fail("wave plan is not a committed Initiative artifact")
+        mode, blob = initiative_section_blob(root, revision, path)
+        if mode != "100644" or int(git(root, "cat-file", "-s", blob).stdout) > 1024 * 1024:
+            fail("invalid committed wave plan file")
+        documents.append(inspect_git_bytes(root, "cat-file", "blob", blob))
+    wave, plan = (json.loads(raw, object_pairs_hook=no_duplicate_keys) for raw in documents)
+    if (continuation_digest(wave) != binding["digest"]
+            or hashlib.sha256(documents[1]).hexdigest() != binding["plan_digest"]
+            or not isinstance(plan, dict) or plan != record["applicability_plan"]):
+        fail("wave plan or applicability binding changed")
+    if (not isinstance(wave, dict) or set(wave) != {"schema_version", "wave_id", "repository", "target_ref", "members"}
+            or type(wave["schema_version"]) is not int or wave["schema_version"] != 1
+            or not wave_identifier(wave["wave_id"])
+            or not isinstance(wave["members"], list) or not 1 <= len(wave["members"]) <= 32
+            or binding["position"] >= len(wave["members"])):
+        fail("invalid wave plan")
+    repository = {"provider": "github", "origin": "https://github.com", "repository": receipt["repository"]}
+    if wave["repository"] != typed_repository_identity(repository):
+        fail("wave repository binding changed")
+    require_repository_home(root, repository)
+    if (wave["target_ref"] != f"refs/heads/{delivery['base_branch']}"
+            or git(root, "check-ref-format", wave["target_ref"], check=False).returncode):
+        fail("invalid wave target")
+    seen, paths, resources = set(), set(), set()
+    for item in wave["members"]:
+        if (not isinstance(item, dict) or set(item) != {"slice", "context", "paths", "resources", "prerequisites"}
+                or not wave_identifier(item["slice"]) or item["slice"] in seen or not wave_identifier(item["context"])):
+            fail("invalid or duplicate wave member")
+        initiative_paths(item["paths"], "wave member paths")
+        initiative_strings(item["resources"], "wave member resources")
+        initiative_strings(item["prerequisites"], "wave member prerequisites")
+        owned = set(item["paths"])
+        if (not owned or not set(item["prerequisites"]) <= seen
+                or set(item["resources"]) & resources
+                or any(a == b or a.startswith(b + "/") or b.startswith(a + "/") for a in owned for b in paths)):
+            fail("wave member prerequisites or write sets conflict")
+        paths.update(owned)
+        resources.update(item["resources"])
+        seen.add(item["slice"])
+    member = wave["members"][binding["position"]]
+    if (member["slice"] != receipt["slice_id"] or member["context"] != record["context"]
+            or len(member["prerequisites"]) != len(binding["prerequisites"])):
+        fail("wave member binding changed")
+    return member
+
+
+def wave_source_inventory(root, path, record):
+    """Keep the inventory fail-closed and reject duplicate local custody."""
+    for index, candidate in enumerate(path.parent.iterdir()):
+        if index >= 10000:
+            fail("wave source inventory exceeds its bound")
+        if candidate == path or candidate.suffix != ".json":
+            continue
+        other = wave_source_json(candidate)
+        if not isinstance(other, dict) or ("schema_version" in other and (
+                type(other["schema_version"]) is not int or other["schema_version"] not in range(1, 8))):
+            fail("wave source inventory contains an invalid record")
+        if other.get("schema_version") == 7:
+            validate_wave_source_record(root, candidate, other)
+            if (other["wave"]["digest"], other["wave"]["position"]) == (
+                    record["wave"]["digest"], record["wave"]["position"]):
+                fail("duplicate wave source member custody")
+        if (other.get("state") == "active" and other.get("worktree", {}).get("git_dir") == record["worktree"]["git_dir"]):
+            fail("another active cycle owns the wave checkout")
+
+
+def wave_source_snapshot(root, record, approval, review, *, verified=None):
+    require_local_read_filters(root)
+    delivery = record["delivery"]
+    require_native_checkout(root, argparse.Namespace(base_branch=delivery["base_branch"]), clean=False)
+    if (not record_worktree_matches(root, record, root, bindings=False)
+            or record["worktree"]["id"] != worktree_id(root)
+            or record["git"]["remote"] != remote_destination(root, delivery["upstream"])
+            or configured_upstream(root) != ("origin", delivery["base_branch"])
+            or git(root, "show-ref", "--verify", "--quiet", f"refs/remotes/origin/{delivery['branch']}",
+                   check=False).returncode != 1
+            or approval != wave_source_binding(root, record)):
+        fail("wave source approval or checkout binding changed")
+    member = wave_source_plan(root, record)
+    profile, blob, _, _ = validate_plan(root, record["context"], "local", record["applicability_plan"])
+    if record["engineering_profile"] != {"path": profile, "blob": blob}:
+        fail("wave source Engineering Profile changed")
+    if any(gate["applicability"] == "required" and gate["result"] != "passed"
+           for gate in record["gates"].values()):
+        fail("wave source requires passing evidence for every applicable gate")
+    require_completion_source(root, record)
+    start, base = record["git"]["head"], record["delivery"]["base_head"]
+    head = git(root, "rev-parse", "HEAD").stdout.strip()
+    if review != wave_source_review(record, head):
+        fail("independent wave source review does not match the candidate")
+    commits = [entry["id"] for entry in record["commits"]]
+    if not commits or commits[-1] != head:
+        fail("wave source has unrecorded commits")
+    imported = record.get("discovery_import")
+    if imported and (imported["base_head"] != start or imported["commit"] != commits[0]
+            or imported["source_commit"] != record["initiative"]["manifest_commit"]
+            or not {item["path"] for item in imported["artifacts"]} <= (
+                set(record["initiative"]["artifacts"]) | {record["initiative"]["manifest_path"]})):
+        fail("wave source import is outside its approved start or scope")
+    previous = start
+    changed = set()
+    for entry in record["commits"]:
+        commit = entry["id"]
+        if git(root, "rev-list", "--parents", "-n", "1", commit).stdout.split() != [commit, previous]:
+            fail("wave source commits are not exactly the ordered cycle history")
+        names = set(filter(None, git(root, "diff", "--no-renames", "--name-only", "-z", previous, commit).stdout.split("\0")))
+        if imported and commit == imported["commit"]:
+            if entry["gates"]:
+                fail("wave Discovery import cannot carry gate evidence")
+        else:
+            if not entry["gates"]:
+                fail("wave source commit is not associated with a lifecycle gate")
+            changed.update(names)
+        previous = commit
+    if changed - set(member["paths"]) or record["artifact_reviews"]["CHANGELOG"]["path"] not in changed:
+        fail("wave source commits are outside the approved write set")
+    prerequisites = record["wave"]["prerequisites"]
+    if (git(root, "merge-base", "--is-ancestor", base, start, check=False).returncode
+            or start != (prerequisites[-1]["head"] if prerequisites else base)):
+        fail("wave source starting lineage changed")
+    verified = {} if verified is None else verified
+    for slice_id, prerequisite in zip(member["prerequisites"], prerequisites, strict=True):
+        parent_path, parent = wave_source_record(root, prerequisite["cycle_id"])
+        result = parent.get("wave_source")
+        if (not result or continuation_digest(result) != prerequisite["result_digest"]
+                or parent["wave"]["digest"] != record["wave"]["digest"]
+                or parent["wave"]["position"] >= record["wave"]["position"]
+                or parent["initiative"]["slice_id"] != slice_id or result["head"] != prerequisite["head"]
+                or git(root, "merge-base", "--is-ancestor", result["head"], start, check=False).returncode):
+            fail("wave source prerequisite result changed")
+        if verified.get(parent["cycle_id"]) != continuation_digest(parent):
+            parent_root = record_worktree(root, parent, bindings=False)
+            retained = wave_source_snapshot(
+                parent_root, parent, result["binding_digest"], result["review_digest"], verified=verified)
+            verify_wave_source_result(parent_root, parent_path, parent, retained)
+            if os.path.lexists(active_path(parent_root)):
+                fail("wave source prerequisite pointer release is pending")
+            verified[parent["cycle_id"]] = continuation_digest(parent)
+    for name, gate in record["gates"].items():
+        if gate["applicability"] == "required":
+            item = record["evidence"]["items"][gate["evidence"]]
+            if evidence_path_blobs(root, item["paths"], commit=item.get("commit", head)) != item["paths"]:
+                fail("wave source evidence does not match its committed paths")
+    if completion_dvc_paths(root, record, changed):
+        fail("wave source DVC preservation requires a separately qualified offline proof")
+    return {"schema_version": 1, "binding_digest": approval, "start": start, "head": head,
+            "tree": git(root, "rev-parse", f"{head}^{{tree}}").stdout.strip(), "recorded_commits": commits,
+            "import_digest": continuation_digest(imported) if imported else None,
+            "evidence_digest": continuation_digest(record["evidence"]), "review_digest": review,
+            "retention_ref": f"refs/dbsctr/wave-sources/{record['cycle_id']}"}
+
+
+def wave_source_pin(root, result):
+    ref = result["retention_ref"]
+    if batch_claim_pin(root, ref) == "absent":
+        return False
+    entries = lineage_git(root, "for-each-ref", "--format=%(refname) %(objectname) %(symref)", ref).splitlines()
+    if len(entries) != 1 or entries[0].split() != [ref, result["head"]]:
+        fail("wave source retention ref changed")
+    return True
+
+
+def verify_wave_source_result(root, path, record, snapshot):
+    result = record["wave_source"]
+    pending = cycle_dir(root) / "wave-source-intents" / path.name
+    managed_directory(root, pending.parent)
+    active = {key: value for key, value in record.items() if key != "wave_source"}
+    active["state"] = "active"
+    if (result != {**snapshot, "sealed_at": result["sealed_at"]}
+            or wave_source_json(pending) != {"record_digest": continuation_digest(active), "result": result}
+            or not wave_source_pin(root, result) or wave_source_json(path) != record):
+        fail("durable wave source result changed")
+    return result
+
+
+def inspect_wave_source(root, identifier, approval, review, expected_head):
+    """Return one exact reviewed source, never an ordinary delivery."""
+    with local_completion_git_context():
+        path, record = wave_source_record(root, identifier)
+        with target_lock(root, record):
+            path, current = wave_source_record(root, identifier)
+            if current != record or record["state"] != "source_ready":
+                fail("wave source has no durable result")
+            wave_source_inventory(root, path, record)
+            snapshot = wave_source_snapshot(root, record, approval, review)
+            result = verify_wave_source_result(root, path, record, snapshot)
+            if result["head"] != expected_head or os.path.lexists(active_path(root)):
+                fail("wave source head differs or pointer release is pending")
+            return result
+
+
+def seal_wave_source(root, identifier, approval, review):
+    """Internal fixture-qualified operation; no CLI, network, or delivery grant."""
+    with local_completion_git_context():
+        path, original = wave_source_record(root, identifier)
+        with evidence_lock(root, "local-mutation-" + identifier, timeout=1), target_lock(root, original):
+            path, record = wave_source_record(root, identifier)
+            if wave_source_binding(root, record) != wave_source_binding(root, original):
+                fail("wave source registration changed under lock")
+            wave_source_inventory(root, path, record)
+            pointer = active_path(root)
+            owner = active_pointer_id(root, pointer) if os.path.lexists(pointer) else None
+            if (owner != identifier and (owner is not None or record["state"] == "active")
+                    or any(os.path.lexists(item) for item in (legacy_active_path(root), legacy_cycle_dir(root) / "active")
+                           if item != pointer)):
+                fail("wave source active pointer ownership changed")
+            snapshot = wave_source_snapshot(root, record, approval, review)
+            pending = cycle_dir(root) / "wave-source-intents" / path.name
+            if record["state"] == "active":
+                managed_directory(root, pending.parent, create=True)
+                active_digest = continuation_digest(record)
+                if os.path.lexists(pending):
+                    intent = wave_source_json(pending)
+                    if not isinstance(intent, dict) or not isinstance(result := intent.get("result"), dict):
+                        raise RuntimeError("invalid wave source seal intent")
+                    if (not external_timestamp(result.get("sealed_at"))
+                            or result != {**snapshot, "sealed_at": result["sealed_at"]}
+                            or intent != {"record_digest": active_digest, "result": result}):
+                        fail("wave source seal intent changed; retained for inspection")
+                else:
+                    if wave_source_pin(root, snapshot):
+                        fail("wave source pin has no matching intent")
+                    result = {**snapshot, "sealed_at": now()}
+                    private_json(pending, {"record_digest": active_digest, "result": result},
+                                 strict=True, exclusive=True)
+                if not wave_source_pin(root, result):
+                    git(root, "-c", "core.fsync=reference", "update-ref", "--no-deref",
+                        result["retention_ref"], result["head"], "0" * len(result["head"]))
+                if (wave_source_json(path) != record or active_pointer_id(root, pointer) != identifier
+                        or wave_source_snapshot(root, record, approval, review) != snapshot
+                        or not wave_source_pin(root, result)):
+                    fail("wave source changed during sealing; retained for inspection")
+                record = {**record, "state": "source_ready", "wave_source": result}
+                private_json(path, record, strict=True)
+            result = verify_wave_source_result(root, path, record, snapshot)
+            if owner is not None:
+                if active_pointer_id(root, pointer) != identifier:
+                    fail("wave source active pointer changed; retained result")
+                pointer.unlink()
+                fsync_directory(pointer.parent)
+            return result
 
 
 def command_complete_local(args):
@@ -29652,6 +30056,8 @@ def complete_local_offline(args):
 
 
 def refuse_local_delivery(record):
+    if record.get("schema_version") == 7:
+        fail("offline wave sources have no delivery authority")
     if local_only_cycle(record):
         fail("local-only cycles cannot use Final Push or target reconciliation; use complete-local")
 

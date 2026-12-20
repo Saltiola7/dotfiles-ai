@@ -1,5 +1,42 @@
 # DBSCTR Delivery Lifecycle
 
+## One pull request per local wave
+
+Discovery amendment, 2026-12-20 · [contract and Build handoff](../../specs/dbsctr_v3_lifecycle/features/local-waves.md)
+· [first source plan](LOCAL-WAVE-SOURCE.plan.json) · [ledger](MANIFEST.json).
+
+Today each eligible batch member has already opened a draft. In the proposed
+workflow Discovery groups changes that can be reviewed and rolled back
+together. Each slice keeps its own Worktrunk checkout, checks and review.
+The Git owner combines the approved local results in order, qualifies the
+combined change and opens **one draft** after approval. CI checks the actual
+PR candidate and runs any outstanding work. A late slice waits for another
+wave. Four members would trigger one initial PR run instead of four; measure
+total executions and elapsed time separately.
+
+**First Build:** `local-wave-source` only. Prove that a reviewed, unpublished
+GitHub result can be retained and verified offline. The support change itself
+uses today's supervised draft and verified-merge route. This proposal creates
+no enrollment, CI authority or live landing right.
+
+| Path | Owner and entry condition |
+|---|---|
+| Source → composition | Lifecycle owns Git custody and Worktrunk integration. Start with the delivered offline claim; keep one writer for shared lifecycle files. |
+| Evidence → supervised publication | The validation owner and the governed consumer qualify independently, in parallel. Each must prove both exact and selective reuse for its own rollout. Lifecycle consumes their decisions. |
+| Linux adoption | Distribution qualifies Omarchy and RHEL and enables the new default only for the exact approved repository. OpenCode retains session ownership. |
+| Protected delivery | The existing coordinator orders one PR per wave. Automatic landing stays blocked pending ordinary merge-commit support and provider rejection of concurrent base movement at the merge boundary. |
+
+**Text Equivalent:** Local source proof comes first. The two validation
+owners can work independently. Each rollout needs composition, its own
+evidence and supervised publication qualification. Protected landing has a
+separate, later approval. Lifecycle maintains this summary with the linked
+contract and ledger whenever prerequisites change.
+
+For waves, this amendment takes precedence over earlier individual-draft,
+rebase, administrator, branch-rewrite and immediate-cleanup provisions below.
+Leave existing agreements, ordinary draft selection and other Initiatives
+intact. Private consumer contracts stay in their own repository.
+
 ## Local Git and shared landing
 
 For #452, [the frozen batch contract](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#frozen-batch-claim)
@@ -7,7 +44,7 @@ defines how to land an ordered set of completed sources once, even across
 interruption. The [Build handoff](INTEGRATION-COORDINATOR.md#offline-shared-landing)
 maps the work to existing local custody, the evidence interface and the
 separate protected target owner. [Applicability plan](SHARED-LANDING.plan.json)
-· [Readiness ledger](MANIFEST.json) · INT-117–INT-130.
+· [Readiness ledger](MANIFEST.json) · INT-117–INT-135.
 
 **What if checks finish after the caller exits?** INT-126–INT-130 extend
 `shared-landing-offline` with [candidate retention across polls](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#candidate-retention-across-polls).
@@ -16,11 +53,16 @@ result for that commit even after restart, without depending on cross-commit
 receipt reuse. The [acceptance cases](INTEGRATION-COORDINATOR.md#candidate-persistence-follow-up)
 use injected results and real local Git objects.
 
-Only `shared-landing-offline` is in this amendment. Its acceptance target is
-a disposable repository. Existing Worktrunk development and local recovery
-are the starting point. A real local producer and native provider enforcement
-remain separate qualifications. Reissue affected receipts on the amended
-manifest; existing registrations keep their original authority.
+**Delivered:** `shared-landing-offline` in #473 (`53be5bba`), #477
+(`4889ae6f`), #484 (`c07d5935`), #489 (`aaa67ed5`), #491 (`a56a437c`)
+and #497 (`60ea2ec4`). INT-131–INT-135 cover Git ref modes, unreadable
+stores and the position reported during origin outages. Ten source and
+follow-up cycles completed with eight required gates passed and no exceptions
+per cycle. The [lifecycle changelog](../../specs/dbsctr_v3_lifecycle/CHANGELOG.md)
+records the individual changes. Acceptance used disposable Git repositories.
+Real evidence production, cross-clone exclusion and provider enforcement
+remain open under #452. Reissue affected receipts after any manifest change;
+existing registrations keep their original authority.
 
 ## Rebased delivery amendment
 

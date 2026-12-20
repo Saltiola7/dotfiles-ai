@@ -1,5 +1,15 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## LOCAL-WAVE-SOURCE-001 — Retain unpublished GitHub slices offline
+
+Add internal schema-7 wave source custody. Validate committed plans, exact
+reviewed history and lifecycle evidence, then retain the source with a
+create-only Git ref and restart-safe seal before releasing the active pointer.
+Disposable Git fixtures qualify the path for `main` and `master`. DVC changes
+that require remote preservation stay held. Existing draft and Forgejo delivery
+stay on their original paths. No exceptions, installation or activation.
+Intended delivery: supervised draft PR to `main`.
+
 ## PROTECTED-CI-001 — Shared exclusion, guarded refresh and refresh-only completion
 
 The `protected-ci` slice extends the integration coordinator with shared

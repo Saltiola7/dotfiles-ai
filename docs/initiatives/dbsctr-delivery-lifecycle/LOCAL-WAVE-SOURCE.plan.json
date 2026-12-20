@@ -1,0 +1,26 @@
+{
+  "profile": "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
+  "completion": {"schema_version": 1, "contract": "verified_merge"},
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {
+      "applicability": "not_applicable",
+      "reason": "The lifecycle source draft adds an internal GitHub source contract and tests. It publishes no package, image or separately versioned release."
+    },
+    "deploy": {
+      "applicability": "not_applicable",
+      "reason": "The source proof uses disposable Git checkouts. Managed helper installation, repository enrollment and provider changes require separate rollout approval."
+    },
+    "operate": {
+      "applicability": "not_applicable",
+      "reason": "No running service, remote validation producer, publication path or protected writer is activated by this source slice."
+    },
+    "maintain_retire": {"applicability": "required"}
+  }
+}
