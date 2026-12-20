@@ -1,0 +1,17 @@
+{
+  "profile": "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
+  "completion": {"schema_version": 1, "contract": "verified_merge"},
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {"applicability": "not_applicable", "reason": "The shared lifecycle helper and coordinator consume merged source directly; no separate release artifact."},
+    "deploy": {"applicability": "not_applicable", "reason": "Source tests do not install the helper, enroll a target or activate a writer. Distribution owns the paired rollout."},
+    "operate": {"applicability": "not_applicable", "reason": "Disposable Git and controlled provider fixtures do not operate a live queue. Recovery and live delivery belong to qualification."},
+    "maintain_retire": {"applicability": "required"}
+  }
+}
