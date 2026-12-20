@@ -2,8 +2,9 @@
 
 ## RECOVERY-HELPER-RETIREMENT-001 — Retire the Herdr OpenCode recovery helper
 
-- Remove the legacy restore owner, capture watcher, paced-start command, and
-  their dedicated tests. Native Herdr handles agent resume on supported hosts.
+- Remove the legacy restore owner, capture watcher, paced-start command, the V2
+  admission suite that imported the retired fixture, and their dedicated tests.
+  Native Herdr handles agent resume on supported hosts.
 - Keep OpenCode's normal Herdr launch behavior and state-root routing. Installed
   copies require a separately approved cleanup; source retirement restarts no
   sessions or services.
