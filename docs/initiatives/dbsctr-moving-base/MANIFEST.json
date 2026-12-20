@@ -1,0 +1,84 @@
+{
+  "schema_version": 1,
+  "id": "dbsctr-moving-base",
+  "title": "Keep approved work moving when the base advances",
+  "state": "discovering",
+  "coordinator_repository": "Saltiola7/dotfiles-ai",
+  "contexts": [
+    {"id":"opencode_control_plane","repository":"Saltiola7/dotfiles-ai","status":"approved","depends_on":[]},
+    {"id":"dbsctr_v3_lifecycle","repository":"Saltiola7/dotfiles-ai","status":"approved","depends_on":[]},
+    {"id":"dotfiles_ai_distribution","repository":"Saltiola7/dotfiles-ai","status":"approved","depends_on":["opencode_control_plane","dbsctr_v3_lifecycle"]}
+  ],
+  "statements": [
+    {"id":"INT-001","kind":"decision","text":"Use the three approved context homes, existing controllers and existing CI producers. Deliver ordinary launch recovery independently of live orchestration.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-moving-base/README.md"]},
+    {"id":"INT-002","kind":"requirement","text":"Review one closed set of named launches and their exact rights, risks, plans, dependencies, limits and stop conditions in chat. Require no terminal accounting or manual transfer of digests.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-moving-base/LAUNCH.md"]},
+    {"id":"INT-003","kind":"risk","text":"A form reply, synthetic message, saved permission or caller assertion can resemble approval. Verify operator-only provenance and reject replay independently of message content.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-moving-base/OPENCODE.md"]},
+    {"id":"INT-004","kind":"decision","text":"The operator decision has no time limit. Retain it across restart until used, completed, revoked, superseded or materially invalidated. Keep technical expiry and historical grant rules.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-moving-base/LAUNCH.md"]},
+    {"id":"INT-005","kind":"constraint","text":"Restrict ordinary recovery to fresh eligible local and Draft PR Initiative members. Keep exact approvals, managed grants, follow-ups, stacked launches, enrollment and live rights distinct.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-moving-base/LAUNCH.md"]},
+    {"id":"INT-006","kind":"requirement","text":"Prove a clean, owned, unregistered checkout, ancestry, unchanged material scope and safe import before one forward-only catch-up. Obtain a new exact preflight and recheck at registration.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-moving-base/LAUNCH.md"]},
+    {"id":"INT-007","kind":"decision","text":"On a second move pause and coalesce to the latest tip. Retry only on continue or an authorized controller turn; no repeated operator approval solely for movement.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-moving-base/LAUNCH.md"]},
+    {"id":"INT-008","kind":"risk","text":"Duplicate or uncertain registration can repeat imports or move someone else's work. Claim once, retain provenance and reconcile actual effects before retry.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-moving-base/LAUNCH.md"]},
+    {"id":"INT-009","kind":"requirement","text":"Hold affected work, its dependants and shared or uncertain targets for changed contracts, red suites or infrastructure drift. Continue proven independent work and distinguish recovery from material reapproval.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-moving-base/COORDINATION.md"]},
+    {"id":"INT-010","kind":"decision","text":"Continue qualified, explicitly covered work through verified safe protected merge, honoring bounded repairs, independent review, native protections and narrower local or draft selections.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-moving-base/COORDINATION.md"]},
+    {"id":"INT-011","kind":"constraint","text":"Require separate live authorization before any triggering action, including a push or merge that deploys, provisions or mutates production. Unknown automation holds.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-moving-base/COORDINATION.md"]},
+    {"id":"INT-012","kind":"requirement","text":"Use the existing integration owner for one final candidate per target. Keep waiters quiet, retain frozen local membership and exclude competing refresh, publication, repair and merge effects across hosts.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-moving-base/COORDINATION.md"]},
+    {"id":"INT-013","kind":"requirement","text":"Accept policy-proven equivalent per-check inputs and coalesce identical demand. Require a fresh complete decision for the actual candidate; revalidate changed dependencies and unknown inputs.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-moving-base/COORDINATION.md"]},
+    {"id":"INT-014","kind":"non-goal","text":"Do not replace repository-specific CI, producer rules, merge queues, deployment proofs or protections. Do not introduce a second scheduler or approval service.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-moving-base/README.md"]},
+    {"id":"INT-015","kind":"requirement","text":"Use the existing managed execution journal for exclusive disjoint worker admission, stable assignment identity, bounded resource use and recovery after chat closure and controller restart.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-moving-base/COORDINATION.md"]},
+    {"id":"INT-016","kind":"constraint","text":"Keep automatic continuation, approval reuse and delivery preferences independent. Preserve supervised prompts, native permission, provider boundaries and grant-specific cleanup.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-moving-base/OPENCODE.md"]},
+    {"id":"INT-017","kind":"requirement","text":"Expose verified shared status through the existing read-only Swarm and relay path. Group actionable blockers for the original owner and suppress routine wakeups and broadcasts.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-moving-base/OPENCODE.md"]},
+    {"id":"INT-018","kind":"idea","text":"Permit a qualified synthetic hint only as optional, non-authoritative data. Keep the native queued assignment and readback protocol for work.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-moving-base/OPENCODE.md"]},
+    {"id":"INT-019","kind":"requirement","text":"Exercise three-way launch drift, fifty-way controlled contention, overlapping claims, repeated base movement, missing evidence, failure isolation, revocation and lost responses.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-moving-base/QUALIFICATION.md"]},
+    {"id":"INT-020","kind":"risk","text":"Source, installed files, selectable agents and live overlap are different claims. Verify the paired Linux generation and real bounded overlap before increasing capacity; never infer fifty live workers from a fixture.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-moving-base/QUALIFICATION.md"]},
+    {"id":"INT-021","kind":"constraint","text":"Separate source delivery from approved rollout, enrollment and live qualification. Preserve evidence, active work and revocation through partial rollout or rollback.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-moving-base/QUALIFICATION.md"]}
+  ],
+  "slices": [
+    {
+      "id": "review-proof", "context": "opencode_control_plane", "state": "ready", "execution_owner": "build",
+      "requirements": ["INT-001","INT-002","INT-003","INT-004","INT-014","INT-016","INT-021"],
+      "depends_on": [],
+      "artifacts": ["docs/initiatives/dbsctr-moving-base/OPENCODE.md","docs/initiatives/dbsctr-moving-base/OPENCODE.plan.json","docs/specs/opencode_control_plane/PROFILE.md","docs/specs/opencode_control_plane/features/worker-permission.md"],
+      "release_group": "reviewed-launch"
+    },
+    {
+      "id": "ordinary-launch", "context": "dbsctr_v3_lifecycle", "state": "ready", "execution_owner": "build",
+      "requirements": ["INT-001","INT-002","INT-003","INT-004","INT-005","INT-006","INT-007","INT-008","INT-009","INT-011","INT-019","INT-021"],
+      "depends_on": [],
+      "artifacts": ["docs/initiatives/dbsctr-moving-base/LAUNCH.md","docs/initiatives/dbsctr-moving-base/LIFECYCLE.plan.json","docs/specs/dbsctr_v3_lifecycle/PROFILE.md","docs/initiatives/dbsctr-auto-forge-parity/DISCOVERY-APPROVAL-REUSE.md","docs/specs/dbsctr_v3_lifecycle/features/worktrunk-native-workspaces.md"],
+      "release_group": "reviewed-launch"
+    },
+    {
+      "id": "target-turn", "context": "dbsctr_v3_lifecycle", "state": "discovering", "execution_owner": "build",
+      "requirements": ["INT-001","INT-007","INT-009","INT-011","INT-012","INT-013","INT-014","INT-019"],
+      "depends_on": ["ordinary-launch"],
+      "artifacts": ["docs/initiatives/dbsctr-moving-base/COORDINATION.md","docs/initiatives/dbsctr-moving-base/LIFECYCLE.plan.json","docs/specs/dbsctr_v3_lifecycle/PROFILE.md","docs/specs/dbsctr_v3_lifecycle/features/integration-coordinator.md","docs/specs/dbsctr_v3_lifecycle/features/protected-ci.md","docs/initiatives/native-slice-builders/SESSION-COORDINATION.md"],
+      "release_group": "coordinated-delivery"
+    },
+    {
+      "id": "managed-run", "context": "dbsctr_v3_lifecycle", "state": "discovering", "execution_owner": "build",
+      "requirements": ["INT-002","INT-003","INT-004","INT-005","INT-006","INT-007","INT-008","INT-009","INT-010","INT-011","INT-012","INT-013","INT-015","INT-016","INT-019","INT-020"],
+      "depends_on": ["review-proof","target-turn"],
+      "artifacts": ["docs/initiatives/dbsctr-moving-base/COORDINATION.md","docs/initiatives/dbsctr-moving-base/LIFECYCLE.plan.json","docs/specs/dbsctr_v3_lifecycle/PROFILE.md","docs/initiatives/dbsctr-auto-forge-parity/INITIATIVE-AUTO.md","docs/specs/dbsctr_v3_lifecycle/features/worker-continuation.md"],
+      "release_group": "coordinated-delivery"
+    },
+    {
+      "id": "swarm-view", "context": "opencode_control_plane", "state": "discovering", "execution_owner": "build",
+      "requirements": ["INT-003","INT-009","INT-014","INT-015","INT-016","INT-017","INT-018","INT-019"],
+      "depends_on": ["managed-run"],
+      "artifacts": ["docs/initiatives/dbsctr-moving-base/OPENCODE.md","docs/initiatives/dbsctr-moving-base/OPENCODE.plan.json","docs/specs/opencode_control_plane/PROFILE.md","docs/specs/opencode_control_plane/features/swarm-primary.md","docs/specs/dbsctr_v3_lifecycle/features/session-relay.md"],
+      "release_group": "coordinated-delivery"
+    },
+    {
+      "id": "linux-qualification", "context": "dotfiles_ai_distribution", "state": "discovering", "execution_owner": "build",
+      "requirements": ["INT-001","INT-003","INT-004","INT-009","INT-010","INT-011","INT-012","INT-013","INT-015","INT-016","INT-017","INT-019","INT-020","INT-021"],
+      "depends_on": ["swarm-view"],
+      "artifacts": ["docs/initiatives/dbsctr-moving-base/QUALIFICATION.md","docs/initiatives/dbsctr-moving-base/QUALIFICATION.plan.json","docs/specs/dotfiles_ai_distribution/PROFILE.md","docs/specs/dotfiles_ai_distribution/PRODUCT.md","docs/initiatives/native-slice-builders/WORKER-EXECUTION.md","docs/specs/dotfiles_ai_distribution/features/integration-coordinator-rollout.md"],
+      "release_group": "paired-proof"
+    }
+  ],
+  "release_groups": [
+    {"id":"reviewed-launch","members":["review-proof","ordinary-launch"],"state":"planning"},
+    {"id":"coordinated-delivery","members":["target-turn","managed-run","swarm-view"],"state":"planning"},
+    {"id":"paired-proof","members":["linux-qualification"],"state":"planning"}
+  ]
+}

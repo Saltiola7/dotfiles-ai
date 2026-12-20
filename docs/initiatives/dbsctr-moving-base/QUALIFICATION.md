@@ -1,0 +1,86 @@
+# Prove launch recovery and coordinated delivery
+
+**Discovery acceptance contract · `dotfiles_ai_distribution` owns paired
+qualification.** Follow the existing [Product Intent](../../specs/dotfiles_ai_distribution/PRODUCT.md),
+[Linux rollout](../native-slice-builders/WORKER-EXECUTION.md#rollout-and-acceptance)
+and [integration rollout](../../specs/dotfiles_ai_distribution/features/integration-coordinator-rollout.md).
+Use the existing test, policy, installer, credential and deployment owners.
+No installation, live worker run, remote enrollment or protected write is
+authorized by this plan.
+
+## Controlled acceptance before rollout
+
+**Review question: what distinguishes useful concurrency from a retry storm?**
+Use isolated services and disposable Git repositories; capture actual old and
+new objects, claims, execution IDs, check inputs and native call counts. The
+following are acceptance conditions, not measurements.
+
+| Exercise | Observable pass condition |
+|---|---|
+| Three ordinary launches reviewed at A; target becomes B then C | One verified review. Each clean eligible checkout advances directly to C at most once in its attempt. Exact current proofs, one cycle per member, zero terminal confirmations and zero publication or CI calls at launch. |
+| A further move during final check; repeated notifications and two resumptions | One waiting reason per affected group, no busy retry, no extra approval. A later authorized turn uses the newest eligible tip. Lost replies and crashes at every mutation boundary recover the existing effects or hold. |
+| Fifty named requests, distinct checkouts and simultaneous contenders for the same members | Exercise concurrency with a controlled barrier. Keep all fifty in the denominator. Each member is registered once or has an explicit pending/held reason; duplicates cannot consume it twice. Once stable, all eligible members finish. Include a separate overlapping-write case, a dependency, a full queue and an oversized review. |
+| Fifty waiting PRs on one target, repeated advances, another target still active | No branch writes by waiters and no refresh fan-out. One final owner per target. One guarded update at most for a selected revision/base. Coalesce equivalent demand, preserve in-progress runs and let the other target advance independently. |
+| One check unaffected, another input changed, one missing receipt | Preserve the first execution under qualified policy, rerun the others and affected dependants. Reject stale current-candidate decisions even with a green status. Verify required native checks and fresh review. |
+| Freeze competes with refresh, publication or repair in both orders across two clones | One winner or proven disjoint refs. Hold on unknown visibility, credential loss, out-of-order callbacks, coordinator loss or ambiguous outcome. A late identical-tree receipt for a different landing commit cannot advance the local ref. |
+| Shared suite fails, production trigger appears, approval is revoked, or clock jumps | Hold affected work before the next effect. Allow only proven disjoint progress. Exercise recovery under the same intent, material reapproval, expired technical proof, independent live authorization and durable revocation. Time alone never invalidates the new operator decision. |
+| A worker, controller or Swarm view disappears | No duplicate dispatch or admission, no prompt-based release and no dependency on the original conversation. Restore a consistent tally. A spoofed or absent hint cannot change state. |
+
+**Text Equivalent.** Count distinct decisions, attempts, check executions and
+verified outcomes. Pressure many launches independently, but force competing
+ref writers through the same owner. A failure must stay attributable rather
+than disappear from the denominator. A simulated population of fifty is not
+evidence of fifty live agents.
+
+For source gates use the repository's frozen test group and PR Python target
+(`uv run --frozen --python 3.14 --group test pytest -q` with affected nodes).
+Use Python compilation for affected helpers, Bun and rendered configuration
+where applicable, and existing CI partition and public-tree checks. Add
+behavioral cases to the existing owners:
+
+- Launch and native review: suites in [LAUNCH](LAUNCH.md) and [OPENCODE](OPENCODE.md).
+- Managed recovery: `tests/test_integration_initiative_authority.py`,
+  `tests/test_integration_initiative_controller.py`,
+  `tests/test_initiative_managed_cli.py`, `tests/test_worker_continuation.py`,
+  `tests/test_initiative_wire_overlap.py` and `tests/test_draft_worker_batch.py`.
+- Target ownership and evidence: `tests/test_dbsctrctl.py` batch cases,
+  `tests/test_integration_runtime.py`, `tests/test_integration_controller.py`,
+  `tests/test_integration_github.py`, `tests/test_integration_revocation.py`
+  and `tests/test_evidence_reuse.py`. Keep provider-specific regressions.
+- Distribution: `tests/test_worktrunk_native_policy.py`,
+  `tests/test_remote_workflow_policy.py` and `tests/test_portable_distribution.py`.
+  Report unavailable/skipped capabilities explicitly. A passing source suite
+  does not establish an installed result.
+
+## Paired qualification and rollback
+
+**Review question: which proof permits the next step?**
+
+| Stage → next owner | Evidence required before proceeding |
+|---|---|
+| Reviewed source → distribution | Reconcile with `linux-worker-rollout`, the current Auto pilot and local Git owners. Require delivered source, accepted interfaces, exact review-proof capability and current rollout pins. Reuse compatible evidence; do not create another updater. |
+| One pinned generation → Omarchy and RHEL | With separate rollout approval, preview both managed targets, preserve local edits, preimages and worktrees. Verify installed bytes, activated policy, served model routes, permissions and session readback separately on each host. Never force an apply or restart an active service. A pending restart is inactive. |
+| Inert native proof → authorized pilot | Prove real operator attribution, grant isolation, revocation and rejection of programmatic approval. Test explicit false settings, missing enrollment and mixed versions. A missing reader is partial coverage. Runtime, credential, provider and target approvals are independent. |
+| Qualified pilot → bounded overlap | Use an expressly authorized non-production target. Observe two genuinely working, disjoint native writers, then controller restart with chat closed and a dependent launching exactly once on the verified predecessor. Exercise independent sessions, two hosts, offline recovery and the shared target fence. Keep serial operation until proof exists. |
+| Demonstrated capacity → further concurrency | Increase only within a reviewed resource budget. Retain the lower proven limit for each host and target. Claim fifty live workers only after observing fifty useful simultaneous assignments, exclusive ownership, recovery and accounted outcomes under an explicitly approved test. |
+| Verified delivery → maintenance | Read back native inclusion and permissions. Retain private counters for decisions, coalesced events, waits, fast-forwards, executed/reused checks, repair spend, wakes and uncertain outcomes by generation. Requalify on authority, service, protocol, policy or producer change. |
+
+**Text Equivalent.** Promote the same compatible source through both managed
+hosts. Qualify native decisions and a real protected pilot separately. Prove
+small overlap and restart before scaling. A partial installation, failed
+guard or incompatible reader stops affected launches and shared writes.
+
+On rollback, stop admission, preserve reservations, settle uncertain effects
+and restore only verified preimages through the existing owner. Older readers
+must refuse unknown authority and retain active records. Preserve historical
+proof and revocation, report unfinished work and require fresh qualification
+before re-enabling. Never turn an unknown grant into an ordinary retry.
+
+## Visual Evidence
+
+Boundary, interaction, state, data/trust and dependency/deployment are
+**required: stage and acceptance tables** above. Schema is **not_applicable:
+no separate rollout record**. Quantitative is **not_applicable: fixture sizes
+are test inputs; no observed performance or capacity comparison**. Distribution
+maintains these tables and Text Equivalents with Lifecycle and OpenCode when
+the target set, acceptance boundary or recovery procedure changes.
