@@ -165,7 +165,10 @@ connected peer, so observation time does not grow with loaded locations. A faile
 or slow sample reports a bounded reason class. A user systemd timer bound to
 `opencode-shared.service` sustains the one-minute enrolled observation when zero
 project locations are loaded at startup or after idle location eviction, while the
-plugin supplies immediate event-driven holds.
+The plugin supplies immediate event-driven holds. Sessions blocked solely on
+unanswered `permission` or `form` prompts stop renewing the agent hold while
+unstreamed turns, non-empty inboxes, sibling running tools, jobs and shells
+stay protected.
 
 The [remote Worktrunk policy](features/remote-worktrunk-policy.md) supplies the
 shared remote storage guard's policy. Explicit remote apply initializes absent
