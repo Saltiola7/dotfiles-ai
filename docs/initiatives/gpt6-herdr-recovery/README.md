@@ -1,6 +1,13 @@
 # GPT-6 Routing And Durable Herdr Recovery
 
-## Current Maintenance Authority
+## Current scope
+
+Only Omarchy and RHEL are supported (INT-026). The active source change is
+[recovery helper retirement](#recovery-helper-retirement). Earlier maintenance,
+rollout and restart decisions below describe their original cycles. They do
+not authorize deployment, host cleanup or a restart during this retirement.
+
+## Historical Maintenance Authority
 
 The [post-macOS upgrade maintenance contract](maintenance.md) supersedes the
 original restart hold conditionally and reopens readiness for native implicit
@@ -67,18 +74,15 @@ contract. Quantitative: not_applicable; no measured performance benefit claimed.
 
 ## Recovery Helper Retirement
 
-The operator retired the recovery helper on 2026-12-18: ordinary launches
-stopped using it on 2026-10-09, the RHEL target already ignores both scripts
-because stock Herdr resumes agents, and nothing on the Omarchy host starts
-its remaining restore path. The `session-recovery` slice is recorded delivered
-and its statements are history; the `recovery-helper-retirement` slice removes
-the helper, its owner script, its tests and its contract once the one
-dependent, the reattach path of `swarm-home`, is cleared. The
-[retirement record](recovery.md#recovery-helper-retirement) carries the scope
-and the build acceptance.
+The operator decided on 2026-12-18 to retire the helper. `session-recovery`
+was delivered; `recovery-helper-retirement` is a separate source change.
+The [retirement record](recovery.md#recovery-helper-retirement) defines
+acceptance and the external dependency on `swarm-home` from PR #501.
 
 ## Readiness
 
-Source contracts are ready. Exact digest-bound slice approval follows typed Build
-preflight. The no-restart constraint is not permission to bypass a live gate;
-rollout remains a separate Discovery-owned, non-launchable slice.
+The manifest's `ready` state permits local Build. Publication is blocked by
+INT-032 until the dependent change lands and integrated validation passes.
+The dependency crosses Initiatives, so it is not a local `depends_on` edge.
+The two captured maintenance slices are outside retirement scope. The second
+helper rollout remains held; host cleanup is a separate post-merge decision.

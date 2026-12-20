@@ -1,7 +1,8 @@
 # Swarm primary and its Herdr home
 
-**SOURCE IMPLEMENTED; a real home on either host is exercised by the paired
-Linux rollout.**
+**SOURCE CONTRACT; the recovery-helper retirement amendment is
+[Swarm home helper retirement](../../../initiatives/swarm-home-helper-retirement/SWARM-HOME-HELPER-RETIREMENT.md),
+and a real home on either host is exercised by the paired Linux rollout.**
 
 Implements the
 [Swarm primary contract](../../../initiatives/native-slice-builders/SWARM-PRIMARY.md).
@@ -21,7 +22,7 @@ configuration, one shell-backed helper and their tests.
 | `opencode run` | Build, `build-rnd`, `build-gpt` and `build-claude` ask before `opencode run`, after every allow of the same agent. `swarm` refuses it. | Managed template |
 | Legacy profile | `discovery-coordinator` leaves managed source. New selections cannot pick it. An installed copy stays where it is. | Agent source, ignore rules |
 | `/swarm` command | A thin command over the helper. It is the only thing that opens a home. | OpenCode command source |
-| Home helper | Find the home, create it once, start one named launch, reuse it, reattach it through the restore owner, or hold. Read the binding back before any success. | `dot_local/bin` |
+| Home helper | Find the home, create it once, start one named launch, reuse it, hold when the recorded coordinator is missing, or hold. Read the binding back before any success. | `dot_local/bin` |
 
 ## Behavior
 
@@ -43,7 +44,7 @@ configuration, one shell-backed helper and their tests.
 | Any Build-family agent | It runs `opencode run`, with any spacing between the two words | Asked. |
 | A host with Herdr and no Swarm home | The operator runs `/swarm` | The home is created without taking focus, with one Coordinator tab and pane. One `swarm` session starts in it. The binding is read back: service identity, operator, role, pane and directory. |
 | A host with a live coordinator | The operator runs `/swarm` | Nothing is created or started. The live coordinator is reused and its binding is read again. |
-| A host whose coordinator session has ended | The operator runs `/swarm` | That exact session is reattached by the host's restore owner. Nothing else is restored. |
+| A host whose coordinator session has ended | The operator runs `/swarm` | The helper holds with `coordinator_missing`; it neither starts a replacement nor calls a recovery owner. If that exact session is live again, reuse and binding verification succeed normally. |
 | A launch whose acknowledgement is lost | The operator runs `/swarm` | The launch is found by the name it was given before anything started. No second session starts. |
 | Two opens at once | Both run | One holds with `home_busy`. The other opens once. |
 | A home with an ambiguous label, an unexpected occupant, a missing or changed identity, or an unavailable service | The operator runs `/swarm` | Held with the reason. Before anything changes, no input is injected, no focus moved, no identity created or borrowed. A first open held at the read-back has started its one launch; it is held, not reported. |
@@ -85,19 +86,22 @@ configuration, one shell-backed helper and their tests.
   the invoking session's. It talks to Herdr through `HERDR_BIN`. It holds one
   lock per host, so two opens cannot both start. Its record is written before
   each step that cannot be taken back and names the host, the home, the tab,
-  the pane, the directory, the launch name, the session, the service
-  identity and the restore owner's state root. A launch is started under Herdr's native controls with a name no
+  the pane, the directory, the launch name, the session and the service
+  identity. Legacy records carrying `state_root` remain readable and that field
+  is ignored. A launch is started under Herdr's native controls with a name no
   other launch has, and that name is on record first. The binding is read by
-  the relay's own service-local reader. A reattachment hands the restore
-  owner one entry in the owner's manifest format, under the owner's lock,
-  and the owner performs the paced start. The helper checks its own location
-  before it takes the lock. Any other failure is held as `internal_error`,
-  with the exception's class and message as the detail.
+  the relay's own service-local reader. When a recorded home has no live
+  coordinator, the helper returns a held `coordinator_missing` report without
+  creating, starting, sending input or loading a recovery owner. The helper
+  checks its own location before it takes the lock and resolves only the
+  existing relay reader as its package companion. Any other failure is held as
+  `internal_error`, with the exception's class and message as the detail.
 
 ## Contracts
 
 - **One session per home.** A second run never starts a session while the
-  record names one that is live or restorable. Only a launch carrying this
+  record names one that is live; if the recorded coordinator is no longer
+  live, the home holds with `coordinator_missing`. Only a launch carrying this
   home's own name is adopted after a lost acknowledgement.
 - **Binding is verified before success.** Service identity, operator, role,
   pane and directory are read back. A mismatch is a gap with its reason, not
@@ -113,9 +117,8 @@ configuration, one shell-backed helper and their tests.
   are allowed again.
 - **Security.** The helper holds no credential: the relay's reader owns the
   service credential. The helper never sends keys itself and passes
-  `--no-focus` to each Herdr create. On a reattachment the restore owner
-  enters its start command in the pane's shell, as it does for any restored
-  session.
+  `--no-focus` to each Herdr create. The missing-coordinator path sends no
+  pane input and loads no recovery owner.
 
 ## Validation
 
@@ -130,13 +133,12 @@ configuration, one shell-backed helper and their tests.
   required CI selects them, so they are not qualification evidence there.
   All 99 cases in the file were checked against the installed runtime's own
   engine text, 2.5.1, in review; the file pins 2.0.21.
-- **Home helper, against a fake Herdr, a fake service reader and the real
-  restore owner:** an absent home, reuse, a reattachment, a lost
-  acknowledgement, a refused reattachment, a slow Herdr call, a concurrent
-  open, and that a second run creates nothing. The 48 cases hold on 38 of
-  the 39 reasons the helper names; the last, `herdr_absent` as a hold,
-  cannot follow the presence check, which answers `references` or
-  `no_coordinator`.
+- **Home helper, against a fake Herdr and a fake service reader:** an absent
+  home, live reuse, a lost acknowledgement, a missing coordinator held with
+  `coordinator_missing` and unchanged record, manual exact-session reuse, a
+  slow Herdr call, a concurrent open, and that a second run creates nothing.
+  The focused suite also proves the helper never imports, loads or invokes a
+  restore owner.
 - **Retirement:** a fixture root with an installed legacy copy keeps it across
   an apply of the new source; a fresh root receives none.
 - **Not exercised here:** opening a real home, and removing an installed
@@ -157,9 +159,10 @@ configuration, one shell-backed helper and their tests.
   `execution-benchmark` and `execution-dag` is refused in every Build-family
   agent. The global rules and the two agent files already refused it; `build`
   and `build-rnd` overrode that by position.
-- **Reattachment depends on the restore owner's shell rule.** The pane must
-  show a bare prompt line and one of six shells, or the owner reports
-  `pane is occupied`.
+- **A missing coordinator stays held.** The helper reports
+  `coordinator_missing` until the exact recorded session is live again; it
+  does not start a replacement or call a recovery owner. The operator or
+  stock Herdr recovery owns any later restart.
 - **The read-back needs the relay package.** Without it the helper holds
   with `service_reader_unavailable`.
 - **The `opencode run` refusals over-match.** `git commit -m 'opencode run'`
@@ -170,14 +173,11 @@ configuration, one shell-backed helper and their tests.
 - **A launch lost and ended before the next run is not recognised.** The
   next run starts a new session; the unused one stays in the service's
   history.
-- **A reattached session is read back, not assumed.** If the restore owner
-  brings a session back under another primary, `/swarm` holds with
+- **A manually restored session is read back, not assumed.** If the exact
+  recorded session is live under another primary, `/swarm` holds with
   `role_mismatch`.
-- **The first start is Herdr's own.** It waits for readiness but takes no
-  place in the owner's start queue, and Herdr's `agent start` has no focus
-  option.
-- **Reattachment needs the restore owner's state root.** Without
-  `DOTFILES_AI_STATE_ROOT` the helper holds with `restore_owner_unconfigured`.
+- **The first start is Herdr's own.** It waits for readiness and Herdr's
+  `agent start` has no focus option.
 - **`swarm` cannot delegate writing.** It holds Plan's helper rules and no
   discovery-writer rule.
 - **A prefix defeats a rule that starts at the command.** A bare assignment, or `nohup`, `exec` or `xargs`, in front of a command
@@ -194,8 +194,8 @@ and `swarm` ask or refuse it.
 | Concern | Decision | Review question |
 | --- | --- | --- |
 | Boundary | required: the Parts table | Which context owns each change? |
-| Interaction | required: the `/swarm` sequence below | What may one run create, reuse, reattach or hold? |
-| State | required: the home transition table below | When is a home opened, reused, reattached or held? |
+| Interaction | required: the `/swarm` sequence below | What may one run create, reuse or hold? |
+| State | required: the home transition table below | When is a home opened, reused or held? |
 | Data/trust | required: the permission table below | What may Plan and `swarm` do, and what is refused? |
 | Schema | not_applicable: the record's fields are listed under Interfaces | - |
 | Dependency/deployment | required: the rollout boundary under Validation | What is proven here, and what waits for the rollout? |
@@ -204,13 +204,12 @@ and `swarm` ask or refuse it.
 ```mermaid
 sequenceDiagram
     accTitle: One run of /swarm
-    accDescr: The operator runs /swarm. The helper takes the host lock and finds the home. An absent home is created and one named launch starts. A live coordinator is reused. An ended one is reattached by the restore owner. Every success is read back from the service first. Anything unclear is held.
+    accDescr: The operator runs /swarm. The helper takes the host lock and finds the home. An absent home is created and one named launch starts. A live coordinator is reused. A recorded home with no live coordinator holds with coordinator_missing. Every success is read back from the service first. Anything unclear is held.
     actor O as Operator
     participant C as /swarm command
     participant H as swarm-home helper
     participant L as Host lock
     participant D as Herdr
-    participant R as Restore owner
     participant S as OpenCode service
     O->>C: /swarm
     C->>H: open
@@ -224,8 +223,7 @@ sequenceDiagram
     else coordinator live
         H->>H: reuse it
     else session ended and recorded
-        H->>R: one entry, under the owner's lock
-        R->>D: paced start of that exact session
+        H-->>O: held coordinator_missing; record and pane unchanged
     else label, occupant, identity or service unclear
         H-->>O: held, with the reason
     end
@@ -236,9 +234,10 @@ sequenceDiagram
 
 **Text Equivalent.** One run of `/swarm` takes the host lock and finds the
 home. An absent home is created without focus and one named launch starts; a
-live coordinator is reused; an ended one is reattached by the restore owner.
-Every success is read back from the service before it is reported. A gap
-holds and reports. At most one session starts per home.
+live coordinator is reused; a recorded home with no live coordinator holds
+with `coordinator_missing` without starting or loading a recovery owner. Every
+success is read back from the service before it is reported. A gap holds and
+reports. At most one session starts per home.
 
 | Home state | Event | Guard | Next state |
 | --- | --- | --- | --- |
@@ -249,15 +248,15 @@ holds and reports. At most one session starts per home.
 | Created | Launch answer lost | Live launch carries the recorded name | Opened, same session |
 | Created | Binding does not read back | - | Created, held with the reason |
 | Opened | `/swarm` | Recorded session live | Opened, nothing created |
-| Opened | Session ends | - | Restorable |
-| Opened or Restorable | `/swarm` | Label ambiguous, occupant unexpected, identity missing or changed, service unavailable | Unchanged, held with the reason |
-| Restorable | `/swarm` | Restore owner reattaches the exact session | Opened, same session |
-| Restorable | `/swarm` | Restore owner refuses | Restorable, held with its reason |
+| Opened | Session ends | Recorded session not live | Held `coordinator_missing`, record unchanged |
+| Missing/Held | `/swarm` | Exact recorded session is live again | Opened by reuse and verified |
+| Opened or Held | `/swarm` | Label ambiguous, occupant unexpected, identity missing or changed, service unavailable | Unchanged, held with the reason |
 
-**Text Equivalent.** A home is Absent, Created, Opened or Restorable. Only
+**Text Equivalent.** A home is Absent, Created, Opened or Held. Only
 `/swarm` with the lock and Herdr creates it. A launch is recognised by its
 recorded name, and nothing is a success before the binding reads back. A
-later run reuses or reattaches; a gap leaves the state unchanged.
+later run reuses a live coordinator or holds when the recorded coordinator is
+missing; a gap leaves the state unchanged.
 
 | Request by `swarm` | Result |
 | --- | --- |

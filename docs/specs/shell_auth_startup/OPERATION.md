@@ -70,36 +70,16 @@ permission denial. Do not run the fleet updater under a fabricated host-only
 environment or silently edit its registered targets. Managed fleet convergence
 remains pending that separate permission decision; Homebrew copies are distinct.
 
-## Qualified Source Repair: Operator Hold
+## Retired recovery helper
 
-HARNESS-HERDR-INDEPENDENCE moves pacing ownership to explicit restoration, under
-the [approved boundary](../../initiatives/ssd-toolchain-recovery/HARNESS-HERDR-INDEPENDENCE.md).
-Ordinary harness continuation and native lifecycle preflight do not require Herdr
-presentation/Host metadata. Deploy wrapper/helper together; retain their preimages
-for paired rollback. Recovery's Host, pane-identity and occupancy checks remain
-unchanged. No live restore or server restart is part of this source change.
+Native Herdr handles agent resume on Omarchy and RHEL. The source no longer ships
+`herdr-opencode-restore` or `herdr-server-owner`. After the retirement merges,
+removing previously installed copies is a separate, operator-approved step.
+Check that neither script is in use, retain preimages of the exact installed
+files, and record the cleanup. Do not restart Herdr or OpenCode or change any
+retained manifest as part of script removal.
 
-HERDR-SESSION-RECOVERY source qualification covers the wrapper and
-`herdr-opencode-restore` as one deployment unit. Its internal `--pace-start
-COMMAND...` mode shares the existing startup lock/timestamp, uses a twenty-second
-no-progress deadline and five-minute total deadline, and execs the original
-command after paced admission. A stalled-queue diagnostic does not establish
-external-volume failure; Herdr Host doctor remains volume/host health evidence.
-
-Recovery schema 2 retains pending entries until the exact session is observed.
-An observed session absent from a later complete inventory may be removed as
-closed. Conflicting pending mappings fail closed and preserve prior intent.
-`--check` validates without migrating or changing recovery intent.
-
-The current operator hold prohibits restart, live capture/restore, and recovery
-manifest mutation. Do not deploy by broad chezmoi apply. Once rollout is separately
-approved, preview and back up the exact wrapper/helper and private manifest,
-verify no old watcher can overwrite schema 2, install the compatible pair, and
-perform the operator-approved exact-session recovery check. Existing running
-watchers do not reload Python source automatically. If rolling back, retain the
-schema-2 evidence and coordinate restoration of the private pre-migration manifest;
-never let an old writer silently overwrite pending entries. No live recovery
-success is claimed by disposable tests.
+## Historical macOS runbook
 
 This runbook governs Herdr and OpenCode when their managed state and projects
 remain on an external macOS volume. It covers the currently deployed legacy

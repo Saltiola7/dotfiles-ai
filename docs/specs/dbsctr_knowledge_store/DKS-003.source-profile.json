@@ -11,7 +11,6 @@
     "dot_local/bin/executable_dksctl",
     "dot_local/bin/executable_docker",
     "dot_local/bin/executable_herdr-history-maintain",
-    "dot_local/bin/executable_herdr-opencode-restore",
     "dot_local/bin/executable_pm-postgres-image-build",
     "dot_local/bin/executable_pm-postgres-image-verify",
     "dot_local/bin/executable_pm-postgres-migrate",

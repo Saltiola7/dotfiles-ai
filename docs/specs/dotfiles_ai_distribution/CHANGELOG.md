@@ -1,5 +1,11 @@
 # dotfiles-ai Distribution Changelog
 
+## RECOVERY-HELPER-RETIREMENT-001 — Native Herdr agent resume
+
+Remove the legacy recovery helper, its owner script, and their dedicated tests
+from the distribution. Existing RHEL exclusions are no longer needed. The
+guarded OpenCode maintenance path and native Herdr agent resume remain in place.
+
 ## DAGGER-CI-CUTOVER-001 — Bootstrap the workstation's Dagger CI executor
 
 Dagger-only CI needs an executor isolated from the developer account.
