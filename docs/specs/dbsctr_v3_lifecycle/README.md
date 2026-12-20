@@ -4358,6 +4358,13 @@ the next member against the actual landed tip. Its
 [acceptance and ownership handoff](../../initiatives/dbsctr-delivery-lifecycle/INTEGRATION-COORDINATOR.md#offline-shared-landing)
 keeps local custody separate from protected PR ordering and live CI production.
 
+The [local wave proposal](features/local-waves.md) extends this work to
+reviewed GitHub slices that have never been published. It specifies the
+source proof, ordered composition, mandatory combined validation, selective
+reuse and a single supervised draft per wave. Only the offline source
+contract is ready for Build review. Existing published-draft admission,
+protected CI and installed delivery choices remain unchanged.
+
 ## Protected CI execution
 
 The [protected CI feature](features/protected-ci.md) implements the
