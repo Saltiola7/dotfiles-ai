@@ -1,0 +1,106 @@
+# One verified chat review and one shared status view
+
+**Proposed contract · `opencode_control_plane` · `review-proof` and
+`swarm-view`.** The operator makes decisions in the originating conversation.
+Build prepares the proposal. Only the qualified native owner can attest the
+decision. Swarm explains progress and outstanding decisions without owning a
+writer, approval store or queue.
+
+## Prove the decision boundary first
+
+The observed OpenCode v2 surface offers forms, a form reply containing an
+`answer`, queued prompts and synthetic messages. The form ID, answer and
+session ID establish correlation. They do not, by themselves, distinguish an
+operator action from an API client. A user-shaped message is not sufficient.
+
+**Review question: which observation can authorize another session?**
+
+| Producer → receiver | Required evidence and response |
+|---|---|
+| Build → native review surface | Present the [closed proposal](LAUNCH.md#review-once), scope digest, all selected members, effects, omissions and holds. Use accessible text, explicit approve/decline actions, no default acceptance. The choice covers only displayed, inspectable material. A changed selection requires a new review. |
+| Operator interaction → trusted native owner | Require an operator-only decision channel distinguishable from agent/API submission. Bind one fresh challenge to the exact proposal, original service and conversation, operator, decision ID and action. An answer before the complete review, a cancelled question or a reused challenge cannot approve. |
+| Native owner → Lifecycle | Resolve the decision independently by private reference. Verify issuer, subject, purpose, exact digest, original action, unique consumption and current revocation/supersession through the trusted owner. Persist one immutable decision and its link to the approval. Never accept an agent-written receipt as evidence. |
+| Resume → execution owner | A later authorized Build or controller resolves that same decision and current state. Verify the present actor, native permissions, scope and resource ownership again. No dependency on reopening chat history or copying an identifier from a terminal. |
+| Decline, revoke, narrow or replace → controller | Decline creates no authority. An operator can stop the selection or a member in chat. Confirm the affected set, record the stop against the current generation and prevent new effects before reporting success. Reconcile in-flight effects. A new decision supersedes only explicitly replaced work. |
+
+**Text Equivalent.** The operator sees the complete bounded plan once. A
+trusted issuer must attest the choice independently of a message or agent.
+Lifecycle stores its reference; an authorized controller verifies it at use.
+Repeated delivery returns the original result. An unverified or conflicting
+answer holds the work. No worker may approve itself or enlarge the plan.
+
+`review-proof` defines a versioned, read-only resolver with outcomes
+`verified`, `declined`, `revoked`, `superseded`, `unavailable` and `conflict`.
+Only `verified` returns a binding to the original challenge, decision and
+scope. Keep references, actor identity and raw evidence in private custody.
+Unknown versions and missing, mixed or stale owner observations hold. Test
+positive readback with a controlled owner and prove refusal of equal text from
+ordinary prompts, synthetic messages, form/API replies without independent
+provenance, agents, forwarded approvals, forks and altered subjects. Race
+approval, cancellation, revocation and replay across restart.
+
+**Capability gate.** Establish the trust boundary on the supported native
+runtime before enabling any decision. If its operator and automation clients
+are indistinguishable, report `review_unavailable` and reopen the issuer
+design. A passing fixture or negative capability report is not successful
+live qualification. Introducing another identity provider, listener or
+approval service is a new decision. The current exact consent paths remain
+available on their existing terms.
+
+## Coordinate without broadcasts
+
+Use [session relay](../../specs/dbsctr_v3_lifecycle/features/session-relay.md),
+[worker permissions](../../specs/opencode_control_plane/features/worker-permission.md)
+and [Swarm](../../specs/opencode_control_plane/features/swarm-primary.md).
+The existing controller continues without a Swarm home or an open chat.
+Never choose a recipient by title, directory alone, latest activity or a fork.
+
+**Review question: does a state change need a model turn?**
+
+| State change → audience | Delivery behavior |
+|---|---|
+| Target tip, CI progress or queue position → shared view | Read the latest verified projection on demand and at safe boundaries. Coalesce by target, member, generation and reason. Zero unsolicited model turns. Preserve prior evidence in the journal. |
+| Material blocker → originating owner | Show one grouped decision with affected members, reason, known evidence, missing proof and available action. Other authorized sessions can see it. A reply there is a proposal until verified by the decision owner. |
+| Actionable work → assigned worker | Use the existing authorized native `/prompt` protocol: reserve the exact message ID, queue and park the initial request until registration, verify the expected inbox and consumed message on the selected service, then reconcile the return. Preserve its permission and wake budget. |
+| Optional informational hint → authorized view | Only if separately supported by the relay's transport and permission checks, a queued `/synthetic` hint with `resume: false` may point to a newer revision. Its loss, duplication or forgery must not change progress. No direct send around relay restrictions; no dependency on adding this transport. |
+| Duplicate, late, disconnected or missing owner → journal | Retain the outstanding decision and reconcile the original ID. No broadcast, resend on silence, automatic skill invocation, inferred delivery or fallback recipient. |
+
+**Text Equivalent.** Show ordinary progress silently. Ask only the verified
+owner when action is needed. The existing assignment protocol carries work;
+synthetic text can only hint that a newer view exists. An unavailable service
+produces a visible coverage gap and leaves ownership intact.
+
+`swarm-view` consumes the [controller projection](COORDINATION.md) through
+existing status and relay readers. Show the selected total, per-state counts,
+queue owner, observed generation and freshness, pending decisions, actual
+check reuse/reruns, remaining repair budget and next action. Distinguish
+unobserved from zero, stopped from delivered, and a draft from inclusion.
+Retain the [attention budget](../native-slice-builders/HANDOFF-RELAY.md#context-and-attention-budget),
+pagination and private data boundaries. A view cannot dispatch, register,
+release a claim, mutate a ref or turn a status read into a controller tick.
+
+Preserve the native permission prompt for actual dispatch. One verified
+Discovery review is not a saved shell allow. `yolo` may use eligible native
+permission; supervised selections still ask. Never rely on a remembered
+command prefix to identify a grant. Reconcile end-of-grant cleanup with
+concurrent work; a lost allow can require permission again but cannot
+transfer rights. Preserve Plan, General, provider and reviewer boundaries.
+
+## Acceptance
+
+Exercise the managed runtime and contract fixtures in
+`tests/test_native_opencode_permissions.py`, `tests/test_opencode_control_plane.py`,
+`tests/test_session_relay.py`, `tests/test_handoff_relay.py`,
+`tests/test_integration_initiative_opencode.py` and `tests/test_swarm_home.py`.
+Include wrong recipients, two services, mixed generations, an offline host,
+an operator stop during dispatch, out-of-order notices and restart with no
+Swarm session. Verify no extra wakeups and no effects from status or replay.
+
+## Visual Evidence
+
+Boundary, interaction, schema and data/trust are **required: decision flow
+table**. State is **required: delivery behavior table**. Dependency/deployment
+is **not_applicable: the paired proof is specified in [qualification](QUALIFICATION.md)**.
+Quantitative is **not_applicable: no performance comparison**. The OpenCode
+owner updates both tables and their Text Equivalents here when the protocol,
+permission boundary or delivery budget changes.
