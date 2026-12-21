@@ -5920,7 +5920,8 @@ def require_initiative_section_tree(root, record, revision, *, prior=None, targe
     receipt = effective_initiative(record)
     if not receipt or "section_authority" not in receipt:
         return
-    amendment_receipt(root, receipt)
+    amendment_receipt(root, receipt, ordinary_review=not record.get("initiative_amendments")
+                      and (record.get("initiative_approval") or {}).get("method") == "reviewed_launch")
     documents = receipt["section_authority"]["documents"]
     pending_amendment = (record.get("initiative_amendments") and not any(
         c["launch_digest"] == record["initiative_amendments"][-1]["launch_digest"]
@@ -6305,7 +6306,7 @@ def amendment_checkout_documents(root, closure):
             fail("Initiative amendment selected checkout bytes changed")
 
 
-def amendment_receipt(root, receipt):
+def amendment_receipt(root, receipt, *, ordinary_review=False):
     commit = receipt["manifest_commit"]
     path = receipt["manifest_path"]
     if (not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", commit)
@@ -6313,7 +6314,7 @@ def amendment_receipt(root, receipt):
             or not re.fullmatch(r"docs/initiatives/[a-z0-9][a-z0-9-]*/MANIFEST\.json", path)
             or git(root, "rev-parse", "--verify", f"{commit}^{{commit}}").stdout.strip() != commit):
         fail("invalid Initiative amendment committed authority")
-    expected = initiative_receipt(path, receipt["slice_id"], root, committed=commit)
+    expected = initiative_receipt(path, receipt["slice_id"], root, committed=commit, ordinary_review=ordinary_review)
     expected["manifest_path"] = path
     if receipt != expected:
         fail("Initiative amendment receipt disagrees with committed manifest")
@@ -8718,7 +8719,7 @@ def check_discovery_publication(root, commit):
             fail("committed Discovery publication privacy check unavailable")
 
 
-def initiative_import_plan(source, authority, receipt, plan, target, args):
+def initiative_import_plan(source, authority, receipt, plan, target, args, *, ordinary_review=False):
     base = git(source, "rev-parse", target).stdout.strip()
     result = {"base_head": base, "source_commit": receipt["manifest_commit"],
               "receipt": receipt, "plan_digest": args.expected_plan_digest,
@@ -8759,7 +8760,7 @@ def initiative_import_plan(source, authority, receipt, plan, target, args):
     if deferred:
         if args.delivery_intent not in {"local", "draft_pr"} or getattr(args, "integration_authorization", None):
             fail("Discovery deferral requires an explicit local or draft launch")
-        amendment_receipt(authority, receipt)
+        amendment_receipt(authority, receipt, ordinary_review=ordinary_review)
         if omitted & allowed:
             fail("deferred document overlaps current import authority")
         if not omitted <= changed:
@@ -8805,7 +8806,8 @@ def verify_discovery_import(root, record):
     receipt = record.get("initiative") or {}
     deferred = receipt.get("deferred_documents", [])
     if deferred:
-        amendment_receipt(root, receipt)
+        reviewed = (record.get("initiative_approval") or {}).get("method") == "reviewed_launch"
+        amendment_receipt(root, receipt, ordinary_review=reviewed)
         if item is not None and (item["source_commit"] != receipt["manifest_commit"]
                 or {entry["path"] for entry in deferred} & {entry["path"] for entry in item["artifacts"]}):
             fail("Discovery deferral provenance disagrees with the import")
@@ -8824,8 +8826,9 @@ def verify_discovery_import(root, record):
                 fail("Discovery import blob identity changed")
 
 
-def initiative_launch_plan(source, authority, receipt, plan, target, args, follow_up=None, stacked_on=None):
-    result = initiative_import_plan(source, authority, receipt, plan, target, args)
+def initiative_launch_plan(source, authority, receipt, plan, target, args, follow_up=None, stacked_on=None,
+                           *, ordinary_review=False):
+    result = initiative_import_plan(source, authority, receipt, plan, target, args, ordinary_review=ordinary_review)
     if getattr(args, "integration_mode", "inherit") != "inherit":
         result["integration_mode"] = args.integration_mode
     if getattr(args, "resolved_delivery_preference", None) is not None:
@@ -9388,7 +9391,7 @@ def ordinary_launch(request, *, owner=None):
                     source = Path(args.initiative_source)
                     _, _, _, slices, _, args.initiative_digest = read_initiative_manifest(
                         source / args.initiative_manifest, auto_waiting=True)
-                    if any(slices[dep]["state"] != "delivered" for dep in turn.plan["receipt"]["depends_on"]):
+                    if any(slices[dep]["state"] != "delivered" for dep in turn.dependencies):
                         raise api.Hold("waiting_dependency")
                     args.preflight = True
                     args.expected_launch_digest = None
@@ -9403,6 +9406,9 @@ def ordinary_launch(request, *, owner=None):
                         if not ordinary_advance(root, args, turn, moved=moved):
                             return {"status": "waiting_base", "generation": turn.event["generation"],
                                     "observed": turn.event["observed"]}
+            except sqlite3.Error:
+                # A failed journal write may have committed. Leave the cursor for readback.
+                raise
             except (api.Hold, *api.ERRORS) as error:
                 if turn.event["status"] in ("advancing", "registering", "registered"):
                     return {"status": "uncertain"}
@@ -9490,6 +9496,9 @@ def begin_registration(args, *, auto_launch=None, reviewed_launch=None, material
     stacked_on = resolve_stacked_parent(source, stacked_parent_id, args.base_branch) if stacked_parent_id is not None else None
     discovery_reuse = getattr(args, "discovery_approval", None)
     review_discovery = getattr(args, "review_discovery", False)
+    # Only this private route verifies the selected closure separately from
+    # unrelated waiting slices. Keep Auto's deferral restrictions independent.
+    ordinary_review = reviewed_launch is not None or (review_discovery and material_out is not None)
     if review_discovery or discovery_reuse is not None or reviewed_launch is not None:
         if (not all(initiative_values) or auto_launch is not None or follow_up_number is not None
                 or args.resume_existing or getattr(args, "integration_authorization", None) is not None
@@ -9561,7 +9570,7 @@ def begin_registration(args, *, auto_launch=None, reviewed_launch=None, material
         initiative = initiative_receipt(
             initiative_source / args.initiative_manifest, args.initiative_slice, initiative_source,
             auto_waiting=auto_launch is not None or (review_discovery and material_out is None),
-            ordinary_review=review_discovery and material_out is not None,
+            ordinary_review=ordinary_review,
             stacked_parent_slice=stacked_on["parent_slice_id"] if stacked_on is not None else None)
         initiative["manifest_path"] = args.initiative_manifest
         if initiative["manifest_digest"] != args.initiative_digest:
@@ -9666,7 +9675,8 @@ def begin_registration(args, *, auto_launch=None, reviewed_launch=None, material
     discovery_scope = None
     auto_proof = None
     if initiative is not None:
-        launch_plan = initiative_launch_plan(source, initiative_source, initiative, plan, target, args, follow_up, stacked_on)
+        launch_plan = initiative_launch_plan(source, initiative_source, initiative, plan, target, args, follow_up,
+                                             stacked_on, ordinary_review=ordinary_review)
         if auto_launch is not None:
             launch_plan["initiative_grant_digest"] = integration_lifecycle_owner().hex_value(auto_launch.grant_digest)
         if review_discovery or discovery_reuse is not None or reviewed_launch is not None:
@@ -9806,6 +9816,7 @@ def begin_registration(args, *, auto_launch=None, reviewed_launch=None, material
         current = initiative_receipt(initiative_source / args.initiative_manifest,
                                      args.initiative_slice, initiative_source,
                                      auto_waiting=auto_launch is not None,
+                                     ordinary_review=ordinary_review,
                                      stacked_parent_slice=stacked_on["parent_slice_id"] if stacked_on is not None else None)
         current["manifest_path"] = args.initiative_manifest
         require_repository_home(source, initiative["repository"])
@@ -9833,7 +9844,8 @@ def begin_registration(args, *, auto_launch=None, reviewed_launch=None, material
             fetch_github_branch(source, remote, current_url, args.base_branch, delivery_env)
             if git(source, "rev-parse", f"refs/remotes/{remote}/{args.base_branch}").stdout.strip() != fresh_follow_up["observed_base"]:
                 fail("follow-up default changed during confirmation")
-        fresh_launch = initiative_launch_plan(source, initiative_source, current, fresh_plan, target, args, fresh_follow_up, stacked_on)
+        fresh_launch = initiative_launch_plan(source, initiative_source, current, fresh_plan, target, args,
+                                              fresh_follow_up, stacked_on, ordinary_review=ordinary_review)
         if reviewed_launch is not None:
             fresh_snapshot = {}
             fresh_scope = discovery_launch_scope(initiative_source, profile_source, current, fresh_plan,
@@ -9916,7 +9928,8 @@ def begin_registration(args, *, auto_launch=None, reviewed_launch=None, material
             ordinary_feature(source, args, reviewed_launch)
             reviewed_launch.permit("register", [])
             ordinary_checkout(source, args, reviewed_launch, exact=True, imported=discovery_import["commit"])
-            verify_discovery_import(source, {"initiative": initiative, "discovery_import": discovery_import})
+            verify_discovery_import(source, {"initiative": initiative, "discovery_import": discovery_import,
+                                             "initiative_approval": initiative_approval})
         reviewed_launch.check()
     record = start_cycle(worktree, args, plan, git_env=delivery_env,
                           discovery_import=discovery_import, initiative=initiative,

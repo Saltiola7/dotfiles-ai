@@ -1,11 +1,155 @@
 """Cross-owner races at the private ordinary launch boundary."""
 from dataclasses import replace
 import json
+import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
 from test_discovery_approval_reuse import ordinary_pair
 from test_ordinary_launch import Owner, change_source, git, move
+
+
+def journal_store(owner, draft):
+    return owner.api.l.Custody(owner.helper.common_git_dir(draft.checkout).resolve())
+
+
+def assert_managed_hold(api, store, error):
+    auto = api.service.InitiativeService._reserve_guard(SimpleNamespace(custody=store), "a" * 64, "slice-b")
+    for guard in (api.batch.claim_lock(store), auto):
+        with pytest.raises(error, match="ordinary_launch"), guard:
+            pytest.fail("managed writer entered without a verified clear claim inventory")
+
+
+@pytest.mark.parametrize("stage", ["directory", "anchor"])
+def test_interrupted_journal_setup_needs_a_verified_ordinary_claim(ordinary_pair, stage):
+    runtime, _, draft = ordinary_pair
+    owner = Owner(runtime)
+    request = owner.approve(owner.member(draft))
+    store = journal_store(owner, draft)
+    child = owner.api.l.Custody(store.common)
+    child.directory = store.directory / "ordinary-launch"
+    store._directory(child.directory, True)
+    if stage == "anchor":
+        owner.api.service.open_execution(child, create=True)
+    prior = {p: (p.stat().st_ino, p.read_bytes()) for p in child.directory.iterdir()}
+    with owner.api.batch.claim_lock(store):
+        assert not list(owner.api.pending(store))
+    owner.outcome = "revoked"
+    assert owner.run(request)["status"] == "revoked"
+    assert prior == {p: (p.stat().st_ino, p.read_bytes()) for p in child.directory.iterdir()}
+    owner.outcome = "verified"
+    result = owner.run(request)
+    assert result["status"] == "registered" and owner.run(request) == result
+    assert all(p.stat().st_ino == inode for p, (inode, _) in prior.items())
+    assert len(list(owner.api.pending(store))) == 1
+
+
+def test_failed_first_anchor_write_never_exposes_an_unanchored_database(ordinary_pair):
+    runtime, _, draft = ordinary_pair
+    owner = Owner(runtime)
+    request = owner.approve(owner.member(draft))
+    store = journal_store(owner, draft)
+    write = owner.api.l.Custody._write
+
+    def interrupt(self, path, raw):
+        if path.name == "initiative-execution.json":
+            raise OSError("interrupted anchor publication")
+        return write(self, path, raw)
+
+    with runtime.patch.context() as patch:
+        patch.setattr(owner.api.l.Custody, "_write", interrupt)
+        assert owner.run(request)["status"] == "review_unavailable"
+    assert not draft.cycle_record.exists() and not owner.operations
+    assert not (store.directory / "ordinary-launch").exists()
+    with owner.api.batch.claim_lock(store):
+        assert not list(owner.api.pending(store))
+    assert owner.run(request)["status"] == "registered"
+
+
+@pytest.mark.parametrize("damage", ["missing_anchor", "replaced_db", "missing_db", "lost_table", "corrupt", "dangling"])
+def test_ambiguous_journal_never_adopts_or_replaces_history(ordinary_pair, damage):
+    runtime, _, draft = ordinary_pair
+    owner = Owner(runtime)
+    request = owner.approve(owner.member(draft))
+    store = journal_store(owner, draft)
+    directory = store.directory / "ordinary-launch"
+    db = directory / "initiative-execution.sqlite"
+    before = git(draft.checkout, "rev-parse", "HEAD")
+    move(draft)
+
+    def wait(*_):
+        raise owner.api.Hold("waiting_dependency")
+
+    with runtime.patch.context() as patch:
+        patch.setattr(owner, "permits", wait)
+        assert owner.run(request)["status"] == "waiting_dependency"
+    if damage == "missing_anchor":
+        (directory / "initiative-execution.json").unlink()
+    elif damage == "corrupt":
+        db.write_bytes(b"invalid database")
+    elif damage == "lost_table":
+        with owner.api._journal(store)._connect(write=True) as connection:
+            connection.execute("DROP TABLE ordinary_event")
+    elif damage == "dangling":
+        directory.rename(directory.with_suffix(".saved"))
+        directory.symlink_to("missing")
+    else:
+        saved = db.with_suffix(".saved")
+        db.rename(saved)
+        if damage == "replaced_db":
+            db.write_bytes(saved.read_bytes())
+            db.chmod(0o600)
+    prior = {p: (p.stat().st_ino, p.read_bytes()) for p in directory.glob("*")}
+    assert_managed_hold(owner.api, store, owner.api.core.Unavailable)
+    args = runtime.helper.parser().parse_args(draft.argv())
+    with pytest.raises(owner.api.core.Unavailable, match="ordinary_launch_journal_unavailable"):
+        with runtime.helper.registration_lock(draft.checkout, args):
+            pytest.fail("ordinary Begin entered with an unverifiable claim inventory")
+    assert owner.run(replace(request, generation=1))["status"] == "review_unavailable"
+    assert prior == {p: (p.stat().st_ino, p.read_bytes()) for p in directory.glob("*")}
+    assert not draft.cycle_record.exists() and git(draft.checkout, "rev-parse", "HEAD") == before
+
+
+@pytest.mark.parametrize("failure", ["before_claim", "after_advance", "after_registration"])
+def test_sqlite_failures_hold_and_reconcile_without_replay(ordinary_pair, failure):
+    runtime, _, draft = ordinary_pair
+    owner = Owner(runtime)
+    request = owner.approve(owner.member(draft))
+    store = journal_store(owner, draft)
+    before = git(draft.checkout, "rev-parse", "HEAD")
+    target = move(draft)
+    save = owner.api.Turn.save
+
+    def fail_write(self, status, **fields):
+        if ((failure == "before_claim" and not self.event)
+                or (failure == "after_advance" and status == "preparing" and fields.get("head") == target)
+                or (failure == "after_registration" and status == "registered")):
+            raise sqlite3.OperationalError("lost journal write")
+        return save(self, status, **fields)
+
+    with runtime.patch.context() as patch:
+        patch.setattr(owner.api.Turn, "save", fail_write)
+        result = owner.run(request)
+    if failure == "before_claim":
+        assert result == {"status": "review_unavailable"}
+        assert not owner.operations and git(draft.checkout, "rev-parse", "HEAD") == before
+        assert not draft.cycle_record.exists()
+    else:
+        assert result == {"status": "uncertain"}
+        assert git(draft.checkout, "rev-parse", "HEAD") == target
+        assert_managed_hold(owner.api, store, owner.api.core.Conflict)
+        if failure == "after_advance":
+            assert not draft.cycle_record.exists()
+            assert owner.run(request) == {"status": "waiting_base", "generation": 1, "observed": target}
+            request = replace(request, generation=1)
+        else:
+            assert draft.cycle_record.exists()
+            runtime.patch.setattr(runtime.helper, "start_cycle", runtime.unexpected_effect)
+    result = owner.run(request)
+    assert result["status"] == "registered" and owner.run(request) == result
+    assert owner.operations.count("advance") == owner.operations.count("register") == 1
+    assert list(draft.cycle_record.parent.glob("*.json")) == [draft.cycle_record]
 
 
 @pytest.mark.parametrize("field", ["issuer", "service", "conversation", "operator", "challenge"])

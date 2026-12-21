@@ -5,6 +5,7 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import asdict
 import json
+import os
 from pathlib import PurePosixPath
 import re
 
@@ -166,7 +167,7 @@ def journal(custody, grant, key, create=False):
 def claim_lock(custody, *, ordinary=False):
     """Auto and draft writers cannot refresh across a pending ordinary effect."""
     with authority.initiative_effect_lock(custody, l.digest("draft-batch-acceptance")):
-        if not ordinary and (custody.directory / "ordinary-launch").exists():
+        if not ordinary and os.path.lexists(custody.directory / "ordinary-launch"):
             from .ordinary_launch import pending
             if any(event["status"] != "registered" for _, _, event in pending(custody)):
                 raise core.Conflict("ordinary_launch_pending")

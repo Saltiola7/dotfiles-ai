@@ -1,6 +1,7 @@
 """Private, owner-fenced ordinary Begin. No issuer, scheduler or public input route."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass
 from hashlib import sha256
@@ -9,10 +10,14 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import sqlite3
+import stat
+import tempfile
 from typing import Protocol
 
 from . import core, discovery_approval as discovery, draft_worker_batch as batch
 from . import initiative_authority as authority, initiative_service as service, lifecycle as l
+from .initiative_controller import ExecutionStore
 from .lifecycle import digest
 
 
@@ -38,7 +43,7 @@ class Owner(Protocol):
 _APPROVAL = "ordinary_review"
 _MEMBER = "ordinary_member"
 _PROOF = "ordinary_registration"
-ERRORS = (ValueError, OSError, RuntimeError, TypeError, KeyError, AttributeError)
+ERRORS = (ValueError, OSError, RuntimeError, TypeError, KeyError, AttributeError, sqlite3.Error)
 
 
 def _require(condition: object) -> None:
@@ -72,7 +77,10 @@ def validate_member(value: dict) -> dict:
     for identity in (value["policy"], plan["checkout"]["identity_digest"]):
         l.hex_value(identity)
     snapshot = value["snapshot"]
-    _require(snapshot["source_commit"] == plan["source_commit"]
+    # A proposal may contain many members. Each member has one root; every
+    # other slice in its validated closure remains a prerequisite.
+    _require(snapshot["selected"] == [scope["slice_id"]]
+             and snapshot["source_commit"] == plan["source_commit"]
              and authority.same_material(snapshot, snapshot, scope["slice_id"]))
     _paths(value["write_set"])
     _paths(value["inputs"])
@@ -191,30 +199,70 @@ def _material(member: dict, scope: dict, snapshot: dict, plan: dict) -> None:
              == {k: v for k, v in reviewed.items() if k not in moving})
 
 
-def _journal(store: l.Custody, *, create: bool = False):
-    """Reuse the existing inode-anchored private SQLite execution journal."""
+def _initialize_events(journal: ExecutionStore) -> None:
+    with journal._connect(write=True) as db:
+        db.execute("""CREATE TABLE ordinary_event (
+            seq INTEGER PRIMARY KEY, claim TEXT NOT NULL, payload BLOB NOT NULL)""")
+        db.execute("CREATE INDEX ordinary_claim ON ordinary_event(claim, seq)")
+
+
+def _journal(store: l.Custody, *, authorize: Callable[[], None] | None = None) -> ExecutionStore | None:
+    """Only a verified claimant under shared exclusion may complete first use."""
     child = l.Custody(store.common)
-    child.directory = store.directory / "ordinary-launch"
-    store._directory(child.directory, create)
-    journal = service.open_execution(child, create=create)
-    if create:
-        with journal._connect(write=True) as db:
-            db.execute("""CREATE TABLE IF NOT EXISTS ordinary_event (
-                seq INTEGER PRIMARY KEY, claim TEXT NOT NULL, payload BLOB NOT NULL)""")
-            db.execute("CREATE INDEX IF NOT EXISTS ordinary_claim ON ordinary_event(claim, seq)")
-    return journal
+    directory = store.directory / "ordinary-launch"
+    if os.path.lexists(directory):
+        store._directory(directory, False)
+        _require(stat.S_IMODE(directory.stat().st_mode) == 0o700)
+        if any(directory.iterdir()):
+            child.directory = directory
+            # Never ask open_execution to mint an anchor for an existing file.
+            journal = service.open_execution(child)
+            with journal._connect() as db:
+                schema = dict(db.execute("SELECT name, type FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'"))
+                if schema.get("ordinary_event") == "table":
+                    _require(schema.get("ordinary_claim") == "index")
+                    return journal
+                # Legacy initialization could stop after the two tables and
+                # one index in ExecutionStore. A dropped event table is unsafe.
+                _require(schema == {"activation": "table", "event": "table", "retained_slice": "index"}
+                         and db.execute("PRAGMA schema_version").fetchone()[0] == 3
+                         and not db.execute("SELECT 1 FROM activation UNION ALL SELECT 1 FROM event LIMIT 1").fetchone())
+            if authorize is None:
+                return None
+            authorize()
+            _initialize_events(journal)
+            return journal
+    if authorize is None:
+        return None
+    authorize()
+    # Never expose a half-built database to other claimants or read-only Begin.
+    with tempfile.TemporaryDirectory(dir=store.directory, prefix=".ordinary-launch-") as staging:
+        child.directory = Path(staging)
+        _initialize_events(service.open_execution(child, create=True))
+        child.directory.rename(directory)
+        parent = os.open(store.directory, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            os.fsync(parent)
+        finally:
+            os.close(parent)
+    child.directory = directory
+    return service.open_execution(child)
 
 
 def pending(store: l.Custody):
-    """Caller holds the shared claim lock. No timeout retires a possible effect."""
-    if not os.path.lexists(store.directory / "ordinary-launch"):
-        return
-    with _journal(store)._connect() as db:
-        for row in db.execute("""SELECT claim, payload FROM ordinary_event WHERE seq IN
-                                 (SELECT max(seq) FROM ordinary_event GROUP BY claim)"""):
-            event = json.loads(row["payload"], object_pairs_hook=l.no_duplicates)
-            if event["status"] not in {"review_required", "revoked", "superseded", "declined"}:
-                yield row["claim"], discovery._read(store, _MEMBER, event["member"]), event
+    """Inspect only. Missing proof of a clear inventory must hold every writer."""
+    try:
+        journal = _journal(store)
+        if journal is None:
+            return
+        with journal._connect() as db:
+            for row in db.execute("""SELECT claim, payload FROM ordinary_event WHERE seq IN
+                                     (SELECT max(seq) FROM ordinary_event GROUP BY claim)"""):
+                event = json.loads(row["payload"], object_pairs_hook=l.no_duplicates)
+                if event["status"] not in {"review_required", "revoked", "superseded", "declined"}:
+                    yield row["claim"], discovery._read(store, _MEMBER, event["member"]), event
+    except ERRORS:
+        raise core.Unavailable("ordinary_launch_journal_unavailable") from None
 
 
 def _worker(member: dict) -> dict:
@@ -250,6 +298,7 @@ class Turn:
         self.request, self.owner, self.store = request, owner, store
         self.approval, self.member = approval, member
         self.plan = member["preview"]["plan"]
+        self.dependencies = sorted(member["snapshot"]["slices"].keys() - {self.plan["receipt"]["slice_id"]})
         self.key = digest([digest(approval), request.member])
         self.event: dict = {}
 
@@ -269,10 +318,10 @@ class Turn:
 
     def claim(self, completed) -> None:
         with batch.claim_lock(self.store, ordinary=True):
-            exists = os.path.lexists(self.store.directory / "ordinary-launch")
-            if not exists:
-                self.check()
-            self.journal = _journal(self.store, create=not exists)
+            journal = _journal(self.store, authorize=self.check)
+            if journal is None:
+                raise Hold("review_unavailable")
+            self.journal = journal
             with self.journal._connect() as db:
                 row = db.execute("SELECT payload FROM ordinary_event WHERE claim=? ORDER BY seq DESC LIMIT 1",
                                  (self.key,)).fetchone()
@@ -310,8 +359,7 @@ class Turn:
             raise Moved
 
     def permit(self, operation: str, changed: list[str]) -> None:
-        snapshot = self.member["snapshot"]
-        for dependency in sorted(snapshot["slices"].keys() - set(snapshot["selected"])):
+        for dependency in self.dependencies:
             if self.owner.included(self.member, dependency, self.event["observed"]) is not True:
                 raise Hold("waiting_dependency")
         if self.owner.permits(self.member, operation, self.event["head"], self.event["observed"], changed) is not True:

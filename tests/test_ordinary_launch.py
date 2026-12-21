@@ -230,15 +230,132 @@ def test_second_move_waits_and_retains_the_claim(ordinary_pair):
     assert git(draft.checkout, "rev-parse", "HEAD") == tips[0]
 
 
+def waiting_manifest(route):
+    manifest = json.loads((route.source / MANIFEST).read_bytes())
+    manifest["slices"].append({**manifest["slices"][0], "id": "later", "depends_on": ["slice-a"], "tickets": []})
+    manifest["release_groups"][0]["members"].append("later")
+    return manifest
+
+
+def prepare_manifest(runtime, route, manifest):
+    change_source(route, MANIFEST, json.dumps(manifest))
+    *_, digest = runtime.helper.read_initiative_manifest(route.source / MANIFEST, auto_waiting=True)
+    route.plan_args[route.plan_args.index("--initiative-digest") + 1] = digest
+    return digest
+
+
+def test_unrelated_wait_does_not_block_a_reviewed_launch(ordinary_pair):
+    runtime, local, draft = ordinary_pair
+    owner = Owner(runtime)
+    prepare_manifest(runtime, draft, waiting_manifest(draft))
+    with pytest.raises(RuntimeError, match="dependency is not delivered"):
+        runtime.preview(draft)
+    request = owner.approve(owner.member(draft))
+    tip = move(draft)
+    refs = remote_refs(draft)
+    assert owner.run(request)["status"] == "registered"
+    assert owner.operations.count("advance") == 1
+    assert json.loads(draft.cycle_record.read_bytes())["git"]["head"] == tip
+    assert remote_refs(draft) == refs and not local.cycle_record.exists()
+
+
+@pytest.mark.parametrize("change", ["none", "overlap", "conflict"])
+def test_waiting_document_owner_preserves_deferral_checks(ordinary_pair, change):
+    runtime, local, _ = ordinary_pair
+    owner = Owner(runtime)
+    later = "docs/specs/test/later.md"
+    change_source(local, later, "deferred\n")
+    manifest = waiting_manifest(local)
+    first = manifest["slices"][0]
+    manifest["slices"][-1]["artifacts"] = [later]
+    first["deferred_documents"] = {"schema_version": 1, "documents": [{"path": later, "owner": "later"}]}
+    prepare_manifest(runtime, local, manifest)
+    request = owner.approve(owner.member(local))
+    before = git(local.checkout, "rev-parse", "HEAD")
+    if change == "overlap":
+        first["artifacts"].append(later)
+        change_source(local, MANIFEST, json.dumps(manifest))
+    elif change == "conflict":
+        move(local, MANIFEST, "independent conflicting change\n")
+    result = owner.run(request)
+    assert not (local.checkout / later).exists()
+    if change == "none":
+        assert result["status"] == "registered"
+        record = runtime.helper.read_cycle_record(local.checkout, local.cycle_record)
+        assert record["initiative"]["deferred_documents"][0]["path"] == later
+        runtime.helper.verify_discovery_import(local.checkout, record)
+        assert owner.run(request) == result
+    else:
+        assert result["status"] == "review_required"
+        assert not local.cycle_record.exists() and git(local.checkout, "rev-parse", "HEAD") == before
+
+
+def test_reviewed_section_readback_keeps_waits_separate_from_authority(ordinary_pair):
+    runtime, local, _ = ordinary_pair
+    owner = Owner(runtime)
+    shared = "docs/specs/test/shared.md"
+    section = "<!-- dbsctr:begin body -->\nApproved\n<!-- dbsctr:end body -->\n"
+    change_source(local, shared, section)
+    manifest = waiting_manifest(local)
+    manifest["slices"][0]["section_artifacts"] = {
+        "schema_version": 1, "documents": [{"path": shared, "sections": ["body"]}]}
+    prepare_manifest(runtime, local, manifest)
+    request = owner.approve(owner.member(local))
+    result = owner.run(request)
+    assert result["status"] == "registered" and owner.run(request) == result
+    record = runtime.helper.read_cycle_record(local.checkout, local.cycle_record)
+    verify = runtime.helper.require_initiative_section_tree
+    verify(local.checkout, record, "HEAD")
+    with pytest.raises(RuntimeError, match="dependency is not delivered"):
+        verify(local.checkout, {"initiative": record["initiative"]}, "HEAD")
+    (local.checkout / shared).write_text(section.replace("Approved", "Changed"))
+    git(local.checkout, "add", shared)
+    with pytest.raises(RuntimeError, match="section authority changed"):
+        verify(local.checkout, record, git(local.checkout, "write-tree"))
+
+
+def test_one_member_cannot_reclassify_a_prerequisite_as_selected(ordinary_pair):
+    runtime, local, draft = ordinary_pair
+    owner = Owner(runtime)
+    manifest = json.loads((local.source / MANIFEST).read_bytes())
+    manifest["slices"][1]["depends_on"] = ["slice-a"]
+    prepare_manifest(runtime, draft, manifest)
+    member = owner.member(draft)
+    member["snapshot"]["selected"].append("slice-a")
+    with pytest.raises(ValueError, match="ordinary_launch_binding_changed"):
+        owner.api.proposal([member])
+
+
+def test_selected_transitive_prerequisite_must_be_delivered_and_included(ordinary_pair):
+    runtime, local, draft = ordinary_pair
+    owner = Owner(runtime)
+    manifest = json.loads((local.source / MANIFEST).read_bytes())
+    manifest["slices"].append({**manifest["slices"][0], "id": "middle", "state": "delivered",
+                               "depends_on": ["slice-a"], "tickets": []})
+    manifest["release_groups"][0]["members"].append("middle")
+    manifest["slices"][1]["depends_on"] = ["middle"]
+    prepare_manifest(runtime, draft, manifest)
+    request = owner.approve(owner.member(draft))
+    before = git(draft.checkout, "rev-parse", "HEAD")
+    target = move(draft)
+    owner.inclusions.update({("middle", target), ("slice-a", target)})
+    assert owner.run(request) == {"status": "waiting_dependency", "generation": 1}
+    manifest["slices"][0]["state"] = "delivered"
+    change_source(local, MANIFEST, json.dumps(manifest))
+    owner.inclusions.remove(("slice-a", target))
+    assert owner.run(replace(request, generation=1)) == {"status": "waiting_dependency", "generation": 2}
+    assert not draft.cycle_record.exists() and git(draft.checkout, "rev-parse", "HEAD") == before
+    owner.inclusions.add(("slice-a", target))
+    assert owner.run(replace(request, generation=2))["status"] == "registered"
+
+
 @pytest.mark.parametrize("changed", [False, True])
 def test_new_receipt_after_prerequisite_delivery_preserves_only_same_material(ordinary_pair, changed):
     runtime, local, draft = ordinary_pair
     owner = Owner(runtime)
     manifest = json.loads((local.source / MANIFEST).read_bytes())
     manifest["slices"][1]["depends_on"] = ["slice-a"]
-    change_source(local, MANIFEST, json.dumps(manifest))
-    *_, digest = runtime.helper.read_initiative_manifest(local.source / MANIFEST, auto_waiting=True)
-    draft.plan_args[draft.plan_args.index("--initiative-digest") + 1] = digest
+    digest = prepare_manifest(runtime, draft, manifest)
     request = owner.approve(owner.member(draft))
     before = git(draft.checkout, "rev-parse", "HEAD")
     move(draft)
