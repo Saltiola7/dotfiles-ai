@@ -1,5 +1,12 @@
 # dotfiles-ai Distribution Changelog
 
+## OPENCODE-UPGRADE-001-CI1 — Repair reduced chezmoi fixtures
+
+Include the desktop service selector in the privacy and tracker fixtures
+that render `.chezmoiignore`. The repair leaves the runtime unchanged.
+Validation: 136 affected tests passed and both fixture files passed `ty`.
+Intended delivery: update draft PR #512 for fresh hosted checks.
+
 ## OPENCODE-UPGRADE-001 — Managed OpenCode upgrades with open terminals
 
 `opencode-upgrade` checks user-systemd ownership, the stable loopback endpoint,
