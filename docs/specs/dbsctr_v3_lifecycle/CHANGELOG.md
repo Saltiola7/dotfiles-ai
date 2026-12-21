@@ -1,5 +1,24 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## ORDINARY-LAUNCH-002 — Recover interrupted claims and check selected prerequisites
+
+`ca90b258` defines the recovery rules, `30f385a9` implements them and `1a01c50a`
+documents retries. A reviewed member can launch while unrelated work waits.
+Every direct and transitive prerequisite must be delivered and included at
+the target. Section selections, deferrals and conflicting imports retain
+their checks.
+
+New claim journals publish the database, identity file and schema together.
+Only a verified claimant can finish an interrupted setup. If identity or
+history is uncertain, preserve the journal and reconcile before retrying.
+Keep the existing readers and registration proofs when retiring the route.
+No migration, new dependency or live activation is required.
+
+The first isolated run retained a failure: the benchmark refused an unmapped
+output-directory owner. The full benchmark suite passed on the host. The
+isolated retry verified the CLI fingerprint and ran the other 119 tests.
+Neither directory ownership nor checkout isolation was relaxed.
+
 ## ORDINARY-LAUNCH-001 — Keep reviewed launches valid across base advances
 
 `ff4e81d1` imported Discovery, `bf4f6c39` defined the private Begin contract
