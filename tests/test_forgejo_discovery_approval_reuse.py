@@ -6,15 +6,19 @@ import json
 from pathlib import Path
 import shutil
 
+import pytest
+
 import test_dbsctrctl as harness
 from test_dbsctr_forgejo_identity import IDENTITY, manifest, write_manifest
 from test_discovery_approval_reuse import Fixture, NO_APPROVAL, Route, remote_refs
 from test_worktrunk_registration import git
 
 
-def test_typed_forgejo_begin_reuses_review_for_local_only_cycle(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("reviewed", [False, True])
+def test_typed_forgejo_begin_reuses_review_for_local_only_cycle(tmp_path, monkeypatch, capsys, reviewed):
     loader = importlib.machinery.SourceFileLoader("forgejo_discovery_approval_cli", str(harness.SCRIPT))
     spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec is not None
     helper = importlib.util.module_from_spec(spec)
     loader.exec_module(helper)
     runtime = Fixture(tmp_path, monkeypatch, capsys, helper)
@@ -23,6 +27,7 @@ def test_typed_forgejo_begin_reuses_review_for_local_only_cycle(tmp_path, monkey
     # The launcher still validates actual Git remote metadata. Only that local
     # inspection and the disposable comparison transport are permitted here.
     executable = shutil.which("git")
+    assert executable
     monkeypatch.setattr(helper, "_forgejo_tools", lambda: (executable, str(Path(executable).parent)))
     local_metadata = helper._forgejo_run
 
@@ -75,19 +80,29 @@ def test_typed_forgejo_begin_reuses_review_for_local_only_cycle(tmp_path, monkey
             "--expected-plan-digest", NO_APPROVAL, "--expected-repository-json", json.dumps(IDENTITY),
         ], case.record_path(), source)
 
-        saved = runtime.issue(route)
-        flags = ("--discovery-approval", saved)
-        preview = runtime.preview(route, *flags)
-        assert preview["plan"]["repository"] == IDENTITY
-        assert preview["plan"]["delivery_intent"] == "local"
         before = remote_refs(route)
-        assert runtime.register(route, preview, *flags)["cycle_id"] == "cycle-1"
+        if reviewed:
+            from test_ordinary_launch import Owner
+            owner = Owner(runtime)
+            monkeypatch.setattr(owner, "unpublished", lambda _, ref: ref == "refs/heads/forgejo-task", raising=False)
+            request = owner.approve(owner.member(route))
+            assert owner.run(request)["cycle_id"] == "cycle-1"
+        else:
+            saved = runtime.issue(route)
+            flags = ("--discovery-approval", saved)
+            preview = runtime.preview(route, *flags)
+            assert preview["plan"]["repository"] == IDENTITY
+            assert preview["plan"]["delivery_intent"] == "local"
+            assert runtime.register(route, preview, *flags)["cycle_id"] == "cycle-1"
         record = helper.read_cycle_record(checkout, route.cycle_record)
         assert record["schema_version"] == 6
         assert record["delivery"]["mode"] == "local_only"
         assert record["delivery"]["forge"] == {**IDENTITY, "account": "fixture-user", "credential_source": "systemd"}
-        assert record["initiative_approval"]["method"] == "discovery_reuse"
-        assert record["initiative_approval"]["launch_digest"] == preview["launch_digest"]
+        if reviewed:
+            assert record["initiative_approval"]["method"] == "reviewed_launch"
+        else:
+            assert record["initiative_approval"]["method"] == "discovery_reuse"
+            assert record["initiative_approval"]["launch_digest"] == preview["launch_digest"]
         assert record["runtime"] == {"adapters": {}}
         assert "pull_request" not in record["delivery"]
         assert not (case.git_common / "dbsctr/integration/links/birth").exists()

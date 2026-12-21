@@ -107,6 +107,16 @@ approval digest. Each covered slice uses that digest with `begin
 --discovery-approval` and a freshly validated launch. If authority is missing
 or the material scope changes, use the current explicit approval procedure.
 Existing gates and separate hosted delivery permissions apply.
+
+For the separately qualified `reviewed_launch` route hand Build one closed
+selection of named launches, with dependencies, targets, checkout identities,
+risks, plans, claims, limits and stop rules. Show all members and the permission
+to advance only clean unregistered checkouts in one native review. Keep the
+verified choice linked to the originating task; continue by that selection,
+never by searching for any usable approval. No terminal accounting or elapsed
+approval deadline. Until native proof and the installed consumer qualify
+together, report `review_unavailable`; offer exact review separately.
+
 The custom child-session launcher is retired. Continue the registered cycle with
 its explicit checkout as the operation target; do not infer that changing shell
 cwd retargets a session. If native tools cannot access it, retain work and report
