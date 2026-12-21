@@ -124,15 +124,21 @@ The remote profile enables `opencode-shared.service` under the user's default
 target. Fork A supplies systemd lingering for declared users; no login is needed
 for the manager to start this loopback-only foreground native shared service.
 Reapply does not restart healthy sessions, including pre-existing native services
-which the unit leaves intact until a later boot. A native version update may still
-need an owner-coordinated restart before the wrapper accepts attachment. See the
+which the unit leaves intact until a later boot. On a qualified managed Linux
+service, run `opencode-upgrade` from an independent shell and keep the service
+quiet until it returns. Idle terminals may stay open. The command checks the
+owner and activity, installs through the native updater, and restarts only
+the user unit when a qualified newer version needs activation. For a native
+update outside this route, a separate owner-coordinated restart may still be
+needed before the wrapper accepts attachment. See the
 [boot-service contract](specs/dotfiles_ai_distribution/features/remote-opencode-service.md).
 
 For RHEL users enrolled in [idle-stop integration](RHEL_INSTALL.md#idle-stop-integration),
 requalify the native event, provider-wait, child-work and attachment fixtures on
 each OpenCode update. In 2.3.2, reconnecting to the same saved session does not
-restore an unsent TUI draft. An owner saves and closes retained clients. Before
-updating or removing an enrolled runtime, restore conservative host accounting;
+restore an unsent TUI draft. Save unsent work and close retained clients before
+an unqualified transition. Before updating or removing an enrolled runtime,
+restore conservative host accounting;
 verify the new version and the participating hold writers before reenabling it.
 The watchdog only reports. A restarted watchdog needs a new uninterrupted
 ten-minute observation to report a lost endpoint.
