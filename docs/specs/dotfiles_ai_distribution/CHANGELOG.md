@@ -1,5 +1,19 @@
 # dotfiles-ai Distribution Changelog
 
+## OPENCODE-UPGRADE-001 — Managed OpenCode upgrades with open terminals
+
+`opencode-upgrade` checks user-systemd ownership, the stable loopback endpoint,
+the attached terminals and service-wide activity before installing or
+activating a native update. A healthy current version keeps its running
+process. Managed Omarchy and Arch Linux ARM desktops use the native configured
+or default port; RHEL retains its per-user port, timer and watchdog.
+
+Validation: 642 affected tests passed; 9 platform-specific cases skipped.
+Affected Python passed `ty`. Disposable ARM64 desktop and x86-64 RHEL systemd
+fixtures retained both original conversation views through a restart and a
+native 2.6.5-to-2.6.6 upgrade. Intended delivery is a draft PR to `main` with
+verified merge; fleet activation and legacy migration have separate gates.
+
 ## OCIDLE-PROMPT-001 — Prompt-blocked OpenCode session idle classification
 
 Sessions waiting solely on unanswered `permission` or `form` (`question`)
