@@ -5,6 +5,7 @@ import math
 import os
 from pathlib import Path
 import runpy
+import re
 import stat
 import subprocess
 import sys
@@ -60,6 +61,13 @@ def read(target: str, deadline: float, *args: str, env: dict[str, str] | None = 
                                    timeout=min(10, max(0.001, deadline - time.monotonic()))).strip()
 
 
+def desktop_port(target: str, deadline: float) -> int:
+    value = read(target, deadline, "service", "get", "port") or "49374"
+    if not re.fullmatch(r"[0-9]{1,5}", value) or not 1024 <= int(value) <= 65535:
+        raise ValueError("invalid desktop service port")
+    return int(value)
+
+
 def connection(
     target: str, deadline: float, server: str, expected_pid: int | None = None,
 ) -> tuple[SplitResult, int, dict[str, str]]:
@@ -92,6 +100,7 @@ def check_start(target: str, phase: str) -> int:
         try:
             server = read(target, deadline, "service", "status")
             if server == "stopped":
+                desktop_port(target, deadline)
                 return 0
             connection(target, deadline, server)
         except SERVICE_ERRORS:
@@ -109,6 +118,8 @@ def check_start(target: str, phase: str) -> int:
     while time.monotonic() < deadline:
         try:
             server = read(target, deadline, "service", "status")
+            if server != f"http://127.0.0.1:{desktop_port(target, deadline)}":
+                raise ValueError("desktop service endpoint changed")
             connection(target, deadline, server, expected_pid)
             return 0
         except SERVICE_ERRORS:

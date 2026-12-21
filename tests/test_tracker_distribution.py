@@ -255,6 +255,7 @@ def fixture_source(home: Path, version: str = VERSION, *, corrupt_binary: bool =
     assert ARCH is not None
     source = home.parent / version
     for name in (".chezmoidata.toml", ".chezmoiignore", ".chezmoitemplates/vertex-project.tmpl",
+                 ".chezmoitemplates/opencode-desktop-service.tmpl",
                  ".chezmoitemplates/engineering-ticket-upkeep.tmpl",
                  "private_dot_config/dotfiles-ai/private_engineering-ticket-upkeep.json.tmpl"):
         (source / name).parent.mkdir(parents=True, exist_ok=True)

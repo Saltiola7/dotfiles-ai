@@ -11,7 +11,8 @@ fail() {
     exit 1
 }
 [[ $EUID == 0 && $(cat /proc/1/comm) == systemd ]] || fail 'not-systemd-root'
-[[ $(uname -m) == x86_64 ]] || fail 'wrong-architecture'
+arch=$(uname -m)
+[[ $arch == x86_64 || ( $arch == aarch64 && ${1:-} == *-desktop ) ]] || fail 'wrong-architecture'
 uid=$(id -u fixture)
 home=/home/fixture
 as_user() {
@@ -62,7 +63,7 @@ wait_user() {
 }
 wait_system
 case ${1:-} in
-    prepare)
+    prepare|prepare-desktop)
         [[ ! -e /var/lib/f01/prepared ]] || fail 'already-prepared'
         # This is the sole account setup step. It is not a login or a service start.
         timeout 10 loginctl enable-linger fixture >/dev/null 2>&1 || fail 'enable-linger-failed'
@@ -70,11 +71,11 @@ case ${1:-} in
         install -d -o fixture -g fixture -m 0700 "$home/.local" "$home/.local/share"
         cp -R /opt/f01/source "$home/.local/share/chezmoi-dotfiles-ai"
         chown -R fixture:fixture "$home/.local/share/chezmoi-dotfiles-ai"
-        as_user timeout 600 python3 /opt/f01/verify-user.py prepare
+        as_user timeout 600 python3 /opt/f01/verify-user.py "$1"
         touch /var/lib/f01/prepared /run/f01-prepared
         echo 'F01: prepared; restart the container before verify'
         ;;
-    verify)
+    verify|verify-desktop)
         [[ -f /var/lib/f01/prepared ]] || fail 'missing-preparation'
         # /run must be tmpfs; the kernel boot_id does NOT change on container restart.
         [[ ! -e /run/f01-prepared ]] || fail 'restart-marker-retained'
@@ -82,9 +83,11 @@ case ${1:-} in
         linger=$(timeout 5 loginctl show-user fixture -p Linger --value 2>/dev/null) || fail 'linger-query-failed'
         [[ $linger == yes ]] || fail 'linger-not-enabled'
         check_no_login
-        as_user timeout 240 python3 /opt/f01/verify-user.py verify
-        # Root forks a second Unix user's listener on the endpoint the fixture sample names.
-        timeout 90 python3 /opt/f01/verify-foreign.py
+        as_user timeout 530 python3 /opt/f01/verify-user.py "$1"
+        if [[ $1 == verify ]]; then
+            # Root forks a second Unix user's listener on the endpoint the fixture sample names.
+            timeout 90 python3 /opt/f01/verify-foreign.py
+        fi
         ;;
-    *) echo 'usage: boot-smoke.sh prepare|verify' >&2; exit 64 ;;
+    *) echo 'usage: boot-smoke.sh prepare|verify|prepare-desktop|verify-desktop' >&2; exit 64 ;;
 esac

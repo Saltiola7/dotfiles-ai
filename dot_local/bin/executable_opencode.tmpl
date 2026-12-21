@@ -80,7 +80,7 @@ target="$HOME/.opencode/bin/opencode"
 helper="$HOME/.local/share/dotfiles-ai/opencode-shared-client.py"
 guard=()
 shared_check=0
-{{ if and (eq .chezmoi.os "linux") .dotfiles_ai.linux_workstation.enabled (not .dotfiles_ai.remote_user_environment.enabled) (not .dotfiles_ai.headless_server.enabled) (eq (dig "osRelease" "id" "" .chezmoi) "omarchy") -}}
+{{ if includeTemplate "opencode-desktop-service.tmpl" . | fromJson -}}
 if [[ $# == 3 && $1 == service && $2 == dotfiles-ai-check ]]; then
     shared_check=1
 fi

@@ -3,15 +3,18 @@
 ## Omarchy desktop startup
 
 Distribution supplies `opencode-shared.service` and its desktop drop-in for
-native and Try Omarchy managed workstations (Linux x86-64 and ARM64). Personal
-host configuration owns graphical activation and orders Herdr after the unit.
-Desktop apply installs the unit and drop-in without enabling, starting or
-restarting the service. The remote install hook, lingering, fixed port and
-idle policy do not apply.
+native and Try Omarchy managed workstations (Linux x86-64 and ARM64). The
+[managed upgrade contract](opencode-managed-upgrades.md) adds managed Arch
+Linux ARM workstations on ARM64 and supersedes the ephemeral desktop port.
+It defines command eligibility, address checks and qualification for both
+desktop and remote profiles. Personal host configuration owns graphical
+activation and orders Herdr after the unit. Desktop apply installs the unit
+and drop-in without enabling, starting or restarting the service. The remote
+install hook, lingering, per-user port formula and idle policy do not apply.
 
 | Given | When | Result |
 |---|---|---|
-| Native shared service is stopped | The desktop requests startup | systemd owns one foreground native service on loopback and an ephemeral port. The managed wrapper resolves the same binary and state as ordinary desktop clients. |
+| Native shared service is stopped | The desktop requests startup | systemd owns one foreground native service on loopback at the stable configured or native default port. The wrapper resolves the same binary and state as ordinary desktop clients. |
 | Native shared service is already compatible | Startup checks it | Leave it running untouched. Skip managed startup; guarded clients can use the existing service. |
 | Discovery reports an existing endpoint that cannot be verified | Startup checks it | Fail visibly without replacing the existing process. |
 | systemd starts the foreground process | A dependent awaits its start job | Wait up to 30 seconds for guarded-client checks against the exact main PID: private registration, authenticated loopback API and matching version. An exec or a socket alone does not prove readiness. |
@@ -30,8 +33,9 @@ dependency/deployment are required and represented in the desktop transition
 table. Schema is not applicable: no persisted format changes. Quantitative is
 not applicable: the wait is a bound, not a performance claim.
 **Text Equivalent:** Graphical activation requests one native foreground
-backend. The start job completes after authenticated PID/version verification
-or reports failure; a compatible existing service needs no replacement.
+backend at a stable loopback address. The start job completes after authenticated
+PID/version verification or reports failure; a compatible existing service
+needs no replacement.
 Private discovery stays with the user and is never logged. Distribution owns
 updates to this table when the unit, wrapper or readiness contract changes.
 
@@ -45,15 +49,15 @@ The user still owns authentication, native service configuration, sessions and
 database. No credential, service registration or database is projected/reset.
 
 On remote users, `opencode-shared.service` is enabled under `default.target` and
-runs the existing managed wrapper in foreground native shared-service mode:
-`opencode serve --service --hostname 127.0.0.1 --port 0`. The wrapper validates
+runs the managed wrapper in foreground native shared-service mode on IPv4
+loopback at the stable port selected by the remote launcher. The wrapper validates
 the native binary and keeps normal remote XDG routing. Native OpenCode owns its
 private discovery registration/password, database and API. Loopback is explicit;
-no public listener, forwarded port, second daemon, watchdog or private API is added.
+no public listener, forwarded port, second daemon or private API is added.
 
-The [remote agent idle successor](remote-agent-idle.md) specifies a stable
-per-user port and a user-level client watchdog. The dynamic port and startup
-rules here describe the installed predecessor until that successor is qualified.
+The [remote agent idle contract](remote-agent-idle.md) owns per-user port
+selection and the report-only watchdog. A deployed predecessor using `--port 0`
+needs a supervised transition. Reapply must preserve the current listener.
 
 Systemd owns the foreground process with `Restart=on-failure`, a three-second
 delay and a five-start/60-second limit. Repeated startup failures stop visibly;
@@ -85,8 +89,9 @@ The unit uses private umask 0077 and has a 30-second shutdown timeout.
 - Given a newer native binary while an older service is healthy, preserve the
   session. Existing wrapper version checks still refuse incompatible attachment;
   the owner schedules a coordinated restart, rather than apply interrupting it.
-- Non-remote profiles do not manage the unit or hook. Disabling a profile does
-  not silently terminate existing processes or erase native state.
+- Only remote profiles run the remote hook. The desktop projection above owns
+  its own activation rules. Disabling a profile does not silently terminate
+  existing processes or erase native state.
 
 ## Qualification and operation
 
