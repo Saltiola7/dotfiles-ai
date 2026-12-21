@@ -2,7 +2,16 @@
 
 The [reviewed ordinary launch](features/reviewed-ordinary-launch.md) consumer
 binds a verified selection to one fresh registration per member, including a
-bounded checkout catch-up. Its controlled source tests grant no live authority.
+bounded checkout catch-up. Unrelated slices may wait. Each prerequisite of
+the selected member must be delivered and present at the observed target.
+The committed section and document deferral rules still apply.
+
+After an `uncertain` result, preserve the checkout and claim journal. On the
+next authorized turn, use the original request to check Git and the cycle
+record before attempting another write. Ordinary Begin, draft workers and
+Initiative Auto must all stop if the journal cannot be verified. Never delete
+the database or reconstruct its missing identity file to release a claim.
+The controlled source tests grant no live authority.
 
 The [ordinary Begin restart contract](../../initiatives/dbsctr-auto-forge-parity/ORDINARY-BEGIN-RESTART.md)
 binds a protected retained-approval checkpoint to native Begin. No live startup
