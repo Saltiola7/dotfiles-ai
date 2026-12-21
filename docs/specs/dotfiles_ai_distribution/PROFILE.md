@@ -14,8 +14,20 @@
 | Product Intent | `docs/specs/dotfiles_ai_distribution/PRODUCT.md` |
 
 The [desktop OpenCode service](features/remote-opencode-service.md#omarchy-desktop-startup)
-also supports managed native Omarchy Linux workstations on x86-64 and ARM64.
-This feature-specific scope does not expand other workstation support.
+also covers managed native Omarchy Linux workstations on x86-64 and ARM64.
+The [managed upgrade contract](features/opencode-managed-upgrades.md) extends
+this service and its guarded launcher to managed Arch Linux ARM workstations
+on ARM64. Other workstation features retain their own platform selections.
+
+For these Linux service changes, use the root frozen test group and its
+`ty==0.0.95` (`uv run --frozen --group test ty check` with affected paths),
+root project configuration and supported Python floor. Check owned Python
+helpers, scripts, tests and fixtures, including new and rendered Python.
+Record the interpreter, analyzed paths, omissions and diagnostics separately
+in private gate evidence. Require complete affected analysis and clean results
+without new exclusions or suppressions. Qualify rendered units, native updates
+and retained clients in disposable systemd environments. Keep per-machine
+operation and recovery evidence separate from source qualification.
 
 Historical RWUE-001 is elevated risk because it adds a standalone Linux platform,
 shell startup, executable installers, user-service recovery, and rollback contracts.

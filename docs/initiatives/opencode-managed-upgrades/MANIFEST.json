@@ -1,0 +1,153 @@
+{
+  "schema_version": 1,
+  "id": "opencode-managed-upgrades",
+  "title": "Keep open OpenCode terminals connected through managed Linux upgrades",
+  "state": "ready",
+  "coordinator_repository": "Saltiola7/dotfiles-ai",
+  "statements": [
+    {
+      "id": "INT-001", "kind": "decision", "disposition": "ready",
+      "text": "One explicit opencode-upgrade invocation uses the native installer on the selected machine and requests at most one user-unit restart when activation is needed. Skip a healthy current service.",
+      "artifacts": ["docs/specs/dotfiles_ai_distribution/features/native-platform-updates.md", "docs/specs/dotfiles_ai_distribution/features/opencode-managed-upgrades.md"]
+    },
+    {
+      "id": "INT-002", "kind": "constraint", "disposition": "ready",
+      "text": "Require the verified user service, private registration, authenticated loopback peer, PID generation, executable, state and version to agree. Refuse absent, conflicting or uncertain ownership and bound readiness.",
+      "artifacts": ["docs/specs/dotfiles_ai_distribution/features/opencode-managed-upgrades.md"]
+    },
+    {
+      "id": "INT-003", "kind": "requirement", "disposition": "ready",
+      "text": "Preserve the exact attachment address and authentication through compatible restarts. Use the configured or default stable desktop port, retain the remote per-user port policy and refuse collisions or fallback.",
+      "artifacts": ["docs/specs/dotfiles_ai_distribution/features/remote-opencode-service.md", "docs/specs/dotfiles_ai_distribution/features/remote-agent-idle.md"]
+    },
+    {
+      "id": "INT-004", "kind": "requirement", "disposition": "ready",
+      "text": "Every previously working terminal reconnects automatically in its original process and selected conversation and receives fresh session activity without intervention.",
+      "artifacts": ["docs/specs/dotfiles_ai_distribution/features/opencode-managed-upgrades.md"]
+    },
+    {
+      "id": "INT-005", "kind": "requirement", "disposition": "ready",
+      "text": "After verified distribution merge, stage and verify the operator's four desktops and one RHEL remote account separately. Keep unavailable machines pending. Preserve healthy owners and avoid live test restarts.",
+      "artifacts": ["docs/initiatives/opencode-managed-upgrades/ROLLOUT.md"]
+    },
+    {
+      "id": "INT-006", "kind": "decision", "disposition": "ready",
+      "text": "Include all managed non-headless Arch Linux ARM workstations alongside native and Try Omarchy. Align command, wrapper and unit selection while preserving unrelated profiles and remote-only integration.",
+      "artifacts": ["docs/specs/dotfiles_ai_distribution/features/opencode-managed-upgrades.md", "docs/specs/dotfiles_ai_distribution/features/remote-opencode-service.md"]
+    },
+    {
+      "id": "INT-007", "kind": "risk", "disposition": "ready",
+      "text": "A legacy owner and distinct databases create critical data-loss risk. Prove state authority, protect and rehearse recovery of both stores and sidecars, then use the missing-only native bootstrap. Stop on ambiguity. Never merge or delete stores.",
+      "artifacts": ["docs/initiatives/opencode-managed-upgrades/ROLLOUT.md", "docs/specs/dotfiles_ai_distribution/features/native-platform-updates.md"]
+    },
+    {
+      "id": "INT-008", "kind": "decision", "disposition": "ready",
+      "text": "Transfer a verified native daemon to systemd only after staging, from an independent shell during a quiet window. Keep the working endpoint and its clients. Leave earlier stranded terminals untouched.",
+      "artifacts": ["docs/initiatives/opencode-managed-upgrades/ROLLOUT.md"]
+    },
+    {
+      "id": "INT-009", "kind": "decision", "disposition": "ready",
+      "text": "Distribution owns the shared service. Personal host maintenance owns the existing optional Herdr Wants and After dependency and applies missing ordering only after the desktop service projection verifies.",
+      "artifacts": ["docs/initiatives/opencode-managed-upgrades/README.md", "docs/initiatives/opencode-managed-upgrades/ROLLOUT.md"]
+    },
+    {
+      "id": "INT-010", "kind": "constraint", "disposition": "ready",
+      "text": "Use scoped previews, reversible applies and user-manager reloads. Preserve healthy processes, native routes, remote observer enrollment, graphical login, shell fallback and per-user boundaries.",
+      "artifacts": ["docs/initiatives/opencode-managed-upgrades/ROLLOUT.md"]
+    },
+    {
+      "id": "INT-011", "kind": "requirement", "disposition": "ready",
+      "text": "Prove restart and a real compatible upgrade with multiple retained terminals, distinct fresh visible events and failure controls on both managed routes. Keep live verification passive and separate from fixture evidence.",
+      "artifacts": ["docs/specs/dotfiles_ai_distribution/features/opencode-managed-upgrades.md", "docs/initiatives/opencode-managed-upgrades/ROLLOUT.md"]
+    },
+    {
+      "id": "INT-012", "kind": "constraint", "disposition": "ready",
+      "text": "Keep machine identities, credentials, client content and operational evidence private. Require per-owner rollback, repeat qualification, retained native history and separately verified completion on every target.",
+      "artifacts": ["docs/initiatives/opencode-managed-upgrades/ROLLOUT.md"]
+    },
+    {
+      "id": "INT-013", "kind": "non-goal", "disposition": "ready",
+      "text": "No draft restoration, interrupted work replay, automatic client termination, terminal input, relaunch, proxy, scheduled upgrade or change to upstream command semantics or blocked maintenance actions.",
+      "artifacts": ["docs/specs/dotfiles_ai_distribution/features/opencode-managed-upgrades.md", "docs/specs/dotfiles_ai_distribution/features/opencode-safe-maintenance.md"]
+    },
+    {
+      "id": "INT-014", "kind": "risk", "disposition": "ready",
+      "text": "Activity checks cannot freeze new input. Require a quiet window and fresh checks before installation and activation. Reject busy or unknown work, including pending questions and approvals. Allow idle open terminals.",
+      "artifacts": ["docs/specs/dotfiles_ai_distribution/features/opencode-managed-upgrades.md"]
+    },
+    {
+      "id": "INT-015", "kind": "requirement", "disposition": "ready",
+      "text": "Keep the original service running on updater failure. Distinguish installed, running and pending versions, detect changed identity and report partial failures without retries, downgrade or destructive recovery.",
+      "artifacts": ["docs/specs/dotfiles_ai_distribution/features/opencode-managed-upgrades.md"]
+    },
+    {
+      "id": "INT-016", "kind": "decision", "disposition": "ready",
+      "text": "Deliver one reviewed distribution PR through ordinary protected merge with exact inclusion proof. Separate source qualification, native rollout, critical legacy migration and personal ordering. Keep cross-owner acceptance with each slice.",
+      "artifacts": ["docs/initiatives/opencode-managed-upgrades/README.md"]
+    }
+  ],
+  "contexts": [
+    {"id": "dotfiles_ai_distribution", "repository": "Saltiola7/dotfiles-ai", "status": "ready", "depends_on": []},
+    {"id": "host_tool_maintenance", "repository": "Saltiola7/dotfiles", "status": "approved", "depends_on": ["dotfiles_ai_distribution"]}
+  ],
+  "slices": [
+    {
+      "id": "managed-upgrade",
+      "context": "dotfiles_ai_distribution",
+      "state": "ready",
+      "execution_owner": "build",
+      "requirements": ["INT-001", "INT-002", "INT-003", "INT-004", "INT-006", "INT-010", "INT-011", "INT-012", "INT-013", "INT-014", "INT-015", "INT-016"],
+      "depends_on": [],
+      "artifacts": [
+        "docs/initiatives/opencode-managed-upgrades/README.md",
+        "docs/initiatives/opencode-managed-upgrades/ROLLOUT.md",
+        "docs/initiatives/opencode-managed-upgrades/SOURCE.plan.json",
+        "docs/initiatives/opencode-managed-upgrades/ROLLOUT.plan.json",
+        "docs/initiatives/opencode-managed-upgrades/HOST.plan.json",
+        "docs/specs/dotfiles_ai_distribution/PROFILE.md",
+        "docs/specs/dotfiles_ai_distribution/PRODUCT.md",
+        "docs/specs/dotfiles_ai_distribution/README.md",
+        "docs/specs/dotfiles_ai_distribution/features/native-platform-updates.md",
+        "docs/specs/dotfiles_ai_distribution/features/remote-opencode-service.md",
+        "docs/specs/dotfiles_ai_distribution/features/opencode-managed-upgrades.md"
+      ],
+      "release_group": "distribution-source"
+    },
+    {
+      "id": "fleet-rollout",
+      "context": "dotfiles_ai_distribution",
+      "state": "blocked",
+      "execution_owner": "build",
+      "requirements": ["INT-002", "INT-003", "INT-004", "INT-005", "INT-006", "INT-008", "INT-009", "INT-010", "INT-011", "INT-012", "INT-013", "INT-014", "INT-015", "INT-016"],
+      "depends_on": ["managed-upgrade"],
+      "artifacts": ["docs/initiatives/opencode-managed-upgrades/ROLLOUT.plan.json", "docs/initiatives/opencode-managed-upgrades/ROLLOUT.md", "docs/specs/dotfiles_ai_distribution/PROFILE.md", "docs/specs/dotfiles_ai_distribution/PRODUCT.md"],
+      "release_group": "managed-installations"
+    },
+    {
+      "id": "legacy-migration",
+      "context": "dotfiles_ai_distribution",
+      "state": "blocked",
+      "execution_owner": "build",
+      "requirements": ["INT-002", "INT-003", "INT-005", "INT-007", "INT-008", "INT-009", "INT-010", "INT-011", "INT-012", "INT-013", "INT-014", "INT-015", "INT-016"],
+      "depends_on": ["managed-upgrade"],
+      "artifacts": ["docs/initiatives/opencode-managed-upgrades/ROLLOUT.plan.json", "docs/initiatives/opencode-managed-upgrades/ROLLOUT.md", "docs/specs/dotfiles_ai_distribution/PROFILE.md", "docs/specs/dotfiles_ai_distribution/PRODUCT.md"],
+      "release_group": "legacy-installation"
+    },
+    {
+      "id": "desktop-ordering",
+      "context": "host_tool_maintenance",
+      "state": "blocked",
+      "execution_owner": "build",
+      "requirements": ["INT-005", "INT-006", "INT-009", "INT-010", "INT-011", "INT-012", "INT-013", "INT-016"],
+      "depends_on": ["managed-upgrade"],
+      "artifacts": ["docs/initiatives/opencode-managed-upgrades/HOST.plan.json", "docs/initiatives/opencode-managed-upgrades/ROLLOUT.md", "docs/initiatives/opencode-managed-upgrades/README.md"],
+      "release_group": "personal-ordering"
+    }
+  ],
+  "release_groups": [
+    {"id": "distribution-source", "members": ["managed-upgrade"], "state": "ready"},
+    {"id": "managed-installations", "members": ["fleet-rollout"], "state": "blocked"},
+    {"id": "legacy-installation", "members": ["legacy-migration"], "state": "blocked"},
+    {"id": "personal-ordering", "members": ["desktop-ordering"], "state": "blocked"}
+  ]
+}

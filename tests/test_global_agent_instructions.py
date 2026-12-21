@@ -20,7 +20,9 @@ CANONICAL = ROOT / ".chezmoitemplates/agent-activation.md"
 def test_private_analysis_inputs_are_not_chezmoi_targets(tmp_path):
     source = tmp_path / "source"
     source.mkdir()
-    for name in (".chezmoiignore", ".chezmoidata.toml"):
+    for name in (".chezmoiignore", ".chezmoidata.toml",
+                 ".chezmoitemplates/opencode-desktop-service.tmpl"):
+        (source / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, source / name)
     for directory in (".dbsctr", ".venv", ".pytest_cache"):
         private = source / directory

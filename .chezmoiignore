@@ -6,7 +6,7 @@ uv.lock
 .config/dotfiles-ai/runtime/dvc/requirements.in
 {{ $linux := eq .chezmoi.os "linux" }}
 {{ $workstation := and $linux .dotfiles_ai.linux_workstation.enabled }}
-{{ $desktopOpenCode := and $workstation (not .dotfiles_ai.remote_user_environment.enabled) (not .dotfiles_ai.headless_server.enabled) (eq (dig "osRelease" "id" "" .chezmoi) "omarchy") (or (eq .chezmoi.arch "arm64") (eq .chezmoi.arch "amd64")) }}
+{{ $desktopOpenCode := includeTemplate "opencode-desktop-service.tmpl" . | fromJson }}
 {{ $vertex := false }}
 {{ if and $linux (or $workstation .dotfiles_ai.remote_user_environment.enabled) }}
 {{ $selection := includeTemplate "vertex-project.tmpl" . | fromJson }}
@@ -58,8 +58,6 @@ install-04-remote-opencode-service.sh
 .config/systemd/user/opencode-idle-hold.timer
 .local/share/dotfiles-ai/opencode-shared-server.py
 .local/share/dotfiles-ai/opencode-idle-hold-tick.py
-.local/share/dotfiles-ai/remote-agent-hold.py
-.local/share/dotfiles-ai/remote-agent-watchdog.py
 .config/dotfiles-ai/opencode-idle-hold/**
 .local/bin/remote-mise
 .config/mise/
@@ -67,6 +65,12 @@ install-04-remote-opencode-service.sh
 {{ end }}
 {{ if not (or .dotfiles_ai.remote_user_environment.enabled $desktopOpenCode) }}
 .config/systemd/user/opencode-shared.service
+.local/share/dotfiles-ai/remote-agent-hold.py
+.local/share/dotfiles-ai/remote-agent-watchdog.py
+{{ end }}
+{{ if not (or $desktopOpenCode (and $linux (eq .chezmoi.arch "amd64") .dotfiles_ai.remote_user_environment.enabled)) }}
+.local/bin/opencode-upgrade
+.local/share/dotfiles-ai/opencode-upgrade.py
 {{ end }}
 {{ if not $desktopOpenCode }}
 .config/systemd/user/opencode-shared.service.d/
