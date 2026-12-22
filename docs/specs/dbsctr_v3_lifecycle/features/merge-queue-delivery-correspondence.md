@@ -48,6 +48,13 @@ ultimate default branch. A queue ref name, successful check, or matching tree
 alone cannot establish correspondence. Refuse grouped or other queue shapes
 without independent native evidence of the PR's individual contribution.
 
+Use `complete-external --cycle-id ID --pr-number NUMBER --expected-head HEAD
+--expected-merge MERGE --proof merge_queue_squash --preview` with a frozen
+publication. Append with the same pins and proof selector plus the exact
+receipt digest and approval. The existing schema-2 observation stores the
+queue evidence under `delivery.queue`; existing exact-tree and rebase
+records retain their formats.
+
 ## Validation and promotion
 
 Use disposable real Git graphs and native-provider doubles: nonempty bounded
