@@ -1,5 +1,30 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## SWARM-VALIDATION-001 — Verify the final tree and isolate worker files
+
+`bf838929` imported Discovery, `af735c5a` defined the contracts and `69a6c3cc`
+implemented them. Workers can review their own `changelog.d/<cycle_id>.md`
+entry and supply one committed `claims/<slice_id>.json` per slice. Gate Commit
+and completion check that the selected changelog change belongs to the cycle.
+The shared changelog, single claims map and stdin remain supported.
+
+For enrolled GitHub drafts, `record-tree-proof --json` verifies an existing
+producer result. Final Push rechecks the exact tree, policy, tests, coverage,
+typing and additional required checks before each write. Preserve the frozen
+receipt for offline accounting. During rollback, stop new enrollment, keep
+compatible readers and resolve outstanding effects before retiring access.
+Local gate obligations and protected merge checks remain in force.
+
+Disposable Git and verifier fixtures covered 50 disjoint claims and fragments,
+collisions, invalidation, recovery after lost replies and one producer run
+across repeated reads. Python 3.12–3.15 compilation and CLI fingerprints
+passed. Affected typing diagnostics matched the base. Local Forgejo checks
+used the broker fixture because host Git lacks the required native capability.
+No gate exceptions, deployment, live enrollment or cluster operations.
+Intended delivery: draft PR to `main`; verified merge required for completion.
+Distribution and consumer owners must qualify the installed verifier and
+real GKE Dagger producer before enabling a profile.
+
 ## ORDINARY-LAUNCH-002 — Recover interrupted claims and check selected prerequisites
 
 `ca90b258` defines the recovery rules, `30f385a9` implements them and `1a01c50a`
