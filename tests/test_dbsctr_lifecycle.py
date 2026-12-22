@@ -27,6 +27,24 @@ def workflow_job(workflow: str, name: str) -> str:
     return match.group(1)
 
 
+def test_worker_inputs_and_remote_proof_handoff():
+    lifecycle = text("docs/specs/dbsctr_v3_lifecycle/README.md")
+    discovery = text(SKILLS / "discovery/SKILL.md")
+    build = text(SKILLS / "dbsctr/SKILL.md")
+    handoff = text(SKILLS / "dbsctr/references/delegation-handoff.md")
+    for source in (lifecycle, discovery, build):
+        assert "changelog.d/<cycle_id>.md" in source
+        assert "tree_proof" in source and "check_plan_digest" in source
+    for source in (lifecycle, discovery, handoff):
+        assert "claims/<slice_id>.json" in source and "CLAIMS.json" in source
+    for source in (build, lifecycle):
+        for term in ("record-tree-proof --json", "tested_tree_sha", "HEAD^{tree}", "overall_ok",
+                     "coverage", "typing", "GKE Dagger"):
+            assert term in source
+    assert "record-evidence" in build and "600-second" in build
+    assert "TREE-PROOF.md" in lifecycle and "WORKER-FILES.md" in lifecycle
+
+
 def test_discovery_records_the_full_python_typing_contract():
     source = text(SKILLS / "discovery/SKILL.md")
     policy = " ".join(source.split("## Python typing contract\n", 1)[1].split("\n## ", 1)[0].split())
