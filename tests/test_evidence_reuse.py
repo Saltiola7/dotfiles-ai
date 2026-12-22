@@ -129,6 +129,76 @@ def test_same_head_cross_gate_reference_owns_decision_and_can_gate_commit(cycle)
     }
 
 
+@pytest.mark.parametrize("early_prerequisite", [False, True])
+def test_finish_unbound_gates_once_after_last_commit(initiative, capsys, monkeypatch, early_prerequisite):
+    core, root, path, argv, _, _ = initiative
+    launches = []
+    popen = subprocess.Popen
+
+    def count_launches(args, *positional, **kwargs):
+        process = popen(args, *positional, **kwargs)
+        if "--seccomp" in args and kwargs.get("start_new_session"):
+            launches.append(args[-1])
+        return process
+
+    def invoke(*args):
+        monkeypatch.setattr(sys, "argv", [str(harness.SCRIPT), *args])
+        status = core.main()
+        output = capsys.readouterr()
+        assert status == 0, output.err
+        return output.out.strip()
+
+    monkeypatch.setattr(subprocess, "Popen", count_launches)
+    invoke(*argv, "--approval", "agent-confirmed")
+    for name in ("README", "BACKLOG"):
+        invoke("review-artifact", name, "--result", "unchanged", "--reason", "fixture")
+    (root / SECOND_TRACKED).write_text("reviewed\n")
+    invoke("review-artifact", "CHANGELOG", "--result", "changed", "--reason", "entry", "--path", SECOND_TRACKED)
+    check = ("--", sys.executable, "-c",
+             "from pathlib import Path; assert Path('docs/specs/test/CHANGELOG.md').read_text() == 'reviewed\\n'")
+    gates = [name for name in harness.GATES if name != "release"]
+    if early_prerequisite:
+        old = invoke("record-evidence", "domain", "--authority", "fixture", *check)
+    first, second = gates[1:3] if early_prerequisite else gates[:2]
+    source = invoke("record-evidence", first, "--authority", "fixture", "--path", SECOND_TRACKED, *check)
+    plan = json.loads(invoke("evidence-plan", "--gate", second, "--path", SECOND_TRACKED, "--json"))
+    assert plan["gates"][second]["reusable"] == [source]
+    reference = invoke("reference-evidence", second, "--of", source)
+    assert reference != source and len(launches) == 1 + early_prerequisite
+    head = invoke("gate-commit", "--message", "Reviewed entry", "--gates", first, second, "--paths", SECOND_TRACKED)
+    status = json.loads(invoke("status", "--json"))
+    items = status["evidence"]["items"]
+    assert items[source]["commit"] == items[reference]["commit"] == head == git(root, "rev-parse", "HEAD").strip()
+    assert items[reference]["references"] == source
+    remaining = [gate for gate in gates if gate not in (first, second)]
+    if early_prerequisite:
+        with pytest.raises(RuntimeError, match="uncommitted gate evidence HEAD is stale: domain"):
+            core.require_completion_source(root, read_record(path))
+        plan = json.loads(invoke("evidence-plan", "--gate", "domain", "--json"))
+        assert plan["gates"]["domain"]["refused"][old] == "evidence_head_advanced"
+
+    final = invoke("record-evidence", remaining[0], "--authority", "fixture", *check)
+    for gate in remaining[1:]:
+        invoke("reference-evidence", gate, "--of", final)
+    settled = path.read_bytes()
+    for _ in range(2):
+        status = json.loads(invoke("status", "--json"))
+        assert status["metrics"]["gate_reopen_count"] == 0
+        assert json.loads(invoke("evidence-plan", "--gate", "maintain_retire", "--json"))[
+            "gates"]["maintain_retire"]["reusable"] == [final]
+        core.require_completion_source(root, read_record(path))
+        assert path.read_bytes() == settled
+    assert launches == [check[-1]] * (2 + early_prerequisite)
+    (root / TRACKED).write_text("unreviewed change\n")
+    with pytest.raises(RuntimeError, match="worktree is not clean"):
+        core.require_completion_source(root, read_record(path))
+    git(root, "restore", "--", TRACKED)
+    assert git(root, "remote", "get-url", "--push", "upstream").strip() == str(root.parent / "remote.git")
+    invoke("final-push")
+    assert read_record(path)["state"] == "completed"
+    assert git(root, "rev-parse", "@{upstream}").strip() == head
+
+
 @pytest.mark.parametrize(("condition", "code"), [
     ("unknown", "evidence_not_found"),
     ("failed", "evidence_not_passed"),

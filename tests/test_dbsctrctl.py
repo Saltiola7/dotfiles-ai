@@ -2256,6 +2256,55 @@ class DbsctrctlTest(unittest.TestCase):
         self.assertEqual(envelope["urls"], [])
         self.assertNotIn("environment", json.dumps(record))
 
+    def test_python_evidence_imports_leave_unignored_checkout_intact(self):
+        import pytest
+
+        self.start()
+        (self.repo / "candidate_module.py").write_text("value = 42\n")
+        (self.repo / ".gitignore").write_text(".venv/\n")
+        (self.repo / ".venv").mkdir()
+        (self.repo / ".venv/ignored").touch()
+        snapshot = runpy.run_path(str(SCRIPT))["evidence_checkout_snapshot"]
+        before = snapshot(self.repo)
+        env = isolated_env()
+        for name in ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX", "PYTHONSAFEPATH"):
+            env.pop(name, None)
+        validator = (
+            "import os, subprocess, sys, pytest, candidate_module as m; from pathlib import Path; "
+            "assert [sys.executable, sys.prefix, pytest.__version__] == sys.argv[1:]; "
+            "assert os.statvfs(sys.prefix).f_flag & os.ST_RDONLY; "
+            "assert not Path('.venv').exists() and m.value == 42; "
+            "subprocess.run([sys.executable, '-c', 'import candidate_module, sys; "
+            "assert sys.dont_write_bytecode'], check=True); "
+            "assert not Path('__pycache__').exists()"
+        )
+        run(self.repo, "record-evidence", "domain", "--authority", "imports", "--",
+            sys.executable, "-c", validator, sys.executable, sys.prefix, pytest.__version__, env=env)
+        self.assertEqual(json.loads(self.record_path().read_bytes())["gates"]["domain"]["result"], "passed")
+        self.assertEqual(snapshot(self.repo), before)
+        self.assertFalse((self.repo / "__pycache__").exists())
+        self.assertTrue((self.repo / ".venv/ignored").exists())
+
+    def test_isolated_python_needs_explicit_bytecode_flag_and_preserves_ignore_rules(self):
+        self.start()
+        (self.repo / "candidate_module.py").write_text("value = 42\n")
+        env = {**isolated_env(), "PYTHONDONTWRITEBYTECODE": "1"}
+        env.pop("PYTHONPYCACHEPREFIX", None)
+        check = "import sys; sys.path.insert(0, '.'); import candidate_module; assert candidate_module.value == 42"
+        command = ("record-evidence", "domain", "--authority", "isolated", "--", sys.executable)
+        refused = run(self.repo, *command, "-I", "-c", check, env=env, ok=False)
+        self.assertIn("checkout_candidate_modified", refused.stderr)
+        for flag in ("-I", "-E"):
+            run(self.repo, *command, flag, "-B", "-c", check, env=env)
+        (self.repo / ".gitignore").write_text("__pycache__/\n")
+        run(self.repo, *command, "-I", "-c", check + "; assert not sys.dont_write_bytecode", env=env)
+        run(self.repo, "record-evidence", "domain", "--authority", "native", "--",
+            "/usr/bin/test", "-f", "tracked.txt", env=env)
+        items = json.loads(self.record_path().read_bytes())["evidence"]["items"]
+        self.assertEqual(items[refused.stdout.strip()]["result"], "failed")
+        self.assertCountEqual([item["result"] for item in items.values()], ["failed"] + ["passed"] * 4)
+        self.assertFalse((self.repo / "__pycache__").exists())
+
     def test_formatter_cannot_pass_by_rewriting_the_validation_candidate(self):
         self.start()
         tracked = self.repo / "tracked.txt"
