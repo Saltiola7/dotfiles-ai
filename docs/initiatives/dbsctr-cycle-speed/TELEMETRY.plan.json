@@ -1,0 +1,17 @@
+{
+  "profile": "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
+  "completion": {"schema_version": 1, "contract": "verified_merge"},
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {"applicability": "not_applicable", "reason": "The lifecycle source draft publishes no separately versioned package or release."},
+    "deploy": {"applicability": "not_applicable", "reason": "Distribution owns separate qualification and approval of the installed helper and instructions."},
+    "operate": {"applicability": "not_applicable", "reason": "Source validation uses disposable fixtures only. It changes no running service, live projection, scheduler, worker or CI producer."},
+    "maintain_retire": {"applicability": "required"}
+  }
+}

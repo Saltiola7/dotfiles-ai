@@ -1726,6 +1726,14 @@ ledger.
 
 ### Feature: V3.40 Source-Local Cycle Performance
 
+The [cycle and swarm telemetry contract](features/cycle-swarm-telemetry.md)
+specifies explicit primary timing, reconciliation with automatic operations,
+quality reasons and opt-in `cycle-performance --json --schema-version 2`.
+The [V2 History contract](features/history-v2-projection.md) covers live
+pages and prepared Incident and History summaries. These extensions await
+implementation and installed qualification. Existing schema-1 consumers
+keep their interface. A helper interval alone cannot establish coverage.
+
 **Scenario: Separate autonomous and calendar time**
 - Given retained completed Cycle Records and complete helper-timestamped Phase Spans
 - When `cycle-performance` reads the source-local records and private phase ledger
@@ -3115,6 +3123,11 @@ only the feature branch, and create a draft pull request. If the target is alrea
 integrated, reconciliation makes no change.
 
 ## Visual Evidence
+
+The [timing](features/cycle-swarm-telemetry.md#visual-evidence) and
+[V2 History](features/history-v2-projection.md#visual-evidence) tables extend
+the boundary, interaction, state, data/trust, schema and dependency evidence.
+The linked contracts own their Text Equivalents and update triggers.
 
 The [worker and proof table](#worker-files-and-publication-proof) and linked
 contracts extend boundary, interaction, state, schema, data/trust and
