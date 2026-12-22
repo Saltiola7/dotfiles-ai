@@ -2050,7 +2050,8 @@ class DbsctrctlTest(unittest.TestCase):
             "--risk", "routine", "--delivery-intent", "local", "--plan", "-", ok=False,
             input_text=json.dumps(plan),
         )
-        self.assertIn("only profile, gates, optional graphify and evidence_policy", result.stderr)
+        self.assertIn("only profile, gates, optional graphify, tree_proof and evidence_policy", result.stderr)
+        self.assertFalse(self.record_path().exists())
 
     def test_graphify_selection_binds_managed_adapter_and_only_tightens(self):
         self.prepare_native_checkout()
