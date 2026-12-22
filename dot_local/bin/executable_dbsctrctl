@@ -8722,10 +8722,13 @@ def changelog_file(root, record, name):
     safe_paths(root, [name])
 
 
-def require_changelog_change(root, record, name, tip, *, candidate=False, incoming=None):
+def require_changelog_change(root, record, name, tip, *, candidate=False, incoming=None, acceptance_head=None):
     """A surviving blob must come from a Gate Commit, never an import or a merge parent."""
     changelog_path(record, name)
-    _, blob = initiative_section_blob(root, tip, name)
+    mode, blob = initiative_section_blob(root, tip, name)
+    if (acceptance_head is not None and acceptance_head != tip
+            and initiative_section_blob(root, acceptance_head, name) != (mode, blob)):
+        fail("accepted checkout changes the reviewed CHANGELOG")
     baseline = record["git"]["head"]
 
     def at(revision):
@@ -31164,8 +31167,11 @@ def completion_structural_report(root, record, selected, expected_head, report):
     check("evidence", "artifact_reviews_incomplete", lambda: completion_artifact_check(record))
     changed = set(lineage_git(root, "diff", "--no-renames", "--name-only", "-z",
                               baseline["head"], head).split("\0")) - {""}
+    # A landing merge has the PR source as its second parent. Infer incoming
+    # target changes only from the source history, then check the landed entry.
     check("evidence", "reviewed_changelog_not_committed", lambda: require_changelog_change(
-        root, record, record["artifact_reviews"]["CHANGELOG"].get("path"), head))
+        root, record, record["artifact_reviews"]["CHANGELOG"].get("path"),
+        lineage_oid(selected[-1][1]), acceptance_head=head))
     for name in ("authority", "source", "evidence"):
         if stages[name]["status"] != "blocked":
             stages[name]["status"] = "passed"

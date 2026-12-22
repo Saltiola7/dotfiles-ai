@@ -529,6 +529,10 @@ def test_schema6_amendment_keeps_local_identity_without_provider_calls(cycle, ca
     (cycle.root / relative).write_bytes(manifest.read_bytes())
     (cycle.root / changelog).write_bytes((source / changelog).read_bytes())
     paths = [relative, changelog]
+    # Review the pending entry before deliberately omitting its Gate Commit.
+    assert cycle.invoke("review-artifact", "CHANGELOG", "--result", "changed", "--reason", "fixture review",
+                        "--path", changelog) == 0
+    capsys.readouterr()
     if closure_state == "missing_checkpoint":
         # Even an exactly matching tree is not a recorded nonempty-gate checkpoint.
         git(cycle.root, "add", *paths)
@@ -561,9 +565,6 @@ def test_schema6_amendment_keeps_local_identity_without_provider_calls(cycle, ca
     for artifact in ("README", "BACKLOG"):
         assert cycle.invoke("review-artifact", artifact, "--result", "unchanged", "--reason", "fixture review") == 0
         capsys.readouterr()
-    assert cycle.invoke("review-artifact", "CHANGELOG", "--result", "changed", "--reason", "fixture review",
-                        "--path", changelog) == 0
-    capsys.readouterr()
     before_completion = cycle.path.read_bytes()
     if closure_state == "checkpoint":
         assert cycle.invoke("complete-local") == 0
@@ -575,7 +576,7 @@ def test_schema6_amendment_keeps_local_identity_without_provider_calls(cycle, ca
         assert cycle.path.read_bytes() == completed
     else:
         assert cycle.invoke("complete-local") == 1
-        capsys.readouterr()
+        assert "effective Initiative authority needs its exact Gate Commit closure at HEAD" in capsys.readouterr().err
         assert cycle.path.read_bytes() == before_completion
 
 
