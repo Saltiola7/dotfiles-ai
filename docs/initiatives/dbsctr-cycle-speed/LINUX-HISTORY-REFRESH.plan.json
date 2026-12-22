@@ -1,0 +1,17 @@
+{
+  "profile": "docs/specs/dotfiles_ai_distribution/PROFILE.md",
+  "completion": {"schema_version": 1, "contract": "verified_merge"},
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {"applicability": "not_applicable", "reason": "The distribution source draft publishes no separately versioned artifact."},
+    "deploy": {"applicability": "not_applicable", "reason": "Installing and enabling the user timer require separate host approval."},
+    "operate": {"applicability": "not_applicable", "reason": "Source validation uses rendered units and disposable fixtures; no live refresh runs in this cycle."},
+    "maintain_retire": {"applicability": "required"}
+  }
+}

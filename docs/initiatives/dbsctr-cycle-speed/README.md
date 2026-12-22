@@ -40,6 +40,28 @@ Initiative the same freeze is `INT-103`; the historical manifest entry
 `INT-066` retains its original paired-measurement meaning. Never change
 `agent`, `model` or provider routing defaults anywhere in this repository.
 
+## Cycle and CI audit follow-up
+
+PR #515 landed in `e38cccb8780f75215ec931a942b5e9ef581eef43` and
+completed with a verified merge. Its source delivery is a prerequisite; it
+does not qualify a live refresh or native attribution on every consumer.
+The [serial handoff](SERIAL-DELIVERY.md#cycle-and-ci-audit-follow-up) and
+manifest own the order and launch stops:
+
+| Owner | Bounded outcome and authority |
+|---|---|
+| Distribution | [Linux user History refresh](../../specs/dotfiles_ai_distribution/features/history-projection-refresh-systemd.md): first source slice, extending PR #148 without changing its macOS job. |
+| Lifecycle | [Merge Queue receipt correspondence](../../specs/dbsctr_v3_lifecycle/features/merge-queue-delivery-correspondence.md): native contribution proof before attribution, without taking over moving-base work or granting retirement. |
+| OpenCode control plane, then lifecycle | [Native runtime attribution](../../specs/opencode_control_plane/features/native-cycle-runtime-attribution.md), then [remote validate-once and bounded repair guidance](../../specs/dbsctr_v3_lifecycle/features/remote-validate-once-repair-loop.md). Consumer producer and repair ownership remain with their original owners. |
+| Lifecycle with independent enrollment owners | [Non-sudo tree-proof enrollment](../../specs/dbsctr_v3_lifecycle/features/tree-proof-enrollment-evolution.md): preserve independent trust and exact launch binding across controlled profile evolution. |
+
+**Text Equivalent.** One primary moves through the Linux scheduler, queue
+proof, native adapter, validation guidance and enrollment in that order.
+Only the first slice has specification readiness. Later candidate plans are
+planning metadata, and their feature drafts stay with their later owners.
+An audit baseline cannot qualify native authority, resident software, or a
+future merge. Routing neutrality (`INT-103`) applies throughout.
+
 ## Evidence on a settled candidate
 
 `CYCLE-SPEED-001` delivered one independent `dbsctr_v3_lifecycle` source

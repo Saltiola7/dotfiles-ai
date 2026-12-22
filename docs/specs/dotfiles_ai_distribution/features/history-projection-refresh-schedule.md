@@ -7,6 +7,10 @@ single-flight execution, resource policy, logs, disablement, and rollback. The
 lifecycle context owns `history-source-index-refresh`, snapshot correctness,
 privacy, sidecar schema, activation, and status semantics.
 
+The [Linux systemd user follow-up](history-projection-refresh-systemd.md)
+defines a separate default-off source slice. The launchd behavior and host
+enablement described below remain authoritative for macOS.
+
 ## Behavior
 
 **Scenario: Refresh without operator prompting**

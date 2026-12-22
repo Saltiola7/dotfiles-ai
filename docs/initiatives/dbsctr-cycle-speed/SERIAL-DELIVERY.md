@@ -79,6 +79,31 @@ the PR closed with its branch and Cycle Record preserved. The operator chose ful
 production retirement instead of remediation. DKS optimization, privacy,
 recovery, and value-gate slices remain blocked until controlled re-enable.
 
+## Cycle and CI audit follow-up
+
+This follow-up starts from verified source deliveries #513–#515 and the
+delivered scheduler. It neither changes the original twelve-unit order nor
+advances destructive DKS work. It has one writer, no parallel implementation,
+and no worker or child session. The operator's `INT-066` routing freeze is
+manifest `INT-103`; the historical `INT-066` paired-measurement entry stays
+unchanged.
+
+| Order | Slice | Promotion constraint |
+|---|---|---|
+| 1 | `linux-history-refresh` | Source-only distribution draft on the approved base. Existing Linux state, product profile and schedule semantics apply. Await exact launch approval. |
+| 2 | `merge-queue-delivery-receipts` | After verified first-slice delivery, reconcile overlapping moving-base and target-turn ownership. Require authenticated PR-specific native queue observations; otherwise keep blocked. |
+| 3 | `opencode-runtime-adapter` | Preserve its historical serial dependencies and predecessors; require an authoritative native lifecycle event and ownership contract before promotion. No implicit event attribution or activation. |
+| 4 | `remote-validate-once` | After adapter delivery; retain supervised, durable per-attempt approval and stop rules, required consumer checks and producer ownership. Unattended repair remains deferred. |
+| 5 | `tree-proof-enrollment-evolution` | After guidance delivery; qualify independent enrollment and profile-policy evolution before any new admission. |
+
+**Text Equivalent.** Only the Linux slice can proceed to preflight now.
+The later Markdown features are explicitly deferred in its import receipt;
+later applicability plans may travel as Initiative metadata but grant no
+authority. Every subsequent receipt needs fresh source, prerequisites, and
+approval. Preserve neighboring checkouts, required failure evidence and all
+existing owners. Host installation, enabling the timer, live refresh and
+consumer enrollment remain independent approval boundaries.
+
 ## Retirement Scope Correction
 
 State-retirement readiness was reopened after the PM baseline helper was found
