@@ -109,7 +109,18 @@
     {"id": "INT-102", "kind": "requirement", "text": "Check the report-only budget failure in run 50944554297 against the next PR head. Distinguish affected work, comparison availability and required failures; do not trigger repeat validation or grant credit for unfinished work.", "disposition": "ready", "artifacts": ["docs/initiatives/dbsctr-cycle-speed/SHADOW-BUDGET.md"]},
     {"id": "INT-103", "kind": "non-goal", "text": "Do not change any agent, model or provider routing defaults anywhere in Saltiola7/dotfiles-ai. Preserve company-, provider- and model-neutral defaults.", "disposition": "ready", "artifacts": ["docs/initiatives/dbsctr-cycle-speed/README.md", "docs/specs/dbsctr_v3_lifecycle/features/evidence-cycle-speed.md"]},
     {"id": "INT-104", "kind": "constraint", "text": "Serialize target refresh and delivery. Preserve branches and evidence; pause affected work for failures, material overlap or production risk. Keep installation, consumer CI, activation and protected merge separately authorized.", "disposition": "ready", "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/evidence-cycle-speed.md"]},
-    {"id": "INT-105", "kind": "idea", "text": "Distribution can separately qualify the exact hosted workflow revision and evaluate explicit deferral of duplicate full validation without losing failure or unavailable signals.", "disposition": "deferred", "artifacts": ["docs/initiatives/dbsctr-cycle-speed/SHADOW-BUDGET.md"]}
+    {"id": "INT-105", "kind": "idea", "text": "Distribution can separately qualify the exact hosted workflow revision and evaluate explicit deferral of duplicate full validation without losing failure or unavailable signals.", "disposition": "deferred", "artifacts": ["docs/initiatives/dbsctr-cycle-speed/SHADOW-BUDGET.md"]},
+    {"id": "INT-106", "kind": "decision", "text": "One lifecycle primary delivers cycle and swarm telemetry and V2 projections serially after PR #514. Preserve adjacent owners, installation boundaries and the operator's routing freeze under INT-103.", "disposition": "ready", "artifacts": ["docs/initiatives/dbsctr-cycle-speed/README.md", "docs/initiatives/dbsctr-cycle-speed/TELEMETRY.plan.json"]},
+    {"id": "INT-107", "kind": "requirement", "text": "Measure begin_ms, implementation_ms, gate_evidence_ms, gate_commit_ms, remote_proof_ms and delivery_ms as disjoint wall time per cycle. Include real attempts, count overlaps once and preserve calendar elapsed separately.", "disposition": "ready", "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/cycle-swarm-telemetry.md"]},
+    {"id": "INT-108", "kind": "decision", "text": "The Build primary marks continuous work and explicit pauses, the helper timestamps operations, and only a fully reconciled new timeline qualifies. The primary handles accounting after exact approval without operator terminal steps or an elapsed approval deadline.", "disposition": "ready", "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/cycle-swarm-telemetry.md"]},
+    {"id": "INT-109", "kind": "risk", "text": "Preserve unavailable native identity, legacy evidence, historical readers, pointer isolation and quiet completion. Missing evidence, dropped events, crashes, wait conflicts or ambiguous assignment cannot earn timing credit.", "disposition": "ready", "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/cycle-swarm-telemetry.md"]},
+    {"id": "INT-110", "kind": "requirement", "text": "Bind a closed reason to each persisted gate failure, downstream reopening and remediation increment. Reconcile every histogram to the original counter, including unavailable causes, without changing gate policy.", "disposition": "ready", "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/cycle-swarm-telemetry.md", "docs/specs/dbsctr_v3_lifecycle/features/gate-evidence-invalidation.md"]},
+    {"id": "INT-111", "kind": "decision", "text": "Keep the default schema-1 report. Select schema 2 explicitly for phase p50 and p90, denominators, quality histograms, proof coverage and verified merge latency. Both versions use the corrected runtime decision.", "disposition": "ready", "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/cycle-performance-v2.schema.json", "docs/specs/dbsctr_v3_lifecycle/features/cycle-swarm-telemetry.md"]},
+    {"id": "INT-112", "kind": "requirement", "text": "Allow explicit selection of a bounded cohort by public publication identity, including one public slice. Emit only aggregate facts so consumers can match public CI independently without private ledger access.", "disposition": "ready", "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/cycle-swarm-telemetry.md"]},
+    {"id": "INT-113", "kind": "constraint", "text": "Exclude raw argv, all paths, prompts, transcripts, content, credentials, account identities and raw errors from new telemetry. Keep joins private. No automatic publication, routing change, worker launch, live refresh or activation.", "disposition": "ready", "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/cycle-swarm-telemetry.md", "docs/specs/dbsctr_v3_lifecycle/features/history-v2-projection.md"]},
+    {"id": "INT-114", "kind": "requirement", "text": "Restore V2 live History and asynchronous body-free projection support for History and Incident in primary and linked checkouts. Cover inline and split parts, V1 compatibility and exact mixed-source conversion checks.", "disposition": "ready", "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/history-v2-projection.md"]},
+    {"id": "INT-115", "kind": "risk", "text": "Preserve fail-closed redaction, typed source and index absence, stable pagination, privacy invalidation and safe rollback. Verify unsafe output and malformed sources cannot yield successful partial data.", "disposition": "ready", "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/history-v2-projection.md"]},
+    {"id": "INT-116", "kind": "requirement", "text": "Follow verified OpenCode V2 transcript fork lineage from source to copy for exclusions and explicit forgetting. A fork link alone never widens forgetting upstream. Fail closed on unverifiable lineage and keep ready summaries body-free.", "disposition": "ready", "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/history-v2-projection.md"]}
   ],
   "contexts": [
     {"id": "dbsctr_v3_lifecycle", "repository": "Saltiola7/dotfiles-ai", "status": "delivered", "depends_on": []},
@@ -120,9 +131,39 @@
   ],
   "slices": [
     {
-      "id": "evidence-cycle-speed",
+      "id": "cycle-swarm-telemetry",
       "context": "dbsctr_v3_lifecycle",
       "state": "ready",
+      "execution_owner": "build",
+      "requirements": [
+        "INT-001", "INT-002", "INT-003", "INT-005", "INT-007", "INT-008", "INT-010", "INT-012",
+        "INT-014", "INT-022", "INT-029", "INT-030", "INT-033", "INT-041", "INT-042", "INT-043",
+        "INT-045", "INT-074", "INT-075", "INT-101", "INT-103", "INT-104", "INT-106", "INT-107",
+        "INT-108", "INT-109", "INT-110", "INT-111", "INT-112", "INT-113", "INT-114", "INT-115", "INT-116"
+      ],
+      "depends_on": ["evidence-cycle-speed", "lifecycle-runtime-summary", "performance-audit-workflow", "history-incident-query-core", "historical-reporting-repair"],
+      "artifacts": [
+        "docs/initiatives/dbsctr-cycle-speed/README.md",
+        "docs/initiatives/dbsctr-cycle-speed/TELEMETRY.plan.json",
+        "docs/initiatives/dbsctr-swarm-validation/TREE-PROOF.md",
+        "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
+        "docs/specs/dbsctr_v3_lifecycle/README.md",
+        "docs/specs/dbsctr_v3_lifecycle/features/cycle-performance.md",
+        "docs/specs/dbsctr_v3_lifecycle/features/cycle-performance-v2.schema.json",
+        "docs/specs/dbsctr_v3_lifecycle/features/cycle-swarm-telemetry.md",
+        "docs/specs/dbsctr_v3_lifecycle/features/historical-reporting-repair.md",
+        "docs/specs/dbsctr_v3_lifecycle/features/history-incident-query-performance.md",
+        "docs/specs/dbsctr_v3_lifecycle/features/history-incident-query-performance.schemas.json",
+        "docs/specs/dbsctr_v3_lifecycle/features/history-v2-projection.md",
+        "docs/specs/dbsctr_v3_lifecycle/features/opencode-v2-native-authority.md",
+        "docs/specs/dbsctr_v3_lifecycle/features/workflow-regression-feedback.md"
+      ],
+      "release_group": "telemetry-source"
+    },
+    {
+      "id": "evidence-cycle-speed",
+      "context": "dbsctr_v3_lifecycle",
+      "state": "delivered",
       "execution_owner": "build",
       "requirements": ["INT-005", "INT-007", "INT-020", "INT-096", "INT-097", "INT-098", "INT-099", "INT-100", "INT-101", "INT-102", "INT-103", "INT-104"],
       "depends_on": [],
@@ -166,7 +207,8 @@
     {"id": "python-snapshot-memory-baseline", "context": "continuous_validation", "state": "captured", "requirements": ["INT-080", "INT-081", "INT-082", "INT-083", "INT-087", "INT-088", "INT-089", "INT-090", "INT-091", "INT-092", "INT-093", "INT-094", "INT-095", "INT-086"], "depends_on": ["python-cli-baseline"], "artifacts": ["docs/specs/continuous_validation/features/snapshot-performance-baseline.md", "docs/specs/continuous_validation/README.md", "docs/initiatives/dbsctr-cycle-speed/SNAPSHOT-BASELINE.plan.json", "docs/initiatives/dbsctr-cycle-speed/PYTHON-BASELINES.md"], "execution_owner": "build", "release_group": "python-baselines"}
   ],
   "release_groups": [
-    {"id": "evidence-source", "members": ["evidence-cycle-speed"], "state": "ready"},
+    {"id": "telemetry-source", "members": ["cycle-swarm-telemetry"], "state": "ready"},
+    {"id": "evidence-source", "members": ["evidence-cycle-speed"], "state": "delivered"},
     {"id": "measurement-foundation", "members": ["lifecycle-runtime-summary", "opencode-runtime-adapter", "federated-cycle-trends"], "state": "planning"},
     {"id": "audit-foundation", "members": ["performance-audit-workflow"], "state": "delivered"},
     {"id": "audit-improvement", "members": ["performance-audit-v2"], "state": "planning"},

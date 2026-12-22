@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DBSCTR source-local cycle performance, version 2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "selection", "filters", "counts", "coverage_basis_points",
+    "autonomous_runtime_ms", "calendar_elapsed_ms", "phases", "quality",
+    "reasons", "proof", "merge_latency_ms"
+  ],
+  "properties": {
+    "schema_version": {"const": 2},
+    "selection": {"enum": ["retained", "public_cohort"]},
+    "filters": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 4,
+      "items": {"enum": ["context", "delivery_intent", "method_revision", "risk"]}
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["completed", "complete", "partial", "unavailable"],
+      "properties": {
+        "completed": {"$ref": "#/$defs/count"},
+        "complete": {"$ref": "#/$defs/count"},
+        "partial": {"$ref": "#/$defs/count"},
+        "unavailable": {"$ref": "#/$defs/count"}
+      }
+    },
+    "coverage_basis_points": {"type": "integer", "minimum": 0, "maximum": 10000},
+    "autonomous_runtime_ms": {"$ref": "#/$defs/summary"},
+    "calendar_elapsed_ms": {"$ref": "#/$defs/summary"},
+    "phases": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["begin_ms", "implementation_ms", "gate_evidence_ms", "gate_commit_ms", "remote_proof_ms", "delivery_ms"],
+      "properties": {
+        "begin_ms": {"$ref": "#/$defs/distribution"},
+        "implementation_ms": {"$ref": "#/$defs/distribution"},
+        "gate_evidence_ms": {"$ref": "#/$defs/distribution"},
+        "gate_commit_ms": {"$ref": "#/$defs/distribution"},
+        "remote_proof_ms": {"$ref": "#/$defs/distribution"},
+        "delivery_ms": {"$ref": "#/$defs/distribution"}
+      }
+    },
+    "quality": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["gate_failures", "gate_reopenings", "remediation_rounds"],
+      "properties": {
+        "gate_failures": {"$ref": "#/$defs/count"},
+        "gate_reopenings": {"$ref": "#/$defs/count"},
+        "remediation_rounds": {"$ref": "#/$defs/count"}
+      }
+    },
+    "reasons": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["gate_failures", "gate_reopenings", "remediation_rounds"],
+      "properties": {
+        "gate_failures": {
+          "type": "object",
+          "required": [
+            "validator_failed", "candidate_modified", "timeout", "output_limit", "program_unavailable",
+            "input_drift", "evidence_unavailable", "recorded_failure", "recorded_unavailable", "unavailable"
+          ],
+          "maxProperties": 10,
+          "additionalProperties": {"$ref": "#/$defs/count"}
+        },
+        "gate_reopenings": {
+          "type": "object",
+          "required": [
+            "upstream_failed", "upstream_unavailable", "upstream_pending", "exception_removed",
+            "applicability_tightened", "plan_tightened", "unavailable"
+          ],
+          "maxProperties": 7,
+          "additionalProperties": {"$ref": "#/$defs/count"}
+        },
+        "remediation_rounds": {
+          "type": "object",
+          "required": ["passed_after_failure", "passed_after_unavailable", "unavailable"],
+          "maxProperties": 3,
+          "additionalProperties": {"$ref": "#/$defs/count"}
+        }
+      }
+    },
+    "proof": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["verified", "not_enrolled", "unavailable"],
+      "properties": {
+        "verified": {"$ref": "#/$defs/count"},
+        "not_enrolled": {"$ref": "#/$defs/count"},
+        "unavailable": {"$ref": "#/$defs/count"}
+      }
+    },
+    "merge_latency_ms": {"$ref": "#/$defs/distribution"}
+  },
+  "$defs": {
+    "count": {"type": "integer", "minimum": 0, "maximum": 9223372036854775807},
+    "value": {"oneOf": [{"$ref": "#/$defs/count"}, {"const": "unavailable"}]},
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mean", "p50", "p90"],
+      "properties": {
+        "mean": {"$ref": "#/$defs/value"},
+        "p50": {"$ref": "#/$defs/value"},
+        "p90": {"$ref": "#/$defs/value"}
+      }
+    },
+    "distribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["available", "partial", "unavailable", "not_applicable", "p50", "p90"],
+      "properties": {
+        "available": {"$ref": "#/$defs/count"},
+        "partial": {"$ref": "#/$defs/count"},
+        "unavailable": {"$ref": "#/$defs/count"},
+        "not_applicable": {"$ref": "#/$defs/count"},
+        "p50": {"$ref": "#/$defs/value"},
+        "p90": {"$ref": "#/$defs/value"}
+      },
+      "if": {"properties": {"available": {"const": 0}}},
+      "then": {"properties": {"p50": {"const": "unavailable"}, "p90": {"const": "unavailable"}}},
+      "else": {"properties": {"p50": {"$ref": "#/$defs/count"}, "p90": {"$ref": "#/$defs/count"}}}
+    }
+  }
+}

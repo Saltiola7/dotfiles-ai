@@ -18,15 +18,39 @@ routing and runtime to off, then a separately confirmed cycle irreversibly remov
 proven DKS state. DKS source and lifecycle history remain for a future controlled
 environment that requires new Discovery and approval.
 
+## End-to-end cycle and swarm telemetry
+
+`CYCLE-TELEMETRY-001` extends the existing lifecycle measurement and History
+contracts after PR #514. One lifecycle primary owns the [timeline, gate
+reasons and public comparison](../../specs/dbsctr_v3_lifecycle/features/cycle-swarm-telemetry.md)
+and [V2 History and Incident projections](../../specs/dbsctr_v3_lifecycle/features/history-v2-projection.md).
+The [plan](TELEMETRY.plan.json) covers one critical-risk source draft.
+Discovery and implementation stay serial. The adapter, federation, runtime
+deadline, refresh schedule and concurrency slices keep their existing owners
+and order. This work launches no worker or managed service.
+
+The primary marks work and pauses. The helper times commands and reconciles
+the timeline. Default schema 1 stays compatible. The [opt-in schema 2](../../specs/dbsctr_v3_lifecycle/features/cycle-performance-v2.schema.json)
+adds phase distributions and reason histograms. An explicitly selected
+public cohort can contain one slice. A consumer needs only the aggregate
+and its own public CI evidence. Private records remain local.
+
+The operator's routing constraint `INT-066` applies in full. In this
+Initiative the same freeze is `INT-103`; the historical manifest entry
+`INT-066` retains its original paired-measurement meaning. Never change
+`agent`, `model` or provider routing defaults anywhere in this repository.
+
 ## Evidence on a settled candidate
 
-`CYCLE-SPEED-001` proposes one independent `dbsctr_v3_lifecycle` source
+`CYCLE-SPEED-001` delivered one independent `dbsctr_v3_lifecycle` source
 slice after PR #513. The [evidence contract](../../specs/dbsctr_v3_lifecycle/features/evidence-cycle-speed.md)
 and [applicability plan](EVIDENCE.plan.json) cover Python bytecode in the
 isolated checkout, Gate Commit ordering and how to handle a partial
 [hosted shadow result](SHADOW-BUDGET.md). One primary owns the CLI and
 guidance. Existing serial work, validation reuse rules and context ownership
 stay in place. The shadow investigation grants no CI configuration rights.
+PR #514 merged at `cbd6e47f7161cdcbafe295added52b7bb801a4a4` with verified
+completion. Installed qualification remains separate.
 
 **Hard non-goal:** change no `agent`, `model` or provider routing default
 anywhere in `Saltiola7/dotfiles-ai`. Keep defaults neutral across companies,
@@ -109,6 +133,7 @@ sequence and its approval boundaries remain unchanged.
 
 | Slice | Execution owner | Outcome | Depends on |
 |---|---|---|---|
+| `cycle-swarm-telemetry` | `build` | Reconciled timing, quality reasons, opt-in reporting and V2 projection compatibility | `evidence-cycle-speed`, `lifecycle-runtime-summary`, `performance-audit-workflow`, `history-incident-query-core`, `historical-reporting-repair` |
 | `evidence-cycle-speed` | `build` | Prevent avoidable candidate mutation and repeat validation while preserving every gate and reporting partial checks accurately | Existing isolation and evidence contracts on the merged base |
 | `python-cli-baseline` | `build` | Opt-in common evidence/CLI benchmark tooling | `performance-audit-workflow` |
 | `python-ci-baseline` | `build` | Retained-CI duration and identity analysis; no workflow changes | `python-cli-baseline` |
@@ -269,6 +294,11 @@ of DKS. History and Incident recovery no longer depend on DKS runtime recovery;
 they retain independent bounded subprocess and privacy contracts.
 
 ## Visual Evidence
+
+For `cycle-swarm-telemetry`, boundary, interaction, state, data/trust,
+schema and dependency/deployment are required: the two linked lifecycle
+contracts own the decision tables, Text Equivalents and update triggers.
+Quantitative is not_applicable: no comparable improvement has been measured.
 
 For `evidence-cycle-speed`, boundary, interaction, state, data/trust and
 dependency/deployment are required: see the [lifecycle contract](../../specs/dbsctr_v3_lifecycle/features/evidence-cycle-speed.md)

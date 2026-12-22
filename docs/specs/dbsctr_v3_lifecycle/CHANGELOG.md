@@ -1,5 +1,27 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## CYCLE-TELEMETRY-001 — Report cycle timing and OpenCode V2 History
+
+Added explicit cycle activity and pause boundaries, reconciliation against
+private operation evidence, and aggregate gate-reason reporting. Schema 1
+remains the default. Opt in to schema 2 to select public comparison cohorts
+by pull request and exact publication head. Incomplete evidence earns no
+new timing credit, and existing samples are not backfilled.
+
+V2 History supports bounded live detail, while aggregate History and Incident
+read the existing asynchronous projection without reading native message or
+part payload columns. Independent review found gaps in retained History
+privacy, source drift handling and timing reconciliation. Regression fixtures
+cover late forks of forgotten sessions, rollback on lineage drift, malformed
+off-page parts, lock contention, exact evidence matching and optional timing
+failures. Live qualification remains separate from this source change.
+
+To roll back, stop new capture, retain a compatible reader, and revert the
+helper, instruction changes and benchmark fingerprint together. Preserve the
+private ledger, tombstones, failed evidence and existing receipts. Older
+readers continue to read their original relations; unsupported V2 projections
+remain unavailable. Do not replay completed accounting.
+
 ## CYCLE-SPEED-001 — Keep imports clean and finish evidence once
 
 `bc59e8de` imported the evidence contract. `ffd996a1` documents interpreter
