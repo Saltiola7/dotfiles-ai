@@ -4191,6 +4191,86 @@ class DbsctrctlTest(unittest.TestCase):
         )
         self.assertIn("docs/specs/test/CHANGELOG.md", result.stderr)
 
+    def test_cycle_fragment_review_before_commit_and_publication(self):
+        self.start_remote_cycle()
+        self.review_artifacts()
+        fragment = "docs/specs/test/changelog.d/cycle-1.md"
+        (self.repo / fragment).parent.mkdir()
+        (self.repo / fragment).write_text("Cycle result and evidence.\n")
+        review = ["review-artifact", "CHANGELOG", "--result", "changed", "--reason", "entry", "--path"]
+        for bad in ("cycle-2.md", "CYCLE-1.md", "./cycle-1.md", "../changelog.d/cycle-1.md"):
+            run(self.repo, *review, "docs/specs/test/changelog.d/" + bad, ok=False)
+        run(self.repo, *review, fragment)
+        self.record_gate("domain", paths=(fragment,))
+        run(self.repo, "gate-commit", "--message", "entry", "--gates", "domain", "--paths", fragment)
+        self.pass_gates()
+        run(self.repo, "final-push")
+        record = json.loads(self.record_path().read_text())
+        self.assertEqual(record["artifact_reviews"]["CHANGELOG"]["path"], fragment)
+        self.assertEqual(record["state"], "completed")
+
+    def test_selected_changelog_cannot_be_reverted_at_gate_commit(self):
+        self.start()
+        entry = "docs/specs/test/CHANGELOG.md"
+        (self.repo / entry).write_text("cycle change\n")
+        self.record_gate("domain", paths=(entry,))
+        commit = ["gate-commit", "--message", "entry", "--gates", "domain", "--paths", entry]
+        run(self.repo, *commit)
+        run(self.repo, "review-artifact", "CHANGELOG", "--result", "changed",
+            "--reason", "entry", "--path", entry)
+        before = self.record_path().read_bytes()
+        (self.repo / entry).write_text("base\n")
+        self.record_gate("domain", paths=(entry,))
+        self.assertIn("CHANGELOG", run(self.repo, *commit, ok=False).stderr)
+        self.assertEqual(json.loads(before)["commits"], json.loads(self.record_path().read_bytes())["commits"])
+
+    def test_changelog_review_refuses_missing_and_symlinked_files(self):
+        self.start()
+        entry = "docs/specs/test/CHANGELOG.md"
+        (self.repo / entry).unlink()
+        review = ["review-artifact", "CHANGELOG", "--result", "changed", "--reason", "entry", "--path", entry]
+        run(self.repo, *review, ok=False)
+        (self.repo / entry).symlink_to("README.md")
+        run(self.repo, *review, ok=False)
+        (self.repo / "docs/specs/test/changelog.d").symlink_to(".", target_is_directory=True)
+        (self.repo / "docs/specs/test/cycle-1.md").write_text("aliased\n")
+        run(self.repo, *review[:-1], "docs/specs/test/changelog.d/cycle-1.md", ok=False)
+
+    def test_changed_changelog_index_cannot_be_silently_replaced(self):
+        self.start()
+        path = "docs/specs/test/CHANGELOG.md"
+        review = ["review-artifact", "CHANGELOG", "--result", "changed", "--reason", "entry", "--path", path]
+        run(self.repo, *review, ok=False)
+        (self.repo / path).write_text("staged entry\n")
+        subprocess.run(["git", "add", path], cwd=self.repo, check=True)
+        (self.repo / path).write_text("unstaged entry\n")
+        run(self.repo, *review)
+        self.record_gate("domain", paths=(path,))
+        before = subprocess.check_output(["git", "write-tree"], cwd=self.repo)
+        result = run(self.repo, "gate-commit", "--message", "fixture", "--gates", "domain", "--paths", path,
+                     ok=False)
+        self.assertIn("staged CHANGELOG", result.stderr)
+        self.assertEqual(before, subprocess.check_output(["git", "write-tree"], cwd=self.repo))
+
+    def test_reconciliation_cannot_credit_an_incoming_only_changelog(self):
+        other = self.start_remote_cycle()
+        name = "docs/specs/test/CHANGELOG.md"
+        (self.repo / "tracked.txt").write_text("owned change\n")
+        self.record_gate("domain", paths=("tracked.txt",))
+        run(self.repo, "gate-commit", "--message", "owned change", "--gates", "domain", "--paths", "tracked.txt")
+        for gate in ("behavior", "spec", "contract", "test_driven_implementation", "refactor"):
+            self.record_gate(gate)
+        (other / name).write_text("another cycle\n")
+        subprocess.run(["git", "commit", "-am", "another cycle"], cwd=other, check=True, capture_output=True)
+        subprocess.run(["git", "push"], cwd=other, check=True, capture_output=True)
+        run(self.repo, "reconcile-target", "--mode", "prepare", "--json")
+        run(self.repo, "review-artifact", "CHANGELOG", "--result", "changed", "--reason", "entry", "--path", name)
+        self.record_gate("review_integrate", paths=(name,))
+        rejected = run(self.repo, "gate-commit", "--message", "integrate", "--gates", "review_integrate",
+                       "--paths", name, ok=False)
+        self.assertIn("incoming target", rejected.stderr)
+        self.assertTrue((self.git_admin / "MERGE_HEAD").exists())
+
     def test_final_push_refuses_no_upstream(self):
         self.start()
         self.review_artifacts()

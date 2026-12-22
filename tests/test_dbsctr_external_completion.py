@@ -101,6 +101,9 @@ def cycle(monkeypatch, request, capsys):
     loader.exec_module(core)
     core.git(fixture.repo, "branch", "-m", "main")
     selection = getattr(request, "param", None)
+    configure_proof = selection if callable(selection) else None
+    if configure_proof:
+        selection = "merge"
     initiative = selection in {"initiative", "merge"}
     if initiative:
         manifest = harness.initiative_manifest()
@@ -142,6 +145,8 @@ def cycle(monkeypatch, request, capsys):
         # The approved plan binds completion at verified merge; nothing else differs.
         plan_path.write_text(json.dumps({**json.loads(plan_path.read_text()),
             "completion": {"schema_version": 1, "contract": "verified_merge"}}))
+    if configure_proof:
+        configure_proof(core, root, plan_path, monkeypatch)
     argv = [
         "begin" if initiative else "start", "--cycle-id", "cycle-1", "--context", "test", "--risk", "routine",
         "--delivery-intent", "draft_pr", "--plan", str(plan_path),
@@ -178,6 +183,7 @@ def cycle(monkeypatch, request, capsys):
     def forbidden(*_args, **_kwargs):
         raise AssertionError("External completion invoked a delivery or cleanup operation")
 
+    deliver = core.deliver_draft_pr
     for name in ("push_github_branch", "deliver_draft_pr", "sync_source_checkout", "workflow_flush"):
         monkeypatch.setattr(core, name, forbidden)
     monkeypatch.setattr(core, "workflow_operation_start", lambda *_args: None)
@@ -189,7 +195,7 @@ def cycle(monkeypatch, request, capsys):
 
     capsys.readouterr()
     return SimpleNamespace(core=core, fixture=fixture, root=root, path=fixture.record_path(),
-                           base=base, invoke=invoke)
+                           base=base, invoke=invoke, deliver=deliver)
 
 
 def record_evidence(cycle, gate, *, paths=(), code=0):

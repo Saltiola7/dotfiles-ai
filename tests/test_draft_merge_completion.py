@@ -13,13 +13,14 @@ import os
 from pathlib import Path
 import stat
 import sys
+from types import SimpleNamespace
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "private_dot_config/dotfiles-ai"))
 from integration_coordinator import core as coordinator  # noqa: E402
-from integration_coordinator import lifecycle, runtime  # noqa: E402
+from integration_coordinator import lifecycle, runtime, tree_proof  # noqa: E402
 from integration_coordinator.client import Status, VerifiedOutcome  # noqa: E402
 from integration_coordinator.gitproof import GitObjects, ProofPort  # noqa: E402
 
@@ -63,6 +64,399 @@ def amend(ws, capsys):
 
 
 bound = pytest.mark.parametrize("cycle", ["merge"], indirect=True)
+
+
+def configure_tree_proof(core, root, plan_path, monkeypatch, *, repository=external.REPOSITORY):
+    """Independent installer and native result stand-in. No credential or production enrollment."""
+    verifier = plan_path.parent / "verifier"
+    verifier.write_text(f"""#!{sys.executable} -I
+import hashlib, json, os, sys
+from pathlib import Path
+assert sys.argv[1:] == ["verify"]
+assert not set(os.environ).intersection({{"GH_TOKEN", "HOME", "PYTHONPATH", "GITHUB_TOKEN"}})
+assert Path.cwd() == Path("/")
+request = sys.stdin.buffer.read()
+assert set(json.loads(request)) == {{"schema_version", "repository", "profile_blob", "tree_sha",
+                                    "authority_id", "check_plan_digest"}}
+result = json.loads(Path(__file__).resolve().with_name("result").read_bytes())
+result.setdefault("request_digest", hashlib.sha256(request).hexdigest())
+print(json.dumps(result))
+""")
+    verifier.chmod(0o700)
+    policy = plan_path.parent / "tree-proof.json"
+    plan = json.loads(plan_path.read_text())
+    plan["tree_proof"] = {"schema_version": 1, "authority_id": "dagger", "check_plan_digest": "1" * 64}
+    plan_path.write_text(json.dumps(plan))
+    profile = plan["profile"]
+    policy.write_text(json.dumps({"schema_version": 1, "profiles": [{
+        "repository": repository, "profile": profile,
+        "profile_blob": real("rev-parse", "HEAD:" + profile, cwd=root),
+        "authority_id": "dagger", "check_plan_digest": "1" * 64, "verifier": str(verifier),
+        "verifier_sha256": hashlib.sha256(verifier.read_bytes()).hexdigest(), "verifier_version": "1.2",
+        "producer": "fixture", "environment_digest": "2" * 64, "toolchain_digest": "3" * 64,
+        "checks": ["tests", "coverage", "typing", "partition-2"]}]}))
+    monkeypatch.setattr(core, "TREE_PROOF_POLICY", policy, raising=False)
+    monkeypatch.setattr(core, "TREE_PROOF_UID", os.getuid(), raising=False)
+
+
+proof_cycle = pytest.mark.parametrize("cycle", [configure_tree_proof], indirect=True)
+
+
+def test_tree_proof_host_policy_rejects_untrusted_installations(launch, monkeypatch):
+    core, fixture, args = launch
+    path = Path(args.plan)
+    configure_tree_proof(core, fixture.repo, path, monkeypatch, repository="example/test")
+    plan = json.loads(path.read_bytes())
+    policy = core.TREE_PROOF_POLICY
+    raw = policy.read_bytes()
+    trusted = json.loads(raw)["profiles"][0]
+    verifier = Path(trusted["verifier"])
+    profile = {"path": trusted["profile"], "blob": trusted["profile_blob"]}
+
+    def select():
+        return core.tree_proof_policy(fixture.native_task, "example/test", profile, plan)
+
+    assert select() == trusted
+    for overrides in ({"checks": ["tests", "coverage"]}, {"checks": trusted["checks"] + ["tests"]},
+                      {"profile_blob": "0" * 40}, {"verifier_sha256": "2" * 64},
+                      {"verifier": str(fixture.native_task / "tracked.txt")}):
+        policy.write_text(json.dumps({"schema_version": 1, "profiles": [{**trusted, **overrides}]}))
+        with pytest.raises(RuntimeError, match="tree proof"):
+            select()
+    for data in (b'{"schema_version":1,"schema_version":1,"profiles":[]}', b"{}", b" " * 262145,
+                 json.dumps({"schema_version": 1, "profiles": [trusted, trusted]}).encode()):
+        policy.write_bytes(data)
+        with pytest.raises(RuntimeError, match="tree proof"):
+            select()
+    policy.write_bytes(raw)
+    for target in (policy, verifier):
+        original = target.stat().st_mode
+        target.chmod(0o777)
+        with pytest.raises(RuntimeError, match="tree proof"):
+            select()
+        target.chmod(original)
+        moved = target.rename(target.with_suffix(".saved"))
+        target.symlink_to(moved)
+        with pytest.raises(RuntimeError, match="tree proof"):
+            select()
+        moved.replace(target)
+    assert select() == trusted
+    policy.unlink()
+    with pytest.raises(RuntimeError, match="tree proof"):
+        select()
+
+
+def produce(ws, *, repository=external.REPOSITORY):
+    ws.executions += 1
+    value = {"schema_version": 1, "repository": repository, "tested_tree_sha": ws.tree,
+             "check_plan_digest": "1" * 64, "producer": "fixture", "verifier_version": "1.2",
+             "environment_digest": "2" * 64, "toolchain_digest": "3" * 64,
+             "run_id": f"run-{ws.executions}", "attempt": 1, "object_generation": str(ws.executions),
+             "object_digest": "4" * 64, "valid_from": "2020-01-01T00:00:00Z",
+             "valid_until": "2099-01-01T00:00:00Z", "tree_reuse": True, "overall_ok": True,
+             "checks": {key: "passed" for key in ("tests", "coverage", "typing", "partition-2")}}
+    ws.result.write_text(json.dumps(value))
+    return value
+
+
+def test_tree_proof_protocol_requires_a_single_unambiguous_reply(tmp_path):
+    ws = SimpleNamespace(result=tmp_path / "result", tree="a" * 40, executions=0)
+    reply = produce(ws)
+    request = {"schema_version": 1, "tree_sha": ws.tree, "profile_blob": "b" * 40,
+               "authority_id": "dagger", "repository": external.REPOSITORY, "check_plan_digest": "1" * 64}
+    payload = json.dumps(request, sort_keys=True, separators=(",", ":")).encode()
+    reply["request_digest"] = hashlib.sha256(payload).hexdigest()
+    policy = {key: reply[key] for key in tree_proof.EXPECTATIONS}
+    policy["checks"] = ["tests", "coverage", "typing", "partition-2"]
+    raw = json.dumps(reply).encode()
+    now = "2026-06-01T00:00:00Z"
+    tree_proof.validate(tree_proof._json(raw), request, policy, now)
+    for bad in (raw + raw, raw + b"\xff", raw.replace(b'"tests":', b'"tests": "failed", "tests":'),
+                raw.replace(b'"overall_ok":', b'"overall_ok": false, "overall_ok":')):
+        with pytest.raises(ValueError):
+            tree_proof._json(bad)
+    for bad in ({"valid_from": now[:-1]}, {"tree_reuse": 1}, {"object_generation": "../path"},
+                {"object_digest": "short"}, {"checks": {**reply["checks"], "extra": "passed"}}):
+        with pytest.raises(ValueError):
+            tree_proof.validate({**reply, **bad}, request, policy, now)
+    with pytest.raises(TimeoutError):
+        tree_proof.validate(reply, request, policy, reply["valid_until"])
+
+
+@pytest.fixture
+def candidate(cycle, monkeypatch, capsys):
+    ws = post.transport(cycle, monkeypatch, capsys)
+    ws.executions, ws.writes = 0, []
+    ws.result = ws.core.TREE_PROOF_POLICY.with_name("result")
+    ws.fragment = "docs/specs/test/changelog.d/cycle-1.md"
+    (ws.root / ws.fragment).parent.mkdir()
+    (ws.root / ws.fragment).write_text("Synthetic outcome and evidence.\n")
+    post.prepare(ws, deferred=(), extra=(ws.fragment,))
+    assert ws.invoke("review-artifact", "CHANGELOG", "--result", "changed", "--reason", "fragment",
+                     "--path", ws.fragment) == 0
+    ws.capsys.readouterr()
+    monkeypatch.setenv("GH_TOKEN", "synthetic-token-never-print")
+
+    def push(_root, _url, _branch, _env, head, before_issue):
+        before_issue()
+        ws.writes.append(head)
+
+    def remote_head(root, url, ref, env):
+        if ref == "refs/heads/main":
+            return [ws.base, ref]
+        return [ws.writes[-1], ref] if ws.writes else []
+
+    monkeypatch.setattr(ws.core, "push_github_branch", push)
+    monkeypatch.setattr(ws.core, "github_remote_head", remote_head)
+    return ws
+
+
+def record_proof(ws):
+    assert ws.invoke("record-tree-proof", "--json") == 0, ws.capsys.readouterr().err
+    return json.loads(ws.capsys.readouterr().out)
+
+
+@proof_cycle
+def test_tree_proof_once_stays_separate_from_gates_and_survives_accounting(candidate, monkeypatch):
+    ws = candidate
+    before = json.loads(ws.path.read_text())
+    assert before["execution"]["schema_version"] == 2
+    for change in ({"schema_version": 1}, {"schema_version": True}):
+        with pytest.raises(RuntimeError, match="execution metadata"):
+            ws.core.native_workspace_execution({**before, "execution": {**before["execution"], **change}})
+    assert ws.invoke("final-push") == 1 and not ws.writes
+    assert "tree proof" in ws.capsys.readouterr().err
+    assert json.loads(ws.path.read_text())["state"] == "active"
+    produce(ws)
+    accepted = record_proof(ws)
+    saved = ws.path.read_bytes()
+    assert accepted["status"] == "verified" and accepted["tree_sha"] == ws.tree
+    assert record_proof(ws) == accepted and ws.path.read_bytes() == saved
+    for key in ("gates", "evidence", "commits", "artifact_reviews"):
+        assert json.loads(saved)[key] == before[key]
+    assert ws.invoke("final-push") == 0, ws.capsys.readouterr().err
+    ws.capsys.readouterr()
+    assert ws.writes == [ws.head] and ws.executions == 1
+    record = json.loads(ws.path.read_text())
+    assert record["state"] == "awaiting_merge" and "tree_proof" in record["publication"]["frozen"]
+    ws.result.unlink()
+    ws.core.TREE_PROOF_POLICY.unlink()
+    post.land(ws)
+    other = elsewhere(ws, monkeypatch)
+    report = preview(ws, other)
+    assert append(ws, other, report["receipt_digest"])["cycle_state"] == "completed"
+    assert status(ws)["tree_proof"]["id"] == accepted["id"]
+
+
+@proof_cycle
+def test_tree_proof_refusals_and_supersession_precede_effects(candidate):
+    ws = candidate
+    good = produce(ws)
+    accepted = record_proof(ws)
+    for patch in ({"overall_ok": 1}, {"schema_version": True}, {"producer": "another"},
+                  {"attempt": True}, {"repository": "wrong/repo"}, {"request_digest": "0" * 64},
+                  {"valid_until": "2022-01-01T00:00:00Z"}, {"tested_tree_sha": ws.head},
+                  {"checks": {k: v for k, v in good["checks"].items() if k != "coverage"}},
+                  {"checks": {**good["checks"], "typing": "skipped"}},
+                  {"checks": {**good["checks"], "partition-2": "failed"}},
+                  {"toolchain_digest": "0" * 64}, {"error": "synthetic-token-never-print"}):
+        ws.result.write_text(json.dumps({**good, **patch}))
+        assert ws.invoke("record-tree-proof", "--json") == 1
+        output = ws.capsys.readouterr()
+        assert "synthetic-token" not in output.err + output.out
+    ws.result.write_text(json.dumps(good))
+    assert ws.invoke("final-push") == 1 and not ws.writes
+    ws.capsys.readouterr()
+    assert accepted["id"] in ws.path.read_text()
+    record_proof(ws)
+    ws.result.unlink()
+    assert ws.invoke("final-push") == 1 and not ws.writes
+    ws.capsys.readouterr()
+    assert ws.invoke("status", "--json") == 0
+    status_value = json.loads(ws.capsys.readouterr().out)
+    assert status_value["state"] == "active" and status_value["tree_proof"]["status"] == "unavailable"
+    assert str(ws.result.parent) not in json.dumps(status_value["tree_proof"])
+
+
+@proof_cycle
+def test_tree_proof_rechecks_effect_and_observes_a_lost_push_without_replay(candidate, monkeypatch):
+    ws = candidate
+    good = produce(ws)
+    accepted = record_proof(ws)
+    push = ws.core.push_github_branch
+
+    def revoke_then_issue(*args):
+        ws.result.write_text(json.dumps({**good, "overall_ok": False}))
+        push(*args)
+
+    monkeypatch.setattr(ws.core, "push_github_branch", revoke_then_issue)
+    assert ws.invoke("final-push") == 1
+    assert "tree proof" in ws.capsys.readouterr().err and not ws.writes
+    record = json.loads(ws.path.read_text())
+    assert record["state"] == "finalizing" and record["tree_proof"]["frozen"]["id"] == accepted["id"]
+    ws.result.write_text(json.dumps(good))
+    record_proof(ws)
+
+    def lose_reply(*args):
+        push(*args)
+        raise RuntimeError("fixture lost response")
+
+    monkeypatch.setattr(ws.core, "push_github_branch", lose_reply)
+    assert ws.invoke("final-push") == 1
+    assert "lost response" in ws.capsys.readouterr().err and ws.writes == [ws.head]
+    ws.result.unlink()
+    # A PR that already exists can be observed even after verifier access ends.
+    assert ws.invoke("final-push") == 0, ws.capsys.readouterr().err
+    assert ws.writes == [ws.head] and ws.executions == 1
+
+
+@proof_cycle
+def test_tree_proof_must_still_be_valid_before_creating_a_pr(candidate, monkeypatch):
+    ws = candidate
+    good = produce(ws)
+    record_proof(ws)
+    monkeypatch.setattr(ws.core, "deliver_draft_pr", ws.deliver)
+
+    def listing(root, env, *args):
+        assert args[:2] == ("pr", "list")
+        ws.result.write_text(json.dumps({**good, "checks": {}}))
+        return []
+
+    monkeypatch.setattr(ws.core, "github_json", listing)
+    run = ws.core.subprocess.run
+
+    def guarded(argv, *args, **kwargs):
+        assert argv[:3] != ["gh", "pr", "create"]
+        return run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(ws.core.subprocess, "run", guarded)
+    assert ws.invoke("final-push") == 1
+    assert "tree proof" in ws.capsys.readouterr().err and ws.writes == [ws.head]
+    assert json.loads(ws.path.read_text())["state"] == "finalizing"
+
+
+@proof_cycle
+@pytest.mark.parametrize("reuse", [False, True])
+def test_tree_proof_history_only_change_obeys_producer_reuse(candidate, reuse):
+    ws = candidate
+    result = produce(ws)
+    ws.result.write_text(json.dumps({**result, "tree_reuse": reuse}))
+    accepted = record_proof(ws)
+    original = (ws.root / ws.fragment).read_text()
+    for entry in ("Provisional entry\n", original):
+        (ws.root / ws.fragment).write_text(entry)
+        post.evidence(ws, "maintain_retire", paths=[ws.fragment])
+        assert ws.invoke("gate-commit", "--message", "revise entry", "--gates", "maintain_retire",
+                         "--paths", ws.fragment) == 0
+    ws.capsys.readouterr()
+    head = real("rev-parse", "HEAD", cwd=ws.root)
+    assert head != ws.head and real("rev-parse", "HEAD^{tree}", cwd=ws.root) == accepted["tree_sha"]
+    if not reuse:
+        assert ws.invoke("final-push") == 1 and not ws.writes
+        assert "tree proof" in ws.capsys.readouterr().err
+        assert ws.invoke("record-tree-proof", "--json") == 1
+        assert "inputs_changed" in ws.capsys.readouterr().err
+        produce(ws)
+        record_proof(ws)
+    assert ws.invoke("final-push") == 0, ws.capsys.readouterr().err
+    assert ws.writes == [head] and ws.executions == (1 if reuse else 2)
+
+
+@proof_cycle
+def test_tree_proof_custody_pins_policy_and_recovers_an_interrupted_append(candidate, monkeypatch):
+    ws = candidate
+    produce(ws)
+    core = ws.core
+    original = json.loads(ws.path.read_text())
+    plan = dict(original["applicability_plan"])
+    plan.pop("tree_proof")
+    with pytest.raises(RuntimeError, match="tree proof"):
+        core.apply_stricter_plan(ws.root, original, plan)
+    with pytest.raises(RuntimeError, match="tree proof"):
+        core.external_source(ws.root, original, ws.head)
+    with monkeypatch.context() as patch:
+        patch.setattr(core, "save", lambda *_: (_ for _ in ()).throw(RuntimeError("fixture crash")))
+        assert ws.invoke("record-tree-proof", "--json") == 1
+        assert "fixture crash" in ws.capsys.readouterr().err
+    assert json.loads(ws.path.read_text()) == original
+    assert ws.invoke("final-push") == 1 and not ws.writes
+    assert "interrupted" in ws.capsys.readouterr().err
+    accepted = record_proof(ws)
+    store = json.loads(ws.path.read_text())["tree_proof"]
+    assert store["attempts"] == [accepted["id"]]
+    policy = core.TREE_PROOF_POLICY
+    raw = policy.read_bytes()
+    policy.write_bytes(raw.replace(b'"fixture"', b'"changed"'))
+    assert ws.invoke("final-push") == 1 and not ws.writes
+    assert "tree proof" in ws.capsys.readouterr().err
+    policy.write_bytes(raw)
+    accepted = record_proof(ws)
+    store = json.loads(ws.path.read_text())["tree_proof"]
+    receipt = core.tree_proof_path(ws.root, original, len(store["attempts"]))
+    receipt.write_bytes(receipt.read_bytes().replace(ws.tree.encode(), ws.head.encode()))
+    assert ws.invoke("final-push") == 1 and not ws.writes
+    assert "tree proof custody" in ws.capsys.readouterr().err
+
+
+@proof_cycle
+def test_tree_proof_refuses_concurrent_writer_and_checkout_race(candidate, monkeypatch):
+    ws = candidate
+    produce(ws)
+    observed = ws.core.tree_proof_owner()
+    verify = observed.verify
+    before = ws.path.read_bytes()
+
+    def changed(*args):
+        result = verify(*args)
+        (ws.root / ws.fragment).write_text("Changed during verification\n")
+        return result
+
+    with ws.core.evidence_lock(ws.root, "local-mutation-cycle-1"):
+        assert ws.invoke("record-tree-proof", "--json") == 1
+        assert "busy" in ws.capsys.readouterr().err
+    monkeypatch.setattr(observed, "verify", changed)
+    assert ws.invoke("record-tree-proof", "--json") == 1
+    assert "clean owned" in ws.capsys.readouterr().err
+    assert ws.path.read_bytes() == before and not ws.writes
+
+
+@proof_cycle
+def test_tree_proof_rechecks_target_after_verification(candidate, monkeypatch):
+    ws = candidate
+    produce(ws)
+    record_proof(ws)
+    owner = ws.core.tree_proof_owner()
+    verify = owner.verify
+
+    def advance(*args):
+        result = verify(*args)
+        ws.base = "a" * 40
+        return result
+
+    monkeypatch.setattr(owner, "verify", advance)
+    assert ws.invoke("final-push") == 1
+    assert "publication target changed" in ws.capsys.readouterr().err
+    assert json.loads(ws.path.read_text())["state"] == "active" and not ws.writes
+
+
+@proof_cycle
+def test_fragment_edit_invalidates_proof_until_new_admission(candidate):
+    ws = candidate
+    produce(ws)
+    old = record_proof(ws)
+    (ws.root / ws.fragment).write_text("Corrected evidence.\n")
+    post.evidence(ws, "maintain_retire", paths=[ws.fragment])
+    assert ws.invoke("gate-commit", "--message", "correct entry", "--gates", "maintain_retire",
+                     "--paths", ws.fragment) == 0
+    ws.capsys.readouterr()
+    assert ws.invoke("final-push") == 1 and not ws.writes
+    assert "tree proof" in ws.capsys.readouterr().err
+    ws.tree = real("rev-parse", "HEAD^{tree}", cwd=ws.root)
+    assert ws.tree != old["tree_sha"]
+    produce(ws)
+    assert record_proof(ws)["id"] != old["id"]
+    assert ws.invoke("final-push") == 0, ws.capsys.readouterr().err
+    assert ws.executions == 2 and ws.writes == [real("rev-parse", "HEAD", cwd=ws.root)]
 
 
 @pytest.fixture
