@@ -1,5 +1,18 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## SWARM-VALIDATION-003 — Check the plan error and registration state
+
+CI on `fcc65c45` reached a stale assertion after the earlier repairs passed.
+`f3c2fd75` expects the optional `tree_proof` field in the error and checks
+that an unknown key leaves no cycle record. The CLI is unchanged.
+
+The focused rejection and proof checks passed locally. The first review
+run included fixtures that need nested sandboxes. The sandbox blocks nesting;
+all six tests passed on the host. Keep the failed attempt and use isolated
+plan and repair checks for gate evidence. Python 3.12–3.15 compiled the test
+and typing diagnostics matched the base. No exceptions or deployment. Update
+draft #513, require fresh CI and verify all three publications at merge.
+
 ## SWARM-VALIDATION-002 — Preserve changelog credit after a fast-forward
 
 CI on `c2fb73f3` exposed two failures. `56d5545a` checks ownership on the
