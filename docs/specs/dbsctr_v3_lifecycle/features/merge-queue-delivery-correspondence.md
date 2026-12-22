@@ -67,6 +67,14 @@ consumer enrollment. The
 [applicability plan](../../../initiatives/dbsctr-cycle-speed/QUEUE-RECEIPTS.plan.json)
 does not authorize enrollment or live queue actions.
 
+### Published benchmark correction
+
+PR #517 changed the helper bytes while the CLI benchmark fixture still
+identified the protected base's helper. Refresh the fixture's exact helper
+digest after checking the CLI workload outputs, and run the committed-source
+smoke cohort. Retain source identity checks and the existing help oracles
+when their outputs match. Re-run required CI on the corrective PR head.
+
 ## Visual Evidence
 
 Boundary, interaction, state, data/trust, schema and dependency: required
