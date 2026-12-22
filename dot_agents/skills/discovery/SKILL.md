@@ -53,6 +53,19 @@ resources, with the expiry and exact batch approval digest. Apply the
 individual registration procedure below only to work outside this batch.
 A Plan session must stay within its native permissions.
 
+Choose `CLAIMS.json` or committed `docs/initiatives/<slug>/claims/<slice_id>.json`
+files containing one claim value each. Keep one owner per file and shared
+resource. A worker may import only its own declared claim. Prefer disjoint
+`docs/specs/<context>/changelog.d/<cycle_id>.md` entries for concurrent work;
+each has the same contents and review requirements as the shared changelog.
+
+For an independently enrolled remote validation profile, bind `tree_proof`
+with `schema_version: 1`, `authority_id` and `check_plan_digest` in the
+applicability plan. Assign focused local evidence and the remote tests,
+coverage and typing scopes explicitly. Verify the consumer owns the producer,
+verifier and policy before enrollment. Retain all existing local obligations
+unless a reviewed policy change replaces them.
+
 Within an Initiative, each slice's `execution_owner` is `discovery` or `build`;
 only Build-owned slices issue launch receipts. Discovery owns approved normative
 contracts, acceptance criteria, dependencies and scope. A material implementation

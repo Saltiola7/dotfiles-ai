@@ -76,6 +76,34 @@ def register(case, capsys):
     return case.core.load(case.root)
 
 
+def test_followup_cannot_omit_enrolled_tree_proof(followup, monkeypatch, capsys):
+    from test_draft_merge_completion import configure_tree_proof
+
+    core = followup.core
+    path = Path(followup.args.plan)
+    original = path.read_bytes()
+    configure_tree_proof(core, followup.root, path, monkeypatch, repository="example/test")
+    selected = path.read_bytes()
+    path.write_bytes(original)
+    followup.args.preflight = True
+    with pytest.raises(RuntimeError, match="tree proof"):
+        core.command_begin(followup.args)
+    assert not core.resolved_active_path(followup.root).exists()
+    path.write_bytes(selected)
+    followup.args.expected_plan_digest = hashlib.sha256(selected).hexdigest()
+    core.command_begin(followup.args)
+    launch = json.loads(capsys.readouterr().out)
+    assert launch["plan"]["tree_proof"]["plan_digest"] == followup.args.expected_plan_digest
+    policy = core.TREE_PROOF_POLICY
+    policy.write_bytes(policy.read_bytes().replace(b'"fixture"', b'"changed"'))
+    followup.args.preflight = False
+    followup.args.expected_launch_digest = launch["launch_digest"]
+    followup.args.approval = "agent-confirmed"
+    with pytest.raises(RuntimeError, match="launch plan changed"):
+        core.command_begin(followup.args)
+    assert not core.resolved_active_path(followup.root).exists()
+
+
 def advance_default(case, content="Accepted default.\n"):
     core, source = case.core, case.fixture.repo
     current = core.branch(source)

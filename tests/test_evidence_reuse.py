@@ -72,6 +72,17 @@ def refuse_reference(cycle, gate, execution, code, *options):
     assert git(root, "rev-parse", "HEAD") == head
 
 
+def test_unenrolled_tree_proof_cannot_borrow_local_evidence_or_supply_a_success(cycle):
+    root, path = cycle
+    execution = record_execution(root)
+    before = path.read_bytes()
+    result = harness.run(root, "record-tree-proof", "--json", ok=False)
+    assert "tree proof is not enrolled" in result.stderr
+    for option in ("--of", "--proof", "--verifier", "--overall-ok"):
+        assert harness.run(root, "record-tree-proof", "--json", option, execution, ok=False).returncode == 2
+    assert before == path.read_bytes()
+
+
 def test_same_head_cross_gate_reference_owns_decision_and_can_gate_commit(cycle):
     root, path = cycle
     (root / TRACKED).write_text("validated worktree content\n")

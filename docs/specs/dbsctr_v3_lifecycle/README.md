@@ -1,5 +1,59 @@
 # DBSCTR V3 Lifecycle
 
+## Worker files and publication proof
+
+The lifecycle owner checks [worker files](../../initiatives/dbsctr-swarm-validation/WORKER-FILES.md)
+and [remote proof](../../initiatives/dbsctr-swarm-validation/TREE-PROOF.md).
+Discovery owns the selection. The Build primary owns the final tree. The
+consumer authenticates producer identity and native results. Distribution
+qualifies each installed pair before enrollment. No live policy ships here.
+
+Use `--claims docs/initiatives/<slug>/claims` for direct committed
+`claims/<slice_id>.json` values. The sorted map has the same approval as
+`CLAIMS.json` or stdin for identical inputs. The 64-member and 256 KiB limits
+apply to the whole selection. Each worker reviews its own
+`docs/specs/<context>/changelog.d/<cycle_id>.md` or the shared `CHANGELOG.md`.
+Keep the exact regular file in a Gate Commit and in the final diff against
+both the cycle baseline and any reconciled upstream.
+
+**Review question: when can an enrolled GitHub draft issue a write?**
+
+| State and owner | Required observation and transition |
+|---|---|
+| Discovery and Begin | Match the optional `tree_proof` declaration (`schema_version: 1`, `authority_id`, `check_plan_digest`) to independent policy. Pin the policy digest in the launch and native execution version 2 in schema 5. Older writers reject that execution version. Unenrolled records retain their original versions. |
+| Active worker | Satisfy local obligations. The consumer reuses or runs one GKE Dagger validation on the settled tree. `dbsctrctl record-tree-proof --json` requests read-only verification, retains the observation privately and leaves gates unchanged. |
+| Final Push | Under the publication locks recheck the accepted result before finalizing and before each new effect. Require `tested_tree_sha` equal to `HEAD^{tree}`, `overall_ok` exactly true and all pinned checks passed. Bind the receipt to the outgoing commit and frozen publication. |
+| Changed or unavailable proof | Hold the write. Preserve attempts, resolve changed policy through reviewed enrollment, and record fresh proof for changed inputs. A rejected observation supersedes credit. |
+| Uncertain publication | Observe issued effects before retry. Keep the frozen receipt for offline accounting. A later expiry does not rewrite a delivered result. Protected CI and merge still have their own owners. |
+
+**Text Equivalent.** Only current authenticated proof for the selected
+profile, policy and tree permits a new write. The verifier never starts a
+suite. A changed fragment changes the tree. Retain old evidence and resolve
+uncertain effects before rollback. Keep a compatible reader for open cycles.
+The lifecycle maintainer updates this table with admission or recovery changes.
+
+The independent host policy at `/etc/dotfiles-ai/tree-proof.json` has
+`schema_version: 1` and `profiles` with one entry per repository and profile.
+Each entry binds `repository`, `profile`, `profile_blob`, `authority_id`,
+`check_plan_digest`, `verifier` (absolute installed executable),
+`verifier_sha256`, `verifier_version`, `producer`, `environment_digest`,
+`toolchain_digest` and `checks` (unique IDs including `tests`, `coverage`
+and `typing`). Keep policy and verifier under administrator ownership outside
+the checkout. Provision permissions and verify the producer separately.
+
+The installed verifier accepts only `verify` with the linked version-1
+request on stdin. Its reply binds `schema_version`, `request_digest`
+(SHA-256 of the canonical request), `repository`, `tested_tree_sha`,
+`check_plan_digest`, `producer`, `verifier_version`, `environment_digest`,
+`toolchain_digest`, `run_id`, positive integer `attempt`, `object_generation`,
+`object_digest`, UTC `valid_from` and `valid_until`, boolean `tree_reuse`,
+`overall_ok` and `checks` mapping every pinned ID to `passed`. The check plan
+defines required populations, partitions, thresholds, environments and
+diagnostics. The verifier authenticates them before returning success. Its
+service owns access, revocation, security updates and retirement. Hold on
+unsupported replies or incomplete provenance. Offline status describes the
+last observation only. Retain existing local evidence isolation and limits.
+
 The [reviewed ordinary launch](features/reviewed-ordinary-launch.md) consumer
 binds a verified selection to one fresh registration per member, including a
 bounded checkout catch-up. Unrelated slices may wait. Each prerequisite of
@@ -3052,6 +3106,10 @@ only the feature branch, and create a draft pull request. If the target is alrea
 integrated, reconciliation makes no change.
 
 ## Visual Evidence
+
+The [worker and proof table](#worker-files-and-publication-proof) and linked
+contracts extend boundary, interaction, state, schema, data/trust and
+dependency evidence. Counts describe limits; no performance claim is made.
 
 The [ordinary launch record and transition tables](features/reviewed-ordinary-launch.md#visual-evidence)
 extend the boundary, interaction, state, data/trust and schema evidence below.

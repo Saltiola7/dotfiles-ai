@@ -1,5 +1,57 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## SWARM-VALIDATION-003 — Check the plan error and registration state
+
+CI on `fcc65c45` reached a stale assertion after the earlier repairs passed.
+`f3c2fd75` expects the optional `tree_proof` field in the error and checks
+that an unknown key leaves no cycle record. The CLI is unchanged.
+
+The focused rejection and proof checks passed locally. The first review
+run included fixtures that need nested sandboxes. The sandbox blocks nesting;
+all six tests passed on the host. Keep the failed attempt and use isolated
+plan and repair checks for gate evidence. Python 3.12–3.15 compiled the test
+and typing diagnostics matched the base. No exceptions or deployment. Update
+draft #513, require fresh CI and verify all three publications at merge.
+
+## SWARM-VALIDATION-002 — Preserve changelog credit after a fast-forward
+
+CI on `c2fb73f3` exposed two failures. `56d5545a` checks ownership on the
+final PR source and verifies that the accepted checkout retains the same
+entry and mode. The amendment fixture reviews its pending entry before
+committing and checks the precise refusal for a missing or stale checkpoint.
+
+Local tests covered preview, completion, retry, replacement, incoming-only
+changes and multi-PR delivery. The offline broker covered the three amendment
+cases; native Forgejo verification remains with CI. Python 3.12–3.15 compilation
+and CLI fingerprints passed. No gate exceptions or deployment. Update the
+existing draft to `main` and verify both cycles at merge. On failure, retain
+the checkout and evidence for retry. No receipt migration is needed.
+
+## SWARM-VALIDATION-001 — Verify the final tree and isolate worker files
+
+`bf838929` imported Discovery, `af735c5a` defined the contracts and `69a6c3cc`
+implemented them. Workers can review their own `changelog.d/<cycle_id>.md`
+entry and supply one committed `claims/<slice_id>.json` per slice. Gate Commit
+and completion check that the selected changelog change belongs to the cycle.
+The shared changelog, single claims map and stdin remain supported.
+
+For enrolled GitHub drafts, `record-tree-proof --json` verifies an existing
+producer result. Final Push rechecks the exact tree, policy, tests, coverage,
+typing and additional required checks before each write. Preserve the frozen
+receipt for offline accounting. During rollback, stop new enrollment, keep
+compatible readers and resolve outstanding effects before retiring access.
+Local gate obligations and protected merge checks remain in force.
+
+Disposable Git and verifier fixtures covered 50 disjoint claims and fragments,
+collisions, invalidation, recovery after lost replies and one producer run
+across repeated reads. Python 3.12–3.15 compilation and CLI fingerprints
+passed. Affected typing diagnostics matched the base. Local Forgejo checks
+used the broker fixture because host Git lacks the required native capability.
+No gate exceptions, deployment, live enrollment or cluster operations.
+Intended delivery: draft PR to `main`; verified merge required for completion.
+Distribution and consumer owners must qualify the installed verifier and
+real GKE Dagger producer before enabling a profile.
+
 ## ORDINARY-LAUNCH-002 — Recover interrupted claims and check selected prerequisites
 
 `ca90b258` defines the recovery rules, `30f385a9` implements them and `1a01c50a`

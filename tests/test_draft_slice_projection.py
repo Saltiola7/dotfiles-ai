@@ -50,6 +50,23 @@ def test_only_reachable_committed_documents(repository):
     assert (root / paths[-1]).read_text() == "[dirty](sibling.md)"
 
 
+def test_link_cannot_import_undeclared_claim(repository):
+    root, git, base, _ = repository
+    prefix = "docs/initiatives/test"
+    (root / prefix / "claims").mkdir(parents=True)
+    (root / prefix / "README.md").write_text("[claim](claims/alpha.json)")
+    (root / prefix / "claims/alpha.json").write_text("{}")
+    git("add", "docs")
+    git("commit", "-qm", "Claim link")
+    head = git("rev-parse", "HEAD")
+    declared = [prefix + "/README.md"]
+    with pytest.raises(ValueError, match="unavailable"):
+        project_artifacts(root, base_head=base, source_commit=head, declared=declared)
+    declared.append(prefix + "/claims/alpha.json")
+    assert [row["path"] for row in project_artifacts(
+        root, base_head=base, source_commit=head, declared=declared)] == declared
+
+
 @pytest.mark.parametrize("link", [
     "[missing](not-in-git.md)", "[alias](alias.md)", "[sibling](sibling.md)",
     "[unsafe](../../evidence.json)", "[missing][unbound]",

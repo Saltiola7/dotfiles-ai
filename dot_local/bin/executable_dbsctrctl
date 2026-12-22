@@ -3164,12 +3164,19 @@ def validate_schema5_runtime(root, record, allow_synthetic_codex=False, *, histo
 
 def native_workspace_execution(record):
     """Validate optional execution metadata; historical runtime identity is not authority."""
+    proof = "tree_proof" in record
+    if proof != (isinstance(record.get("applicability_plan"), dict) and "tree_proof" in record["applicability_plan"]):
+        fail("tree proof enrollment mismatch")
+    if proof and (record.get("schema_version") != 5 or record.get("delivery_intent") != "draft_pr"
+                  or not record.get("initiative_approval") or not isinstance(record.get("execution"), dict)
+                  or record["execution"].get("origin") != "registered"):
+        fail("invalid tree proof registration")
     if "execution" not in record:
         return False
     value = record["execution"]
     if (not isinstance(value, dict)
             or set(value) != {"schema_version", "mode", "origin", "attribution", "adoption"}
-            or type(value["schema_version"]) is not int or value["schema_version"] != 1
+            or type(value["schema_version"]) is not int or value["schema_version"] != (2 if proof else 1)
             or value["mode"] != "native_workspace"
             or value["attribution"] != {"status": "unavailable", "reason": "native_identity_not_collected"}):
         fail("invalid native workspace execution metadata")
@@ -3343,6 +3350,8 @@ def read_cycle_record(root, path, label="Cycle Record", *, historical=False, max
                 fail("invalid lineage recovery custody")
     if "completion_contract" in record and not merge_completion(record):
         fail("invalid completion contract binding")
+    if "tree_proof" in record:
+        validate_tree_proof_record(root, record)
     published = "publication" in record or "merge_completion" in record
     if "external_completion" in record:
         # Direct completion from active or finalizing precedes any frozen publication.
@@ -3482,7 +3491,7 @@ def validate_schema6_record(root, record):
         if (not isinstance(review, dict) or not {"result", "reason", "reviewed_at"} <= set(review)
                 or not set(review) <= {"result", "reason", "reviewed_at", "path"}
                 or review["result"] not in {"pending", "changed", "unchanged"}
-                or (review.get("path") is not None and review["path"] != f"docs/specs/{record['context']}/{name}.md")
+                or (review.get("path") is not None and review["path"] not in artifact_paths(record, name))
                 or (review["result"] == "pending" and (review["reason"] is not None or review["reviewed_at"] is not None))
                 or (review["result"] != "pending" and (not isinstance(review["reason"], str)
                     or not review["reason"].strip() or not utc(review["reviewed_at"])))
@@ -3761,6 +3770,8 @@ def load(root, *, bindings=True):
 
 
 def save(path, record):
+    if "tree_proof" in record:
+        validate_tree_proof_record(root_dir(), record)
     if "lineage_recovery" in record:
         with local_completion_git_context():
             validate_lineage_recovery(root_dir(), record)
@@ -6761,6 +6772,7 @@ def amendment_selection(root, args):
     profile, blob, gates, graphify = validate_plan(root, record["context"], record["delivery_intent"], plan)
     normalized = {"profile": profile, "gates": {name: {k: v for k, v in gate.items()
                    if k in ("applicability", "reason")} for name, gate in gates.items()},
+                  **({"tree_proof": plan["tree_proof"]} if "tree_proof" in plan else {}),
                   **({"graphify": graphify} if graphify else {})}
     if ({key: value for key, value in normalized.items() if key != "evidence_policy"}
             != {key: value for key, value in record["applicability_plan"].items() if key != "evidence_policy"}
@@ -8246,9 +8258,294 @@ def completion_requirement_dispositions(record, decisions):
     return {"mode": "declared", "requirements": [dispositions[name] for name in sorted(dispositions)]}
 
 
+TREE_PROOF_POLICY = Path("/etc/dotfiles-ai/tree-proof.json")
+TREE_PROOF_UID = 0
+
+
+def tree_proof_selection(value):
+    if (not isinstance(value, dict) or set(value) != {"schema_version", "authority_id", "check_plan_digest"}
+            or type(value["schema_version"]) is not int or value["schema_version"] != 1
+            or not isinstance(value["authority_id"], str) or not OPAQUE_ID.fullmatch(value["authority_id"])
+            or not isinstance(value["check_plan_digest"], str)
+            or not re.fullmatch(r"[0-9a-f]{64}", value["check_plan_digest"])):
+        fail("invalid tree proof selection")
+    return value
+
+
+def tree_proof_owner():
+    owner = integration_lifecycle_owner()
+    if owner.__file__ is None:
+        raise RuntimeError("tree proof owner unavailable")
+    path = Path(owner.__file__).parent / "tree_proof.py"
+    if path.resolve(strict=True) != path or not stat.S_ISREG(path.lstat().st_mode):
+        fail("tree proof owner unavailable")
+    from integration_coordinator import tree_proof
+    if Path(tree_proof.__file__) != path:
+        fail("tree proof owner unavailable")
+    return tree_proof
+
+
+def tree_proof_policy(root, repository, profile, plan):
+    """No policy and no declaration preserves the original offline path."""
+    declaration = tree_proof_selection(plan["tree_proof"]) if "tree_proof" in plan else None
+    try:
+        try:
+            TREE_PROOF_POLICY.lstat()
+        except FileNotFoundError:
+            if declaration is None:
+                return None
+            fail("missing tree proof policy")
+        slug = git_repository_slug(root)
+        if repository is not None and slug.lower() != repository.lower():
+            fail("tree proof repository changed")
+        return tree_proof_owner().select(TREE_PROOF_POLICY, TREE_PROOF_UID, root, slug,
+                                         profile["path"], profile["blob"], declaration)
+    except (OSError, ImportError, RuntimeError, ValueError, KeyError, TypeError, RecursionError):
+        fail("tree proof enrollment or verifier unavailable")
+
+
+def tree_proof_launch(source, authority, receipt, plan, args):
+    if receipt["schema_version"] == 2:
+        if "tree_proof" in plan:
+            fail("tree proof requires approved GitHub draft delivery")
+        return {}
+    if "tree_proof" not in plan:
+        try:
+            TREE_PROOF_POLICY.lstat()
+        except FileNotFoundError:
+            return {}
+        except OSError:
+            fail("tree proof policy unavailable")
+    local = common_git_dir(source).resolve() == common_git_dir(authority).resolve()
+    _, blob = initiative_section_blob(authority if local else source,
+                                      receipt["manifest_commit"] if local else "HEAD", plan["profile"])
+    profile = {"path": plan["profile"], "blob": blob}
+    policy = tree_proof_policy(source, receipt["repository"], profile, plan)
+    if policy is None:
+        return {}
+    if args.delivery_intent != "draft_pr":
+        fail("tree proof requires approved GitHub draft delivery")
+    return {"tree_proof": {"policy_digest": continuation_digest(policy), "profile": profile,
+                           "plan_digest": args.expected_plan_digest}}
+
+
+def tree_proof_binding(record, launch):
+    delivery = {k: v for k, v in record["delivery"].items() if k != "pull_request"}
+    return continuation_digest({"launch": launch, "delivery": delivery,
+        "selection": tree_proof_selection(record["applicability_plan"]["tree_proof"]),
+        **{k: record.get(k) for k in ("cycle_id", "context", "engineering_profile", "worktree", "git",
+                                     "initiative", "initiative_approval", "completion_contract")}})
+
+
+def tree_proof_scope(record):
+    return continuation_digest([record["applicability_plan"], record["risk"], effective_initiative(record),
+                                record.get("initiative_amendments")])
+
+
+def tree_proof_path(root, record, sequence):
+    return cycle_dir(root) / "evidence" / record["cycle_id"] / "tree-proof" / f"{sequence:05d}.json"
+
+
+TREE_PROOF_REASONS = {
+    "verified": {"accepted"}, "missing": {"no_receipt"}, "failed": {"verification_failed"},
+    "stale": {"inputs_changed", "expired", "result_changed"}, "unavailable": {"verification_unavailable"},
+}
+
+
+def tree_proof_receipt(root, record, sequence):
+    store = record["tree_proof"]
+    raw = amendment_read(root, tree_proof_path(root, record, sequence))
+    if len(raw) > 128 * 1024:
+        fail("tree proof receipt exceeds bounds")
+    receipt = json.loads(raw, object_pairs_hook=no_duplicate_keys)
+    previous = store["attempts"][sequence - 2] if sequence > 1 else None
+    if (not isinstance(receipt, dict) or set(receipt) != {
+            "binding", "previous", "scope", "head", "tree_sha", "status", "reason", "observed_at", "result"}
+            or receipt["binding"] != store["binding"] or receipt["previous"] != previous
+            or not re.fullmatch(r"[0-9a-f]{64}", receipt["scope"])
+            or not external_oid(receipt["head"]) or not external_oid(receipt["tree_sha"], len(receipt["head"]))
+            or not external_timestamp(receipt["observed_at"]) or amendment_bytes(receipt) != raw
+            or receipt["reason"] not in TREE_PROOF_REASONS.get(receipt["status"], ())
+            or (receipt["status"] == "verified") != isinstance(receipt["result"], dict)
+            or (receipt["status"] != "verified" and receipt["result"] is not None)):
+        fail("invalid tree proof receipt")
+    identifier = continuation_digest(receipt)
+    if sequence <= len(store["attempts"]) and identifier != store["attempts"][sequence - 1]:
+        fail("tree proof receipt custody changed")
+    return {"id": identifier, **receipt}
+
+
+def validate_tree_proof_record(root, record):
+    """Offline readback verifies custody without requiring today's verifier or policy."""
+    try:
+        store = record["tree_proof"]
+        launch, attempts, frozen = store["launch"], store["attempts"], store["frozen"]
+        if (not native_workspace_execution(record) or set(store) != {"launch", "binding", "attempts", "frozen"}
+                or set(launch) != {"policy_digest", "plan_digest", "profile"}
+                or launch["profile"] != record["engineering_profile"]
+                or any(not re.fullmatch("[0-9a-f]{64}", launch[k]) for k in ("plan_digest", "policy_digest"))
+                or store["binding"] != tree_proof_binding(record, launch)
+                or not isinstance(attempts, list) or len(attempts) > 4096
+                or any(not re.fullmatch("[0-9a-f]{64}", item) for item in attempts)
+                or len(set(attempts)) != len(attempts)
+                or (frozen is None) != (record["state"] == "active")):
+            fail("invalid tree proof custody")
+        for sequence in range(1, len(attempts) + 1):
+            tree_proof_receipt(root, record, sequence)
+        if frozen is not None:
+            receipt = tree_proof_receipt(root, record, attempts.index(frozen["id"]) + 1)
+            head = record["commits"][-1]["id"]
+            tree = inspect_git(root, "rev-parse", "--verify", f"{head}^{{tree}}").stdout.strip()
+            if (receipt["status"] != "verified" or receipt["scope"] != tree_proof_scope(record)
+                    or receipt["tree_sha"] != tree or receipt["result"]["tested_tree_sha"] != tree
+                    or receipt["result"]["overall_ok"] is not True
+                    or (receipt["head"] != head and receipt["result"]["tree_reuse"] is not True)
+                    or frozen != {"id": receipt["id"], "head": head, "tree_sha": tree}):
+                fail("invalid frozen tree proof")
+    except (AttributeError, IndexError, KeyError, OSError, RuntimeError, TypeError, ValueError, RecursionError):
+        fail("tree proof custody is invalid or unavailable")
+
+
+def tree_proof_status(root, record):
+    count = len(record["tree_proof"]["attempts"])
+    if not count:
+        return {"status": "missing", "reason": "no_receipt"}
+    receipt = tree_proof_receipt(root, record, count)
+    return {key: receipt[key] for key in ("status", "reason", "id", "tree_sha", "observed_at")}
+
+
+def tree_proof_subject(root, path, record):
+    with local_completion_git_context():
+        require_local_read_filters(root)
+        head, tree = inspect_git(root, "rev-parse", "HEAD", "HEAD^{tree}").stdout.split()
+        if (not record["commits"] or record["commits"][-1]["id"] != head
+                or not record_worktree_matches(root, record, root, bindings=False)
+                or branch(root) != record["delivery"]["branch"] or upstream(root) != record["git"]["upstream"]
+                or status_paths(root) or any(row and not row.startswith(b"H ") for row in
+                    inspect_git_bytes(root, "ls-files", "-v", "-z").split(b"\0"))):
+            fail("tree proof requires the clean owned cycle tip")
+        require_current_profile(root, record)
+    if (active_pointer_id(root, resolved_active_path(root)) != record["cycle_id"]
+            or json.loads(amendment_read(root, path), object_pairs_hook=no_duplicate_keys) != record):
+        fail("tree proof cycle changed")
+    return head, tree
+
+
+def tree_proof_observation(root, path, record, *, verify_target=None):
+    """Observe only. Never admit a new producer result implicitly during Final Push."""
+    publishing = verify_target is not None
+    head, tree = tree_proof_subject(root, path, record)
+    store = record["tree_proof"]
+    attempts = store["attempts"]
+    pending = tree_proof_path(root, record, len(attempts) + 1)
+    if os.path.lexists(pending):
+        # Interrupted between the durable append and the private record replacement.
+        if publishing:
+            fail("interrupted tree proof append; recover with record-tree-proof --json")
+        receipt = tree_proof_receipt(root, record, len(attempts) + 1)
+        attempts.append(receipt["id"])
+        save(path, record)
+    last = tree_proof_receipt(root, record, len(attempts)) if attempts else None
+    scope = tree_proof_scope(record)
+    previous = last["id"] if last else None
+    repository = record["delivery"]["github"]["repository"]
+
+    def retain(status, reason, result=None):
+        receipt = {"binding": store["binding"], "previous": previous, "scope": scope,
+                   "head": head, "tree_sha": tree, "status": status, "reason": reason,
+                   "observed_at": now(), "result": result}
+        if last and all(last[k] == v for k, v in receipt.items() if k not in ("observed_at", "previous")):
+            return last
+        if len(attempts) >= 4096:
+            fail("tree proof attempt limit reached")
+        if tree_proof_subject(root, path, record) != (head, tree):
+            fail("tree proof subject changed")
+        receipt_write_once(root, tree_proof_path(root, record, len(attempts) + 1), amendment_bytes(receipt))
+        attempts.append(continuation_digest(receipt))
+        save(path, record)
+        return {"id": attempts[-1], **receipt}
+
+    if publishing:
+        if not last:
+            return retain("missing", "no_receipt")
+        if (last["tree_sha"] != tree or last["scope"] != scope
+                or last["head"] != head and not (last["result"] or {}).get("tree_reuse")):
+            return retain("stale", "inputs_changed")
+        if last["status"] != "verified":
+            return last
+    def current_policy():
+        value = tree_proof_policy(root, repository, record["engineering_profile"], record["applicability_plan"])
+        if continuation_digest(value) != store["launch"]["policy_digest"]:
+            fail("tree proof policy changed")
+        return value
+
+    try:
+        policy = current_policy()
+        owner = tree_proof_owner()
+        request = {"schema_version": 1, "tree_sha": tree,
+                   **{k: policy[k] for k in ("repository", "authority_id", "profile_blob", "check_plan_digest")}}
+        result = owner.verify(policy, TREE_PROOF_UID, root, request, preservation_output)
+    except (ValueError, TypeError, KeyError, RecursionError):
+        return retain("failed", "verification_failed")
+    except (OSError, RuntimeError, ImportError, subprocess.SubprocessError):
+        return retain("unavailable", "verification_unavailable")
+    if verify_target is not None:
+        verify_target()
+    if tree_proof_subject(root, path, record) != (head, tree):
+        fail("tree proof subject changed")
+    try:
+        current_policy()
+        owner.validate(result, request, policy, now())
+    except TimeoutError:
+        return retain("stale", "expired")
+    except (ValueError, TypeError, KeyError, RecursionError):
+        return retain("failed", "verification_failed")
+    except (OSError, RuntimeError, ImportError, subprocess.SubprocessError):
+        return retain("unavailable", "verification_unavailable")
+    if publishing and (last is None or last["result"] != result):
+        return retain("stale", "result_changed")
+    if not publishing:
+        # A second admission cannot override an earlier restriction on this producer run.
+        for sequence in range(len(attempts), 0, -1):
+            prior = tree_proof_receipt(root, record, sequence)
+            run = prior["result"]
+            if run and (run["run_id"], run["attempt"]) == (result["run_id"], result["attempt"]):
+                if run != result:
+                    return retain("stale", "result_changed")
+                if prior["scope"] != scope or prior["head"] != head and not result["tree_reuse"]:
+                    return retain("stale", "inputs_changed")
+                break
+    if store["frozen"]:
+        original = tree_proof_receipt(root, record, attempts.index(store["frozen"]["id"]) + 1)
+        if original["result"] != result:
+            return retain("stale", "result_changed")
+    if publishing:
+        return last
+    return retain("verified", "accepted", result)
+
+
+def command_record_tree_proof(args):
+    root = root_dir()
+    path, record = load(root)
+    require_pushable(record)
+    if "tree_proof" not in record:
+        fail("tree proof is not enrolled")
+    with evidence_lock(root, record["cycle_id"], timeout=1):
+        if load(root) != (path, record):
+            fail("tree proof cycle changed")
+        receipt = tree_proof_observation(root, path, record)
+        print(json.dumps(tree_proof_status(root, record), sort_keys=True))
+        if receipt["status"] != "verified":
+            fail("tree proof " + receipt["reason"] + " for " + receipt["tree_sha"])
+
+
 def validate_plan(root, context, intent, plan, recorded_profile=None):
-    if not set(plan) <= {"profile", "gates", "graphify", "evidence_policy", "completion"}:
-        fail("applicability plan allows only profile, gates, optional graphify and evidence_policy; "
+    if "tree_proof" in plan:
+        tree_proof_selection(plan["tree_proof"])
+        if intent != "draft_pr":
+            fail("tree proof requires approved GitHub draft delivery")
+    if not set(plan) <= {"profile", "gates", "graphify", "evidence_policy", "completion", "tree_proof"}:
+        fail("applicability plan allows only profile, gates, optional graphify, tree_proof and evidence_policy; "
              "completion selects the verified-merge contract")
     profile = f"docs/specs/{context}/PROFILE.md"
     profile_blob = git(root, "rev-parse", f"HEAD:{profile}", check=False).stdout.strip()
@@ -8344,6 +8641,8 @@ def require_current_profile(root, record):
 
 
 def apply_stricter_plan(root, record, plan):
+    if plan.get("tree_proof") != record["applicability_plan"].get("tree_proof"):
+        fail("tree proof selection is bound at registration")
     if plan.get("evidence_policy") != record["applicability_plan"].get("evidence_policy"):
         fail("evidence policy enrollment or revision requires approved initiative-amend")
     if plan_completion(record["delivery_intent"], plan) != record.get("completion_contract"):
@@ -8354,6 +8653,8 @@ def apply_stricter_plan(root, record, plan):
     )
     if profile_path != record["engineering_profile"]["path"]:
         fail("Engineering Profile path changed; start a new cycle")
+    if "tree_proof" in record and profile_blob != record["engineering_profile"]["blob"]:
+        fail("tree proof profile change requires a new approved launch")
     previous_graphify = record["applicability_plan"].get("graphify")
     if previous_graphify and graphify is None:
         fail("Graphify selection cannot be removed")
@@ -8381,6 +8682,7 @@ def apply_stricter_plan(root, record, plan):
         name: {key: value for key, value in gate.items() if key in ("applicability", "reason")}
         for name, gate in gates.items()
     }, **({"graphify": graphify} if graphify else {}),
+       **({"tree_proof": plan["tree_proof"]} if "tree_proof" in plan else {}),
        **({"evidence_policy": plan["evidence_policy"]} if "evidence_policy" in plan else {})}
 
 
@@ -8398,13 +8700,69 @@ def artifact_check(record):
         fail("CHANGELOG review is required when finalizing")
 
 
+def artifact_paths(record, artifact):
+    context = f"docs/specs/{record['context']}"
+    paths = (f"{context}/{artifact}.md",)
+    if artifact == "CHANGELOG":
+        paths += (f"{context}/changelog.d/{record['cycle_id']}.md",)
+    return paths
+
+
+def changelog_path(record, name):
+    choices = artifact_paths(record, "CHANGELOG")
+    if name not in choices:
+        fail("CHANGELOG path must be " + " or ".join(choices))
+    return name
+
+
+def changelog_file(root, record, name):
+    path = root / changelog_path(record, name)
+    if path.resolve(strict=True) != path or not stat.S_ISREG(path.lstat().st_mode):
+        fail("CHANGELOG requires a regular file without aliases")
+    safe_paths(root, [name])
+
+
+def require_changelog_change(root, record, name, tip, *, candidate=False, incoming=None, acceptance_head=None):
+    """A surviving blob must come from a Gate Commit, never an import or a merge parent."""
+    changelog_path(record, name)
+    mode, blob = initiative_section_blob(root, tip, name)
+    if (acceptance_head is not None and acceptance_head != tip
+            and initiative_section_blob(root, acceptance_head, name) != (mode, blob)):
+        fail("accepted checkout changes the reviewed CHANGELOG")
+    baseline = record["git"]["head"]
+
+    def at(revision):
+        return inspect_git(root, "rev-parse", "--verify", "-q", f"{revision}:{name}", check=False).stdout.strip()
+
+    if incoming is None:
+        merge = inspect_git(root, "rev-list", "--first-parent", "--merges", "-1",
+                            f"{baseline}..{'HEAD' if candidate else tip}").stdout.strip()
+        incoming = merge + "^2" if merge else None
+    if at(baseline) == blob or incoming and at(incoming) == blob:
+        fail("reviewed CHANGELOG has no cycle change against the baseline or incoming target")
+    if candidate and at("HEAD") != blob:
+        return  # Gate Commit checks this candidate's staged and committed evidence separately.
+    for entry in reversed(record["commits"]):
+        commit = entry["id"]
+        if not entry["gates"] or at(commit) != blob or at(commit + "^1") == blob:
+            continue
+        if at(commit + "^2") == blob:
+            fail("incoming CHANGELOG cannot supply cycle evidence")
+        if is_v32(record) and record.get("schema_version") >= 3 and not any(
+                item.get("commit") == commit and item.get("gate") in entry["gates"]
+                and item.get("paths", {}).get(name) == blob
+                for item in record["evidence"]["items"].values()):
+            fail("reviewed CHANGELOG lacks Gate Commit evidence")
+        initiative_section_blob(root, commit, name)
+        return
+    fail("reviewed CHANGELOG path is not committed in this cycle")
+
+
 def completion_artifact_check(record):
     artifact_check(record)
     if record["artifact_reviews"]["CHANGELOG"]["result"] != "changed":
         fail("CHANGELOG must record the completed cycle before Final Push")
-    changelog_path = record["artifact_reviews"]["CHANGELOG"].get("path")
-    if not changelog_path:
-        fail("changed CHANGELOG review needs its repository path")
+    changelog_path(record, record["artifact_reviews"]["CHANGELOG"].get("path"))
 
 
 def require_native_checkout(root, args, *, clean=True):
@@ -8479,7 +8837,7 @@ def registration_lock(root, args, *, reviewed=False):
 
 
 def start_cycle(root, args, plan, git_env=None, discovery_import=None, initiative=None, initiative_approval=None,
-                follow_up=None, auto_base=None, approved_comparison=None, stacked_on=None):
+                follow_up=None, auto_base=None, approved_comparison=None, stacked_on=None, proof_launch=None):
     require_native_checkout(root, args)
     forge = forgejo_selection(args)
     if forge is not None:
@@ -8504,6 +8862,14 @@ def start_cycle(root, args, plan, git_env=None, discovery_import=None, initiativ
         root, args.context, args.delivery_intent, plan
     )
     completion = plan_completion(args.delivery_intent, plan)
+    profile = {"path": profile_path, "blob": profile_blob}
+    proof_policy = None if forge is not None or args.delivery_intent == "local" else tree_proof_policy(
+        root, getattr(args, "github_repository", None), profile, plan)
+    if proof_policy is not None or proof_launch is not None:
+        if (not initiative or not initiative_approval or proof_policy is None or stacked_on is not None
+                or proof_launch != {"policy_digest": continuation_digest(proof_policy), "profile": profile,
+                                    "plan_digest": args.expected_plan_digest}):
+            fail("tree proof requires unchanged approved Initiative enrollment")
     if "evidence_policy" in plan:
         if initiative is None or initiative_approval is None:
             fail("evidence policy requires exact approved Initiative registration")
@@ -8621,11 +8987,12 @@ def start_cycle(root, args, plan, git_env=None, discovery_import=None, initiativ
         "method_revision": CURRENT_METHOD_REVISION, "schema_version": schema_version,
         "created_at": now(), "cycle_id": args.cycle_id,
         "context": args.context, "risk": args.risk, "delivery_intent": args.delivery_intent,
-        "engineering_profile": {"path": profile_path, "blob": profile_blob},
+        "engineering_profile": profile,
         "applicability_plan": {"profile": profile_path, "gates": {
             name: {key: value for key, value in gate.items() if key in ("applicability", "reason")}
             for name, gate in gates.items()
         }, **({"graphify": graphify} if graphify else {}),
+           **({"tree_proof": plan["tree_proof"]} if proof_launch else {}),
            **({"evidence_policy": plan["evidence_policy"]} if "evidence_policy" in plan else {})},
         "git": {"head": git(root, "rev-parse", "HEAD").stdout.strip(), "branch": current_branch,
                 "upstream": current_upstream, "dirty_paths": dirty_paths,
@@ -8641,7 +9008,7 @@ def start_cycle(root, args, plan, git_env=None, discovery_import=None, initiativ
         **({"pr_review_policy": pr_review_birth_policy(root)} if initiative is not None
            and initiative.get("initiative_id") == "dbsctr-workflow-convergence" else {}),
         "preservation_policy": birth_policy_snapshot(root, preservation_policy_snapshot),
-        "execution": {"schema_version": 1, "mode": "native_workspace", "origin": "registered",
+        "execution": {"schema_version": 2 if proof_launch else 1, "mode": "native_workspace", "origin": "registered",
                       "attribution": {"status": "unavailable", "reason": "native_identity_not_collected"},
                       "adoption": None},
         **({"completion_contract": completion} if completion is not None else {}),
@@ -8662,6 +9029,10 @@ def start_cycle(root, args, plan, git_env=None, discovery_import=None, initiativ
         validate_schema6_record(root, record)
     if approved_comparison is not None:
         validate_initiative_approval(initiative_approval, root=root, cycle_id=args.cycle_id, record=record)
+    if proof_launch:
+        record["tree_proof"] = {"launch": proof_launch, "binding": tree_proof_binding(record, proof_launch),
+                                "attempts": [], "frozen": None}
+        validate_tree_proof_record(root, record)
     active = cycle_dir(root) / "worktrees" / record["worktree"]["id"] / "active"
     exclusive_json(record_path, record)
     try:
@@ -8829,6 +9200,9 @@ def verify_discovery_import(root, record):
 def initiative_launch_plan(source, authority, receipt, plan, target, args, follow_up=None, stacked_on=None,
                            *, ordinary_review=False):
     result = initiative_import_plan(source, authority, receipt, plan, target, args, ordinary_review=ordinary_review)
+    result.update(tree_proof_launch(source, authority, receipt, plan, args))
+    if "tree_proof" in result and stacked_on is not None:
+        fail("stacked tree proof publication is unsupported")
     if getattr(args, "integration_mode", "inherit") != "inherit":
         result["integration_mode"] = args.integration_mode
     if getattr(args, "resolved_delivery_preference", None) is not None:
@@ -8980,6 +9354,7 @@ def discovery_launch_scope(authority: Path, profile_source: Path, receipt: dict,
         "delivery_intent": launch["delivery_intent"], "plan_digest": launch["plan_digest"],
         "delivery_digest": launch["delivery_digest"],
         "authority_digest": owner.digest({"scope": selected, "special_documents": special_documents,
+                                          **({"tree_proof": launch["tree_proof"]} if "tree_proof" in launch else {}),
                                           "profile": {"path": profile, "blob": profile_blob}}),
         "artifacts": launch["artifacts"],
     }
@@ -9730,6 +10105,7 @@ def begin_registration(args, *, auto_launch=None, reviewed_launch=None, material
             name: {key: value for key, value in gate.items() if key in ("applicability", "reason")}
             for name, gate in gates.items()
         }, **({"graphify": graphify} if graphify else {}),
+           **({"tree_proof": plan["tree_proof"]} if "tree_proof" in plan else {}),
            **({"evidence_policy": plan["evidence_policy"]} if "evidence_policy" in plan else {})}
         protected_base = record.get("delivery", {}).get(
             "base_branch" if args.delivery_intent == "draft_pr" or forge is not None else "protected_base_branch")
@@ -9753,6 +10129,7 @@ def begin_registration(args, *, auto_launch=None, reviewed_launch=None, material
                     or record.get("git", {}).get("remote") != forgejo_remote_urls(source, remote, initiative["repository"])))
                 or record.get("engineering_profile") != {"path": profile_path, "blob": profile_blob}
                 or record.get("applicability_plan") != expected_plan
+                or launch_plan is None or record.get("tree_proof", {}).get("launch") != launch_plan.get("tree_proof")
                 or record.get("completion_contract") != plan_completion(args.delivery_intent, plan)):
             fail("existing Initiative cycle does not match the approved launch")
         if record.get("delivery", {}).get("follow_up") != follow_up:
@@ -9935,7 +10312,8 @@ def begin_registration(args, *, auto_launch=None, reviewed_launch=None, material
                           discovery_import=discovery_import, initiative=initiative,
                           initiative_approval=initiative_approval, follow_up=follow_up,
                           auto_base=launch_plan["base_head"] if auto_launch is not None else None,
-                          approved_comparison=approved_comparison, stacked_on=stacked_on)
+                          approved_comparison=approved_comparison, stacked_on=stacked_on,
+                          proof_launch=launch_plan.get("tree_proof") if launch_plan is not None else None)
     if reviewed_launch is not None:
         return record
     print(json.dumps({
@@ -11516,6 +11894,8 @@ def command_status(args):
     native = native_workspace_execution(record)
     if args.json:
         policy = effective_evidence_policy(record)
+        if "tree_proof" in record:
+            record = {**record, "tree_proof": tree_proof_status(root, record)}
         if policy is not None:
             summary = {"schema_version": 1, "status": "private", "policy_digest": continuation_digest(policy),
                        "requirements": sorted(policy["requirements"]), "gates": sorted(policy["gates"])}
@@ -13246,7 +13626,7 @@ def local_cli_mutation_guard(args, selected):
                     fail("draft batch writer mutation exceeds approved paths")
         if args.command == "final-push" and record["state"] == "awaiting_merge":
             pass  # Final Push only releases this published cycle's own pointer; nothing is pushed again.
-        elif args.command in {"final-push", "reconcile-target"}:
+        elif args.command in {"final-push", "reconcile-target", "record-tree-proof"}:
             require_pushable(record)
         elif args.command != "complete-external":
             require_active(record)
@@ -21335,8 +21715,13 @@ def command_review(args):
     require_active(record)
     if args.result == "changed" and not args.path:
         fail("changed artifact review requires --path")
-    if args.path:
-        expected = f"docs/specs/{record['context']}/{args.name}.md"
+    if args.name == "CHANGELOG" and args.path:
+        changelog_file(root, record, args.path)
+        if args.result == "changed" and not inspect_git(
+                root, "--literal-pathspecs", "status", "--porcelain", "--", args.path).stdout:
+            require_changelog_change(root, record, args.path, "HEAD")
+    elif args.path:
+        expected, = artifact_paths(record, args.name)
         if args.path != expected:
             fail(f"{args.name} path must be {expected}")
         safe_paths(root, [args.path])
@@ -22985,6 +23370,15 @@ def command_gate_commit(args):
                 fail(f"evidence paths changed after validation: {name}")
             schema3_items.append((name, item))
     paths = safe_paths(root, args.paths) if args.paths or not reconciliation else []
+    review_entry = record["artifact_reviews"]["CHANGELOG"]
+    selected = review_entry.get("path") if review_entry["result"] == "changed" else None
+    if selected and (selected in paths or reconciliation):
+        changelog_file(root, record, selected)
+        if (inspect_git(root, "--literal-pathspecs", "diff", "--cached", "--name-only", "--", selected).stdout
+                and inspect_git(root, "--literal-pathspecs", "diff", "--name-only", "--", selected).stdout):
+            fail("staged CHANGELOG differs from working file")
+    else:
+        selected = None
     if git(root, "diff", "--check", check=False).returncode:
         fail("git diff --check failed")
     if not reconciliation:
@@ -23023,8 +23417,12 @@ def command_gate_commit(args):
         if not staged or not git(root, "diff", "--cached", "--quiet", check=False).returncode:
             fail("staged diff is empty")
     section_authority = (effective_initiative(record) or {}).get("section_authority")
-    if section_authority:
+    if section_authority or selected:
         candidate = git(root, "write-tree").stdout.strip()
+    if selected:
+        require_changelog_change(root, record, selected, candidate, candidate=True,
+                                 incoming=reconciliation["parents"][1] if reconciliation else None)
+    if section_authority:
         previous = git(root, "rev-parse", "HEAD").stdout.strip()
         merge = git(root, "rev-parse", "--verify", "-q", "MERGE_HEAD", check=False).stdout.strip()
         remote = record["delivery"].get("remote")
@@ -23036,6 +23434,8 @@ def command_gate_commit(args):
     commit_env = {**GIT_REPOSITORY_ENV, "GIT_NO_REPLACE_OBJECTS": "1"} if reconciliation else None
     git(root, "commit", "-m", args.message, env=commit_env)
     commit = git(root, "rev-parse", "HEAD").stdout.strip()
+    if selected and inspect_git(root, "rev-parse", f"{commit}^{{tree}}").stdout.strip() != candidate:
+        fail("committed tree differs from the reviewed CHANGELOG candidate")
     if reconciliation:
         require_reconciliation_object(root, reconciliation, commit)
         record.setdefault("reconciliation_reviews", {})[commit] = review["id"]
@@ -23051,6 +23451,8 @@ def command_gate_commit(args):
             if gate.get("evidence"):
                 record["evidence"]["items"][gate["evidence"]]["commit"] = commit
     record["commits"].append({"id": commit, "gates": args.gates})
+    if selected:
+        require_changelog_change(root, record, selected, commit)
     amendment_checkpoint(root, record, commit)
     save(path, record)
     print(commit)
@@ -24777,6 +25179,8 @@ class FeaturePublication:
         self.custody = publication_custody(root)
         self.directory = self.custody.directory / self.owner.digest(record["cycle_id"])
         self.head = record["commits"][-1]["id"]
+        self.target = None
+        self.expected_feature = None
         self.identity = self.owner.digest({"schema_version": 1, "cycle": record["cycle_id"], "mode": mode,
                                           "head": self.head, "frozen": publication_identity(record)})
         self.observe_only = observe_only
@@ -24813,6 +25217,33 @@ class FeaturePublication:
         if os.path.lexists(self.directory) and self.custody._read(self.directory / "pull") != self._pull_claim(url):
             fail("historical pull request differs from the retained publication")
 
+    def verify_proof_target(self, operation):
+        delivery = self.record["delivery"]
+        env = github_environment(delivery["github"]["account"])
+        url = github_remote_url(self.root, delivery["remote"], delivery["github"]["repository"])
+        if operation != "prepared":
+            ref = "refs/heads/" + delivery["branch"]
+            expected = self.expected_feature if operation == "push" else [self.head, ref]
+            if list(github_remote_head(self.root, url, ref, env)) != expected:
+                fail("tree proof published feature changed")
+        ref = "refs/heads/" + delivery["base_branch"]
+        if list(github_remote_head(self.root, url, ref, env)) != [self.target, ref]:
+            fail("tree proof publication target changed")
+
+    def check_proof(self, operation):
+        record = self.record
+        if "tree_proof" not in record:
+            tree_proof_policy(self.root, record["delivery"].get("github", {}).get("repository"),
+                              record.get("engineering_profile"), record.get("applicability_plan", {}))
+            return
+        path = cycle_dir(self.root) / "cycles" / (record["cycle_id"] + ".json")
+        receipt = tree_proof_observation(self.root, path, record,
+                                         verify_target=lambda: self.verify_proof_target(operation))
+        if receipt["status"] != "verified":
+            fail("tree proof " + receipt["reason"] + " for " + receipt["tree_sha"])
+        if operation == "prepared":
+            record["tree_proof"]["frozen"] = {"id": receipt["id"], "head": self.head, "tree_sha": receipt["tree_sha"]}
+
     @contextlib.contextmanager
     def claim(self, operation):
         if self.observe_only or self.retained(operation):
@@ -24822,6 +25253,17 @@ class FeaturePublication:
                     or branch(self.root) != self.record["delivery"]["branch"]
                     or not self.retained("prepared") or self.retained(operation)):
                 fail("publication source or claim changed before issue")
+            if "tree_proof" in self.record:
+                def checked_issue():
+                    self.check_proof(operation)
+                    if before_issue is not None:
+                        before_issue()
+                    self.record_step(operation)
+                    if before_issue is not None:
+                        before_issue()
+                yield checked_issue
+                return
+            self.check_proof(operation)
             self.record_step(operation)
             # The effect owner checks after its last Git or provider read, still under this lock.
             yield before_issue
@@ -27502,7 +27944,8 @@ def integration_plan_binding(root: Path, args: argparse.Namespace) -> tuple[str,
     profile, blob, gates, graphify = validate_plan(root, args.context, args.delivery_intent, plan)
     normalized = {"profile": profile, "gates": {
         name: {key: item for key, item in gate.items() if key in ("applicability", "reason")}
-        for name, gate in gates.items()}, **({"graphify": graphify} if graphify else {})}
+        for name, gate in gates.items()}, **({"graphify": graphify} if graphify else {}),
+        **({"tree_proof": plan["tree_proof"]} if "tree_proof" in plan else {})}
     return blob, continuation_digest(normalized)
 
 
@@ -27981,6 +28424,7 @@ class ManagedInitiativeRuntime:
                  "operator.py", "controller.py", "client.py", "github.py", "core.py", "runtime.py", "gitproof.py",
                  "initiative_forgejo.py", "initiative_forgejo_bridge.py", "forgejo.py", "forgejo_ci.py",
                  "forgejo_status.py", "forgejo_merge.py", "draft_worker_batch.py", "draft_slice_projection.py",
+                 "tree_proof.py",
                  "session_relay.py", "relay_native.py", "relay_view.py", "relay_cli.py",
                  "initiative_ci.py", "initiative_evidence.py", "initiative_repair.py", "initiative_status.py",
                  "initiative_forgejo_repair.py")
@@ -28721,6 +29165,10 @@ class DraftWorkerRuntime(ManagedInitiativeRuntime):
                 owned[row["id"]].update(statements[req]["artifacts"])
         shared = {recipe.manifest_path, read_plan(args.plan, args.expected_plan_digest)["profile"]}
         allowed = owned[key] | shared | {recipe.slice(key).plan_path}
+        claim_root = str(PurePosixPath(recipe.manifest_path).parent / "claims")
+        if any(name.casefold().startswith(claim_root.casefold() + "/")
+               and name != f"{claim_root}/{key}.json" for name in allowed):
+            fail("draft worker cannot import a sibling claim")
         forbidden = set().union(*(v for k, v in owned.items() if k != key))
         forbidden.update(s.plan_path for s in recipe.slices if s.slice_id != key)
         args.draft_batch_forbidden = forbidden - allowed
@@ -28874,8 +29322,6 @@ def draft_batch_request(args):
         return None
     if not all(draft):
         fail("draft batch source, manifest, base branch, GitHub account and writer agent are required together")
-    if args.claims != "-" and not Path(args.claims).is_absolute():
-        args.claims = str(Path(args.source) / args.claims)
     return {"source": str(Path(args.source).resolve()), "manifest": args.manifest, "base_branch": args.base_branch,
             "github_account": args.github_account, "writer_agent": args.writer_agent}
 
@@ -28936,24 +29382,45 @@ def status_finished(report):
 
 
 def command_draft_worker_batch(args):
-    request, selection = None, None
+    request, selection, verify_selection = None, None, None
     if args.action in {"preview", "accept"}:
         request = draft_batch_request(args)
-        if args.claims == "-":
-            raw = sys.stdin.buffer.read(256 * 1024 + 1)
-        else:
-            with Path(args.claims).open("rb") as stream:
-                raw = stream.read(256 * 1024 + 1)
-        if len(raw) > 256 * 1024:
-            fail("draft batch claims too large")
-        selection = json.loads(raw, object_pairs_hook=no_duplicate_keys)
-        if request is not None:
-            request["claims"] = selection
     runtime = DraftWorkerRuntime(root_dir(), request=request)
     # The runtime first selects this helper generation's installed owner package.
     from integration_coordinator import draft_worker_batch as batch
 
     try:
+        if args.action in {"preview", "accept"}:
+            selected = Path(request["source"]) / args.claims if request else Path(args.claims)
+            if args.claims != "-" and (selected.is_dir() or selected.match("docs/initiatives/*/claims")):
+                if request:
+                    source, manifest = Path(request["source"]), request["manifest"]
+                else:
+                    recipe = runtime.recipe()
+                    source, manifest = Path(recipe.authority_checkout), recipe.manifest_path
+                directory = source / Path(manifest).parent / "claims"
+                if (args.claims not in (str(directory), str(directory.relative_to(source)))
+                        or source.resolve(strict=True) != source or repo_root(source) != source
+                        or common_git_dir(source).resolve() != runtime.custody.common):
+                    fail("claims directory must match the authoritative Initiative")
+                revision, selection = batch.directory_claims(source, directory)
+
+                def verify_selection(review=None):
+                    if (batch.directory_claims(source, directory) != (revision, selection) or review and
+                            any(item["plan"]["source_commit"] != revision
+                                for item in review["graph"]["workers"].values())):
+                        fail("draft claims changed during review")
+            else:
+                if args.claims == "-":
+                    raw = sys.stdin.buffer.read(batch.CLAIMS_LIMIT + 1)
+                else:
+                    with selected.open("rb") as stream:
+                        raw = stream.read(batch.CLAIMS_LIMIT + 1)
+                if len(raw) > batch.CLAIMS_LIMIT:
+                    fail("draft batch claims too large")
+                selection = json.loads(raw, object_pairs_hook=no_duplicate_keys)
+            if request is not None:
+                request["claims"] = selection
         if args.action == "build":
             require_fresh_launch_decision(root_dir())
             result = batch.build(runtime, args.grant, now)
@@ -28975,6 +29442,8 @@ def command_draft_worker_batch(args):
             expires_at = args.expires_at or default_batch_expiry(approved_at)
             if args.action == "preview":
                 result = batch.prepare(runtime, selection, approved_at, expires_at)
+                if verify_selection:
+                    verify_selection(result)
                 result = {**result, "review": {
                     "enrollment": "draft_only" if request else "enrolled", "approved_at": approved_at,
                     "expires_at": expires_at, "approval_digest": result["approval_digest"],
@@ -28992,7 +29461,8 @@ def command_draft_worker_batch(args):
                     if sys.stdin.readline(512).rstrip("\n") != "ACCEPT " + args.approval_digest:
                         fail("draft batch confirmation declined")
                 result = {"grant_digest": batch.accept(runtime, selection, approved_at, expires_at,
-                                                       args.approval_digest, now, approval=args.approval),
+                                                       args.approval_digest, now, approval=args.approval,
+                                                       verify_selection=verify_selection),
                           "approval_method": args.approval}
     except ValueError as error:
         fail("draft batch refused: " + str(error))
@@ -29900,6 +30370,9 @@ def require_completion_source(root, record, *, recapturing_runtime=False):
     completion_artifact_check(record)
     if status_paths(root):
         fail("worktree is not clean")
+    entry = record["artifact_reviews"]["CHANGELOG"]["path"]
+    changelog_file(root, record, entry)
+    require_changelog_change(root, record, entry, "HEAD")
     baseline = record["git"]
     if not baseline["branch"] or branch(root) != baseline["branch"]:
         fail("HEAD is detached or not on the original branch")
@@ -29917,9 +30390,6 @@ def local_completion_source(root, record):
     actual = git(root, "rev-list", "--reverse", f"{base}..HEAD").stdout.splitlines()
     if not commits or actual != commits:
         fail("ahead commits are not exactly the recorded cycle commits")
-    changed = set(git(root, "diff", "--name-only", f"{base}..HEAD").stdout.splitlines())
-    if record["artifact_reviews"]["CHANGELOG"]["path"] not in changed:
-        fail("reviewed CHANGELOG path is not committed in this cycle")
     return (git(root, "rev-parse", "HEAD").stdout.strip(),
             git(root, "rev-parse", "HEAD^{tree}").stdout.strip(), commits)
 
@@ -30254,6 +30724,8 @@ def require_completion_dvc(root, record, changed):
 
 
 def external_source(root, record, expected_head):
+    if "tree_proof" in record and record["state"] in ("active", "finalizing"):
+        fail("tree proof requires a frozen Final Push publication before external accounting")
     head = git(root, "rev-parse", "HEAD").stdout.strip()
     if not external_oid(expected_head, len(head)) or head != expected_head:
         fail("external completion source does not match expected head")
@@ -30278,8 +30750,6 @@ def external_source(root, record, expected_head):
         fail("required gates have not all passed or received valid approved exceptions")
     changed = set(git(root, "diff", "--no-renames", "--name-only", "-z",
                       base, head).stdout.split("\0")) - {""}
-    if record["artifact_reviews"]["CHANGELOG"]["path"] not in changed:
-        fail("reviewed CHANGELOG path is not committed in this cycle")
     require_completion_dvc(root, record, changed)
     return head, git(root, "rev-parse", f"{head}^{{tree}}").stdout.strip(), commits
 
@@ -30634,6 +31104,8 @@ def print_completion_preview(report, receipt=None):
 def completion_structural_report(root, record, selected, expected_head, report):
     """Aggregate independent local blockers; never launch credentials or live checks."""
     stages = report["stages"]
+    if "tree_proof" in record:
+        stages["authority"].update(status="blocked", reason_codes=["tree_proof_publication_required"])
 
     def check(stage, code, function):
         try:
@@ -30695,10 +31167,11 @@ def completion_structural_report(root, record, selected, expected_head, report):
     check("evidence", "artifact_reviews_incomplete", lambda: completion_artifact_check(record))
     changed = set(lineage_git(root, "diff", "--no-renames", "--name-only", "-z",
                               baseline["head"], head).split("\0")) - {""}
-    changelog = record["artifact_reviews"]["CHANGELOG"].get("path")
-    if changelog not in changed:
-        stages["evidence"]["status"] = "blocked"
-        stages["evidence"]["reason_codes"].append("reviewed_changelog_not_committed")
+    # A landing merge has the PR source as its second parent. Infer incoming
+    # target changes only from the source history, then check the landed entry.
+    check("evidence", "reviewed_changelog_not_committed", lambda: require_changelog_change(
+        root, record, record["artifact_reviews"]["CHANGELOG"].get("path"),
+        lineage_oid(selected[-1][1]), acceptance_head=head))
     for name in ("authority", "source", "evidence"):
         if stages[name]["status"] != "blocked":
             stages[name]["status"] = "passed"
@@ -31197,7 +31670,12 @@ def plan_completion(intent, plan):
 def publication_identity(record):
     """Digest the authority; the publication snapshot binds the PR separately."""
     delivery = {key: value for key, value in record["delivery"].items() if key != "pull_request"}
+    proof = record.get("tree_proof")
+    if proof is not None:
+        receipt = proof["frozen"]["id"] if proof["frozen"] else (proof["attempts"] or [None])[-1]
+        selected = {"binding": proof["binding"], "receipt": receipt}
     return {**{name: continuation_digest(record.get(name)) for name in PUBLICATION_SECTIONS},
+            **({"tree_proof": continuation_digest(selected)} if proof is not None else {}),
             "delivery_authority": continuation_digest(delivery)}
 
 
@@ -32558,6 +33036,7 @@ def merge_publication_status(root, args):
               + (f" latest={observations[-1]['digest']}" if observations else ""))
         return
     print(json.dumps({"schema_version": 1, "mode": "stored_publication", "cycle_id": args.cycle_id,
+                      **({"tree_proof": tree_proof_status(root, record)} if "tree_proof" in record else {}),
                       "state": record.get("state"), "record_sha256": hashlib.sha256(raw).hexdigest(),
                       "completion_contract": record.get("completion_contract"), "publication": publication,
                       "observations": observations, "latest_observation": observations[-1] if observations else None,
@@ -32809,6 +33288,11 @@ def finish_push(root, path, record, *, recover_runtime=None, observe_only=False)
         return release_publication(root, pointer, record)
     require_pushable(record)
     require_completion_source(root, record, recapturing_runtime=recover_runtime is not None)
+    if record["delivery_intent"] != "draft_pr":
+        tree_proof_policy(root, None,
+                          record.get("engineering_profile"), record.get("applicability_plan", {}))
+    elif "tree_proof" in record and recover_runtime is not None:
+        fail("tree proof requires recovery of the original frozen publication")
     follow_up = validate_follow_up(root, record)
     baseline = record["git"]
     current_upstream = upstream(root)
@@ -32919,9 +33403,6 @@ def finish_push(root, path, record, *, recover_runtime=None, observe_only=False)
         fail("ahead commits are not exactly the recorded cycle commits")
     changed = set(git(root, "diff", "--no-renames", "--name-only", "-z",
                       cycle_base, "HEAD").stdout.split("\0")) - {""}
-    changelog_path = record["artifact_reviews"]["CHANGELOG"]["path"]
-    if changelog_path not in changed:
-        fail("reviewed CHANGELOG path is not committed in this cycle")
     require_completion_dvc(root, record, changed)
     if recover_runtime is not None:
         recapture_published_runtime(root, path, record)
@@ -32929,14 +33410,19 @@ def finish_push(root, path, record, *, recover_runtime=None, observe_only=False)
     completion_probes, completion_decisions = {}, {}
     if effective_evidence_policy(record) is not None:
         completion_decisions = require_completion_bindings(root, record, allow_runtime=True, probe_cache=completion_probes)
-    record["phase_profile"] = (validate_phase_profile(record["phase_profile"], record["cycle_id"])
-                               if "phase_profile" in record
-                               else unavailable_phase_report(record["cycle_id"]))
+    phase_profile = (validate_phase_profile(record["phase_profile"], record["cycle_id"])
+                     if "phase_profile" in record else unavailable_phase_report(record["cycle_id"]))
+    if publication is not None:
+        publication.target = target_head
     if current_ahead and recovered_head is None:
         if record["state"] != "finalizing":
             if publication is not None:
-                with initiative_publication_fence(root, record, publication_mode):
+                with initiative_publication_fence(root, record, publication_mode) as before_issue:
+                    publication.check_proof("prepared")
+                    if before_issue is not None and "tree_proof" in record:
+                        before_issue()
                     publication.record_step("prepared")
+            record["phase_profile"] = phase_profile
             record["state"] = "finalizing"
             save(path, record)
         if publication is not None:
@@ -32960,10 +33446,12 @@ def finish_push(root, path, record, *, recover_runtime=None, observe_only=False)
             if existing and git(root, "merge-base", "--is-ancestor", existing[0], "HEAD", check=False).returncode:
                 fail("feature branch changed remotely; normal push would not be safe")
             if not already_pushed:
+                publication.expected_feature = list(existing)
                 with publication.claim("push") as before_issue:
                     push_github_branch(root, remote_url, remote_branch, delivery_env, publication.head, before_issue)
         else:
             git(root, "push", remote_url, f"HEAD:{remote_branch}")
+    record["phase_profile"] = phase_profile
     if recovered_head is not None:
         if (status_paths(root) or git(root, "rev-parse", "HEAD").stdout.strip() != recovered_head
                 or not record_worktree_matches(root, record, root)):
@@ -33026,7 +33514,7 @@ def command_final_push(args):
 def final_push_locked(root, path, record, *, observe_only=False, recover_runtime=None):
     refuse_local_delivery(record)
     with target_lock(root, record), contextlib.ExitStack() as guards:
-        if recover_runtime is not None:
+        if recover_runtime is not None or "tree_proof" in record:
             guards.enter_context(evidence_lock(root, record["cycle_id"]))
         if record["delivery_intent"] == "draft_pr":
             # The kernel target lock covers a feature ref. Sibling publications
@@ -34357,7 +34845,8 @@ def parser():
         cmd = draft_actions.add_parser(action)
         cmd.add_argument("--claims", required=True,
                          help="claims JSON: slice IDs mapped to write_set, shared_resources, agent, model, variant "
-                              "and, for a draft-only batch, cycle_id and risk; '-' reads stdin")
+                              "and, for a draft-only batch, cycle_id and risk; '-' reads stdin. "
+                              "Or use docs/initiatives/<slug>/claims with one <slice_id>.json per claim.")
         cmd.add_argument("--approved-at", required=action == "accept")
         cmd.add_argument("--expires-at", help="grant validity; default seven days after approval")
         cmd.add_argument("--source", help="committed Discovery checkout; selects a draft-only batch without Auto enrollment")
@@ -34467,6 +34956,9 @@ def parser():
     dvc.add_argument("--remote", help="exact approved DVC remote; initial qualification supports local directories only")
     dvc.add_argument("--upload", action="store_true", help="targeted upload under unchanged birth-bound standing consent")
     dvc.set_defaults(func=command_record_dvc_push)
+    proof = commands.add_parser("record-tree-proof")
+    proof.add_argument("--json", action="store_true", required=True)
+    proof.set_defaults(func=command_record_tree_proof)
     evidence = commands.add_parser("record-evidence")
     evidence.add_argument("gate", choices=GATES)
     evidence.add_argument("--authority", required=True)

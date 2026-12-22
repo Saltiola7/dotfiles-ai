@@ -4,6 +4,9 @@ from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 import json
+import os
+import random
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -12,6 +15,104 @@ from test_integration_initiative_authority import APPROVED_AT, NOW, EXPIRES, SEL
 from test_initiative_managed_registration import HeldWriter, Registration, ic, Provider
 from test_initiative_local_launch import launch
 from integration_coordinator import draft_worker_batch as batch, initiative_opencode as native
+
+
+def claim_tree(root, size):
+    directory = root / "docs/initiatives/test/claims"
+    directory.mkdir(parents=True)
+    keys = ["slice" if i == 1 else f"slice-{i}" for i in range(size)]
+    random.Random(size).shuffle(keys)
+    spec = {key: {**selection()["first"], "write_set": [f"docs/specs/test/changelog.d/{key}.md"],
+                  "shared_resources": [key]} for key in keys}
+    for key, entry in spec.items():
+        (directory / f"{key}.json").write_text(json.dumps(entry, sort_keys=key.endswith("0")))
+
+    def git(*args):
+        return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                                        *args], text=True, cwd=root).strip()
+    git("init", "-q")
+    git("add", "docs")
+    git("commit", "-qm", "ordered claims", "--allow-empty")
+    return directory, spec, git
+
+
+@pytest.mark.parametrize("size", [0, 1, 50, 64, 65])
+def test_claim_directory_matches_map_and_excludes_collisions(tmp_path, size):
+    directory, spec, git = claim_tree(tmp_path, size)
+    if not 1 <= size <= 64:
+        with pytest.raises(ValueError):
+            batch.directory_claims(tmp_path, directory)
+        return
+    commit, result = batch.directory_claims(tmp_path, directory)
+    assert commit == git("rev-parse", "HEAD")
+    assert list(result) == sorted(spec)
+    assert result == batch.claims(json.loads(json.dumps(spec)))
+    if size == 50:
+        fragments = tmp_path / "docs/specs/test/changelog.d"
+        fragments.mkdir(parents=True)
+        for key, claim in result.items():
+            (tmp_path / claim["write_set"][0]).write_text(f"Outcome for {key}.\n")
+        git("add", "docs/specs")
+        assert len(git("diff", "--cached", "--name-only").splitlines()) == 50
+        for override in ({"shared_resources": ["slice-2"]}, {"write_set": ["docs/specs/test/changelog.d"]}):
+            with pytest.raises(ValueError, match="overlap"):
+                batch.claims({**result, "slice": {**result["slice"], **override}})
+
+
+def test_claim_directory_byte_limit_is_shared_across_entries(tmp_path):
+    directory, spec, git = claim_tree(tmp_path, 2)
+    for entry in directory.iterdir():
+        entry.write_bytes(entry.read_bytes().ljust(batch.CLAIMS_LIMIT // 2))
+    git("commit", "-qam", "exact raw limit")
+    assert batch.directory_claims(tmp_path, directory)[1] == spec
+    with (directory / "slice.json").open("ab") as stream:
+        stream.write(b" ")
+    git("commit", "-qam", "one byte over")
+    with pytest.raises(ValueError):
+        batch.directory_claims(tmp_path, directory)
+
+
+@pytest.mark.parametrize("problem", ["absent", "extra", "nested", "alias", "link", "hardlink", "fifo", "index",
+                                     "duplicate", "oversize", "map_limit", "not_object", "bad_utf8"])
+def test_rejects_unstable_or_invalid_claim_inventory(tmp_path, problem):
+    directory, spec, git = claim_tree(tmp_path, 1)
+    entry = directory / "slice-0.json"
+    if problem == "absent":
+        entry.unlink()
+    elif problem == "extra":
+        (directory / ".hidden").touch()
+    elif problem == "nested":
+        (directory / "nested").mkdir()
+    elif problem == "alias":
+        entry.rename(directory / "Slice-0.json")
+    elif problem == "link":
+        entry.rename(tmp_path / "outside")
+        entry.symlink_to(tmp_path / "outside")
+    elif problem == "hardlink":
+        (tmp_path / "outside").hardlink_to(entry)
+    elif problem == "fifo":
+        entry.unlink()
+        os.mkfifo(entry)
+    elif problem == "index":
+        git("rm", "--cached", str(entry))
+    else:
+        if problem == "oversize":
+            entry.write_bytes(entry.read_bytes().ljust(256 * 1024 + 1))
+        elif problem == "map_limit":
+            claim = spec["slice-0"]
+            claim["shared_resources"] = [str(i).ljust(128, "a") for i in range(1999)] + ["x" * 64]
+            raw = json.dumps(claim, separators=(",", ":")).encode()
+            claim["shared_resources"].append("z" * (256 * 1024 - len(raw) - 3))
+            raw = json.dumps(claim, separators=(",", ":")).encode()
+            assert len(raw) == 256 * 1024
+            batch.claims({"slice-0": claim})
+            entry.write_bytes(raw)
+        else:
+            entry.write_bytes({"duplicate": b'{"value":{"a":1,"a":2}}', "not_object": b"[]",
+                               "bad_utf8": b"\xff"}[problem])
+        git("commit", "-qam", "invalid input")
+    with pytest.raises(ValueError):
+        batch.directory_claims(tmp_path, directory)
 
 
 def selection():
@@ -300,7 +401,7 @@ def test_disposable_install_exposes_batch_and_both_skill_entries(tmp_path):
 
     cli = tmp_path / '.local/bin/dbsctrctl'
     modules = [tmp_path / '.config/dotfiles-ai/integration_coordinator' / name for name in
-               ('draft_worker_batch.py', 'draft_slice_projection.py')]
+               ('draft_worker_batch.py', 'draft_slice_projection.py', 'tree_proof.py')]
     skills = [tmp_path / '.agents/skills' / name / 'SKILL.md' for name in ('discovery', 'dbsctr')]
     subprocess.run(['chezmoi', '-S', ROOT, '-D', tmp_path, '--config', '/dev/null', '--config-format', 'toml',
                     '--override-data', json.dumps(DATA), '--cache', tmp_path / 'cache', '--persistent-state',
@@ -308,4 +409,6 @@ def test_disposable_install_exposes_batch_and_both_skill_entries(tmp_path):
                    check=True, timeout=30)
     help_text = subprocess.check_output([cli, 'draft-worker-batch', 'accept', '--help'], text=True)
     assert 'agent-confirmed' in help_text and '--approval-digest' in help_text
+    assert '<slice_id>.json' in help_text
+    assert '--json' in subprocess.check_output([cli, 'record-tree-proof', '--help'], text=True)
     assert all(p.is_file() for p in modules) and all('draft-worker-batch' in p.read_text() for p in skills)

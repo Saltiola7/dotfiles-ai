@@ -286,6 +286,13 @@ operator authorization and its blocking managed user pre-remove hook:
 process evidence block removal. Never bypass hooks, force removal, delete branches
 automatically or garbage-collect shared caches. DBSCTR cleanup is retired.
 
+For `review-artifact CHANGELOG --result changed --reason REASON --path PATH`,
+select `docs/specs/<context>/CHANGELOG.md` or the cycle's own
+`docs/specs/<context>/changelog.d/<cycle_id>.md`. Keep the selected regular
+file in the Gate Commit and final diff. A sibling's entry or an incoming
+change alone cannot satisfy review. Parallel workers should claim separate
+fragments. Leave existing shared history in place.
+
 Keep operational evidence private in the existing common-Git-directory store or
 verified ignored/external scratch storage. Keep credentials, transcripts, private
 URLs, environment values and machine paths out of shared Git evidence; publish
@@ -550,6 +557,18 @@ program by absolute path, pass no-cache options such as
 `pytest -p no:cacheprovider` and `ruff --no-cache`, and keep `uv run`,
 `pre-commit` and other managers that download packages or write a home cache
 out of evidence; they fail there.
+
+When the approved plan declares `tree_proof`, keep focused TDD and all
+declared local checks in that sandbox with the 600-second maximum. After the
+last Gate Commit, including reconciliation and documentation, have the
+consumer owner reuse or run one remote GKE Dagger validation for the settled
+tree and `check_plan_digest`. Leave in-flight work with its owner. Run
+`dbsctrctl record-tree-proof --json` before Final Push. Require verified
+`tested_tree_sha` equal to `HEAD^{tree}`, `overall_ok` true, and successful
+tests, coverage, typing and every additional check. This command only reads
+the verifier. A missing, stale or failed result holds publication. Retain
+attempts and recheck changed inputs. Keep credentials out of local checks.
+Proof confers no gate, protected merge, deployment or activation authority.
 
 The primary alone stages, commits, and pushes. If hooks reject a commit, fix the
 issue and create a new commit; never bypass hooks or rewrite published history.

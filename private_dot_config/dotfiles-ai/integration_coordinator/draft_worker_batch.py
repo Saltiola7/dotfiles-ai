@@ -4,12 +4,15 @@ from __future__ import annotations
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import asdict
+import hashlib
 import json
 import os
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import re
+import stat
 
 from . import core, initiative_authority as authority, initiative_controller as controller, lifecycle as l
+from .gitproof import GitObjects
 from .initiative_service import collect_handoffs, open_execution
 
 
@@ -36,6 +39,83 @@ class RoutedTransport:
             if not isinstance(data, dict) or data.get("agent") != self.agent or data.get("model") != self.model:
                 raise core.Ambiguous("draft_worker_native_model_unproved")
         return response
+
+
+CLAIMS_LIMIT = 256 * 1024
+
+
+def _inventory(fd: int) -> dict[str, os.stat_result]:
+    files = {}
+    with os.scandir(fd) as entries:
+        for entry in entries:
+            name = entry.name
+            if len(files) == 64 or not name.endswith(".json"):
+                raise ValueError("invalid claim inventory")
+            key = l.initiative_slice_id(name[:-5])
+            info = entry.stat(follow_symlinks=False)
+            if key in files or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError("invalid claim entry")
+            files[key] = info
+    return files
+
+
+def _identity(info: os.stat_result) -> tuple[int, ...]:
+    return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def directory_claims(source: Path, directory: Path) -> tuple[str, dict]:
+    """Read exactly one bounded, tracked directory; compare bytes without Git filters."""
+    try:
+        relative = directory.relative_to(source).as_posix()
+        if (not re.fullmatch(r"docs/initiatives/[a-z0-9][a-z0-9-]{0,127}/claims", relative)
+                or directory.resolve(strict=True) != directory):
+            raise ValueError("invalid claim directory")
+        git = GitObjects(source)
+        commit = git.read("rev-parse", "--verify", "HEAD^{commit}")
+        tree = f"{commit}:{relative}"
+        # At most 64 Git tree entries with a 128-character stem and a full object ID.
+        if int(git.read("cat-file", "-s", tree)) > 64 * 180:
+            raise ValueError("claim inventory too large")
+        entries = git.read("ls-tree", "-z", tree).split("\0")
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            parent = _identity(os.fstat(fd))
+            files = _inventory(fd)
+            if not files or len(entries) != len(files) + 1 or entries[-1]:
+                raise ValueError("incomplete claim inventory")
+            result, remaining = {}, CLAIMS_LIMIT
+            # Git orders complete names. A hyphen sorts before the suffix dot.
+            by_name = {entry.partition("\t")[2]: entry for entry in entries[:-1]}
+            for key in sorted(files):
+                info = files[key]
+                if info.st_size > remaining:
+                    raise ValueError("claims too large")
+                name = key + ".json"
+                with os.fdopen(os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=fd), "rb") as stream:
+                    if _identity(os.fstat(stream.fileno())) != _identity(info):
+                        raise ValueError("claim changed")
+                    raw = stream.read(info.st_size + 1)
+                remaining -= len(raw)
+                oid = hashlib.new("sha1" if len(commit) == 40 else "sha256",
+                                  f"blob {len(raw)}\0".encode() + raw).hexdigest()
+                mode = "100755" if info.st_mode & stat.S_IXUSR else "100644"
+                if len(raw) != info.st_size or by_name.get(name) != f"{mode} blob {oid}\t{name}":
+                    raise ValueError("claim differs from committed blob")
+                result[key] = json.loads(raw.decode("utf-8"), object_pairs_hook=l.no_duplicates)
+            if len(l.canonical(result)) > CLAIMS_LIMIT:
+                raise ValueError("claim map too large")
+            claims(result)
+            if (git.read("--literal-pathspecs", "diff-index", "--cached", "--quiet", commit, "--", relative)
+                    or git.read("rev-parse", "HEAD") != commit or directory.resolve(strict=True) != directory
+                    or _identity(directory.lstat()) != parent
+                    or {k: _identity(v) for k, v in _inventory(fd).items()} !=
+                       {k: _identity(v) for k, v in files.items()}):
+                raise ValueError("claim capture changed")
+            return commit, result
+        finally:
+            os.close(fd)
+    except (OSError, ValueError, TypeError, RecursionError, core.Unavailable):
+        raise ValueError("draft claims directory is invalid, uncommitted or changed") from None
 
 
 def claims(value):
@@ -113,7 +193,7 @@ def prepare(runtime, selection, approved_at, expires_at):
     if recipe.forgejo is not None:
         raise ValueError("draft batch requires GitHub draft delivery")
     draft_only = runtime.draft_only()
-    if draft_only != all({"cycle_id", "risk"} <= set(item) for item in selection.values()):
+    if any(draft_only != ({"cycle_id", "risk"} <= set(item)) for item in selection.values()):
         raise ValueError("a draft-only batch claims a cycle and risk for every slice; an enrolled one claims neither")
     if draft_only:
         runtime.qualify()
@@ -189,11 +269,14 @@ def retained_workers(custody, skip=None):
             yield old, key, worker
 
 
-def accept(runtime, selection, approved_at, expires_at, expected, now, *, approval="interactive"):
+def accept(runtime, selection, approved_at, expires_at, expected, now, *, approval="interactive",
+           verify_selection=None):
     custody = runtime.custody
     if approval not in {"interactive", "agent-confirmed"}:
         raise ValueError("unknown draft approval method")
     with claim_lock(custody):
+        if verify_selection:
+            verify_selection()
         review = prepare(runtime, selection, approved_at, expires_at)
         if (l.hex_value(expected) != review["approval_digest"]
                 or not l.initiative_time(approved_at) <= l.initiative_time(now()) < l.initiative_time(expires_at)):
@@ -215,6 +298,8 @@ def accept(runtime, selection, approved_at, expires_at, expected, now, *, approv
                     or runtime.terminal_delivery(state.activation, other) is not True):
                 raise ValueError("draft batch conflicts with retained worker claims")
         native = runtime.binding(runtime.recipe())["qualification_digest"]
+        if verify_selection:
+            verify_selection(review)
         if (review["proposal"]["binding"]["qualification_digest"] != l.digest({"draft_worker_batch": review["graph"],
                 "native": native}) or l.initiative_time(now()) >= l.initiative_time(expires_at)):
             raise ValueError("draft approval changed before acceptance")

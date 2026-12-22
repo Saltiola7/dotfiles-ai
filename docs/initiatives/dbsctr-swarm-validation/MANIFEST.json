@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "id": "dbsctr-swarm-validation",
+  "title": "Validate the final tree once and isolate worker files",
+  "state": "ready",
+  "coordinator_repository": "Saltiola7/dotfiles-ai",
+  "contexts": [
+    {"id":"dbsctr_v3_lifecycle","repository":"Saltiola7/dotfiles-ai","status":"ready","depends_on":[]}
+  ],
+  "statements": [
+    {"id":"INT-001","kind":"decision","text":"Use one source cycle and one writer for the three changes to the lifecycle CLI, shared guidance and delivery checks.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-swarm-validation/README.md"]},
+    {"id":"INT-002","kind":"requirement","text":"Let a repository select a trusted remote proof authority for its committed Engineering Profile. Keep existing plans and unenrolled repositories compatible.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-swarm-validation/TREE-PROOF.md"]},
+    {"id":"INT-003","kind":"requirement","text":"Keep targeted local TDD fast and isolated. Use one remote GKE Dagger validation for the settled tree and reuse its verified result without a redundant heavy local run.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-swarm-validation/TREE-PROOF.md"]},
+    {"id":"INT-004","kind":"requirement","text":"Record authenticated exact-tree proof in private cycle custody. Require successful tests, coverage and typing for the approved scope, with an explicit positive overall result.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-swarm-validation/TREE-PROOF.md"]},
+    {"id":"INT-005","kind":"risk","text":"Refuse a configured Final Push without current matching proof, including after reconciliation, retry, authority drift, invalidation or ambiguous input. Preserve prior attempts and recover without replaying publication.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-swarm-validation/TREE-PROOF.md"]},
+    {"id":"INT-006","kind":"constraint","text":"Keep local evidence isolation, gate order, typed bindings, existing Git checks, native CI and protected merge decisions independent. A proof conveys no credentials or action rights.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-swarm-validation/TREE-PROOF.md"]},
+    {"id":"INT-007","kind":"requirement","text":"Allow a changed CHANGELOG review to select the context changelog or exactly the current cycle's Markdown fragment. Preserve other artifact rules.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-swarm-validation/WORKER-FILES.md"]},
+    {"id":"INT-008","kind":"risk","text":"Require a real file and cycle-owned change in the Gate Commit and final trees. A deletion, alias, other cycle's entry or upstream-only change cannot satisfy review.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-swarm-validation/WORKER-FILES.md"]},
+    {"id":"INT-009","kind":"requirement","text":"Read one draft claim per slice from a directory in deterministic slice ID order. Preserve file and stdin behavior, both recipe modes and the existing approval graph.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-swarm-validation/WORKER-FILES.md"]},
+    {"id":"INT-010","kind":"constraint","text":"Bound the entire claims input, reject ambiguous or changing membership, and preserve projection, cross-worker exclusion, grant and restart checks.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-swarm-validation/WORKER-FILES.md"]},
+    {"id":"INT-011","kind":"requirement","text":"Prove all three outcomes with isolated Git and producer fixtures, including fifty independent workers, stale proof, competing paths, failed checks and interrupted delivery.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-swarm-validation/README.md"]},
+    {"id":"INT-012","kind":"non-goal","text":"Leave consumer pipelines, proof production, cluster configuration, installation, activation, scheduling and live worker admission with their existing owners.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-swarm-validation/README.md"]}
+  ],
+  "slices": [
+    {
+      "id": "swarm-validation",
+      "context": "dbsctr_v3_lifecycle",
+      "state": "ready",
+      "execution_owner": "build",
+      "requirements": ["INT-001","INT-002","INT-003","INT-004","INT-005","INT-006","INT-007","INT-008","INT-009","INT-010","INT-011","INT-012"],
+      "depends_on": [],
+      "artifacts": [
+        "docs/initiatives/dbsctr-swarm-validation/README.md",
+        "docs/initiatives/dbsctr-swarm-validation/TREE-PROOF.md",
+        "docs/initiatives/dbsctr-swarm-validation/WORKER-FILES.md",
+        "docs/initiatives/dbsctr-swarm-validation/SOURCE.plan.json",
+        "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
+        "docs/specs/dbsctr_v3_lifecycle/features/evidence-checkout-isolation.md",
+        "docs/specs/dbsctr_v3_lifecycle/features/workflow-evidence-bindings.md",
+        "docs/specs/dbsctr_v3_lifecycle/features/execution-evidence-reuse.md",
+        "docs/initiatives/native-slice-builders/DRAFT-WORKER-BATCH.md"
+      ],
+      "release_group": "lifecycle-source"
+    }
+  ],
+  "release_groups": [
+    {"id":"lifecycle-source","members":["swarm-validation"],"state":"ready"}
+  ]
+}
