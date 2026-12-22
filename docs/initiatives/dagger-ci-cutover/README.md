@@ -5,8 +5,9 @@ Parity Discovery reviewed against `main` at `b2ce06d0`.
 landed in #485 and [Foundation](../../specs/continuous_validation/features/dagger-ci-cutover.md#foundation)
 landed in #500 (`145dc5fc`), with its post-delivery receipt verified.
 [Parity](../../specs/continuous_validation/features/dagger-ci-cutover.md#parity)
-is specified for a separate Build launch review. Hosted CI still decides
-whether a PR may merge.
+has an existing Build. Preserve its accepted scope, original plan and
+evidence. Reconcile this amendment before changing that scope. Hosted CI
+continues to decide whether a PR may merge.
 
 ## Mandate
 
@@ -17,9 +18,11 @@ Actions keeps only the roles named in INT-003. Validation is local-first with
 reuse: checks run when a commit is made, their receipts are stored, and the
 results are published to the forge (INT-004, INT-005).
 
-Pilot Dagger as advisory. Keep today's required checks through parity,
-qualification of issue #453 and owner review of cutover and rollback settings.
-Only the owner changes protection (INT-017, INT-024). This Initiative covers
+Pilot Dagger as advisory. Keep all five Actions checks and their producer
+required throughout. After parity, qualification of issue #453, rollback
+rehearsal and owner approval, each check independently verifies its part of
+the current decision and runs missing work or blocks. Preserve the cold
+hosted path. No protection edits (INT-017, INT-024). This Initiative covers
 Dotfiles AI; keep repository-specific selection, actors and producer bindings
 in configuration for later adoption elsewhere (INT-018, INT-023).
 
@@ -60,7 +63,7 @@ Related Initiatives, deliberately not duplicated:
 |---|---|---|
 | INT-001 | requirement | One repository-native Dagger module owns CI test execution and check definitions. The existing suite remains only as specified in INT-014. |
 | INT-002 | decision | The primary executor is the workstation VM: native ARM64 Linux, Podman, and UBI 10 pinned by digest through the Dagger lockfile. |
-| INT-003 | decision | After cutover, Actions hosts trigger/report bridges, Semgrep and CodeQL, Dagger x86 nightly and fallback execution, and the advisory reference workflows. |
+| INT-003 | decision | Actions owns the five required verifiers, trigger/report bridges, Semgrep and CodeQL, Dagger x86 nightly, fallback and cold comparison. |
 | INT-004 | decision | Admit affected checks immediately on local commit. Poll for PRs, reuse valid results, execute outstanding obligations and publish on the exact candidate. |
 | INT-005 | requirement | Issue #453: prove unchanged per-check inputs, including relevant base, dependencies, definitions, platform and pins. Recompute the complete decision for each candidate. |
 | INT-006 | decision | Require the affected suite and a green full suite on the exact current base. Run nightly and share one on-demand full run for waiting PRs on an unqualified base. A red nightly blocks merging. |
@@ -71,15 +74,15 @@ Related Initiatives, deliberately not duplicated:
 | INT-011 | decision | One rule per forge: a status counts only if the registered CI identity created it on the exact commit. GitHub uses a GitHub App where the repository owner permits it, otherwise a credential the repository admin issues. Forgejo uses a dedicated machine account with a scoped token. |
 | INT-012 | decision | The publisher is hand-written standard-library Python, timer-driven, running under the CI identity. No workflow orchestrator is introduced. |
 | INT-013 | requirement | Coalesce equivalent requests under one execution owner. New work never interrupts an in-progress run. Settle uncertainty before retrying. |
-| INT-014 | decision | Hosted requirements govern the pilot. After cutover keep them running as a non-blocking comparison and rollback path until measured comparison and explicit owner retirement. |
+| INT-014 | decision | Preserve all five required checks and their producer. Qualify whole-wave and selective reuse together against cold execution. Rehearse hosted rollback before enabling reuse. |
 | INT-015 | decision | Provisioning is authorized for end-to-end delivery (owner, 2026-12-09). Each external or irreversible action is confirmed with the owner when it happens. |
 | INT-016 | decision | Prove at least 40 GiB growth and initial free space once. Account for existing use within a 25 GiB CI budget, protect an 8 GiB free-space floor and allow stop under pressure. |
-| INT-017 | decision | This Initiative supersedes, at the cutover slice, "GitHub Actions is authoritative; Dagger is an advisory default-off shadow" for test execution and the hosted-runner requirement of `linux-ci-cutover` INT-001. |
+| INT-017 | decision | Cutover changes eligible execution placement under `linux-ci-cutover` INT-001. Hosted enforcement and independently required hosted work remain. |
 | INT-018 | non-goal | Pull request #458, the confinement observer fixture, the PR-Agent review, the team-repository topology, macOS, and removing a required check before parity. |
 | INT-019 | constraint | Dagger native checks exist in the pinned 0.21.10 (`dagger check` since v0.19.7). The pin changes only through the requalification the continuous validation Profile requires. |
 | INT-020 | risk | Nested-capability parity gaps: bubblewrap user namespaces, a systemd boot, or sockets may fail in Dagger even with privileges. Mitigation: a capability census and privileged execution in the foundation slice, and an explicit exception list before the cutover. |
 | INT-021 | risk | A status-writing credential lives on the executor. Mitigation: a dedicated CI identity with the narrowest scope, a separate operating-system identity, and the fact that only identities with write access can create statuses. |
-| INT-022 | risk | Development and CI contend for the same VM. Mitigation: an admission budget with interactive work first, and INT-013. |
+| INT-022 | risk | Give interactive work priority. Require allocated bytes, bounded peaks, 16 GiB engine GC, 25 GiB total, 8 GiB free and one expensive execution. |
 | INT-023 | constraint | A team repository's CI identity needs its repository administrator. Deferred to that repository's adoption. |
 | INT-024 | constraint | The owner reconfirms live requirements, producer bindings and native protections before the cutover slice. |
 | INT-025 | requirement | Supply validated snapshot identity and tracked inventory to shards and publication checks; reconcile partition, collection, execution and attempt coverage. |
@@ -102,7 +105,7 @@ Related Initiatives, deliberately not duplicated:
 | `dagger-ci-parity` | `continuous_validation` | ready | INT-004, INT-006, INT-007, INT-013, INT-014, INT-022, INT-028, INT-029, INT-031, INT-032, INT-033 | `dagger-ci-foundation` | All checks, selection, cadence, fallback and measured comparison |
 | `dagger-ci-publication` | `continuous_validation` | discovering | INT-005, INT-011, INT-012, INT-013, INT-021, INT-029, INT-030, INT-031, INT-033 | `dagger-ci-parity` | Qualified receipts, CI identity and publisher |
 | `dagger-ci-status-consumption` | `dbsctr_v3_lifecycle` | discovering | INT-005, INT-006, INT-010, INT-011, INT-030, INT-031, INT-033 | `dagger-ci-publication` | Coordinator verification and the lifecycle half of #453 |
-| `dagger-ci-cutover` | `dbsctr_v3_lifecycle` | discovering | INT-003, INT-009, INT-014, INT-017, INT-024, INT-031, INT-032, INT-033 | `dagger-ci-status-consumption` | Owner protection transition and rollback rehearsal |
+| `dagger-ci-cutover` | `dbsctr_v3_lifecycle` | discovering | INT-003, INT-009, INT-014, INT-017, INT-024, INT-031, INT-032, INT-033 | `dagger-ci-status-consumption` | Execution transition and rollback under unchanged protection |
 
 ### Delivery DAG
 
@@ -144,14 +147,14 @@ flowchart TD
     I -.-> A
     U --> S["PR 5: Status consumption"]
     A --> S
-    U -.-> T["T: protection migration and reverse edit"]
+    U -.-> T["T: rehearse execution switch and hosted rollback"]
     T --> G["G: owner protection review"]
     S --> G
     H --> G
     G --> C["PR 6: Cutover and owner switch"]
     C --> M["M: protected merge on current base"]
-    M --> X["X: restore hosted requirements"]
-    X --> V["V: reapply and verify Dagger requirements"]
+    M --> X["X: restore cold hosted execution"]
+    X --> V["V: reapply and verify evidence consumption"]
 ```
 
 **Text Equivalent:** After #485, reconcile the drafts. F1, F2 and F3 must
@@ -168,17 +171,17 @@ the cutover. Retiring the hosted reference is a later owner decision.
 
 ### Delegation handoff
 
-- **Now:** the validation owner prepares launch review using the
+- **Now:** the validation owner reconciles the active Build against the
   [Parity gate plan](PARITY.plan.json) and
   [producer contract](../../specs/continuous_validation/features/dagger-ci-cutover.md#parity).
   That contract carries forward the Foundation census gaps and operational
   findings. The census informs H; new privileges require a separate decision.
 - **During Parity:** compare P2 selections with P1 full results, exercise P3 and P4
   together for takeover, and use all four as P5 inputs. Prepare coordinator
-  refusal cases (A) during Parity and Publication, and the reverse edit (T)
+  refusal cases (A) during Parity and Publication, and hosted rollback (T)
   during status consumption. Start collecting timings in Foundation.
 - **One writer:** the primary owns the manifest, shared contracts, gate
-  evidence and each draft PR. Independent analysis can overlap. Serialize
+  evidence and each PR. Independent analysis can overlap. Serialize
   writes to the runner, shared fixtures, workflows and coordinator with their
   owners. Use one integration window per landing; recheck head, base, bound
   documents and evidence after any reconciliation. Respect the executor's
@@ -294,11 +297,10 @@ motivates measuring selection; it establishes no Dagger speedup.
   Unknown ownership, unsupported platform equivalence, unavailable trusted
   publication or unverifiable evidence blocks merging. A reference run
   cannot substitute for the required producer.
-- After parity and owner authorization, require the verified Dagger contexts
-  and make the previous hosted contexts advisory. Prove a protected merge,
-  rehearse the reverse owner edit restoring the hosted requirements, then
-  reapply and verify the Dagger requirements. Keep the reference lane until
-  the owner explicitly retires it after reviewing the comparison.
+- Before cutover rehearse disabling reuse, settling running jobs and
+  restoring hosted execution with unchanged required contexts. After approval
+  prove a protected merge, verify the reverse path and reapply the qualified
+  configuration. Preserve audit evidence, prior failures and cold comparison.
 
 ## Validation strategy
 
@@ -315,17 +317,21 @@ motivates measuring selection; it establishes no Dagger speedup.
    and relevant base moves, wrong candidate/parents, stale attempt, incomplete
    checks, duplicate demand, failed publication and unsettled takeover. Verify
    one fresh complete decision and no duplicate execution or writer.
-5. `dagger-ci-cutover`: a protected merge on the current base with the Dagger
-   contexts required, the rollback edit rehearsed, and the performance
-   comparison recorded.
+5. `dagger-ci-cutover`: reconcile scheduled run `50874540250`, attempt 1 at
+   `d5ed4508`, before switching. Inspect the first worker diagnostics for all
+   3.12 partitions and 3.13 partition 2. Verify the shared matrix result at
+   lane reconciliation and require passing affected workers and summaries.
+   Keep advisory failures distinct. Prove a protected current-base merge
+   with all five Actions checks, tested rollback and matched measurements.
 
 ## Engineering Profile overrides
 
 Risk is elevated for the first five slices: CI that gates every merge, a
 privileged engine, and a credential boundary. Risk is critical for
-`dagger-ci-cutover`: it changes protected-branch requirements. Delivery intent
-is a draft pull request per slice; deployment steps on the workstation and the
-protection edit are owner actions after the affected gates pass.
+`dagger-ci-cutover`: required checks begin consuming remote evidence. Preserve
+existing draft grants until explicit adoption. For new qualified deliveries
+use one ready PR per slice through verified protected merge unless explicitly
+limited. Require scoped owner authority for deployment and cutover.
 
 ## Facts, assumptions and open items
 
@@ -377,12 +383,13 @@ hardening and the comparison record before the owner transition.
 ```mermaid
 flowchart LR
     accTitle: Dagger-only CI authority and trust boundaries
-    accDescr: Local and fallback results reach the registered publisher. The separate coordinator verifies current evidence and native guards. Only it holds the merge credential. The x86 nightly and hosted reference are advisory.
+    accDescr: The registered publisher supplies local or fallback evidence. Five required Actions checks verify it independently. Only the separate coordinator holds the merge credential.
     DEV[Developer commits on the VM] --> CI[CI user: Dagger engine, runner, receipts]
     PR[Pull request on the forge] -->|polled| PUB[CI publisher]
     CI -->|receipts| PUB
     PUB -->|registered CI identity| ST[Status on the exact commit]
-    ST --> PROT[Branch protection]
+    ST --> VERIFY[Five required Actions checks]
+    VERIFY --> PROT[Branch protection]
     ST --> COORD[Integration coordinator, separate OS identity]
     COORD -->|verified merge reservation| PROT
     FALL[Other actors, forks or settled local fallback] --> HOST[Hosted Dagger]
@@ -398,8 +405,8 @@ the runner, receipts and the publisher inside one isolation boundary. The CI
 publisher polls PRs and verifies local or hosted fallback evidence before
 publishing on the exact commit. Test code has neither credential. The separate
 coordinator inside the same boundary checks the decision and native guards and
-alone holds the merge credential. GitHub retains analyzers, advisory x86
-nightly and the reference comparison after cutover.
+alone holds the merge credential. GitHub retains the five independent
+verifiers, analyzers, advisory x86 nightly and cold comparison after cutover.
 
 ```mermaid
 sequenceDiagram
@@ -421,6 +428,7 @@ sequenceDiagram
     end
     P->>S: Verify complete current decision
     P->>F: Publish on the exact candidate
+    F->>F: Verify each obligation and run uncovered work or block
     C->>F: Check producer, candidate, current base and native guards
     C->>F: Merge only on verified success
 ```

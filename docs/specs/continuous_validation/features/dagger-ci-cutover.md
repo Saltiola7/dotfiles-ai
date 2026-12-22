@@ -418,7 +418,11 @@ reconcile outstanding base demand with the same exact-base owner.
 
 Before any engine-heavy qualification, measure free space on each affected
 filesystem and total managed CI footprint, including images, cache, stages,
-temporary outputs and retained evidence. Admit only with a measured or
+temporary outputs and retained evidence. Require a successful, complete
+allocated-byte inventory in the executor's namespace. Reject apparent size,
+partial output even with a plausible total, unknown mounts and failed
+walks. The engine's 16 GiB GC target covers only part of this budget.
+Admit only with a measured or
 conservatively bounded peak: total CI use plus new growth stays at or below
 25 GiB, and available space on the affected filesystems minus predicted
 growth stays at or above 8 GiB. Do not count on cache GC, presumed deletion
@@ -428,8 +432,8 @@ Foundation's individual measurements reached about 3 GiB peak CI memory;
 they do not bound `aggregate`, `full` or simultaneous work. With one slot,
 measure cold and warm work, internal fan-out, executor cgroup limits, guest
 available memory, swap activity, disk peaks and interactive responsiveness.
-Retain one slot until matched measurements support a higher limit without
-crossing disk, memory and responsiveness bounds. Test coalescing, restart,
+Retain one expensive slot. A higher limit requires fresh approval and
+matched measurements within these bounds. Test coalescing, restart,
 unsettled takeover and arriving interactive requests without assuming
 simultaneous expensive runs.
 
@@ -444,24 +448,6 @@ coordination separate from offline work; hosted dispatch, live changes and
 publication require their own authorization. Publication consumes the
 per-check inputs and immutable evidence for #453. Parity does not credit
 an unproven reuse claim, a cache hit or an advisory result.
-
-### Parity Build implementation notes
-
-The module admits `linux/arm64` and `linux/amd64`; the workspace lock carries
-both image tags for both platforms and `toolchain.py` selects the release
-archive by architecture. Hosted amd64 qualification remains the P4 nightly
-run. `runner.watch` requests `trigger=commit` when `HEAD` moves, with a
-request id derived from the enrollment base, new head and repository, so
-equivalent commit demand shares one request. Committed requests are not
-superseded by newer source or `HEAD` movement. The executor-run owner and the
-runner share the runner's host-wide admission Budget before staging or
-execution. The ownership table maps the validation adapter, lifecycle helper,
-continuous-validation runtime and Dagger CI module; `commit` is a closed
-trigger in both the runner and repository adapter. `test.yml` and
-`validation-shadow.yml` keep running work queued. The affected
-`test_dagger_ci_module.py`, `test_ci_executor_run.py`,
-`test_continuous_validation*.py`, `test_validation_shadow.py` and
-`test_dbsctr_lifecycle.py` tests cover these paths.
 
 ## Publication
 

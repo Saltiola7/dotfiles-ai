@@ -42,7 +42,7 @@
     {
       "id": "INT-003",
       "kind": "decision",
-      "text": "After cutover GitHub Actions keeps four roles: trigger or report bridge, Semgrep and CodeQL analyzers, hosted Dagger for non-blocking x86 nightly and qualified fallback, and the existing non-blocking reference workflows until owner retirement.",
+      "text": "GitHub Actions retains the five required checks as independent verifiers, trigger and report bridges, Semgrep and CodeQL, hosted fallback, non-blocking x86 nightly and cold comparison runs.",
       "disposition": "ready",
       "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/dbsctr_v3_lifecycle/features/dagger-ci-cutover.md"]
     },
@@ -119,7 +119,7 @@
     {
       "id": "INT-014",
       "kind": "decision",
-      "text": "Existing required hosted checks govern during the advisory pilot. After the owner cutover they remain a non-blocking reference and rollback path until explicit owner retirement. Record a like-for-like performance comparison before retirement.",
+      "text": "Keep all five required GitHub Actions contexts and their producer throughout. After parity, matched comparison, whole-wave and selective reuse qualification, rollback rehearsal and approval, each verifies immutable execution evidence and runs uncovered obligations or fails closed. Restore hosted execution on rollback.",
       "disposition": "ready",
       "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md"]
     },
@@ -140,7 +140,7 @@
     {
       "id": "INT-017",
       "kind": "decision",
-      "text": "This Initiative supersedes, at the cutover slice, \"GitHub Actions is authoritative; Dagger is an advisory default-off shadow\" for test execution and the hosted-runner requirement of linux-ci-cutover INT-001.",
+      "text": "The approved cutover changes where qualified tests execute under linux-ci-cutover INT-001. Preserve hosted enforcement, independently required hosted work and a cold execution path. No protection edit is in scope.",
       "disposition": "ready",
       "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/dbsctr_v3_lifecycle/features/dagger-ci-cutover.md"]
     },
@@ -175,7 +175,7 @@
     {
       "id": "INT-022",
       "kind": "risk",
-      "text": "Development and CI contend for the same VM. Mitigation: an admission budget with interactive work first, and INT-013.",
+      "text": "Development and CI contend for the same VM. Prioritize interactive work. Require complete allocated-byte accounting, bounded peak growth, a 16 GiB engine GC target, 25 GiB total managed budget, 8 GiB free floor and one expensive execution at a time.",
       "disposition": "ready",
       "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md"]
     },
@@ -189,7 +189,7 @@
     {
       "id": "INT-024",
       "kind": "constraint",
-      "text": "Before cutover the owner reconfirms the live required contexts, producer bindings and strict native protections. The observed five GitHub Actions contexts are the rollback baseline, subject to that review.",
+      "text": "Verify unchanged required contexts, producer bindings, strict base, administrator enforcement and native guards before, during and after cutover and rollback. Drift blocks the transition.",
       "disposition": "ready",
       "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/dbsctr_v3_lifecycle/features/dagger-ci-cutover.md"]
     },
