@@ -5,6 +5,11 @@ pyproject.toml
 uv.lock
 .config/dotfiles-ai/runtime/dvc/requirements.in
 {{ $linux := eq .chezmoi.os "linux" }}
+{{ if not $linux }}
+.config/systemd/user/history-projection-refresh.service
+.config/systemd/user/history-projection-refresh.timer
+history-projection-refresh-systemd.sh
+{{ end }}
 {{ $workstation := and $linux .dotfiles_ai.linux_workstation.enabled }}
 {{ $desktopOpenCode := includeTemplate "opencode-desktop-service.tmpl" . | fromJson }}
 {{ $vertex := false }}

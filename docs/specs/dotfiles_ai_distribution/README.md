@@ -250,6 +250,12 @@ tracker automation retains its own destination and write authority.
 
 ## History Projection Refresh Duration
 
+The [Linux user timer](features/history-projection-refresh-systemd.md) is
+default off and schedules an opted-in refresh at 04:30 local time. Its time
+budget includes termination and cleanup. Disabling it stops future scheduled
+starts without interrupting an active refresh or changing the shared OpenCode
+service. Host enablement and live index qualification are separate.
+
 The distribution-owned scheduler reports completed refresh duration as whole
 elapsed seconds, measured independently of wall-clock changes. Run timestamps
 remain Unix milliseconds. The existing

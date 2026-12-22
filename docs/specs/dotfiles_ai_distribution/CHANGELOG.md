@@ -1,5 +1,19 @@
 # dotfiles-ai Distribution Changelog
 
+## LINUX-HISTORY-REFRESH-001 — Schedule History refresh on Linux
+
+Add a default-off systemd user timer for the existing single-flight History
+refresh. The Linux unit stays low priority and limits the entire run and
+termination to the configured budget. Missing source authority fails closed;
+failed preparation preserves the last valid projection.
+
+Validate calendar rendering, disposable refresh and process fixtures, source
+selection, and enablement and disablement against a fake user manager. For
+rollback, disable only the managed timer, let any active run finish, and
+restore the previous deployment without deleting index or review data.
+Delivery is a draft PR to `main`; host enablement and live qualification
+remain separate.
+
 ## OPENCODE-UPGRADE-001-CI1 — Repair reduced chezmoi fixtures
 
 Include the desktop service selector in the privacy and tracker fixtures
