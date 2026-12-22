@@ -1229,7 +1229,7 @@ def private_legacy_file(root, path):
     return path
 
 
-def ledger_connection(root, write=False, path=None):
+def ledger_connection(root, write=False, path=None, *, optional_timing=False):
     path = path or ledger_path(root)
     private_path(path.parent, stat.S_IFDIR, 0o700, "ledger directory")
     private_path(path, stat.S_IFREG, 0o600, "review ledger")
@@ -1256,11 +1256,11 @@ def ledger_connection(root, write=False, path=None):
             ensure_improvement_schema(connection)
         if write:
             ensure_capture_schema(connection)
-        if write or LEDGER_INTEGRITY_RECEIPTS.get(receipt_key) != identity:
-            ledger_integrity(connection)
+        if write or optional_timing or LEDGER_INTEGRITY_RECEIPTS.get(receipt_key) != identity:
+            ledger_integrity(connection, optional_timing=optional_timing and not write)
             if write:
                 LEDGER_INTEGRITY_RECEIPTS.pop(receipt_key, None)
-            else:
+            elif not optional_timing:
                 LEDGER_INTEGRITY_RECEIPTS[receipt_key] = identity
         if write:
             ensure_knowledge_privacy_schema(connection)
@@ -1365,15 +1365,15 @@ def ledger_schema(connection):
     connection.execute("INSERT INTO ledger_meta VALUES ('knowledge_privacy_digest', ?)", (empty,))
 
 
-def ledger_integrity(connection):
+def ledger_integrity(connection, *, optional_timing=False):
     if connection.execute("PRAGMA integrity_check").fetchone() != ("ok",):
         fail("private review ledger integrity check failed")
     if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
         fail("private review ledger foreign-key check failed")
-    ledger_semantic_integrity(connection)
+    ledger_semantic_integrity(connection, optional_timing=optional_timing)
 
 
-def ledger_semantic_integrity(connection):
+def ledger_semantic_integrity(connection, *, optional_timing=False):
     meta = dict(connection.execute("SELECT key, value FROM ledger_meta"))
     if (set(meta) - {"schema_version", "migration_digest", "pending_forget_cleanup", "improvement_schema", "capture_schema", "benchmark_schema", "phase_schema", "provider_evaluation_schema", "incident_schema", "knowledge_privacy_sequence", "knowledge_privacy_digest", "workflow_operation_schema"}
             or meta.get("schema_version") != str(REVIEW_LEDGER_SCHEMA)
@@ -1394,9 +1394,9 @@ def ledger_semantic_integrity(connection):
             and not re.fullmatch(r"[0-9a-f]{64}", meta["knowledge_privacy_digest"])):
         fail("private review ledger metadata is invalid")
     workflow_table = connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workflow_operations'").fetchone()
-    if bool(workflow_table) != ("workflow_operation_schema" in meta):
+    if not optional_timing and bool(workflow_table) != ("workflow_operation_schema" in meta):
         fail("unsupported_schema")
-    if workflow_table:
+    if workflow_table and not optional_timing:
         if meta["workflow_operation_schema"] != "1":
             fail("unsupported_schema")
         for identifier, payload in connection.execute("SELECT event_id, payload FROM workflow_operations"):
@@ -1404,9 +1404,10 @@ def ledger_semantic_integrity(connection):
             validate_workflow_operation(event)
             if identifier != event["event_id"]:
                 fail("unsupported_schema")
-    if telemetry_relation(connection):
+    if not optional_timing and telemetry_relation(connection):
         for row in connection.execute(
-                "SELECT cycle_id,binding,kind,observation,observed_at,payload FROM cycle_telemetry_v1"):
+                "SELECT cycle_id,binding,kind,observation,observed_at,"
+                "CASE WHEN length(CAST(payload AS BLOB))<=1024 THEN payload END FROM cycle_telemetry_v1"):
             telemetry_observation(row)
     privacy_table = connection.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' "
@@ -2343,8 +2344,15 @@ TELEMETRY_OPERATION_PHASE = {
     "begin": "begin_ms", "start": "begin_ms", "record-evidence": "gate_evidence_ms",
     "reference-evidence": "gate_evidence_ms", "gate-commit": "gate_commit_ms",
     "record-tree-proof": "remote_proof_ms", "publication-verifier": "remote_proof_ms",
-    "reconcile-target": "delivery_ms", "final-push": "delivery_ms",
+    "reconcile-target": "delivery_ms", "final-push": "delivery_ms", "record-dvc-push": None,
 }
+TELEMETRY_RECEIPTS = {
+    "record-evidence": r"ev-[0-9a-f]{32}", "reference-evidence": r"ev-[0-9a-f]{32}",
+    "gate-commit": r"(?:[0-9a-f]{40}|[0-9a-f]{64})", "record-tree-proof": r"[0-9a-f]{64}",
+    "publication-verifier": r"[0-9a-f]{64}",
+}
+TELEMETRY_OPERATION_RECEIPT: contextvars.ContextVar[list | None] = contextvars.ContextVar(
+    "telemetry_operation_receipt", default=None)
 TELEMETRY_STATES = TELEMETRY_WORK_STATES | TELEMETRY_PAUSE_STATES | {"unknown", "completed"}
 TELEMETRY_LIMIT = 4096
 TELEMETRY_COUNTERS: contextvars.ContextVar[dict[int, list[dict]] | None] = contextvars.ContextVar(
@@ -2394,7 +2402,7 @@ def telemetry_observation(row):
             fail("cycle_telemetry_unavailable")
         if kind == "operation":
             if (not isinstance(observation, str) or str(uuid.UUID(observation, version=4)) != observation
-                    or set(payload) != {"command", "started", "finished", "result", "legacy"}
+                    or set(payload) - {"receipt"} != {"command", "started", "finished", "result", "legacy"}
                     or payload["command"] not in TELEMETRY_OPERATION_PHASE
                     or type(payload["legacy"]) is not bool or not telemetry_millisecond(payload["started"])
                     or payload["legacy"] and payload["command"] not in WORKFLOW_OPERATIONS
@@ -2404,6 +2412,14 @@ def telemetry_observation(row):
                     or payload["finished"] is not None and (not telemetry_millisecond(payload["finished"])
                                                            or payload["finished"] != observed_at)):
                 fail("cycle_telemetry_unavailable")
+            if "receipt" in payload:
+                if not isinstance(payload["receipt"], list) or len(payload["receipt"]) != 2:
+                    fail("cycle_telemetry_unavailable")
+                receipt, disposition = payload["receipt"]
+                if (payload["finished"] is None or payload["command"] not in TELEMETRY_RECEIPTS
+                        or not re.fullmatch(TELEMETRY_RECEIPTS[payload["command"]], receipt)
+                        or disposition not in ("passed", "failed", "unavailable")):
+                    fail("cycle_telemetry_unavailable")
         elif kind == "marker":
             if (set(payload) != {"from", "to", "sequence"} or type(payload["sequence"]) is not int
                     or not 1 <= payload["sequence"] <= TELEMETRY_LIMIT or observation != str(payload["sequence"])
@@ -2428,7 +2444,8 @@ def telemetry_rows(connection, repository, record):
     if not telemetry_relation(connection):
         return []
     rows = connection.execute(
-        "SELECT cycle_id,binding,kind,observation,observed_at,payload "
+        "SELECT cycle_id,binding,kind,observation,observed_at,"
+        "CASE WHEN length(CAST(payload AS BLOB))<=1024 THEN payload END "
         "FROM cycle_telemetry_v1 WHERE cycle_id=? LIMIT ?", (record["cycle_id"], TELEMETRY_LIMIT + 1)).fetchall()
     if not rows:
         return []
@@ -2541,6 +2558,7 @@ def telemetry_reconciled_sample(record, spans, observations, legacy_events=None)
         return partial
     by_span = {item["span_id"]: item for item in spans}
     intervals = []
+    receipts = {}
     for name, item in operations.items():
         if item["legacy"]:
             match = by_span.pop(name, None)
@@ -2556,6 +2574,13 @@ def telemetry_reconciled_sample(record, spans, observations, legacy_events=None)
                            (item["started"], item["finished"], item["result"])):
                     return partial
         end = item["finished"]
+        if "receipt" in item:
+            identity, disposition = item["receipt"]
+            key = (item["command"], identity)
+            if key in receipts and (item["command"] not in ("record-tree-proof", "publication-verifier")
+                                    or receipts[key] != disposition):
+                return partial
+            receipts[key] = disposition
         if item["command"] == "record-tree-proof" and not any(
                 activity == "remote_proof" and start <= item["started"] <= end <= stop
                 for activity, start, stop in segments):
@@ -2563,7 +2588,11 @@ def telemetry_reconciled_sample(record, spans, observations, legacy_events=None)
         if (item["command"] == "final-push" and item["result"] == "passed" and not record.get("publication")
                 and item["started"] <= completion < end):
             end = completion
-        intervals.append((TELEMETRY_OPERATION_PHASE[item["command"]], item["started"], end))
+        if phase := TELEMETRY_OPERATION_PHASE[item["command"]]:
+            intervals.append((phase, item["started"], end))
+        elif not any(activity in TELEMETRY_WORK_STATES and start <= item["started"] <= end <= stop
+                     for activity, start, stop in segments):
+            return partial
     for item in by_span.values():
         start, end = item["started_at"], item["finished_at"]
         if end is None or item["attribution"] == "unavailable" or item["result"] == "unavailable":
@@ -2573,17 +2602,20 @@ def telemetry_reconciled_sample(record, spans, observations, legacy_events=None)
                     if activity in states and max(left, start) <= min(right, end)]
         if not matching or interval_union_ms(matching) != end - start:
             return partial
-    attempted = Counter(item["command"] for item in operations.values())
     passed = Counter(item["command"] for item in operations.values() if item["result"] == "passed")
     evidence = record.get("evidence", {}).get("items", {})
-    references = sum("references" in item for item in evidence.values())
-    if (attempted["record-evidence"] < len(evidence) - references
-            or passed["reference-evidence"] < references
-            or passed["gate-commit"] < sum(bool(commit["gates"]) for commit in record.get("commits", ()))
-            or not passed["final-push"]
-            or "tree_proof" in record and (attempted["record-tree-proof"] < len(record["tree_proof"]["attempts"])
-                                            or not passed["publication-verifier"])):
+    if (not passed["final-push"] or any(
+            receipts.get(("reference-evidence" if "references" in item else "record-evidence", identity))
+            != item["result"] for identity, item in evidence.items())
+            or any(receipts.get(("gate-commit", commit["id"])) != "passed"
+                   for commit in record.get("commits", ()) if commit["gates"])):
         return partial
+    if proof := record.get("tree_proof"):
+        frozen = proof.get("frozen", {}).get("id")
+        if (receipts.get(("publication-verifier", frozen)) != "passed"
+                or any(("record-tree-proof", attempt) not in receipts
+                       and ("publication-verifier", attempt) not in receipts for attempt in proof["attempts"])):
+            return partial
     phases = telemetry_phase_totals(segments, intervals)
     if phases is None:
         return partial
@@ -3431,12 +3463,24 @@ def require_review_lock_safe(root):
         fail("retained review state is missing its lock")
 
 
+def lock_history_query(handle, *, exclusive=False, summary=False):
+    try:
+        fcntl.flock(handle, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+    except BlockingIOError:
+        if summary:
+            raise SourceIndexUnavailable("source_index_unavailable") from None
+        raise HistorySourceUnavailable() from None
+
+
 @contextlib.contextmanager
-def existing_review_lock(root, exclusive=False):
+def existing_review_lock(root, exclusive=False, *, interactive=False, summary=False):
     path = root / "reviews" / ".lock"
     if path.is_file():
         with open_existing_review_lock(path) as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+            if interactive:
+                lock_history_query(handle, exclusive=exclusive, summary=summary)
+            else:
+                fcntl.flock(handle, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
             yield
     else:
         yield
@@ -9027,6 +9071,7 @@ def command_record_tree_proof(args):
         if load(root) != (path, record):
             fail("tree proof cycle changed")
         receipt = tree_proof_observation(root, path, record)
+        telemetry_bind_operation(receipt["id"], "passed" if receipt["status"] == "verified" else "failed")
         print(json.dumps(tree_proof_status(root, record), sort_keys=True))
         if receipt["status"] != "verified":
             fail("tree proof " + receipt["reason"] + " for " + receipt["tree_sha"])
@@ -15808,7 +15853,8 @@ def history_v2_layout(connection):
         "session_id": "id", "session_time": "time_created",
         "session_ceiling": connection.execute("SELECT coalesce(max(rowid),0) FROM session_v2").fetchone()[0],
         "message_ceiling": connection.execute("SELECT coalesce(max(rowid),0) FROM session_message").fetchone()[0],
-        "schema_digest": history_projection_digest(None, ["opencode-v2", "split-then-inline", "directed-forks", schema]),
+        "schema_digest": history_projection_digest(
+            None, ["opencode-v2", "split-then-inline-visible-family", "directed-forks", schema]),
     }
 
 
@@ -16280,6 +16326,8 @@ def history_v2_part(payload, *, native_type=None, native_call=None, time):
 
 
 def history_v2_validate_message_metadata(source, layout):
+    source.create_function("history_opaque_id", 1, lambda value: int(
+        isinstance(value, str) and OPAQUE_ID.fullmatch(value) is not None), deterministic=True)
     if source.execute("""
         SELECT 1 FROM session_message GROUP BY id HAVING count(*)<>1
         UNION ALL SELECT 1 FROM session_message GROUP BY session_id,seq HAVING count(*)<>1
@@ -16288,9 +16336,9 @@ def history_v2_validate_message_metadata(source, layout):
         SELECT 1 FROM session_message AS m LEFT JOIN session_v2 AS s ON s.id=m.session_id
         WHERE s.id IS NULL OR typeof(m.rowid)!='integer' OR m.rowid<=0
            OR typeof(m.seq)!='integer' OR m.seq<0 OR typeof(m.time_created)!='integer' OR m.time_created<0
-           OR typeof(m.id)!='text' OR typeof(m.session_id)!='text'
-           OR m.type NOT IN ('user','assistant','compaction','idle','synthetic','system','shell','skill',
-                             'agent-switched','model-switched','location-switched')
+           OR NOT history_opaque_id(m.id) OR NOT history_opaque_id(m.session_id)
+           OR coalesce(m.type,'') NOT IN ('user','assistant','compaction','idle','synthetic','system','shell','skill',
+                                        'agent-switched','model-switched','location-switched')
         LIMIT 1
     """).fetchone():
         raise UnsupportedHistorySource()
@@ -16309,24 +16357,45 @@ def history_v2_validate_message_metadata(source, layout):
 
 def history_v2_native_messages(source, layout, sessions=None):
     """Stream message envelopes and split parts in native message-row order."""
-    session_ids = tuple(sorted(sessions)) if sessions is not None else ()
-    if sessions is not None and not session_ids:
-        return
-    selected = (" WHERE m.session_id IN (" + ",".join("?" for _ in session_ids) + ")"
-                if sessions is not None else "")
+    selected = ""
+    if sessions is not None:
+        if not sessions:
+            return
+        source.execute("CREATE TEMP TABLE IF NOT EXISTS selected_history_session (id TEXT PRIMARY KEY) WITHOUT ROWID")
+        source.execute("DELETE FROM selected_history_session")
+        source.executemany("INSERT INTO selected_history_session VALUES (?)", ((key,) for key in sessions))
+        selected = " JOIN selected_history_session AS selected ON selected.id=m.session_id"
+    # Bound values before SQLite hands them to Python or a message accumulates
+    # its split and inline parts. Native media stays in its existing store.
+    if source.execute(f"""
+        SELECT 1 FROM session_message AS m {selected}
+        WHERE typeof(m.data)!='text' OR length(CAST(m.data AS BLOB))>4194304
+             OR NOT json_valid(m.data)
+        LIMIT 1
+    """).fetchone():
+        raise UnsupportedHistorySource()
     split = iter(())
     if layout["part"] is not None:
+        if source.execute(f"""
+            SELECT 1 FROM session_part AS p JOIN session_message AS m ON m.id=p.message_id
+            {selected}
+            GROUP BY p.message_id HAVING count(*)>4096
+                OR max(typeof(p.data)!='text' OR length(CAST(p.data AS BLOB))>4194304)
+                OR sum(length(CAST(p.data AS BLOB)))>16777216
+            LIMIT 1
+        """).fetchone():
+            raise UnsupportedHistorySource()
         split = iter(source.execute(f"""
             SELECT m.rowid,p.ordinal,p.type,p.call_id,p.time_created,p.data
             FROM session_part AS p JOIN session_message AS m ON m.id=p.message_id
             {selected}
             ORDER BY m.rowid,p.ordinal
-        """, session_ids))
+        """))
     next_part = next(split, None)
     for rowid, message, session, kind, created, text in source.execute(f"""
         SELECT m.rowid,m.id,m.session_id,m.type,m.time_created,m.data
         FROM session_message AS m {selected} ORDER BY m.rowid
-    """, session_ids):
+    """):
         if (not isinstance(message, str) or not OPAQUE_ID.fullmatch(message)
                 or not isinstance(session, str) or not OPAQUE_ID.fullmatch(session)
                 or kind not in ("user", "assistant", "compaction", "idle", "synthetic", "system", "shell",
@@ -16352,7 +16421,7 @@ def history_v2_native_messages(source, layout, sessions=None):
             parts.append((created, None, None, None, None, history_marker_flags(user_text), None))
         if kind == "assistant":
             inline = payload.get("content", [])
-            if not isinstance(inline, list):
+            if not isinstance(inline, list) or len(parts) + len(inline) > 4096:
                 raise UnsupportedHistorySource()
             for item in inline:
                 if not isinstance(item, dict):
@@ -16435,17 +16504,17 @@ def require_history_source_index(args, part_ceiling=None, generation_id=None, se
                                  exclusion_digest=None):
     root = review_root(args.state_root)
     database = opencode_database(getattr(args, "database", None))
-    deadline = time.monotonic() + 25
+    deadline = getattr(args, "history_deadline", time.monotonic() + 25)
     source = connection = None
     try:
-        if not database.is_file() or database.is_symlink():
-            fail("OpenCode database is missing or unsafe")
+        stamp = history_v2_snapshot_stamp(database)
         source = sqlite3.connect(database.absolute().as_uri() + "?mode=ro", uri=True, timeout=2)
         source.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
         source.execute("BEGIN")
         layout = history_source_layout(database, source)
         privacy_digest = history_privacy_epoch_digest(root)
         connection = open_history_source_index(root)
+        connection.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
         validate_history_source_index_schema(connection)
         if generation_id is None:
             row = connection.execute("SELECT generation_id FROM active_generation WHERE singleton=1").fetchone()
@@ -16484,6 +16553,8 @@ def require_history_source_index(args, part_ceiling=None, generation_id=None, se
             excluded = history_v2_privacy_family(source, layout, roots, deadline)
         if generation["privacy_epoch_digest"] != privacy_digest:
             raise SourceIndexUnavailable("source_index_unavailable")
+        if time.monotonic() >= deadline or history_v2_snapshot_stamp(database) != stamp:
+            raise SourceIndexUnavailable("source_index_unavailable")
     except (sqlite3.Error, RuntimeError) as error:
         if isinstance(error, SourceIndexUnavailable):
             raise
@@ -16494,6 +16565,7 @@ def require_history_source_index(args, part_ceiling=None, generation_id=None, se
         if source is not None:
             source.close()
     return {**layout, "generation_id": generation_id, "chain_ids": [item["generation_id"] for item in chain],
+             "source_stamp": stamp,
              "privacy_epoch_digest": privacy_digest, "forgotten_sessions": sorted(forgotten),
              "privacy_excluded_sessions": sorted(excluded), "privacy_exclusion_digest": exclusion_digest,
              "validated_part_ceiling": required_part, "validated_session_ceiling": required_session,
@@ -16853,6 +16925,7 @@ def command_history_source_index_refresh(args):
             fail("history source index preparation exceeds storage limit")
 
     try:
+        history_v2_snapshot_stamp(database)
         source = sqlite3.connect(database.absolute().as_uri() + "?mode=ro", uri=True, timeout=2)
         source.set_progress_handler(lambda: int(time.monotonic() - started >= 3600), 1000)
         source.execute("BEGIN")
@@ -16870,6 +16943,7 @@ def command_history_source_index_refresh(args):
             privacy_digest = history_v2_privacy_digest(
                 source, layout, layout["session_ceiling"], privacy_epoch, started + 3600)
         index = open_history_source_index(root, create=True)
+        index_identity = history_source_index_path(root).lstat()
         ensure_history_source_index_schema(index)
         validate_history_source_index_schema(index)
         index.execute("DELETE FROM index_generations WHERE state='preparing'")
@@ -16935,10 +17009,7 @@ def command_history_source_index_refresh(args):
             position = 0
             history_v2_validate_message_metadata(source, layout)
             for rowid, message, session, created, digest, agent, model, provider_error, parts in (
-                    history_v2_native_messages(source, layout)):
-                if session not in stats:
-                    position += len(parts)
-                    continue
+                    history_v2_native_messages(source, layout, stats)):
                 item = stats[session]
                 item[3] += int(provider_error)
                 item[5] = history_projection_digest(item[5], ["v2-message", rowid, message, created, digest])
@@ -16992,9 +17063,16 @@ def command_history_source_index_refresh(args):
         material_count = index.execute(
             "SELECT count(*) FROM index_rows WHERE generation_id=?", (generation_id,)).fetchone()[0]
         check_refresh_bounds()
+        # Preparation remains invisible. Release SQLite's writer before taking
+        # the review lock, the lock readers take before opening the sidecar.
+        index.commit()
         completed_at = int(time.time() * 1000)
         with review_lock(root) as activation_lock:
             fcntl.flock(activation_lock, fcntl.LOCK_EX)
+            current_stamp = history_v2_snapshot_stamp(database)
+            current_index = history_source_index_path(root).lstat()
+            if (current_index.st_dev, current_index.st_ino) != (index_identity.st_dev, index_identity.st_ino):
+                fail("history projection sidecar changed during refresh")
             with contextlib.closing(sqlite3.connect(database.absolute().as_uri() + "?mode=ro",
                                                      uri=True, timeout=2)) as current:
                 current.execute("BEGIN")
@@ -17003,11 +17081,14 @@ def command_history_source_index_refresh(args):
                 if v2 and current_layout.get("dialect") == "v2" and privacy_digest != history_v2_privacy_digest(
                         current, current_layout, layout["session_ceiling"], privacy_epoch, started + 3600):
                     fail("history projection lineage changed during refresh")
+            if history_v2_snapshot_stamp(database) != current_stamp:
+                fail("history projection source changed during activation")
             if ((current_layout["device"], current_layout["inode"], current_layout["schema_digest"])
                     != (layout["device"], layout["inode"], layout["schema_digest"])):
                 fail("history projection source changed during refresh")
             if history_privacy_epoch_digest(root) != privacy_epoch:
                 fail("history projection privacy changed during refresh")
+            index.execute("BEGIN IMMEDIATE")
             index.execute("UPDATE index_generations SET state='ready',covered_session_ceiling=?,"
                           "covered_message_ceiling=?,covered_part_ceiling=?,session_row_count=?,"
                           "message_row_count=?,part_row_count=?,material_row_count=?,completed_at=? "
@@ -17138,6 +17219,8 @@ def history_projection_scan(args, snapshot):
     root = review_root(args.state_root)
     try:
         index = open_history_source_index(root)
+        if (deadline := getattr(args, "history_deadline", None)) is not None:
+            index.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
         validate_history_source_index_schema(index)
         chain = history_projection_chain(index, source_index["generation_id"])
         sessions = history_projection_sessions(index, chain)
@@ -17156,23 +17239,64 @@ def history_projection_scan(args, snapshot):
     finally:
         if "index" in locals():
             index.close()
-    return history_projected_candidates(args, snapshot, source_index, sessions, values)
+    try:
+        return history_projected_candidates(args, snapshot, source_index, sessions, values)
+    except HistorySourceUnavailable:
+        raise SourceIndexUnavailable("source_index_unavailable") from None
 
 
 def history_v2_snapshot_stamp(database):
     stamp = []
-    for path in (database, database.with_name(database.name + "-wal")):
+    shm = database.with_name(database.name + "-shm")
+    for path in (database, database.with_name(database.name + "-wal"), shm):
         try:
             details = path.lstat()
         except FileNotFoundError:
             if path == database:
                 raise HistorySourceUnavailable() from None
-            stamp.append(None)
+            if path != shm:
+                stamp.append(None)
             continue
-        if not stat.S_ISREG(details.st_mode):
+        except OSError:
+            raise HistorySourceUnavailable() from None
+        if not stat.S_ISREG(details.st_mode) or details.st_uid != os.getuid() or details.st_nlink != 1:
             raise UnsupportedHistorySource()
-        stamp.append([details.st_dev, details.st_ino, details.st_size, details.st_mtime_ns, details.st_ctime_ns])
+        if path != shm:
+            stamp.append([details.st_dev, details.st_ino, details.st_size, details.st_mtime_ns, details.st_ctime_ns])
     return history_projection_digest(None, stamp)
+
+
+def require_unchanged_history_source(args, source_index):
+    try:
+        database = opencode_database(getattr(args, "database", None))
+        if history_v2_snapshot_stamp(database) == source_index["source_stamp"]:
+            return
+    except (UnsupportedHistorySource, HistorySourceUnavailable):
+        pass
+    raise SourceIndexUnavailable("source_index_unavailable")
+
+
+def retained_history_suppression(args, root):
+    roots = set(review_index(root)["forgotten_sessions"])
+    if not roots:
+        return roots
+    database = opencode_database(getattr(args, "database", None))
+    stamp = history_v2_snapshot_stamp(database)
+    deadline = getattr(args, "history_deadline", time.monotonic() + 2)
+    try:
+        with contextlib.closing(sqlite3.connect(database.absolute().as_uri() + "?mode=ro",
+                                                 uri=True, timeout=2)) as source:
+            source.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+            source.execute("BEGIN")
+            if layout := history_v2_layout(source):
+                roots = history_v2_privacy_family(source, layout, roots, deadline, tombstones=True)
+            elif not source.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session'").fetchone():
+                raise UnsupportedHistorySource()
+    except sqlite3.Error:
+        raise HistorySourceUnavailable() from None
+    if history_v2_snapshot_stamp(database) != stamp:
+        raise HistorySourceUnavailable()
+    return roots
 
 
 def history_v2_live_membership(args, source, layout, snapshot, stamp, deadline):
@@ -17191,6 +17315,13 @@ def history_v2_live_membership(args, source, layout, snapshot, stamp, deadline):
     forgotten = history_v2_privacy_family(source, layout, set(review_index(root)["forgotten_sessions"]),
                                          deadline, tombstones=True)
     excluded = history_v2_privacy_family(source, layout, roots, deadline)
+    source.execute("CREATE TEMP TABLE suppressed_history_session (id TEXT PRIMARY KEY) WITHOUT ROWID")
+    source.executemany("INSERT INTO suppressed_history_session VALUES (?)", ((key,) for key in forgotten | excluded))
+    source.execute("""
+        CREATE TEMP VIEW eligible_history_message AS
+        SELECT m.rowid AS native_rowid,m.* FROM session_message AS m
+        WHERE NOT EXISTS(SELECT 1 FROM suppressed_history_session AS s WHERE s.id=m.session_id)
+    """)
     privacy_epoch = history_privacy_epoch_digest(root)
     columns = layout["session_columns"]
     optional = ("projectid", "tokensinput", "tokensoutput", "tokensreasoning", "tokenscacheread", "tokenscachewrite")
@@ -17222,39 +17353,85 @@ def history_v2_live_membership(args, source, layout, snapshot, stamp, deadline):
     split = ""
     if layout["part"] is not None:
         split = """
-          UNION ALL SELECT m.rowid,m.session_id,0,p.ordinal,
-              coalesce(json_extract(p.data,'$.time.created'),p.time_created),
-              CASE WHEN p.type='text' THEN substr(json_extract(p.data,'$.text'),1,2048) END
-          FROM session_part AS p JOIN session_message AS m ON m.id=p.message_id
+          UNION ALL SELECT m.native_rowid,m.session_id,0,p.ordinal,p.time_created,p.data,p.type,p.call_id
+          FROM eligible_history_message AS m CROSS JOIN session_part AS p ON p.message_id=m.id
         """
     # SQLite returns only bounded marker predicates and ordering metadata. No
     # tool inputs, output or assistant content reach the membership reducer.
     source.create_function("history_marker_flags", 1, lambda text: history_marker_flags(text or ""), deterministic=True)
+    source.create_function("history_call_digest", 1, lambda value: (
+        hashlib.sha256(value.encode()).hexdigest() if isinstance(value, str) else None), deterministic=True)
     try:
         history_v2_validate_message_metadata(source, layout)
         if source.execute("""
-            SELECT 1 FROM session_message
-            WHERE (type='user' AND json_type(data,'$.text') IS NOT 'text')
-               OR (type='assistant' AND coalesce(json_type(data,'$.content'),'array')!='array')
+            SELECT 1 FROM eligible_history_message
+            WHERE typeof(data)!='text' OR length(CAST(data AS BLOB))>4194304 OR NOT json_valid(data)
+            LIMIT 1
+        """).fetchone() or source.execute("""
+            SELECT 1 FROM eligible_history_message
+            WHERE json_type(data)!='object' OR (type='user' AND json_type(data,'$.text') IS NOT 'text')
+               OR (type='assistant' AND (coalesce(json_type(data,'$.content'),'array')!='array'
+                                        OR json_array_length(data,'$.content')>4096))
             LIMIT 1
         """).fetchone():
             raise UnsupportedHistorySource()
+        if source.execute("""
+            SELECT 1 FROM eligible_history_message AS m CROSS JOIN json_tree(m.data) AS j
+            WHERE typeof(j.key)='text' GROUP BY m.native_rowid,j.parent,j.key HAVING count(*)>1 LIMIT 1
+        """).fetchone():
+            raise UnsupportedHistorySource()
+        if layout["part"] is not None and source.execute("""
+            SELECT 1 FROM eligible_history_message AS m CROSS JOIN session_part AS p ON p.message_id=m.id
+            WHERE typeof(p.data)!='text' OR length(CAST(p.data AS BLOB))>4194304 OR NOT json_valid(p.data)
+            LIMIT 1
+        """).fetchone():
+            raise UnsupportedHistorySource()
+        if layout["part"] is not None and source.execute("""
+            SELECT 1 FROM eligible_history_message AS m CROSS JOIN session_part AS p ON p.message_id=m.id
+            CROSS JOIN json_tree(p.data) AS j
+            WHERE typeof(j.key)='text' GROUP BY m.native_rowid,p.ordinal,j.parent,j.key HAVING count(*)>1 LIMIT 1
+        """).fetchone():
+            raise UnsupportedHistorySource()
         for session, in source.execute("""
-            SELECT DISTINCT session_id FROM session_message WHERE type='assistant' AND time_created<=?
+            SELECT DISTINCT session_id FROM eligible_history_message WHERE type='assistant' AND time_created<=?
             AND lower(json_extract(data,'$.agent')) IN ('reviewer-openai','builder-openai','builder-bedrock')
         """, (snapshot,)):
             sessions[session]["eligible"] = True
         rows = source.execute(f"""
-            WITH logical(msg,session,storage,ordinal,created,marker) AS (
-              SELECT rowid,session_id,0,0,time_created,substr(json_extract(data,'$.text'),1,2048)
-              FROM session_message WHERE type='user'
-              UNION ALL
-              SELECT m.rowid,m.session_id,1,j.key,
-                     coalesce(json_extract(j.value,'$.time.created'),m.time_created),
-                     CASE WHEN json_extract(j.value,'$.type')='text'
-                          THEN substr(json_extract(j.value,'$.text'),1,2048) END
-              FROM session_message AS m,json_each(m.data,'$.content') AS j WHERE m.type='assistant'
+            WITH native(msg,session,storage,ordinal,created,body,split_type,split_call) AS NOT MATERIALIZED (
+              SELECT m.native_rowid,m.session_id,1,j.key,m.time_created,j.value,NULL,NULL
+              FROM eligible_history_message AS m CROSS JOIN json_each(m.data,'$.content') AS j WHERE m.type='assistant'
               {split}
+            ), parts AS MATERIALIZED (
+              SELECT msg,session,storage,ordinal,
+                     coalesce(json_extract(body,'$.time.created'),created) AS created,
+                     CASE WHEN json_extract(body,'$.type')='text'
+                          THEN history_marker_flags(substr(json_extract(body,'$.text'),1,2048)) ELSE 0 END AS flags,
+                     CASE WHEN json_extract(body,'$.type')='tool'
+                          THEN history_call_digest(json_extract(body,'$.id')) END AS call,
+                     json_type(body) IS NOT 'object'
+                       OR coalesce(json_extract(body,'$.type'),'') NOT IN ('tool','text','reasoning')
+                       OR coalesce(json_type(body,'$.time'),'object')!='object'
+                       OR coalesce(json_type(body,'$.time.created'),'integer')!='integer'
+                       OR (storage=0 AND (split_type IS NOT json_extract(body,'$.type')
+                           OR split_call IS NOT CASE WHEN split_type='tool' THEN json_extract(body,'$.id') END))
+                       OR CASE WHEN json_extract(body,'$.type')='tool' THEN
+                           json_type(body,'$.id') IS NOT 'text' OR json_extract(body,'$.id')=''
+                           OR json_type(body,'$.name') IS NOT 'text' OR json_extract(body,'$.name')=''
+                           OR coalesce(json_extract(body,'$.state.status'),'') NOT IN
+                               ('completed','error','streaming','running')
+                         ELSE json_type(body,'$.text') IS NOT 'text' END AS invalid
+              FROM native
+            ), valid AS (
+              SELECT NOT EXISTS(SELECT 1 FROM parts WHERE invalid OR typeof(created)!='integer' OR created<0)
+                 AND NOT EXISTS(SELECT 1 FROM parts GROUP BY msg HAVING count(*)>4096)
+                 AND NOT EXISTS(SELECT 1 FROM parts WHERE call IS NOT NULL
+                                GROUP BY msg,call HAVING count(*)>1) AS accepted
+            ), logical(msg,session,storage,ordinal,created,flags) AS (
+              SELECT native_rowid,session_id,0,0,time_created,history_marker_flags(substr(json_extract(data,'$.text'),1,2048))
+              FROM eligible_history_message WHERE type='user'
+              UNION ALL
+              SELECT msg,session,storage,ordinal,created,flags FROM parts
             ), positioned AS (
               SELECT *,row_number() OVER(ORDER BY msg,storage,ordinal) position FROM logical
             ), boundary AS (
@@ -17262,15 +17439,18 @@ def history_v2_live_membership(args, source, layout, snapshot, stamp, deadline):
                        row_number() OVER(PARTITION BY session ORDER BY created DESC,position DESC) last_rank
               FROM positioned WHERE created<=? AND typeof(created)='integer' AND created>=0
             )
-            SELECT session,max(created),max(history_marker_flags(marker) & 1),
-                   max(history_marker_flags(marker) & 2),max(history_marker_flags(marker) & 4),
-                   max(history_marker_flags(marker) & 8),(SELECT coalesce(max(position),0) FROM positioned)
+            SELECT session,max(created),max(flags & 1),max(flags & 2),max(flags & 4),
+                   max(flags & 8),(SELECT coalesce(max(position),0) FROM positioned)
             FROM boundary WHERE first_rank<=16 OR last_rank<=16 GROUP BY session
-            UNION ALL SELECT NULL,NULL,0,0,0,0,coalesce(max(position),0) FROM positioned
+            UNION ALL SELECT NULL,NULL,0,0,0,0,
+                CASE WHEN accepted THEN (SELECT coalesce(max(position),0) FROM positioned) ELSE -1 END
+            FROM valid
         """, (snapshot,))
         part_ceiling = 0
         for session, last, dbsctr, discovery, qa, review, part_ceiling in rows:
             if session is None:
+                if part_ceiling < 0:
+                    raise UnsupportedHistorySource()
                 continue
             if session not in sessions:
                 raise UnsupportedHistorySource()
@@ -18210,7 +18390,7 @@ def incident_projection_summary(args, source_index):
         excluded_session_id=None, excluded_message_id=None, exclusion_digest=None,
         history_metrics=False, history_all=True, include_reviewed=True, bind_history=False,
         source_index=source_index, metric_session_ids=None, membership_only=True,
-        capture_all=True, lock_held=False,
+        capture_all=True, lock_held=True, history_deadline=getattr(args, "history_deadline", None),
     ))
     session_id = getattr(args, "session_id", None)
     candidate_ids = {item["session_id"] for item in scan["candidates"]}
@@ -18232,26 +18412,29 @@ def incident_projection_summary(args, source_index):
                 incident_count, incident_overflow = min(count, 100), count > 100
     try:
         index = open_history_source_index(root)
+        deadline = getattr(args, "history_deadline", time.monotonic() + 25)
+        index.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
         validate_history_source_index_schema(index)
         chain = history_projection_chain(index, source_index["generation_id"])
         chain_ids = [item["generation_id"] for item in chain]
-        if not scope:
-            failed, successes = [], {}
-        else:
-            generation_slots = ",".join("?" for _ in chain_ids)
-            session_slots = ",".join("?" for _ in scope)
-            values = (*chain_ids, *sorted(scope))
-            failed = index.execute(
-                f"SELECT session_id,part_time,part_rowid,tool_name,tool_key_digest,failure_class,"
-                f"disposition_digest FROM index_rows WHERE generation_id IN ({generation_slots}) "
-                f"AND session_id IN ({session_slots}) AND tool_state='failed'",
-                values).fetchall()
-            successes = {}
-            for projected_session, tool_key, projected_time in index.execute(
-                    f"SELECT session_id,tool_key_digest,max(part_time) FROM index_rows "
-                    f"WHERE generation_id IN ({generation_slots}) AND session_id IN ({session_slots}) "
-                    "AND tool_state='success' GROUP BY session_id,tool_key_digest", values):
-                successes[(projected_session, tool_key)] = projected_time
+        index.execute("CREATE TEMP TABLE incident_scope (id TEXT PRIMARY KEY) WITHOUT ROWID")
+        index.executemany("INSERT INTO incident_scope VALUES (?)", ((key,) for key in scope))
+        index.execute("CREATE TEMP TABLE disposed_signal (id TEXT PRIMARY KEY) WITHOUT ROWID")
+        index.executemany("INSERT INTO disposed_signal VALUES (?)", ((key,) for key in dispositions))
+        generation_slots = ",".join("?" for _ in chain_ids)
+        projected = index.execute(f"""
+            SELECT EXISTS(
+                SELECT 1 FROM index_rows AS success
+                WHERE success.generation_id IN ({generation_slots}) AND success.session_id=failure.session_id
+                  AND success.tool_key_digest=failure.tool_key_digest AND success.tool_state='success'
+                  AND success.part_time>failure.part_time
+            ) AS recovered, failure.tool_name, failure.failure_class
+            FROM index_rows AS failure JOIN incident_scope AS scope ON scope.id=failure.session_id
+            WHERE failure.generation_id IN ({generation_slots}) AND failure.tool_state='failed'
+              AND NOT EXISTS (SELECT 1 FROM disposed_signal WHERE id=failure.disposition_digest)
+            ORDER BY recovered, failure.part_time DESC, failure.part_rowid, failure.tool_name, failure.failure_class
+            LIMIT 101
+        """, (*chain_ids, *chain_ids)).fetchall()
     except (sqlite3.Error, RuntimeError) as error:
         if isinstance(error, SourceIndexUnavailable):
             raise
@@ -18259,17 +18442,10 @@ def incident_projection_summary(args, source_index):
     finally:
         if "index" in locals():
             index.close()
-    projected = []
-    for projected_session, timestamp, rowid, tool, tool_key, failure, disposition in failed:
-        if disposition in dispositions:
-            continue
-        recovered = successes.get((projected_session, tool_key), -1) > timestamp
-        projected.append((recovered, -timestamp, rowid, tool or "unknown", failure or "unknown"))
-    projected.sort()
     visible = projected[:100]
     groups = {}
-    for recovered, _, _, tool, failure in visible:
-        key = (incident_summary_tool(tool), failure, recovered)
+    for recovered, tool, failure in visible:
+        key = (incident_summary_tool(tool or "unknown"), failure or "unknown", bool(recovered))
         groups[key] = groups.get(key, 0) + 1
     return {
         "schema_version": 1, "mode": "summary", "snapshot": scan["snapshot"],
@@ -18288,11 +18464,15 @@ def command_incident_scan(args):
         for signal in result["signals"]:
             signal.pop("_failure_class", None)
     else:
+        args.history_deadline = time.monotonic() + 25
         root = review_root(args.state_root)
         require_review_lock_safe(root)
-        with existing_review_lock(root):
+        with existing_review_lock(root, interactive=True, summary=True):
             args.source_index = require_history_source_index(args)
             result = incident_projection_summary(args, args.source_index)
+            require_unchanged_history_source(args, args.source_index)
+        if time.monotonic() >= args.history_deadline:
+            raise SourceIndexUnavailable("source_index_unavailable")
     print(json.dumps(result, sort_keys=True, separators=(",", ":"), ensure_ascii=True))
 
 
@@ -19338,11 +19518,12 @@ def validate_history_report_input(value):
 def review_history_page(args, lock_held=False):
     root = review_root(args.state_root)
     source_index = getattr(args, "source_index", None)
-    deadline = time.monotonic() + 25
+    deadline = getattr(args, "history_deadline", time.monotonic() + 25)
     if args.limit < 1 or args.limit > REVIEW_MAX_LIMIT or args.cursor < 0:
         fail("review history limit must be 1 through 100 and cursor non-negative")
     require_review_lock_safe(root)
-    with (contextlib.nullcontext() if lock_held else existing_review_lock(root)), contextlib.ExitStack() as sources:
+    with (contextlib.nullcontext() if lock_held else existing_review_lock(
+            root, interactive=True)), contextlib.ExitStack() as sources:
         v2_source = None
         excluded_family = set()
         if source_index is not None and source_index.get("dialect") == "v2":
@@ -19369,7 +19550,9 @@ def review_history_page(args, lock_held=False):
         if args.replay:
             report = next((item for item in reports if item["report_id"] == args.replay), None)
             if report is None:
-                fail("review history replay report is missing")
+                raise RuntimeError("review history replay report is missing")
+            if report["cohort"]:
+                excluded_family.update(retained_history_suppression(args, root))
             if set(report["cohort"]).intersection(excluded_family):
                 fail("review history replay intersects the excluded session family")
             records = report["evidence"]
@@ -19395,6 +19578,7 @@ def review_history_page(args, lock_held=False):
             else:
                 live = review_scan(argparse.Namespace(database=args.database, state_root=args.state_root,
                                limit=REVIEW_MAX_LIMIT, cursor=0, snapshot=args.snapshot,
+                               history_deadline=deadline,
                                session_ceiling=args.session_ceiling, part_ceiling=args.part_ceiling,
                                 database_digest=args.database_digest, lock_held=True,
                                  include_reviewed=True, history_metrics=not aggregate_membership,
@@ -19429,9 +19613,12 @@ def review_history_page(args, lock_held=False):
                     retained.get("review_session", False) or item.get("review_session", False))
                 merged_records.append(merged)
             records = merged_records
-            records.extend(item for key, item in archived.items() if key not in {row["session_id"] for row in live_records})
+            live_ids = {row["session_id"] for row in live_records}
+            records.extend(item for key, item in archived.items() if key not in live_ids)
             records = [item for item in records if item["session_id"] not in excluded_family]
         else:
+            if records:
+                excluded_family.update(retained_history_suppression(args, root))
             records = [item for item in records if item["session_id"] not in excluded_family]
         for name, value in (("after", args.after), ("before", args.before)):
             if value is not None and value < REVIEW_START_MS:
@@ -19458,6 +19645,7 @@ def review_history_page(args, lock_held=False):
             if history_v2_snapshot_stamp(database) != stamp:
                 raise HistorySourceUnavailable()
         if getattr(args, "source_index", None) is not None and not args.replay and not args.archive_only:
+            require_unchanged_history_source(args, args.source_index)
             identity_cursor = getattr(args, "source_identity_cursor", args.cursor)
             boundary_source_digest = history_page_digest(
                 page, live.get("_source_identities", {}), args.limit, identity_cursor)
@@ -19647,6 +19835,7 @@ def aggregate_history_records(args, manifest, members, source_index, lock_held=T
         excluded_session_id=None, excluded_message_id=None, capture_all=False,
         aggregate_membership=False, source_index=source_index, metric_session_ids=wanted,
         source_identity_cursor=args.cursor,
+        history_deadline=getattr(args, "history_deadline", time.monotonic() + 25),
     )
     enriched_page = review_history_page(page_args, lock_held=lock_held)
     stored_page = next((item for item in manifest["pages"] if item["cursor"] == args.cursor), None)
@@ -19680,13 +19869,15 @@ def capture_history_args(args):
         replay=None, snapshot=None, session_ceiling=None, part_ceiling=None, database_digest=None,
         exclusion_digest=None, capture_all=True,
         excluded_session_id=args.excluded_session_id, excluded_message_id=args.excluded_message_id,
+        history_deadline=getattr(args, "history_deadline", time.monotonic() + 25),
     )
 
 
 def command_history_capture_save(args):
+    args.history_deadline = time.monotonic() + 25
     root = review_root(args.state_root)
     with review_lock(root) as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        lock_history_query(lock, exclusive=True)
         source = review_history_page(capture_history_args(args), lock_held=True)
         manifest, _ = persist_history_capture(root, source, args.page_size)
     print(json.dumps(history_capture_summary(manifest), sort_keys=True, separators=(",", ":")))
@@ -19765,6 +19956,7 @@ def persist_history_capture(root, source, page_size, allow_empty=False, transien
 
 
 def command_review_history(args):
+    args.history_deadline = time.monotonic() + 25
     root = review_root(args.state_root)
     aggregate_only = getattr(args, "aggregate_only", False)
     if aggregate_only:
@@ -19779,7 +19971,7 @@ def command_review_history(args):
                 fail("review history capture query cannot change")
             require_review_lock_safe(root)
             with review_lock(root) as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
+                lock_history_query(lock, exclusive=True, summary=True)
                 with ledger_connection(root) as connection:
                     manifest, members = load_history_capture(connection, args.capture_id)
                 if "source_generation" not in manifest:
@@ -19793,7 +19985,7 @@ def command_review_history(args):
                     "snapshot", "session_ceiling", "part_ceiling", "database_digest", "exclusion_digest")):
                 fail("aggregate history creates its own immutable snapshot")
             with review_lock(root) as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
+                lock_history_query(lock, exclusive=True, summary=True)
                 source_index = require_history_source_index(args)
                 membership_only = not any(getattr(args, name) is not None for name in (
                     "method_revision", "cycle_id", "state", "context", "project_digest"))
@@ -19810,12 +20002,13 @@ def command_review_history(args):
                     root, source, args.limit, allow_empty=True, transient=True)
                 members, source_digest = aggregate_history_records(args, manifest, members, source_index)
         result = history_aggregate_page(manifest, members, args.limit, args.cursor, source_digest)
+        require_unchanged_history_source(args, source_index)
     elif args.capture:
         if (args.capture_id or args.replay or any(getattr(args, name) is not None for name in (
                 "snapshot", "session_ceiling", "part_ceiling", "database_digest", "exclusion_digest"))):
             fail("review history accepts only one capture identity")
         with review_lock(root) as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            lock_history_query(lock, exclusive=True)
             capture_args = argparse.Namespace(**{**vars(args), "capture": False, "capture_all": True})
             source = review_history_page(capture_args, lock_held=True)
             manifest, members = persist_history_capture(root, source, args.limit, allow_empty=True, transient=True)
@@ -19829,7 +20022,7 @@ def command_review_history(args):
         if changed:
             fail("review history capture query cannot change")
         require_review_lock_safe(root)
-        with existing_review_lock(root):
+        with existing_review_lock(root, interactive=True):
             with ledger_connection(root) as connection:
                 manifest, members = load_history_capture(connection, args.capture_id)
             if not history_v2_capture(manifest) and args.database is not None:
@@ -19838,7 +20031,12 @@ def command_review_history(args):
         result = history_capture_review_page(manifest, members, args.limit, args.cursor)
     else:
         result = review_history_page(args)
-    print(json.dumps(result, sort_keys=True, separators=(",", ":"), ensure_ascii=True))
+    encoded = json.dumps(result, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    if time.monotonic() >= args.history_deadline:
+        if aggregate_only:
+            raise SourceIndexUnavailable("source_index_unavailable")
+        raise HistorySourceUnavailable()
+    print(encoded)
 
 
 def load_history_capture(connection, capture_id):
@@ -19860,6 +20058,10 @@ def history_v2_capture(manifest):
 
 def require_v2_capture_privacy(args, manifest, members):
     if not history_v2_capture(manifest):
+        if members:
+            suppressed = retained_history_suppression(args, review_root(args.state_root))
+            if any(item["session_id"] in suppressed for item in members):
+                raise SourceIndexUnavailable("source_index_unavailable")
         return
     index = require_history_source_index(args, manifest["part_ceiling"], manifest["source_generation"],
                                          manifest["session_ceiling"], manifest["exclusion_digest"])
@@ -19869,11 +20071,12 @@ def require_v2_capture_privacy(args, manifest, members):
 
 
 def command_history_capture(args):
+    args.history_deadline = time.monotonic() + 25
     root = review_root(args.state_root)
     if not ledger_exists(root):
         fail("history capture is missing")
     require_review_lock_safe(root)
-    with existing_review_lock(root):
+    with existing_review_lock(root, interactive=True):
         with ledger_connection(root) as connection:
             manifest, members = load_history_capture(connection, args.capture_id)
         require_v2_capture_privacy(args, manifest, members)
@@ -19894,16 +20097,19 @@ def command_history_capture(args):
         encoded = json.dumps(result, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
         if len(encoded.encode()) > HISTORY_SCAN_HARD:
             fail("history capture response exceeds bound")
+        if time.monotonic() >= args.history_deadline:
+            raise HistorySourceUnavailable()
         print(encoded)
 
 
 def command_history_capture_latest(args):
+    args.history_deadline = time.monotonic() + 25
     root = review_root(args.state_root)
     query = history_capture_query(args)
     now = max(REVIEW_START_MS, int(time.time() * 1000))
     manifest = members = None
     with review_lock(root) as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        lock_history_query(lock, exclusive=True)
         if ledger_exists(root):
             with ledger_connection(root) as connection:
                 if connection.execute(
@@ -19932,6 +20138,8 @@ def command_history_capture_latest(args):
               "part_ceiling": manifest["part_ceiling"], "database_digest": manifest["database_digest"],
               "page_size": manifest["page_size"], "page_count": max(1, len(manifest["pages"])),
               "member_count": manifest["member_count"]}
+    if time.monotonic() >= args.history_deadline:
+        raise HistorySourceUnavailable()
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))
 
 
@@ -21422,8 +21630,29 @@ def telemetry_start_allowed(connection, repository, record):
         if stamp > telemetry_stamp() - REVIEW_RETENTION_SECONDS * 1000)
 
 
-def telemetry_operation_payload(command, started, finished=None, result=None, *, legacy):
-    return {"command": command, "started": started, "finished": finished, "result": result, "legacy": legacy}
+def telemetry_operation_payload(command, started, finished=None, result=None, *, legacy, receipt=None):
+    payload = {"command": command, "started": started, "finished": finished, "result": result, "legacy": legacy}
+    if receipt:
+        payload["receipt"] = receipt
+    return payload
+
+
+def telemetry_bind_operation(identity, disposition):
+    if (receipt := TELEMETRY_OPERATION_RECEIPT.get()) is not None:
+        receipt[:] = [identity, disposition]
+
+
+def telemetry_capture_loss(repository, record):
+    if not telemetry_record_eligible(record):
+        return
+    try:
+        with workflow_phase_owner() as connection:
+            if telemetry_start_allowed(connection, repository, record) and not connection.execute(
+                    "SELECT 1 FROM cycle_telemetry_v1 WHERE cycle_id=? AND kind='loss'",
+                    (record["cycle_id"],)).fetchone():
+                telemetry_write(connection, repository, record, "loss", "loss", telemetry_stamp(), {})
+    except (RuntimeError, OSError, ValueError, TypeError, KeyError, sqlite3.Error, subprocess.SubprocessError):
+        print("cycle_telemetry_unavailable", file=sys.stderr)
 
 
 @contextlib.contextmanager
@@ -21442,11 +21671,15 @@ def telemetry_auxiliary_operation(command, repository=None, record=None):
                         capture = (key, started, clock)
     except (RuntimeError, OSError, ValueError, TypeError, KeyError, sqlite3.Error, subprocess.SubprocessError):
         print("cycle_telemetry_unavailable", file=sys.stderr)
+        telemetry_capture_loss(repository, record)
     outcome = "failed"
+    receipt = []
+    token = TELEMETRY_OPERATION_RECEIPT.set(receipt)
     try:
         yield
         outcome = "passed"
     finally:
+        TELEMETRY_OPERATION_RECEIPT.reset(token)
         if capture:
             key, started, clock = capture
             finished = telemetry_stamp()
@@ -21454,7 +21687,8 @@ def telemetry_auxiliary_operation(command, repository=None, record=None):
                 try:
                     with workflow_phase_owner() as connection:
                         telemetry_write(connection, repository, record, "operation", key, finished,
-                                        telemetry_operation_payload(command, started, finished, outcome, legacy=False),
+                                        telemetry_operation_payload(command, started, finished, outcome, legacy=False,
+                                                                    receipt=receipt),
                                         finish=True)
                 except (RuntimeError, OSError, ValueError, TypeError, KeyError, sqlite3.Error,
                         subprocess.SubprocessError):
@@ -21466,6 +21700,7 @@ def workflow_operation_start(args):
         return None
     if args.command == "begin" and getattr(args, "preflight", False):
         return None
+    root = record = None
     try:
         root = root_dir()
         policy = workflow_effective_policy(root)
@@ -21497,6 +21732,8 @@ def workflow_operation_start(args):
                 monotonic, getattr(args, "resume_existing", False))
     except (RuntimeError, OSError, ValueError, TypeError, KeyError, sqlite3.Error, subprocess.SubprocessError):
         print("workflow_capture_unavailable", file=sys.stderr)
+        if root is not None and args.command in TELEMETRY_OPERATION_PHASE:
+            telemetry_capture_loss(root, record)
         return None
 
 
@@ -21506,8 +21743,9 @@ def workflow_operation_finish(capture, succeeded):
     root, event, policy, gate, requested_cycle, command, monotonic, resuming = capture
     try:
         record = workflow_cycle(root, event["cycle_id"] or (requested_cycle if succeeded else None))
+        receipt = TELEMETRY_OPERATION_RECEIPT.get()
         if event["operation"] == "evidence-recording" and record and gate in record.get("gates", {}):
-            succeeded = succeeded and record["gates"][gate]["result"] == "passed"
+            succeeded = succeeded and (receipt[1] if receipt else record["gates"][gate]["result"]) == "passed"
         finished = telemetry_stamp()
         event["finished_at"] = max(event["started_at"], finished)
         event["outcome"] = "passed" if succeeded else "failed"
@@ -21545,7 +21783,8 @@ def workflow_operation_finish(capture, succeeded):
                                             telemetry_operation_payload(command, started, finished, "passed", legacy=True))
                     elif stable_clock and finished >= started and telemetry_start_allowed(connection, root, record):
                         telemetry_write(connection, root, record, "operation", event["event_id"], finished,
-                                        telemetry_operation_payload(command, started, finished, event["outcome"], legacy=True),
+                                        telemetry_operation_payload(command, started, finished, event["outcome"], legacy=True,
+                                                                    receipt=receipt),
                                         finish=True)
         category = "operation-complete" if succeeded else (
             "validation-failed" if event["operation"] == "evidence-recording" else "operation-failed")
@@ -21749,30 +21988,45 @@ def command_cycle_performance(args):
         if len(raw) > 16 * 1024:
             raise PublicSelectionUnavailable()
         records = telemetry_public_cohort(repository, records, filters, raw)
+    else:
+        records = cycle_performance_records(records, filters)
     root = review_root(args.state_root)
     spans = {}
     samples = {}
     require_review_lock_safe(root)
     if ledger_exists(root):
         with existing_review_lock(root):
-            with contextlib.closing(ledger_connection(root)) as connection:
+            with contextlib.closing(ledger_connection(root, optional_timing=True)) as connection:
                 if connection.execute(
                         "SELECT value FROM ledger_meta WHERE key='phase_schema'").fetchone() is not None:
                     for record in records:
                         spans[record["cycle_id"]] = phase_rows(connection, record["cycle_id"])
-                if telemetry_relation(connection):
-                    for record in records:
-                        cycle = record["cycle_id"]
+                for record in records:
+                    cycle = record["cycle_id"]
+                    try:
                         observations = telemetry_rows(connection, repository, record)
                         legacy_events = {}
                         for kind, key, _, observation in observations:
                             if kind == "operation" and observation["legacy"]:
-                                row = connection.execute("SELECT payload FROM workflow_operations WHERE event_id=?",
+                                row = connection.execute("SELECT substr(payload,1,4097) FROM workflow_operations WHERE event_id=?",
                                                          (key,)).fetchone()
                                 if row is not None:
-                                    legacy_events[key] = json.loads(row[0], object_pairs_hook=no_duplicate_keys)
+                                    if len(row[0].encode()) > 4096:
+                                        fail("cycle_telemetry_unavailable")
+                                    event = json.loads(row[0], object_pairs_hook=no_duplicate_keys)
+                                    validate_workflow_operation(event)
+                                    if event["event_id"] != key:
+                                        fail("cycle_telemetry_unavailable")
+                                    legacy_events[key] = event
                         if sample := telemetry_reconciled_sample(record, spans.get(cycle, []), observations, legacy_events):
+                            metrics = cycle_performance_metrics(record)
+                            if any(ordinal > metrics[metric] for metric, reasons in sample["reasons"].items()
+                                   for ordinal in reasons):
+                                fail("cycle_telemetry_unavailable")
                             samples[cycle] = sample
+                    except (sqlite3.Error, RuntimeError, ValueError, TypeError, KeyError, RecursionError):
+                        if schema == 2:
+                            samples[cycle] = {"status": "partial", "phases": {}, "reasons": {}}
     if schema == 2:
         print(telemetry_report_json(cycle_performance_v2(records, spans, filters, samples, public_cohort=public)))
     else:
@@ -22230,6 +22484,8 @@ def command_review_history_save(args):
                                                  args.excluded_message_id)
     with review_lock(root) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if report["cohort"]:
+            excluded_family.update(retained_history_suppression(args, root))
         connection = ensure_ledger_for_write(root)
         records = {item["session_id"]: item for item in history_evidence(root)}
         text_fields = {"findings", "scorecards", "trends", "proposals", "caveats"}
@@ -22942,19 +23198,20 @@ def command_review_forget(args):
     if not OPAQUE_ID.fullmatch(args.session_id):
         fail("invalid review forget ID")
     database = opencode_database(args.database)
-    if not database.is_file() and history_source_index_path(root).exists():
-        fail("review forget requires source family authority")
     require_review_lock_safe(root)
     with review_lock(root) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        history_evidence(root)
+        reports = history_reports(root)
+        cohorts = history_cohorts(root)
+        if not database.is_file() and history_source_index_path(root).exists():
+            fail("review forget requires source family authority")
+        source_stamp = history_v2_snapshot_stamp(database) if os.path.lexists(database) else None
         forgotten_family = (historical_excluded_family(args.database, args.session_id)
                             if database.is_file() else {args.session_id})
         placeholders = ",".join("?" for _ in forgotten_family)
         family_values = tuple(sorted(forgotten_family))
         connection = ensure_ledger_for_write(root)
-        history_evidence(root)
-        reports = history_reports(root)
-        cohorts = history_cohorts(root)
         dependent = {item["report_id"] for item in reports + cohorts
                      if set(item["cohort"]).intersection(forgotten_family)}
         capture_dependent = ([row[0] for row in connection.execute(
@@ -22975,6 +23232,10 @@ def command_review_forget(args):
         forgotten_at = max(int(datetime.now(timezone.utc).timestamp() * 1000), max(session_times) + 1)
         staged = None
         quarantine_name = f".forget-{uuid.uuid4().hex}"
+        index_path = history_source_index_path(root)
+        if index_path.is_symlink() or index_path.exists() and not index_path.is_file():
+            connection.close()
+            fail("history source index is unsafe")
         try:
             connection.execute("BEGIN IMMEDIATE")
             prune_review_reports(root, connection=connection)
@@ -23016,21 +23277,23 @@ def command_review_forget(args):
             connection.execute("INSERT INTO ledger_meta VALUES ('pending_forget_cleanup', ?)",
                                (quarantine_name,))
             staged = stage_pre_forget_state(root, quarantine_name)
+            current_stamp = history_v2_snapshot_stamp(database) if os.path.lexists(database) else None
+            if current_stamp != source_stamp:
+                raise HistorySourceUnavailable()
             connection.commit()
-            index_path = history_source_index_path(root)
-            if index_path.exists() or index_path.is_symlink():
-                if index_path.is_symlink() or not index_path.is_file():
-                    fail("history source index is unsafe")
-                index_path.unlink()
-                fsync_directory(index_path.parent)
         except Exception:
             connection.rollback()
             if staged is not None:
                 restore_staged_forget(*staged)
             connection.close()
             raise
-        recover_forget_state(root, connection)
-        connection.close()
+        try:
+            if index_path.exists():
+                index_path.unlink()
+                fsync_directory(index_path.parent)
+            recover_forget_state(root, connection)
+        finally:
+            connection.close()
     print(json.dumps({"forgotten": removed}, sort_keys=True))
 
 
@@ -23750,11 +24013,13 @@ def capture_gate_evidence(root, path, record, args, *, previous_binding=None):
             fail("record changed during evidence execution; execution retained privately")
         if previous_binding is None:
             save(path, record)
+            telemetry_bind_operation(evidence_id, result)
             print(evidence_id)
         else:
             # Recovery attaches the new executions only with the final receipt.
             # An interrupted or failed attempt keeps its own private envelope.
             write_sidecar(root, record["cycle_id"], evidence_binding_bytes(envelope))
+            telemetry_bind_operation(evidence_id, result)
         if sandbox_error:
             fail("evidence isolation: " + sandbox_error + (f" ({sandbox_reason})" if sandbox_reason else ""))
         if missing_authority:
@@ -24791,6 +25056,7 @@ def command_gate_commit(args):
         require_changelog_change(root, record, selected, commit)
     amendment_checkpoint(root, record, commit)
     save(path, record)
+    telemetry_bind_operation(commit, "passed")
     print(commit)
     return {"worktree": root.resolve(), "cycle": record["cycle_id"], "head": commit, "gates": list(args.gates)}
 
@@ -25072,6 +25338,7 @@ def command_reference_evidence(args):
         if amendment_read(root, path) != original:
             fail("active cycle changed")
         save(path, record)
+        telemetry_bind_operation(identifier, "passed")
     print(json.dumps({"id": identifier}) if args.json else identifier)
 
 
@@ -26576,6 +26843,7 @@ class FeaturePublication:
         with telemetry_auxiliary_operation("publication-verifier", self.root, record):
             receipt = tree_proof_observation(self.root, path, record,
                                              verify_target=lambda: self.verify_proof_target(operation))
+            telemetry_bind_operation(receipt["id"], "passed" if receipt["status"] == "verified" else "failed")
             if receipt["status"] != "verified":
                 fail("tree proof " + receipt["reason"] + " for " + receipt["tree_sha"])
         if operation == "prepared":
@@ -36488,6 +36756,7 @@ def main(*, tracker_checkpoint=None):
         options & {"--cycle-id", "--sequence", "--from", "--to", "--json"})
     public_cli = sys.argv[1:2] == ["cycle-performance"] and "--public-selection" in options
     counter_token = TELEMETRY_COUNTERS.set(None if quiet_local else {})
+    receipt_token = TELEMETRY_OPERATION_RECEIPT.set(None if quiet_local else [])
     try:
         if forgejo_internal_main(sys.argv[1:]):
             return 0
@@ -36589,6 +36858,7 @@ def main(*, tracker_checkpoint=None):
         print(f"dbsctrctl: {diagnostic}", file=sys.stderr)
         return 1
     finally:
+        TELEMETRY_OPERATION_RECEIPT.reset(receipt_token)
         TELEMETRY_COUNTERS.reset(counter_token)
         credential_scope.close()
     return 0

@@ -1,5 +1,6 @@
 """OpenCode V2 projection contracts, using only disposable source and state."""
 
+import fcntl
 import json
 import runpy
 import sqlite3
@@ -135,6 +136,80 @@ def test_v2_live_pages_and_lineage_match_in_linked_checkout(v2_source, tmp_path)
     stale = subprocess.run([*command, *pinned], cwd=linked, capture_output=True, text=True, timeout=30)
     assert stale.returncode != 0 and not stale.stdout
     assert not (state / "reviews/history-source-index.sqlite3").exists()
+
+
+def test_v2_live_validates_off_page_parts_after_exclusions(v2_source, tmp_path):
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, capture_output=True)
+    with closing(sqlite3.connect(v2_source)) as connection, connection:
+        connection.executescript("""
+            INSERT INTO session_v2 VALUES
+                ('ses_bad', NULL, NULL, 'builder-openai', 1784073600000),
+                ('ses_new', NULL, NULL, 'builder-openai', 1784073600001);
+            INSERT INTO session_message VALUES
+                ('msg_bad', 'ses_bad', 'assistant', 0, 1784073600000,
+                 '{"content":[{"type":"text","text":"one","text":"two"}]}');
+        """)
+    command = [sys.executable, str(HELPER), "review-history", "--database", str(v2_source),
+               "--state-root", str(tmp_path / "private-state"), "--limit", "1"]
+    invalid = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, timeout=30)
+    assert (invalid.returncode, invalid.stdout, invalid.stderr) == (
+        1, "", "dbsctrctl: analytics projection unavailable: unsupported_history_source\n",
+    )
+    allowed = subprocess.run([*command, "--excluded-session-id", "ses_bad"], cwd=tmp_path,
+                             capture_output=True, text=True, timeout=30)
+    assert allowed.returncode == 0, allowed.stderr
+    assert json.loads(allowed.stdout)["session_ids"] == ["ses_new"]
+
+
+def test_late_fork_is_suppressed_in_retained_history(v2_source, tmp_path, core, capsys):
+    with closing(sqlite3.connect(v2_source)) as connection, connection:
+        connection.execute("INSERT INTO session_v2 VALUES ('ses_late',NULL,'ses_forgotten',NULL,1784073600000)")
+    state = tmp_path / "private-state"
+    clock = 1784073600000
+    scan = {"snapshot": clock, "session_ceiling": 1, "part_ceiling": 0, "database_digest": "a" * 64}
+    item = core["candidate_history_evidence"](
+        {"session_id": "ses_late", "cycles": [], "last_activity": clock}, scan)
+    with core["review_lock"](state), closing(core["ensure_ledger_for_write"](state)) as ledger, ledger:
+        core["ledger_put_history_evidence"](ledger, item)
+        ledger.execute("INSERT INTO review_tombstones VALUES ('forgotten_session', ?, ?)",
+                       ("ses_forgotten", clock))
+    args = core["parser"]().parse_args(["review-history", "--archive-only", "--database", str(v2_source),
+                                       "--state-root", str(state)])
+    core["agent_analytics_output"](lambda: args.func(args))
+    assert json.loads(capsys.readouterr().out)["session_ids"] == []
+
+
+def test_v2_forget_rolls_back_on_source_change(v2_source, tmp_path, core, monkeypatch):
+    with closing(sqlite3.connect(v2_source)) as connection, connection:
+        connection.execute("INSERT INTO session_v2 VALUES ('ses_source',NULL,NULL,NULL,1784073600000)")
+    state = tmp_path / "private-state"
+    stage = core["stage_pre_forget_state"]
+
+    def changed_source(*args):
+        staged = stage(*args)
+        with closing(sqlite3.connect(v2_source)) as connection, connection:
+            connection.execute(
+                "INSERT INTO session_v2 VALUES ('ses_late',NULL,'ses_source',NULL,1784073600000)")
+        return staged
+
+    monkeypatch.setitem(core["command_review_forget"].__globals__, "stage_pre_forget_state", changed_source)
+    args = core["parser"]().parse_args(
+        ["review-forget", "--database", str(v2_source), "--state-root", str(state), "--session-id", "ses_source"])
+    with pytest.raises(core["HistorySourceUnavailable"]):
+        args.func(args)
+    assert core["review_index"](state)["forgotten_sessions"] == {}
+
+
+def test_interactive_history_never_waits_for_review_lock(v2_source, tmp_path, core):
+    state = tmp_path / "private-state"
+    with core["review_lock"](state) as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        result = subprocess.run(
+            [sys.executable, str(HELPER), "incident-scan", "--summary-only",
+             "--database", str(v2_source), "--state-root", str(state)],
+            cwd=tmp_path, capture_output=True, text=True, timeout=5,
+        )
+    assert (result.returncode, result.stdout, result.stderr) == (75, "", "source_index_unavailable\n")
 
 
 def test_v2_refresh_projects_split_and_inline_calls_once(v2_source, tmp_path, core, monkeypatch, capsys):

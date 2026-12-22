@@ -155,6 +155,49 @@ def test_explicit_primary_coverage_reconciles_legacy_registration(core, tmp_path
     assert sample["phases"]["delivery_ms"] == 29
     assert core.telemetry_reconciled_sample(record, spans[1:], observations)["status"] == "partial"
 
+    evidence_id = "ev-" + "a" * 32
+    record["evidence"] = {"items": {evidence_id: {"result": "failed"}}}
+    evidence = core.telemetry_operation_payload(
+        "record-evidence", start + 20, start + 25, "failed", legacy=False,
+        receipt=["ev-" + "b" * 32, "failed"],
+    )
+    observations.append(("operation", str(uuid.uuid4()), start + 25, evidence))
+    assert core.telemetry_reconciled_sample(record, spans, observations)["status"] == "partial"
+    evidence["receipt"] = [evidence_id, "failed"]
+    assert core.telemetry_reconciled_sample(record, spans, observations)["phases"]["gate_evidence_ms"] == 5
+
+    preservation = str(uuid.uuid4())
+    spans.append({"span_id": preservation, "attribution": "unavailable", "operation": "task",
+                  "started_at": start + 25, "finished_at": start + 30, "result": "passed"})
+    assert core.telemetry_reconciled_sample(record, spans, observations)["status"] == "partial"
+    observations.append(("operation", preservation, start + 30, core.telemetry_operation_payload(
+        "record-dvc-push", start + 25, start + 30, "passed", legacy=True)))
+    assert core.telemetry_reconciled_sample(record, spans, observations)["status"] == "complete"
+
+
+def test_malformed_optional_timing_does_not_break_legacy_or_filtered_reports(core, tmp_path, monkeypatch, capsys):
+    state = tmp_path / "state"
+    records = [
+        {"cycle_id": cycle, "context": cycle, "created_at": "2026-12-22T00:00:00Z",
+         "completed_at": "2026-12-22T00:00:01Z"} for cycle in ("broken", "selected")
+    ]
+    with core.review_lock(state), closing(core.ensure_ledger_for_write(state)) as connection, connection:
+        core.telemetry_relation(connection, create=True)
+        connection.execute("INSERT INTO cycle_telemetry_v1 VALUES (?,?,?,?,?,?)",
+                           ("broken", "a" * 64, "loss", "loss", core.telemetry_stamp(), '{"PRIVATE_KEY":1}'))
+    monkeypatch.setattr(core, "root_dir", lambda: tmp_path)
+    monkeypatch.setattr(core, "completed_cycle_records", lambda _: records)
+    args = core.parser().parse_args(["cycle-performance", "--json", "--state-root", str(state)])
+    args.func(args)
+    legacy = capsys.readouterr()
+    assert not legacy.err
+    assert json.loads(legacy.out)["counts"]["unavailable"] == 2
+    args.schema_version, args.context = 2, "selected"
+    args.func(args)
+    filtered = capsys.readouterr()
+    assert not filtered.err
+    assert json.loads(filtered.out)["counts"] == {"completed": 1, "complete": 0, "partial": 0, "unavailable": 1}
+
 
 def test_public_selection_binds_publication_head_without_forge_access(core, tmp_path):
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, capture_output=True)

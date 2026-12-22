@@ -6979,7 +6979,8 @@ class DbsctrctlTest(unittest.TestCase):
         repeated = json.loads(run(self.repo, "review-scan", "--database", str(database),
                                   "--state-root", str(state), "--limit", "10", "--cursor", "0").stdout)
         self.assertEqual(repeated["session_ids"], [])
-        run(self.repo, "review-forget", "--state-root", str(state), "--session-id", "session-retained")
+        run(self.repo, "review-forget", "--database", str(database),
+            "--state-root", str(state), "--session-id", "session-retained")
         eligible = json.loads(run(self.repo, "review-scan", "--database", str(database),
                                   "--state-root", str(state), "--limit", "10", "--cursor", "0").stdout)
         self.assertEqual(eligible["session_ids"], ["session-retained"])
@@ -8093,8 +8094,13 @@ class DbsctrctlTest(unittest.TestCase):
             "--capture-id", saved["capture_id"], ok=False,
         )
         self.assertIn("member columns mismatch", columns.stderr)
+        unsupported = Path(self.temp.name) / "incomplete-history-v2.db"
+        connection = sqlite3.connect(unsupported)
+        connection.execute("create table session_v2 (id text primary key)")
+        connection.close()
         forgotten = run(
-            self.repo, "review-forget", "--state-root", str(state), "--session-id", "session-2", ok=False,
+            self.repo, "review-forget", "--database", str(unsupported),
+            "--state-root", str(state), "--session-id", "session-2", ok=False,
         )
         self.assertIn("member columns mismatch", forgotten.stderr)
 
@@ -8118,7 +8124,8 @@ class DbsctrctlTest(unittest.TestCase):
         connection.close()
         privacy_before = json.loads(run(
             self.repo, "knowledge-privacy-status", "--state-root", str(state)).stdout)
-        run(self.repo, "review-forget", "--state-root", str(state), "--session-id", "session-2")
+        run(self.repo, "review-forget", "--database", str(database),
+            "--state-root", str(state), "--session-id", "session-2")
         privacy_after = json.loads(run(
             self.repo, "knowledge-privacy-status", "--state-root", str(state)).stdout)
         self.assertGreater(privacy_after["privacy_sequence"], privacy_before["privacy_sequence"])
@@ -8315,7 +8322,9 @@ class DbsctrctlTest(unittest.TestCase):
         self.assertEqual(json.loads(run(
             self.repo, "review-history", "--state-root", str(state), "--replay", saved["report_id"]
         ).stdout)["session_ids"], ["session-1"])
-        run(self.repo, "review-forget", "--state-root", str(state), "--session-id", "session-1")
+        absent_source = Path(self.temp.name) / "absent-history.db"
+        run(self.repo, "review-forget", "--database", str(absent_source),
+            "--state-root", str(state), "--session-id", "session-1")
         self.assertFalse((history / "session-1.json").exists())
         self.assertFalse((state / "reviews/backups").exists())
         connection = sqlite3.connect(state / "reviews/ledger.sqlite3")
