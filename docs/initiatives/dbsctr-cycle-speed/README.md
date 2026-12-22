@@ -18,6 +18,20 @@ routing and runtime to off, then a separately confirmed cycle irreversibly remov
 proven DKS state. DKS source and lifecycle history remain for a future controlled
 environment that requires new Discovery and approval.
 
+## Evidence on a settled candidate
+
+`CYCLE-SPEED-001` proposes one independent `dbsctr_v3_lifecycle` source
+slice after PR #513. The [evidence contract](../../specs/dbsctr_v3_lifecycle/features/evidence-cycle-speed.md)
+and [applicability plan](EVIDENCE.plan.json) cover Python bytecode in the
+isolated checkout, Gate Commit ordering and how to handle a partial
+[hosted shadow result](SHADOW-BUDGET.md). One primary owns the CLI and
+guidance. Existing serial work, validation reuse rules and context ownership
+stay in place. The shadow investigation grants no CI configuration rights.
+
+**Hard non-goal:** change no `agent`, `model` or provider routing default
+anywhere in `Saltiola7/dotfiles-ai`. Keep defaults neutral across companies,
+providers and models. This applies equally to examples, templates and fixtures.
+
 ## PY-09 measurement foundation
 
 The operator approved the PY-09 context extension on 2026-10-31: lifecycle owns
@@ -95,6 +109,7 @@ sequence and its approval boundaries remain unchanged.
 
 | Slice | Execution owner | Outcome | Depends on |
 |---|---|---|---|
+| `evidence-cycle-speed` | `build` | Prevent avoidable candidate mutation and repeat validation while preserving every gate and reporting partial checks accurately | Existing isolation and evidence contracts on the merged base |
 | `python-cli-baseline` | `build` | Opt-in common evidence/CLI benchmark tooling | `performance-audit-workflow` |
 | `python-ci-baseline` | `build` | Retained-CI duration and identity analysis; no workflow changes | `python-cli-baseline` |
 | `python-snapshot-memory-baseline` | `build` | Synthetic snapshot latency and controller memory | `python-cli-baseline` |
@@ -252,3 +267,12 @@ delivered output schemas and latency boundary remain unchanged.
 DKS privacy isolation and routing-value activation remain deferred with the rest
 of DKS. History and Incident recovery no longer depend on DKS runtime recovery;
 they retain independent bounded subprocess and privacy contracts.
+
+## Visual Evidence
+
+For `evidence-cycle-speed`, boundary, interaction, state, data/trust and
+dependency/deployment are required: see the [lifecycle contract](../../specs/dbsctr_v3_lifecycle/features/evidence-cycle-speed.md)
+for the canonical ownership, transition and handoff tables and Text
+Equivalents. Schema and quantitative are not_applicable: this increment
+changes no record structure and claims no measured savings. The lifecycle
+maintainer updates those tables when the represented decisions change.

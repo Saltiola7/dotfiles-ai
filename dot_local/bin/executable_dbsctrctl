@@ -22241,6 +22241,9 @@ def capture_gate_evidence(root, path, record, args, *, previous_binding=None):
                                      if key not in GIT_REPOSITORY_REDIRECTS and not key.startswith("GIT_CONFIG_")}
                 child_environment.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1",
                                          TMPDIR=str(scratch / "tmp"))
+                # A declared absence is a bound input. Runtime probes keep their original environment.
+                if runtime is None and (not declaration or "PYTHONDONTWRITEBYTECODE" not in declaration["environment"]):
+                    child_environment.setdefault("PYTHONDONTWRITEBYTECODE", "1")
                 (scratch / "tmp").mkdir()
                 child_environment.pop("DBSCTR_EVIDENCE_OUTPUT", None)
                 if runtime is not None and not host_observation:
