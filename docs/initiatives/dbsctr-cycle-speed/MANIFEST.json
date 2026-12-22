@@ -119,7 +119,8 @@
     {"id": "INT-112", "kind": "requirement", "text": "Allow explicit selection of a bounded cohort by public publication identity, including one public slice. Emit only aggregate facts so consumers can match public CI independently without private ledger access.", "disposition": "ready", "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/cycle-swarm-telemetry.md"]},
     {"id": "INT-113", "kind": "constraint", "text": "Exclude raw argv, all paths, prompts, transcripts, content, credentials, account identities and raw errors from new telemetry. Keep joins private. No automatic publication, routing change, worker launch, live refresh or activation.", "disposition": "ready", "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/cycle-swarm-telemetry.md", "docs/specs/dbsctr_v3_lifecycle/features/history-v2-projection.md"]},
     {"id": "INT-114", "kind": "requirement", "text": "Restore V2 live History and asynchronous body-free projection support for History and Incident in primary and linked checkouts. Cover inline and split parts, V1 compatibility and exact mixed-source conversion checks.", "disposition": "ready", "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/history-v2-projection.md"]},
-    {"id": "INT-115", "kind": "risk", "text": "Preserve fail-closed redaction, typed source and index absence, stable pagination, privacy invalidation and safe rollback. Verify unsafe output and malformed sources cannot yield successful partial data.", "disposition": "ready", "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/history-v2-projection.md"]}
+    {"id": "INT-115", "kind": "risk", "text": "Preserve fail-closed redaction, typed source and index absence, stable pagination, privacy invalidation and safe rollback. Verify unsafe output and malformed sources cannot yield successful partial data.", "disposition": "ready", "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/history-v2-projection.md"]},
+    {"id": "INT-116", "kind": "requirement", "text": "Follow verified OpenCode V2 transcript fork lineage from source to copy for exclusions and explicit forgetting. A fork link alone never widens forgetting upstream. Fail closed on unverifiable lineage and keep ready summaries body-free.", "disposition": "ready", "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/history-v2-projection.md"]}
   ],
   "contexts": [
     {"id": "dbsctr_v3_lifecycle", "repository": "Saltiola7/dotfiles-ai", "status": "delivered", "depends_on": []},
@@ -138,7 +139,7 @@
         "INT-001", "INT-002", "INT-003", "INT-005", "INT-007", "INT-008", "INT-010", "INT-012",
         "INT-014", "INT-022", "INT-029", "INT-030", "INT-033", "INT-041", "INT-042", "INT-043",
         "INT-045", "INT-074", "INT-075", "INT-101", "INT-103", "INT-104", "INT-106", "INT-107",
-        "INT-108", "INT-109", "INT-110", "INT-111", "INT-112", "INT-113", "INT-114", "INT-115"
+        "INT-108", "INT-109", "INT-110", "INT-111", "INT-112", "INT-113", "INT-114", "INT-115", "INT-116"
       ],
       "depends_on": ["evidence-cycle-speed", "lifecycle-runtime-summary", "performance-audit-workflow", "history-incident-query-core", "historical-reporting-repair"],
       "artifacts": [

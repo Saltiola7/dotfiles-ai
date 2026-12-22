@@ -61,7 +61,7 @@ Do not carry an identity probe's progress handler into a long refresh.
 
 | Local source → reducer | Valid derived facts |
 |---|---|
-| `session_v2` → session | Validate unique opaque IDs, nullable parent and creation time. Preserve the existing family closure, safe category checks, project digest and token rules. Missing optional data stays unavailable. Never infer a Build actor. |
+| `session_v2` → session | Validate unique opaque IDs, nullable parent and creation time. When present, validate nullable `fork_session_id` separately as privacy lineage. Preserve the existing parent family closure, safe category checks, project digest and token rules. Missing optional data stays unavailable. Never infer a Build actor. |
 | `session_message` → ordered messages | Validate ownership and unique `(session_id, seq)` in the snapshot. Take safe assistant agent and `model.id` only where authoritative. Count one provider error for an assistant message with non-null `data.error`. Ignore credential fields. User `data.text` contributes only marker flags. |
 | Assistant → logical parts | In each message, read split parts by ordinal, followed by inline `data.content` in array order. Support empty arrays. Include text and tool items; reasoning can occupy an ordering position but contributes no text or flags. Do not follow files, media, attachments or blob references. Reject duplicate tool identity within a message. The same call ID in another message or session is independent. |
 | Logical parts → material rows | Give each user text item and assistant part a unique, one-based logical position in source message rowid order, then storage order within that message. Use this position for V2 `part_rowid` and its maximum (zero when empty) for the part ceiling. Use native item creation time when present, otherwise message creation time. Order boundaries by `(part_time, part_rowid)`; retain the exact first/last 16 and all tool rows once. |
@@ -98,6 +98,37 @@ dispositions and the privacy epoch before emitting results. Resolve requested
 message and session exclusions against the selected dialect, including the
 whole related family. Reject unverifiable exclusion. Never expand a worktree
 or path resemblance into exact cycle attribution.
+
+### Fork lineage at the privacy boundary
+
+OpenCode 2.6.6 `projectFork` writes `parent_id = null`, retains
+`fork_session_id` and copies the transcript prefix and associated parts. A
+parent-only walk therefore omits a copy even when it can resolve subagents.
+Keep fork ancestry separate from parentage, eligibility, delegation and cycle
+attribution. For older supported layouts without the optional fork column,
+retain parent-only resolution. Never infer lineage from text or path matching.
+
+| Given | When | Privacy result |
+|---|---|---|
+| A verified parent family includes a source with transcript forks | The source is excluded or forgotten | Expand the affected set through existing parent links in both directions and verified fork links from source to copy. Repeat transitively, including parent families reached through copies. Exclude all reached members before reduction or capture. |
+| Only a fork is excluded or forgotten | Resolve the affected set | Follow downstream copies and existing parent-family links. A fork link alone never authorizes walking back to its source or across to sibling copies. |
+| A previously forgotten source has a newly observed descendant | A read, capture replay or refresh executes | Recompute suppression from retained tombstones against pinned lineage. Withhold a dependent capture rather than returning a filtered substitute. A read never adds tombstones or deletes evidence. |
+| Lineage needed to certify the affected set is malformed, ambiguous, missing or changes during the operation | A path would rely on that lineage | Fail closed using the path's existing unavailable result; an explicit forget request fails before any deletion. Never fall back to parent-only resolution for a present but defective lineage column or edge. |
+
+**Text Equivalent.** Native source-to-fork edges widen privacy coverage in
+the direction of copied material. They neither classify a fork as a child nor
+make the original session forgettable through its copy. Use validated session
+metadata only for ready summaries, including capture replay. Bind the lineage
+rule and layout in the source digest and verify the relevant metadata against
+the generation or continuation. Ancillary identities stay local; no new public
+fields or schema-3 sidecar relations.
+
+Use the existing explicit `review-forget` route and its privacy transaction
+for affected retained history, captures and index invalidation. Resolve and
+recheck the V2 closure under that route's authority before applying effects.
+Preserve existing Incident and other deletion guards. No reporting command
+performs forgetting; no live mutation, installation or refresh is part of this
+source change.
 
 ## Read, refresh and failure boundaries
 
@@ -163,6 +194,12 @@ the same sanitized results for a fixed snapshot from either valid checkout.
   100/101, safe unknown categories and strict exclusion of forgotten and
   current families. Enforce zero native payload reads on ready summaries
   with an SQLite authorizer. Check query counts across page sizes.
+- Use a source, detached fork, fork of a fork, sibling fork and subagent.
+  Test source and fork exclusions, source and fork forgetting, late forks of
+  forgotten sources, dependent replay, and unchanged delegation counts.
+  Reject malformed, cyclic, ambiguous or unverifiable lineage without changing
+  fixture custody. Check both live and indexed routes; summaries still read no
+  payload columns, and V1 retains its parent-only behavior.
 - Exercise append during refresh, changed inline content, replacement, privacy
   change during preparation, expiry, interrupted activation, prior generation
   replay, lock contention, deadlines and size bounds. Verify no native writes,
@@ -178,7 +215,7 @@ the same sanitized results for a fixed snapshot from either valid checkout.
 ## Visual Evidence
 
 Boundary and state — required: source selection table. Schema and data/trust
-— required: logical-part reduction table. Interaction and dependency/deployment
+— required: logical-part reduction and fork privacy tables. Interaction and dependency/deployment
 — required: read and refresh table and the parent handoff. Quantitative —
 not_applicable: inherited limits are acceptance criteria; there is no measured
 speed comparison. The lifecycle maintainer updates the tables and adjacent
