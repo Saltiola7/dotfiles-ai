@@ -1,5 +1,19 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## SWARM-VALIDATION-002 — Preserve changelog credit after a fast-forward
+
+CI on `c2fb73f3` exposed two failures. `56d5545a` checks ownership on the
+final PR source and verifies that the accepted checkout retains the same
+entry and mode. The amendment fixture reviews its pending entry before
+committing and checks the precise refusal for a missing or stale checkpoint.
+
+Local tests covered preview, completion, retry, replacement, incoming-only
+changes and multi-PR delivery. The offline broker covered the three amendment
+cases; native Forgejo verification remains with CI. Python 3.12–3.15 compilation
+and CLI fingerprints passed. No gate exceptions or deployment. Update the
+existing draft to `main` and verify both cycles at merge. On failure, retain
+the checkout and evidence for retry. No receipt migration is needed.
+
 ## SWARM-VALIDATION-001 — Verify the final tree and isolate worker files
 
 `bf838929` imported Discovery, `af735c5a` defined the contracts and `69a6c3cc`
