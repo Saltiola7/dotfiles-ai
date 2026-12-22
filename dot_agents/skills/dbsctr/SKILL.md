@@ -391,6 +391,16 @@ migration impact, direct downstreams, configured CI, and final orchestrator
 integration. Provider overlays or explicit Project Policy may add bounded review;
 the core does not require repeated self-review or a human reviewer.
 
+For report-only shadow CI, verify the run, revision and artifact first.
+`budget_exhausted` alone means incomplete coverage (exit 2). Keep finished
+results and give unfinished checks zero credit for execution or reuse. Do
+not rerun the suite, request repair or reopen gates on that signal alone.
+A completed failure takes precedence (exit 1): hold affected work for its
+owner. Missing or mismatched provenance makes the comparison unavailable
+even if the report job succeeded. Check required CI independently on the
+current base; missing, stale or failed checks block integration. Shadow
+results confer no merge authority.
+
 ### Release
 
 Apply when producing or publishing a releasable artifact. Record version,
@@ -514,11 +524,12 @@ settled edits in an active cycle with an enabled validation enrollment. It
 records execution receipts without changing gates. A receipt, a plan, or a
 successful exploratory run is not a gate pass.
 
-1. Inspect status, diff, and recent log. Use `dbsctrctl evidence-plan --gate GATE`
+1. Inspect status, diff, and recent log. Plan the exact outputs, including
+   documentation. Use `dbsctrctl evidence-plan --gate GATE`
    at the checkpoint to identify reusable executions and missing, stale, or
    unavailable work. The plan is read-only and does not check predecessor order.
-2. For each required gate, reference only a passing execution that the helper
-   admits for the current scope and authority and that covers the gate's actual
+2. Work in predecessor order. Reference only a passing execution that the
+   helper admits for the current scope and authority and that covers the gate's actual
    obligation: `dbsctrctl reference-evidence GATE --of ID [--path FILE ...]`.
    Supply `--path` when referencing a receipt. Each gate keeps its own evidence
    decision; do not pass another gate's evidence ID to `set-gate`. Reconcile
@@ -531,12 +542,22 @@ successful exploratory run is not a gate pass.
 3. Stage only intended files; never stage secrets, unrelated drift, or known
    failing required work. Stage for a Gate Commit only after its gate or small
    adjacent gate group passes.
-4. Create one atomic Gate Commit with `dbsctrctl gate-commit --gates ...`; the
-   helper rejects incomplete associated gates. Use `caveman-commit` for message
-   formatting, preserving required repository metadata and trailers. Combine tiny
-   adjacent gates when separate commits would add noise; skip gates with no file
-   changes.
-5. Verify the commit and remaining worktree state before continuing.
+4. Use `dbsctrctl gate-commit --gates ... --paths ...` for each coherent
+   change. Group adjacent gates only if each decision covers the same exact
+   output set at this HEAD. Split different sets. Verify staged and committed
+   paths, modes, blobs, commit ID and remaining edits. Never create an empty
+   commit or attach evidence retroactively. Use `caveman-commit` for message
+   formatting, preserving required repository metadata and trailers.
+5. After the last Gate Commit, including changelog and reconciliation, read
+   `dbsctrctl status --json` once. In predecessor order, follow each gate's
+   current evidence ID to its commit or capture HEAD. Keep valid commit
+   bindings and policy-retained evidence. Finish outstanding no-file gates
+   here. Refresh an earlier unbound prerequisite only if stale. Prefer an
+   admissible reference, then run only missing authorities. Check final-source
+   requirements before Final Push.
+   If inputs change or a failure supersedes evidence, stop, preserve attempts
+   and reassess affected gates and dependents. Reconciliation still needs
+   fresh review and union checks. Never loop on Final Push.
 
 For schema-3 cycles, execute a project-selected authority through
 `dbsctrctl record-evidence GATE --authority NAME [--path FILE ...] -- PROGRAM ...`.
@@ -546,17 +567,32 @@ allowlisted output, withholds everything outside its retain list and records
 which rule withheld it, and binds passing evidence
 to the exact validated path/blob set and its Gate Commit. Do not place secrets in command arguments merely because the
 record sanitizes them; use the project-owned secret wrapper and inherited process
-environment. Gates with no file changes retain evidence only when its HEAD still
-matches Final Push HEAD.
+environment. `--path` names outputs. Equal trees alone cannot establish
+equivalent inputs. Across HEADs a direct execution needs a retained binding
+under the applicable declaration; a snapshot receipt needs the owner's
+current scope check. Respect `evidence_head_advanced` and
+`uncommitted gate evidence HEAD is stale`.
 
 On Linux the authority runs in the sandbox of the evidence checkout isolation
 contract (`docs/specs/dbsctr_v3_lifecycle/features/evidence-checkout-isolation.md`):
 a read-only host view, no network and writable scratch only under `TMPDIR`, and
-ignored files such as `.venv` are not in the candidate. Name an installed
-program by absolute path, pass no-cache options such as
-`pytest -p no:cacheprovider` and `ruff --no-cache`, and keep `uv run`,
-`pre-commit` and other managers that download packages or write a home cache
-out of evidence; they fail there.
+ignored files such as `.venv` are not in the candidate. Select the approved
+installed program by absolute path. For Python verify the supported version,
+`sys.prefix` and installed test dependencies against the project lock. Keep
+the virtual environment's own `bin/python` launcher even if it links to a
+base interpreter. Never search neighboring checkouts, activate, copy, sync
+or install an environment, add live import paths or grant writable host
+access. Report missing capabilities, including `program_unavailable` and
+isolation refusals, without substituting another interpreter.
+
+Source validators and inheriting children default to `PYTHONDONTWRITEBYTECODE=1`
+only when unset and undeclared. Preserve explicit values (including empty),
+declared absence and runtime environments. For `-I` or `-E`, include `-B`
+when defining the command; never rewrite approved argv. Use
+`-m pytest -p no:cacheprovider` or `ruff --no-cache` and direct disposable
+output to private `TMPDIR`. Keep `uv run`, `pre-commit` and other managers
+that download packages or write a home cache out of evidence. A zero exit
+cannot excuse candidate changes or source drift.
 
 When the approved plan declares `tree_proof`, keep focused TDD and all
 declared local checks in that sandbox with the 600-second maximum. After the

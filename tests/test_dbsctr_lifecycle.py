@@ -1254,3 +1254,24 @@ def test_evidence_authority_guidance_names_the_sandbox_rules():
     for phrase in ("read-only host view", "no network", "ignored files", "absolute path",
                    "pytest -p no:cacheprovider", "ruff --no-cache", "`uv run`", "`pre-commit`"):
         assert phrase in source, phrase
+    for phrase in ("PYTHONDONTWRITEBYTECODE=1", "declared absence", "bin/python", "sys.prefix",
+                   "project lock", "`-I` or `-E`", "`-B`", "program_unavailable"):
+        assert phrase in source, phrase
+
+
+def test_evidence_guidance_orders_commit_and_final_obligations():
+    assert "(features/evidence-cycle-speed.md)" in text("docs/specs/dbsctr_v3_lifecycle/README.md")
+    evidence = text(SKILLS / "dbsctr/SKILL.md").split("## Evidence And Git", 1)[1]
+    steps = ("evidence-plan --gate", "reference-evidence GATE", "record-evidence",
+             "gate-commit --gates", "status --json", "record-tree-proof --json", "final-push")
+    positions = [evidence.index(step) for step in steps]
+    assert positions == sorted(positions)
+    for term in ("--paths", "no-file gates", "evidence_head_advanced", "uncommitted gate evidence HEAD is stale"):
+        assert term in evidence, term
+
+
+def test_shadow_guidance_keeps_failures_and_required_ci_independent():
+    review = text(SKILLS / "dbsctr/SKILL.md").split("### Review/Integrate", 1)[1].split("### Release", 1)[0]
+    for term in ("budget_exhausted", "zero credit", "completed failure", "comparison unavailable",
+                 "required CI", "merge authority"):
+        assert term in " ".join(review.split()), term

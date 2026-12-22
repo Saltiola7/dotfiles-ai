@@ -1,5 +1,14 @@
 # DBSCTR V3 Lifecycle
 
+## Local evidence and advisory CI
+
+[Finish evidence on a settled candidate](features/evidence-cycle-speed.md)
+describes how to use a read-only Python environment, bind each changed
+gate to its outputs and finish outstanding checks after the last commit.
+Source validators default to `PYTHONDONTWRITEBYTECODE=1` only when the key
+is unset and undeclared. A partial shadow report gives no credit for
+unfinished checks. Required CI and publication proof remain independent.
+
 ## Worker files and publication proof
 
 The lifecycle owner checks [worker files](../../initiatives/dbsctr-swarm-validation/WORKER-FILES.md)
