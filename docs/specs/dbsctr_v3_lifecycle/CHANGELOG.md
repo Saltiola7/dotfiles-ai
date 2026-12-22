@@ -1,5 +1,26 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## CYCLE-SPEED-001 — Keep imports clean and finish evidence once
+
+`bc59e8de` imported the evidence contract. `ffd996a1` documents interpreter
+selection, exact Gate Commit outputs and one pass over remaining gates at
+the final HEAD. A report-only timeout alone earns no credit for unfinished
+checks and triggers no rerun. `88939f63` defaults `PYTHONDONTWRITEBYTECODE`
+to `1` for source validators only when unset and undeclared. Explicit
+values, declared absence, runtime capture and freshness checks are unchanged.
+
+Linux fixtures verified isolation, drift detection, reuse and recovery.
+Two adjacent gates shared one execution, and repeated reads after the
+final check caused no executions or reopenings. Python 3.12–3.15 compiled
+the changes and matched CLI fingerprints. Typing matched the base. Local
+Git lacked native Forgejo support, so offline completion used the broker
+fixture. An unrelated provenance test lacked `patch`; a separate Git
+round trip verified the original blobs. Keep native CI required.
+
+Revert the helper and benchmark pin together. No gate exceptions, routing
+changes, installation or deployment. Target: draft PR to `main`, with
+separate protected merge approval and verified landing for completion.
+
 ## SWARM-VALIDATION-003 — Check the plan error and registration state
 
 CI on `fcc65c45` reached a stale assertion after the earlier repairs passed.
