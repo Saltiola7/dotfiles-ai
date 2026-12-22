@@ -52,10 +52,15 @@ before analysis. Change nothing during the audit.
    configured QA, model routes, CI, and lifecycle source. Use
    `dbsctrctl inspect` when worktree overlays would make source ambiguous.
 2. Report native runtime health unavailable unless independently qualified;
-   do not infer it from historical adapter metadata. Run `dbsctrctl cycle-performance --json` and,
-   when known, repeat with `--context CONTEXT`. Record autonomous and calendar
-   aggregates, coverage, unavailable samples, gate failures, reopenings, and
-   remediation together.
+   do not infer it from historical adapter metadata. Run
+   `dbsctrctl cycle-performance --json --schema-version 2` on a supporting
+   helper and, when known, repeat with `--context CONTEXT`. Use the default
+   schema only on an older helper and disclose the missing phase and reason
+   distributions. Record autonomous and calendar aggregates, coverage, phase
+   p50/p90, unavailable samples, gate reasons, proof and merge latency together.
+   Public cohort comparison requires explicit local selection of already public
+   publication pairs. Compare CI evidence independently; do not export the
+   selection, row identities or the private ledger.
 3. Run `dbsctrctl incident-scan --summary-only` by itself. Detailed Incident
    Evidence requires unavailable native invocation and must remain withheld. Do not place this
    required call in a parallel batch with DKS, skill loading, or external work.

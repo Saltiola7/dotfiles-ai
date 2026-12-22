@@ -480,6 +480,19 @@ Git are durable authority. File access never overrides lifecycle authorization.
 
 ## Critical-Path Profiling And Safe Concurrency
 
+On a supporting helper with activated cycle telemetry, the primary marks its
+activity before work or a pause with
+`dbsctrctl phase-span --cycle-id ID --sequence N --from STATE --to STATE --json`.
+Use `implementation` for local work, `remote_proof` for enrolled proof, and
+`delivery` for publication and accounting. Mark `operator_wait` before seeking
+approval and `external_wait` only for a separate required decision. Resume into
+the actual work state; ordinary tool and CI waits remain work. Confirm continuous
+registration handoff with sequence 1 from `implementation` to `implementation`;
+when continuity is uncertain, use `unknown`. Replay only the last identical
+marker. Seal from `delivery` to `completed` after the authoritative completion
+or separately approved receipt. Missing timing cannot block accounting; never
+repeat a lifecycle action to recover a timing sample.
+
 When diagnosing cycle wall time, a validated Build primary may bracket material
 lifecycle work with `dbsctrctl phase-span` start and finish events. Declare only opaque span
 identity, phase/operation class, dependencies, repository-relative ownership,
