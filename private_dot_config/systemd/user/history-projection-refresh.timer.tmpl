@@ -1,0 +1,10 @@
+{{ $schedule := includeTemplate "history-projection-calendar.tmpl" . | fromJson -}}
+[Unit]
+Description=Refresh the user History projection daily
+
+[Timer]
+OnCalendar=*-*-* {{ $schedule.clock }}
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -50,6 +50,7 @@ def loaded_wrapper(tmp_path, monkeypatch):
     path = wrapper(tmp_path)
     loader = importlib.machinery.SourceFileLoader("history_projection_refresh", str(path))
     spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec is not None
     module = importlib.util.module_from_spec(spec)
     loader.exec_module(module)
     return module
@@ -196,6 +197,7 @@ def test_failed_duration_includes_execution_and_timeout_cleanup(
         index, elapsed = next(waits)
         now += elapsed
         if outcome in {"term", "kill"} and index < len(wait_ns) - 1:
+            assert timeout is not None
             raise subprocess.TimeoutExpired("private source body", timeout)
         return 7 if outcome == "nonzero" else 0
 
@@ -315,3 +317,121 @@ def test_overlap_preserves_actual_running_summary_without_sampling_clocks(schedu
     run.popen.assert_not_called()
     run.killpg.assert_not_called()
     assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize(("enabled", "hour", "minute", "budget"), [
+    (False, 4, 30, 3600),
+    (True, 4, 30, 3600),
+    (True, 0, 5, 900),
+])
+def test_linux_schedule_is_calendar_bound_and_limits_the_entire_unit(enabled, hour, minute, budget):
+    values = data(enabled, hour, minute, budget)
+    directory = "private_dot_config/systemd/user/"
+    timer = render(directory + "history-projection-refresh.timer.tmpl", values)
+    service = render(directory + "history-projection-refresh.service.tmpl", values)
+    assert f"OnCalendar=*-*-* {hour:02d}:{minute:02d}:00" in timer
+    assert "Persistent=true" in timer and "WantedBy=timers.target" in timer
+    assert "Type=oneshot" in service and "KillMode=control-group" in service
+    assert f"TimeoutStartSec={budget - 5}s" in service and "TimeoutStopSec=5s" in service
+    assert "Nice=10" in service and "IOSchedulingClass=idle" in service
+    assert f'ExecStart="%h/.local/bin/history-projection-refresh" run-linux {budget}' in service
+    assert ("ExecCondition=/usr/bin/false" in service) is not enabled
+    assert "opencode-shared.service" not in timer + service
+
+
+@pytest.mark.parametrize(("hour", "minute", "budget"), [(24, 0, 900), (4, 60, 900), (4, 30, 3601)])
+def test_linux_invalid_schedule_fails_render(hour, minute, budget):
+    with pytest.raises(subprocess.CalledProcessError):
+        render("private_dot_config/systemd/user/history-projection-refresh.timer.tmpl",
+               data(True, hour, minute, budget))
+
+
+def test_linux_wrapper_uses_only_pinned_paths_and_reserves_cleanup_time(loaded_wrapper, tmp_path, monkeypatch):
+    module = loaded_wrapper
+    database = tmp_path / "data/opencode/opencode.db"
+    database.parent.mkdir(parents=True)
+    database.touch()
+    state = tmp_path / "state"
+    state.mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("DBSCTR_STATE_ROOT", str(state / "dbsctr"))
+    dispatch = Mock(return_value=0)
+    monkeypatch.setattr(module, "run", dispatch)
+    assert module.run_linux(900) == 0
+    dispatch.assert_called_once_with(855, [
+        str(tmp_path / ".local/bin/dbsctrctl"), "history-source-index-refresh",
+        "--database", str(database), "--state-root", str(state / "dbsctr"),
+    ])
+    dispatch.reset_mock()
+    monkeypatch.setenv("HISTORY_PROJECTION_CENTRALIZED", "1")
+    assert module.run_linux(900) == 75
+    dispatch.assert_not_called()
+    (state / ".dotfiles-ai-state").touch()
+    monkeypatch.setenv("DBSCTR_STATE_ROOT", str(tmp_path / "foreign"))
+    assert module.run_linux(900) == 75
+    dispatch.assert_not_called()
+
+
+def test_linux_lock_does_not_follow_an_alias(loaded_wrapper, tmp_path, monkeypatch, capsys):
+    module = loaded_wrapper
+    database = tmp_path / "data/opencode/opencode.db"
+    database.parent.mkdir(parents=True)
+    database.touch()
+    module.DIRECTORY.mkdir(parents=True)
+    unrelated = tmp_path / "unrelated"
+    unrelated.write_text("untouched")
+    unrelated.chmod(0o644)
+    module.LOCK.symlink_to(unrelated)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("DBSCTR_STATE_ROOT", str(module.ROOT / "dbsctr"))
+    assert module.run_linux(900) == 1
+    assert unrelated.read_text() == "untouched" and stat.S_IMODE(unrelated.stat().st_mode) == 0o644
+    assert not module.STATUS.exists()
+    assert capsys.readouterr() == ("", "history_projection_refresh=refresh_failed\n")
+
+
+def test_scheduler_rejects_malformed_private_status_without_echoing_values(loaded_wrapper, capsys):
+    module = loaded_wrapper
+    module.write_status({**module.never_run(), "state": ["sensitive diagnostic"]})
+    with pytest.raises(SystemExit) as rejected:
+        module.read_status()
+    assert rejected.value.code == 75
+    assert capsys.readouterr() == ("", "scheduler_state_invalid\n")
+
+
+@pytest.mark.parametrize(("enabled", "active", "owned", "expected"), [
+    (False, False, True, []),
+    (False, True, True, ["disable --now history-projection-refresh.timer"]),
+    (False, True, False, []),
+    (True, False, True, ["daemon-reload", "enable --now history-projection-refresh.timer"]),
+    (True, False, False, ["daemon-reload"]),
+])
+def test_linux_apply_hook_mutates_only_the_owned_timer(tmp_path, enabled, active, owned, expected):
+    values = {**data(enabled), "chezmoi": {"os": "linux"}}
+    hook = render("run_after_history-projection-refresh-systemd.sh.tmpl", values)
+    binary = tmp_path / "systemctl"
+    binary.write_text("""#!/bin/sh
+[ "$1" = --user ] || exit 99
+shift
+case "$1" in
+  is-active) [ "$ACTIVE" = yes ] ;;
+  is-enabled) exit 1 ;;
+  show)
+    if [ "$OWNED" = yes ]; then
+      printf '%s/.config/systemd/user/%s\\n' "$HOME" "$4"
+    else
+      printf '/usr/lib/systemd/user/%s\\n' "$4"
+    fi
+    ;;
+  *) printf '%s\\n' "$*" >> "$OBSERVED" ;;
+esac
+""")
+    binary.chmod(0o755)
+    observed = tmp_path / "observed"
+    env = {**os.environ, "HOME": str(tmp_path), "PATH": f"{tmp_path}:{os.environ['PATH']}",
+           "ACTIVE": "yes" if active else "no", "OWNED": "yes" if owned else "no",
+           "OBSERVED": str(observed)}
+    result = subprocess.run(["bash"], input=hook, env=env, capture_output=True, text=True)
+    assert result.returncode == (0 if owned else 75)
+    assert (observed.read_text().splitlines() if observed.exists() else []) == expected
