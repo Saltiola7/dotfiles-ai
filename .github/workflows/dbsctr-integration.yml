@@ -9,10 +9,9 @@ on:
         default: ''
         type: string
   workflow_run:
-    workflows: [test, CodeQL, Semgrep]
+    # CodeQL Default Setup runs as a dynamic workflow; it is not a workflow_run producer.
+    workflows: [test, Semgrep]
     types: [completed]
-  schedule:
-    - cron: '*/5 * * * *'
 
 permissions:
   contents: read

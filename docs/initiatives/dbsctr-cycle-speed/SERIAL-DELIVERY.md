@@ -94,18 +94,32 @@ unchanged.
 | 2 | `merge-queue-delivery-receipts` | Source delivery verified: [PR #517](https://github.com/Saltiola7/dotfiles-ai/pull/517) merged at `a8949f169cb8719eaa8d6258faebc1dcddd328dc`. Moving-base and target-turn retain active coordination. |
 | 3 | `remote-validate-once` | Source delivery verified: [PR #518](https://github.com/Saltiola7/dotfiles-ai/pull/518) merged at `d9934ba9a6b7cfa52818f1645a7f5a551bf6f168`. Consumer enrollment, per-attempt repair approval and required native checks remain separate. |
 | 4 | `opencode-runtime-adapter` | Source delivery verified: [PR #519](https://github.com/Saltiola7/dotfiles-ai/pull/519) merged at `cf91aed8f5d0c95ea22e39bcd7b2cb083dd6593f`. Runtime qualification and activation remain separate. |
-| 5 | `tree-proof-enrollment-evolution` | Ready for source preflight. Use signed OpenSSH Ed25519 enrollment, separate profile and policy binding, and descriptor-pinned execution. Qualify independent trust and byte custody before new admission. |
+| 5 | `tree-proof-enrollment-evolution` | Source delivery verified: [PR #520](https://github.com/Saltiola7/dotfiles-ai/pull/520) merged at `759debcaa8fd74c29517c478b49d1553ec900c00`. Cycle Record completion requires separate receipt approval. Qualify independent trust and byte custody before new admission. |
 
-**Text Equivalent.** Linux scheduling, queue correspondence and remote
-validation guidance and the adapter have merged. Non-sudo enrollment proceeds
-next on the selected trust and verifier contract. Every launch requires exact
-approval.
+**Text Equivalent.** Source delivery is verified for Linux scheduling, queue
+correspondence, remote validation guidance, the adapter, and non-sudo enrollment.
+Live enrollment and adapter activation retain their separate qualification and
+approval requirements.
 The later Markdown features were explicitly deferred in the Linux import receipt;
 later applicability plans may travel as Initiative metadata but grant no
 authority. Every subsequent receipt needs fresh source, prerequisites, and
 approval. Preserve neighboring checkouts, required failure evidence and all
 existing owners. Host installation, enabling the timer, live refresh and
 consumer enrollment remain independent approval boundaries.
+
+## CI and lifecycle audit
+
+| Order | Build cycle | Accountable context | Promotion and dependency |
+|---|---|---|---|
+| 1 | `GH-CI-FAST-001` | Distribution | First, elevated source draft. Validate equivalent test coverage and an uninterrupted required-check transition. |
+| 2 | `HISTORY-V2-REFRESH-001` | Lifecycle, with Distribution owning the refresh wrapper | After Slice 1 delivers. Elevated. Confirm the restart-free SQLite snapshot and incremental recovery contracts in fixtures before drafting. |
+| 3 | `TREE-PROOF-SIGNED-CATALOG-001` | Lifecycle, with independent trust and verifier owners | After Slice 2 delivers. Critical. Captured until a deletion- and rollback-resistant independent freshness and recovery authority is selected. |
+
+**Text Equivalent.** One primary owns the three serial source slices. Prepare
+only the CI checkout now; later slices receive fresh receipts after prerequisites
+deliver. CI work does not authorize a Dagger migration, hosted protection edits,
+runtime activation, or changes to `INT-103` routing, agents, models, providers,
+or permissions. Adapter qualification remains a separately isolated operation.
 
 ## Retirement Scope Correction
 

@@ -1,5 +1,18 @@
 # dotfiles-ai Distribution Changelog
 
+## GH-CI-FAST-001 — Rebalance required GitHub validation
+
+Run publication checks once per runtime, then distribute remaining pytest
+identities across twelve hosted workers. Reconcile all execution evidence before
+passing the five existing protected contexts. Retire the hosted shadow workflow,
+move Semgrep to main pushes plus scheduled and manual runs, and remove disabled
+integration polling. GitHub Default Setup retains CodeQL coverage of `main`.
+
+Verify exact coverage, preserved failure behavior and workflow triggers with
+the pytest contract suite and scoped typing; measure latency on hosted CI for
+the draft PR to `main`. Restore the prior workflow and allocation together to
+roll back. No host activation or GitHub settings change is required.
+
 ## LINUX-HISTORY-REFRESH-001 — Schedule History refresh on Linux
 
 Add a default-off systemd user timer for the existing single-flight History
