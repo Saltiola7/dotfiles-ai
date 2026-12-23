@@ -822,6 +822,14 @@ def verify_retained_activity(pid, server, upgrade):
                     for index, (marker, output) in enumerate(zip(fresh, pending))),
                 'original terminals did not render their own fresh activity')
         require([identity(*client) for client in clients] == identities, 'terminal identity changed')
+        observer = runpy.run_path(str(HOME / '.local/share/dotfiles-ai/remote-agent-watchdog.py'))
+        _, report = observer['sample'](observer['runtime_dir'](), NATIVE, {}, time.monotonic())
+        if upgrade:
+            require(report.get('healthy') == 0 and report.get('unverified') == 2,
+                    'binary upgrade failed to mark pre-upgrade terminals unverified')
+        else:
+            require(report.get('healthy') == 2 and report.get('unverified') == 0,
+                    'same-binary service restart left reconnected terminals unverified')
         print('F01: both original terminals displayed distinct fresh activity', flush=True)
         return replacement, endpoint
 

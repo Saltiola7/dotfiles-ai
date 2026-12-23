@@ -131,6 +131,21 @@ def possible_launcher(directory: Path, native: Path) -> bool:
         return True
 
 
+def is_service_role(directory: Path) -> bool:
+    """True only for the managed `opencode serve --service ...` shared server."""
+    with (directory / 'cmdline').open('rb') as stream:
+        token(stream, 4096)
+        if token(stream, 256) != b'serve':
+            return False
+        for _ in range(16):
+            arg = token(stream, 256)
+            if not arg:
+                return False
+            if arg == b'--service':
+                return True
+        return False
+
+
 def endpoint_arg(directory: Path) -> bytes | None:
     # Read only argv[0], the leading role, and (for attach only) the endpoint.
     with (directory / 'cmdline').open('rb') as stream:
@@ -226,6 +241,17 @@ def sample(runtime: Path, native: Path, previous: Windows, now: float,
         def server_fds(pid: int) -> set[str]:
             return sockets(proc / str(pid))
 
+        def owns_connection(owner_pid: int, listening: set[tuple[str, int, str]],
+                            client_fds: set[str], port: int) -> bool:
+            owner_fds = server_fds(owner_pid)
+            return (
+                all(address == LOOPBACK and uid == os.getuid() and inode in owner_fds
+                    for address, uid, inode in listening)
+                and any(c in client_fds and s in owner_fds for c, s in pairs.get(port, ()))
+            )
+
+        clients: list[tuple[Path, int, bytes, int]] = []
+        services: list[int] = []
         for process in proc.iterdir():
             if not process.name.isdigit():
                 continue
@@ -248,10 +274,19 @@ def sample(runtime: Path, native: Path, previous: Windows, now: float,
                     continue
                 endpoint = endpoint_arg(process)
                 if endpoint is None:
+                    if exe == native_path:
+                        try:
+                            if (os.path.samestat(native_info, (process / 'exe').stat())
+                                    and is_service_role(process)):
+                                services.append(pid)
+                        except (FileNotFoundError, ProcessLookupError, PermissionError, ValueError):
+                            pass
                     continue
-                started = start_time(process)
+                clients.append((process, pid, endpoint, start_time(process)))
             except (FileNotFoundError, ProcessLookupError):
                 continue  # Departed during this sample.
+
+        for process, pid, endpoint, started in clients:
             disposition = 'unverified'
             try:
                 receipt = Attach(**read_json(directory / f'{pid}-{started}.attach'))
@@ -273,13 +308,15 @@ def sample(runtime: Path, native: Path, previous: Windows, now: float,
                     first = window['first'] if window and 0 <= now - window['last'] <= MAX_GAP else now
                     windows[receipt] = {'first': first, 'last': now}
                     disposition = 'retained' if now - first >= ABSENCE else 'pending'
-                elif (listening and generation_exists and service.stat().st_uid == os.getuid()
-                      and os.path.samestat(native_info, target) and os.path.samestat((service / 'exe').stat(), target)):
-                    owner_fds = server_fds(receipt.server)
+                elif listening and os.path.samestat(native_info, target):
                     client_fds = sockets(process)
-                    if (all(address == LOOPBACK and uid == os.getuid() and inode in owner_fds
-                            for address, uid, inode in listening)
-                            and any(c in client_fds and s in owner_fds for c, s in pairs.get(receipt.port, ()))):
+                    if generation_exists:
+                        if (service.stat().st_uid == os.getuid()
+                                and os.path.samestat((service / 'exe').stat(), target)
+                                and owns_connection(receipt.server, listening, client_fds, receipt.port)):
+                            disposition = 'healthy'
+                    elif any(owns_connection(cand_pid, listening, client_fds, receipt.port)
+                             for cand_pid in services):
                         disposition = 'healthy'
             except (OSError, ValueError, TypeError, IndexError):
                 pass  # No receipt, unreadable identity or an unqualified legacy client.

@@ -186,3 +186,91 @@ def test_receipts_are_user_private_and_disappear_after_client_exits(host):
     _, report = host.sample({}, 60)
     assert report['status'] == 'ok' and not any(report[k] for k in ('healthy', 'unverified', 'pending', 'retained'))
     assert not receipts[0].exists()
+
+
+def test_reconnected_client_after_same_binary_service_restart_is_healthy(host):
+    host.register()
+    prev, report = host.sample({}, 0)
+    assert report['healthy'] == 1 and not report['unverified']
+    # Service exits and stays absent past the 10-minute retention boundary.
+    shutil.rmtree(host.proc / '200')
+    host.listener(0, 0)
+    for minute in range(11):
+        prev, report = host.sample(prev, 60 + 60 * minute)
+    assert report['retained'] == 1 and not report['healthy']
+    # Managed service restarts under a new PID on the same loopback port with the same binary.
+    host.process(201, 21, b'serve\0--service\0--hostname\0127.0.0.1\0--port\024000\0')
+    (host.proc / '201/fd/4').symlink_to('socket:[91]')
+    (host.proc / '201/fd/5').symlink_to('socket:[102]')
+    host.listener(24000, 91)
+    prev, report = host.sample(prev, 720)
+    assert not prev and report['healthy'] == 1 and not report['unverified'] and not report['retained']
+
+
+def test_restarted_listener_must_be_same_binary_managed_service_and_connected(host):
+    host.register()
+    shutil.rmtree(host.proc / '200')
+    host.listener(24000, 91)
+
+    # Non-service serve invocation cannot verify a reconnected client.
+    host.process(201, 21, b'serve\0--hostname\0127.0.0.1\0')
+    (host.proc / '201/fd/4').symlink_to('socket:[91]')
+    (host.proc / '201/fd/5').symlink_to('socket:[102]')
+    _, report = host.sample({}, 60)
+    assert report['unverified'] == 1 and not report['healthy']
+
+    # Managed service role without an established peer socket with the client stays unverified.
+    host.process(201, 21, b'serve\0--service\0')
+    (host.proc / '201/fd/5').unlink()
+    _, report = host.sample({}, 120)
+    assert report['unverified'] == 1 and not report['healthy']
+
+    # Different executable on the replacement PID stays unverified.
+    (host.proc / '201/fd/5').symlink_to('socket:[102]')
+    other = host.binary.with_name('ordinary-work')
+    other.write_bytes(b'fixture')
+    (host.proc / '201/exe').unlink()
+    (host.proc / '201/exe').symlink_to(other)
+    _, report = host.sample({}, 180)
+    assert report['unverified'] == 1 and not report['healthy']
+
+    # Extra unowned/foreign listener on the same port fails closed.
+    (host.proc / '201/exe').unlink()
+    (host.proc / '201/exe').symlink_to(host.binary)
+    local = f'0100007F:{24000:04X}'
+    peer = '0100007F:C001'
+    (host.proc / 'net/tcp').write_text(
+        HEADER
+        + f'0: {local} 00000000:0000 0A 0 0 0 {os.getuid()} 0 91\n'
+        + f'1: {local} 00000000:0000 0A 0 0 0 {os.getuid() + 1} 0 99\n'
+        + f'2: {local} {peer} 01 0 0 0 {os.getuid()} 0 102\n'
+        + f'3: {peer} {local} 01 0 0 0 {os.getuid()} 0 101\n'
+    )
+    _, report = host.sample({}, 240)
+    assert report['unverified'] == 1 and not report['healthy']
+
+    # Binary upgrade (client still on previous inode, replacement server on new inode) fails closed.
+    host.listener(24000, 91)
+    old = host.binary.rename(host.binary.with_suffix('.previous'))
+    (host.proc / '100/exe').unlink()
+    (host.proc / '100/exe').symlink_to(old)
+    host.binary.write_bytes(b'new fixture')
+    (host.proc / '201/exe').unlink()
+    (host.proc / '201/exe').symlink_to(host.binary)
+    _, report = host.sample({}, 300)
+    assert report['unverified'] == 1 and not report['healthy']
+
+
+def test_live_original_generation_never_falls_back_to_sibling_service(host):
+    host.register()
+    # Original PID 200 stays alive with a swapped binary while PID 201 holds the port.
+    other = host.binary.with_name('ordinary-work')
+    other.write_bytes(b'fixture')
+    (host.proc / '200/exe').unlink()
+    (host.proc / '200/exe').symlink_to(other)
+    host.process(201, 21, b'serve\0--service\0')
+    (host.proc / '201/fd/4').symlink_to('socket:[91]')
+    (host.proc / '201/fd/5').symlink_to('socket:[102]')
+    host.listener(24000, 91)
+    _, report = host.sample({}, 60)
+    assert report['unverified'] == 1 and not report['healthy']
