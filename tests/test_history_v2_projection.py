@@ -1,6 +1,7 @@
 """OpenCode V2 projection contracts, using only disposable source and state."""
 
 import fcntl
+import hashlib
 import json
 import runpy
 import sqlite3
@@ -339,7 +340,7 @@ def test_v2_live_pages_and_lineage_match_in_linked_checkout(v2_source, tmp_path)
     assert not (state / "reviews/history-source-index.sqlite3").exists()
 
 
-def test_v2_live_validates_off_page_parts_after_exclusions(v2_source, tmp_path):
+def test_v2_live_keeps_off_page_payload_failures_local(v2_source, tmp_path):
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, capture_output=True)
     with closing(sqlite3.connect(v2_source)) as connection, connection:
         connection.executescript("""
@@ -352,14 +353,192 @@ def test_v2_live_validates_off_page_parts_after_exclusions(v2_source, tmp_path):
         """)
     command = [sys.executable, str(HELPER), "review-history", "--database", str(v2_source),
                "--state-root", str(tmp_path / "private-state"), "--limit", "1"]
-    invalid = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, timeout=30)
-    assert (invalid.returncode, invalid.stdout, invalid.stderr) == (
-        1, "", "dbsctrctl: analytics projection unavailable: unsupported_history_source\n",
-    )
+    first = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, timeout=30)
+    assert first.returncode == 0, first.stderr
+    assert json.loads(first.stdout)["session_ids"] == ["ses_new"]
     allowed = subprocess.run([*command, "--excluded-session-id", "ses_bad"], cwd=tmp_path,
                              capture_output=True, text=True, timeout=30)
     assert allowed.returncode == 0, allowed.stderr
     assert json.loads(allowed.stdout)["session_ids"] == ["ses_new"]
+
+
+@pytest.mark.parametrize(("kind", "body", "parts"), [
+    ("user", '{"text":{"text":"DBSCTR PRIVATE_BODY_SENTINEL"}}', []),
+    ("future", "PRIVATE_BODY_SENTINEL", [("future-part", None, "{}")]),
+    ("user", '{"text":null}', [("text", None, '{"type":"text","text":"DBSCTR"}')]),
+    ("assistant", "PRIVATE_BODY_SENTINEL", []),
+    ("assistant", '{"content":[{"type":"text","text":"DBSCTR","time":{"created":null}}]}', []),
+    ("assistant", '{"content":[{"type":"text","text":"DBSCTR","time":{"created":1.5}}]}', []),
+    ("assistant", '{"content":[{"type":"text","text":"DBSCTR","time":{}}]}', []),
+    ("assistant", "{}", [("text", "PRIVATE_CALL", '{"type":"text","text":"DBSCTR"}')]),
+    ("assistant", "{}", [("tool", "PRIVATE_CALL", '{"type":"tool","id":"other","name":"read",'
+                                                 '"state":{"status":"completed"}}')]),
+    ("assistant", "{}", [("tool", "PRIVATE_CALL", '{"type":"tool","callID":"PRIVATE_CALL","name":"read",'
+                                                 '"state":{"status":"completed"}}')]),
+    ("assistant", "{}", [("tool", "PRIVATE_CALL", '{"type":"tool","id":"PRIVATE_CALL","name":"read",'
+                                                 '"state":{"status":"future"}}')]),
+    ("assistant", "{}", [("future-part", None, "PRIVATE_BODY_SENTINEL")]),
+    ("assistant", '{"content":[{"type":"tool","id":"PRIVATE_CALL","name":"read",'
+                  '"state":{"status":"completed"}}]}',
+     [("tool", "PRIVATE_CALL", '{"type":"tool","id":"PRIVATE_CALL","name":"read",'
+                               '"state":{"status":"error"}}')]),
+])
+def test_v2_opaque_rows_preserve_independent_evidence(core, v2_source, tmp_path, capsys, kind, body, parts):
+    clock = 1784073600000
+    ordinary = '{"content":[{"type":"tool","id":"ordinary","name":"read","state":{"status":"completed"}}]}'
+    with closing(sqlite3.connect(v2_source)) as source, source:
+        source.executescript("""
+            CREATE TABLE session_part(
+                message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT,
+                call_id TEXT, time_created INTEGER, data TEXT
+            );
+            INSERT INTO session_v2 VALUES ('ses_fixture',NULL,NULL,'builder-openai',1784073600000);
+        """)
+        source.executemany("INSERT INTO session_message VALUES (?,'ses_fixture',?,?,?,?)", [
+            ("msg_before", "assistant", 0, clock, ordinary),
+            ("msg_opaque", kind, 1, clock, body),
+            ("msg_after", "assistant", 2, clock, ordinary),
+        ])
+        source.executemany("INSERT INTO session_part VALUES ('msg_opaque','ses_fixture',?,?,?,?,?)", [
+            (ordinal, label, call, clock, payload) for ordinal, (label, call, payload) in enumerate(parts)
+        ])
+    state = tmp_path / "state"
+    core["command_history_source_index_refresh"](SimpleNamespace(database=str(v2_source), state_root=str(state)))
+    assert json.loads(capsys.readouterr().out)["state"] == "ready"
+    sidecar = state / "reviews/history-source-index.sqlite3"
+    with closing(sqlite3.connect(sidecar)) as index:
+        assert index.execute("SELECT tool_call_count,tool_error_count FROM index_sessions").fetchone() == (-1, -1)
+        assert index.execute("SELECT tool_state FROM index_rows WHERE tool_state IS NOT NULL").fetchall() == [
+            ("success",), ("success",),
+        ]
+    assert b"PRIVATE_BODY_SENTINEL" not in sidecar.read_bytes()
+    assert b"PRIVATE_CALL" not in sidecar.read_bytes()
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, capture_output=True)
+    for arguments, code in [(["review-history"], 0), (["incident-scan", "--summary-only"], 75)]:
+        result = subprocess.run(
+            [sys.executable, str(HELPER), *arguments, "--database", str(v2_source), "--state-root", str(state)],
+            cwd=tmp_path, capture_output=True, text=True, timeout=30,
+        )
+        assert result.returncode == code, result.stderr
+        if code == 75:
+            assert (result.stdout, result.stderr) == ("", "source_index_unavailable\n")
+        else:
+            report = json.loads(result.stdout)
+            assert report["session_ids"] == ["ses_fixture"]
+            assert report["candidates"][0]["aggregates"]["tool_call_count"] == "unavailable"
+            assert report["candidates"][0]["aggregates"]["tool_error_count"] == "unavailable"
+            assert "PRIVATE_BODY_SENTINEL" not in result.stdout
+            assert "PRIVATE_CALL" not in result.stdout
+
+
+@pytest.mark.parametrize("bound", ["body", "cumulative", "split", "inline"])
+def test_v2_payload_limits_keep_exact_ordered_digests(core, v2_source, monkeypatch, bound):
+    read = core["history_v2_body_digest"]
+    streamed = []
+
+    def record_stream(source, table, rowid, deadline):
+        streamed.append((table, rowid))
+        return read(source, table, rowid, deadline)
+
+    monkeypatch.setitem(core["history_v2_native_messages"].__globals__, "history_v2_body_digest",
+                        record_stream)
+    marker = '{"type":"text","text":"DBSCTR","padding":"'
+    body_limit = 4 * 1024 * 1024
+    with closing(sqlite3.connect(v2_source)) as source, source:
+        source.executescript("""
+            CREATE TABLE session_part(
+                message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT,
+                call_id TEXT, time_created INTEGER, data TEXT
+            );
+            INSERT INTO session_v2 VALUES ('ses_fixture',NULL,NULL,NULL,1);
+            INSERT INTO session_message VALUES ('msg_fixture','ses_fixture','assistant',0,1,'{}');
+        """)
+        if bound == "inline":
+            body = '{"content":[' + ",".join(['{"type":"text","text":"DBSCTR"}'] * 4096) + "]}"
+            overflow = body[:-2] + ',{"type":"text","text":"PRIVATE_BODY_SENTINEL"}]}'
+            source.execute("UPDATE session_message SET data=?", (body,))
+        else:
+            body = marker + "x" * (body_limit - len(marker) - 2) + '"}'
+            if bound == "body":
+                payloads = [body, body + " "]
+            elif bound == "cumulative":
+                # Include the two-byte message envelope in the 16 MiB budget.
+                payloads = [body, body, body, body[:-4] + '"}', marker + 'PRIVATE_BODY_SENTINEL"}']
+            else:
+                payloads = ['{"type":"text","text":"DBSCTR"}'] * 4096 + [
+                    marker + 'PRIVATE_BODY_SENTINEL"}', '{}',
+                ]
+            source.executemany("INSERT INTO session_part VALUES ('msg_fixture','ses_fixture',?,'text',NULL,?,?)",
+                               ((i, i + 1, body) for i, body in enumerate(payloads)))
+        layout = core["history_v2_layout"](source)
+        core["history_v2_validate_message_metadata"](source, layout)
+
+        def scan():
+            return next(core["history_v2_native_messages"](source, layout))
+
+        if bound == "inline":
+            assert len(scan()[-1]) == 4096
+            source.execute("UPDATE session_message SET data=?", (overflow,))
+        original = scan()
+        assert original[-4] is not None
+        assert len(original[-1]) <= 4096
+        assert "PRIVATE_BODY_SENTINEL" not in repr(original)
+        assert scan() == original
+        if bound == "inline":
+            assert original[-3] == 4097
+            assert not streamed
+            source.execute("UPDATE session_message SET data=replace(data,'SENTINEL','SENTINEX')")
+            assert scan()[4] != original[4]
+        else:
+            first = original[-1][0]
+            assert first[5] == 1
+            assert first[-1] == core["history_projection_digest"](None, [
+                1, 0, "text", "NoneType", "None", 1, hashlib.sha256(payloads[0].encode()).hexdigest(),
+            ])
+            expected_streams = {"body": [2], "cumulative": [5], "split": [4097, 4098]}[bound]
+            assert streamed == [("session_part", row) for row in expected_streams] * 2
+            if bound == "cumulative":
+                assert [entry[5] for entry in original[-1]] == [1, 1, 1, 1, 0]
+            source.execute("UPDATE session_part SET data=data || ' ' WHERE rowid=?", (expected_streams[-1],))
+            assert scan() != original
+        with pytest.raises(core["HistoryReadTimeout"]):
+            next(core["history_v2_native_messages"](source, layout, deadline=0))
+
+
+@pytest.mark.parametrize("invalid", [
+    "UPDATE session_message SET id='invalid id'",
+    "UPDATE session_message SET seq=1.5",
+    "UPDATE session_part SET session_id='ses_other'",
+    "UPDATE session_part SET message_id='msg_missing'",
+    "UPDATE session_part SET ordinal=1.5",
+    "UPDATE session_part SET time_created=1.5",
+    "UPDATE session_part SET data=x'00'",
+    "INSERT INTO session_part SELECT * FROM session_part",
+])
+def test_v2_structural_failure_retains_generation(core, v2_source, tmp_path, capsys, invalid):
+    with closing(sqlite3.connect(v2_source)) as source, source:
+        source.executescript("""
+            CREATE TABLE session_part(
+                message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT,
+                call_id TEXT, time_created INTEGER, data TEXT
+            );
+            INSERT INTO session_v2 VALUES ('ses_fixture',NULL,NULL,NULL,1);
+            INSERT INTO session_message VALUES ('msg_fixture','ses_fixture','assistant',0,1,'{}');
+            INSERT INTO session_part VALUES ('msg_fixture','ses_fixture',0,'future',NULL,1,'not JSON');
+        """)
+    state = tmp_path / "state"
+    args = SimpleNamespace(database=str(v2_source), state_root=str(state))
+    refresh = core["command_history_source_index_refresh"]
+    refresh(args)
+    assert json.loads(capsys.readouterr().out)["state"] == "ready"
+    with closing(sqlite3.connect(state / "reviews/history-source-index.sqlite3")) as projection:
+        previous = projection.execute("SELECT generation_id FROM active_generation").fetchone()
+        with closing(sqlite3.connect(v2_source)) as source, source:
+            source.execute(invalid)
+        with pytest.raises(core["UnsupportedHistorySource"]):
+            refresh(args)
+        assert projection.execute("SELECT generation_id FROM active_generation").fetchone() == previous
+        assert projection.execute("SELECT state FROM index_generations").fetchall() == [("ready",)]
 
 
 def test_late_fork_is_suppressed_in_retained_history(v2_source, tmp_path, core, capsys):

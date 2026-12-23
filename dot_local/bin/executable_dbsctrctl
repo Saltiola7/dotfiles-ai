@@ -16409,6 +16409,10 @@ HISTORY_V2_PART_TYPES = ("text", "reasoning", "tool", "step-start", "step-finish
 HISTORY_V2_TOOL_STATES = {"completed": "success", "error": "failed", "streaming": "other",
                          "running": "other", "pending": "other", "cancelled": "other"}
 HISTORY_V2_PART_BODY_LIMIT = 4 * 1024 * 1024
+HISTORY_V2_MESSAGE_DECODE_LIMIT = 16 * 1024 * 1024
+HISTORY_V2_PART_LIMIT = 4096
+HISTORY_V2_MESSAGE_TYPES = ("user", "assistant", "compaction", "idle", "synthetic", "system", "shell",
+                            "skill", "agent-switched", "model-switched", "location-switched")
 # SQLite can obtain octet_length directly from the record header on newer
 # runtimes. Keep the equivalent expression for older supported sqlite3 builds.
 HISTORY_V2_SPLIT_BYTES = ("octet_length(p.data)" if sqlite3.sqlite_version_info >= (3, 43)
@@ -16426,16 +16430,20 @@ def history_v2_part(payload, *, native_type=None, native_call=None, time):
     clocks = payload.get("time", {})
     if not isinstance(clocks, dict):
         raise UnsupportedHistorySource()
-    created = clocks.get("created", time)
+    created = clocks.get("created") if "time" in payload else time
     if type(created) is not int or not 0 <= created < 2**63:
         raise UnsupportedHistorySource()
     if kind != "tool":
         text = payload.get("text")
-        if kind in ("text", "reasoning") and not isinstance(text, str):
+        if (kind in ("text", "reasoning") and not isinstance(text, str)
+                or any(payload.get(key) is not None for key in ("callID", "call_id"))):
             raise UnsupportedHistorySource()
         return created, None, None, None, None, history_marker_flags(text) if kind == "text" else 0
     call, tool, state = payload.get("id"), payload.get("name"), payload.get("state")
     if (not isinstance(call, str) or not call or not isinstance(tool, str) or not tool
+            or re.search(r"[\ud800-\udfff]", call) or re.search(r"[\ud800-\udfff]", tool)
+            or any(payload.get(key, call) != call for key in ("callID", "call_id"))
+            or payload.get("tool", tool) != tool
             or not isinstance(state, dict)):
         raise UnsupportedHistorySource()
     status = state.get("status")
@@ -16445,22 +16453,35 @@ def history_v2_part(payload, *, native_type=None, native_call=None, time):
     return created, call, tool, HISTORY_V2_TOOL_STATES[status], error, 0
 
 
-def history_v2_opaque_part(part_type, call, created):
-    if (part_type not in HISTORY_V2_PART_TYPES or type(created) is not int or not 0 <= created < 2**63
-            or (part_type == "tool" and (not isinstance(call, str) or not call))
-            or (part_type != "tool" and call is not None)):
-        raise UnsupportedHistorySource()
-    # Native metadata can identify the part and correlate its call, but it
-    # cannot establish a tool name, result, failure or eligibility marker.
-    return created, call, None, None, None, 0
+def history_v2_opaque_part(created):
+    return created, None, None, None, None, 0
+
+
+def history_v2_decode_body(body, encoding):
+    try:
+        return body.decode(encoding)
+    except UnicodeDecodeError:
+        raise UnsupportedHistorySource() from None
+
+
+def history_keep_boundary(first, last, item):
+    insort(first, item)
+    if len(first) > 16:
+        first.pop()
+    insort(last, item)
+    if len(last) > 16:
+        last.pop(0)
 
 
 def history_v2_body_digest(source, table, rowid, deadline):
     digest = hashlib.sha256()
     with source.blobopen(table, "data", rowid, readonly=True) as body:
-        while chunk := body.read(64 * 1024):
+        while True:
             if time.monotonic() >= deadline:
                 raise HistoryReadTimeout()
+            chunk = body.read(64 * 1024)
+            if not chunk:
+                break
             digest.update(chunk)
     return digest.hexdigest()
 
@@ -16477,17 +16498,21 @@ def history_v2_validate_message_metadata(source, layout):
         WHERE s.id IS NULL OR typeof(m.rowid)!='integer' OR m.rowid<=0
            OR typeof(m.seq)!='integer' OR m.seq<0 OR typeof(m.time_created)!='integer' OR m.time_created<0
            OR NOT history_opaque_id(m.id) OR NOT history_opaque_id(m.session_id)
-           OR coalesce(m.type,'') NOT IN ('user','assistant','compaction','idle','synthetic','system','shell','skill',
-                                        'agent-switched','model-switched','location-switched')
+           OR typeof(m.data)!='text' OR typeof(m.type)!='text'
+           OR length(CAST(m.type AS BLOB))>512
         LIMIT 1
     """).fetchone():
         raise UnsupportedHistorySource()
     if layout["part"] is not None:
         if source.execute("""
             SELECT 1 FROM session_part AS p LEFT JOIN session_message AS m ON m.id=p.message_id
-            WHERE m.id IS NULL OR m.type!='assistant' OR p.session_id IS NOT m.session_id
+            WHERE m.id IS NULL OR p.session_id IS NOT m.session_id
+               OR m.type IN ('compaction','idle','synthetic','system','shell','skill',
+                             'agent-switched','model-switched','location-switched')
+               OR typeof(p.rowid)!='integer' OR p.rowid<=0
                OR typeof(p.ordinal)!='integer' OR p.ordinal<0 OR typeof(p.time_created)!='integer'
-               OR p.time_created<0 OR typeof(p.type)!='text'
+               OR p.time_created<0 OR typeof(p.type)!='text' OR typeof(p.data)!='text'
+               OR length(CAST(p.type AS BLOB))>512
             LIMIT 1
         """).fetchone() or source.execute("""
             SELECT 1 FROM session_part GROUP BY message_id,ordinal HAVING count(*)<>1 LIMIT 1
@@ -16495,7 +16520,7 @@ def history_v2_validate_message_metadata(source, layout):
             raise UnsupportedHistorySource()
 
 
-def history_v2_native_messages(source, layout, sessions=None, *, deadline=None):
+def history_v2_native_messages(source, layout, sessions=None, *, deadline=None, snapshot=None):
     """Stream message envelopes and split parts in native message-row order."""
     deadline = deadline if deadline is not None else time.monotonic() + 25
     selected = ""
@@ -16506,82 +16531,147 @@ def history_v2_native_messages(source, layout, sessions=None, *, deadline=None):
         source.execute("DELETE FROM selected_history_session")
         source.executemany("INSERT INTO selected_history_session VALUES (?)", ((key,) for key in sessions))
         selected = " JOIN selected_history_session AS selected ON selected.id=m.session_id"
-    # Guard payload transfer in the ordered scan. Parsing below validates each
-    # body once; a second whole-source JSON pass only repeats native reads.
+    encoding = source.execute("PRAGMA encoding").fetchone()[0]
     split = iter(())
     if layout["part"] is not None:
         split = iter(source.execute(f"""
-            SELECT m.rowid,p.ordinal,p.type,p.call_id,p.time_created,p.rowid,
-                   typeof(p.data),{HISTORY_V2_SPLIT_BYTES},
-                   CASE WHEN {HISTORY_V2_SPLIT_BYTES}<={HISTORY_V2_PART_BODY_LIMIT} THEN p.data END
+            SELECT m.rowid,p.ordinal,p.type,p.call_id,p.time_created,p.rowid,{HISTORY_V2_SPLIT_BYTES}
             FROM session_part AS p JOIN session_message AS m ON m.id=p.message_id
             {selected}
             ORDER BY m.rowid,p.ordinal
         """))
     next_part = next(split, None)
-    for rowid, message, session, kind, created, storage, text in source.execute(f"""
-        SELECT m.rowid,m.id,m.session_id,m.type,m.time_created,typeof(m.data),
-               CASE WHEN typeof(m.data)='text' AND {HISTORY_V2_MESSAGE_BYTES}<={HISTORY_V2_PART_BODY_LIMIT}
-                    THEN m.data END
+    for rowid, message, session, kind, created, seq, byte_count, body in source.execute(f"""
+        SELECT m.rowid,m.id,m.session_id,m.type,m.time_created,m.seq,{HISTORY_V2_MESSAGE_BYTES},
+               CASE WHEN {HISTORY_V2_MESSAGE_BYTES}<={HISTORY_V2_PART_BODY_LIMIT} THEN CAST(m.data AS BLOB) END
         FROM session_message AS m {selected} ORDER BY m.rowid
     """):
-        if (not isinstance(message, str) or not OPAQUE_ID.fullmatch(message)
-                or not isinstance(session, str) or not OPAQUE_ID.fullmatch(session)
-                or kind not in ("user", "assistant", "compaction", "idle", "synthetic", "system", "shell",
-                                "skill", "agent-switched", "model-switched", "location-switched")):
-            raise UnsupportedHistorySource()
-        if storage != "text":
-            raise UnsupportedHistorySource()
-        oversized = text is None
-        payload = {} if oversized else history_v2_payload(text)
-        message_digest = (history_v2_body_digest(source, "session_message", rowid, deadline) if oversized
-                          else hashlib.sha256(text.encode()).hexdigest())
-        parts = []
-        last_ordinal = -1
+        if time.monotonic() >= deadline:
+            raise HistoryReadTimeout()
+        body_digest = (history_v2_body_digest(source, "session_message", rowid, deadline) if body is None
+                       else hashlib.sha256(body).hexdigest())
+        payload = None
         decoded_bytes = 0
-        calls = set()
+        skipped_inline = 0
+        if body is not None and kind in HISTORY_V2_MESSAGE_TYPES:
+            decoded_bytes = byte_count
+            text = history_v2_decode_body(body, encoding)
+            if kind == "assistant" and text.count(",") >= HISTORY_V2_PART_LIMIT:
+                # Count large envelopes in SQLite before allocating Python objects.
+                # Check every occurrence; duplicate keys cannot hide a large array.
+                skipped_inline = source.execute("""
+                    SELECT CASE WHEN json_valid(?1) THEN coalesce(max(json_array_length(value)),0) ELSE -1 END
+                    FROM json_each(CASE WHEN json_valid(?1) THEN ?1 END)
+                    WHERE key='content' AND type='array'
+                """, (text,)).fetchone()[0]
+            if 0 <= skipped_inline <= HISTORY_V2_PART_LIMIT:
+                skipped_inline = 0
+                try:
+                    payload = history_v2_payload(text)
+                except UnsupportedHistorySource:
+                    pass
+            skipped_inline = max(0, skipped_inline)
+        inline = payload.get("content", []) if payload is not None and kind == "assistant" else []
+        user_text = payload.get("text") if payload is not None and kind == "user" else None
+        opaque_message = (payload is None or kind == "user" and not isinstance(user_text, str)
+                          or not isinstance(inline, list))
+        opaque_at = created if opaque_message else None
+        # An unknown call identity can conflict with any typed call in this message.
+        ambiguous_calls = opaque_message
+        parts = []
+        tail_count = 0
+        tail_digest = None
+        tail_first, tail_last = [], []
+
+        def skip_parts(count, part_time):
+            nonlocal tail_count
+            if snapshot is None or part_time <= snapshot:
+                # At one clock only the first and last 16 offsets can reach a boundary.
+                for offset in range(tail_count + 1, tail_count + min(count, 16) + 1):
+                    history_keep_boundary(tail_first, tail_last, (part_time, offset))
+                for offset in range(tail_count + max(16, count - 16) + 1, tail_count + count + 1):
+                    history_keep_boundary(tail_first, tail_last, (part_time, offset))
+            tail_count += count
+
         while next_part is not None and next_part[0] == rowid:
-            _, ordinal, part_type, call, part_time, native_rowid, storage, byte_count, part_text = next_part
-            if ordinal <= last_ordinal or len(parts) == 4096 or storage != "text":
-                raise UnsupportedHistorySource()
-            last_ordinal = ordinal
-            if part_text is None:
-                facts = history_v2_opaque_part(part_type, call, part_time)
-                part_digest = history_v2_body_digest(source, "session_part", native_rowid, deadline)
-            else:
+            if time.monotonic() >= deadline:
+                raise HistoryReadTimeout()
+            _, ordinal, part_type, call, part_time, native_rowid, byte_count = next_part
+            facts = None
+            if (len(parts) < HISTORY_V2_PART_LIMIT and byte_count <= HISTORY_V2_PART_BODY_LIMIT
+                    and decoded_bytes + byte_count <= HISTORY_V2_MESSAGE_DECODE_LIMIT):
                 decoded_bytes += byte_count
-                if decoded_bytes > 16 * 1024 * 1024:
-                    raise UnsupportedHistorySource()
-                parsed = history_v2_payload(part_text)
-                facts = history_v2_part(parsed, native_type=part_type, native_call=call, time=part_time)
-                part_digest = hashlib.sha256(part_text.encode()).hexdigest()
-            parts.append((*facts, part_digest))
+                with source.blobopen("session_part", "data", native_rowid, readonly=True) as stream:
+                    part_body = stream.read(byte_count)
+                part_digest = hashlib.sha256(part_body).hexdigest()
+                part_text = history_v2_decode_body(part_body, encoding)
+                try:
+                    parsed = history_v2_payload(part_text)
+                    facts = history_v2_part(parsed, native_type=part_type, native_call=call, time=part_time)
+                except UnsupportedHistorySource:
+                    pass
+            else:
+                part_digest = history_v2_body_digest(source, "session_part", native_rowid, deadline)
+                if byte_count <= HISTORY_V2_PART_BODY_LIMIT:
+                    decoded_bytes = HISTORY_V2_MESSAGE_DECODE_LIMIT
+            part_digest = history_projection_digest(None, [
+                native_rowid, ordinal, part_type, type(call).__name__,
+                call.hex() if isinstance(call, bytes) else str(call), part_time, part_digest,
+            ])
+            if facts is None:
+                ambiguous_calls = True
+                opaque_at = part_time if opaque_at is None else min(opaque_at, part_time)
+                facts = history_v2_opaque_part(part_time)
+            if len(parts) < HISTORY_V2_PART_LIMIT:
+                parts.append((*facts, part_digest))
+            else:
+                skip_parts(1, part_time)
+                tail_digest = history_projection_digest(tail_digest, part_digest)
             next_part = next(split, None)
         if kind == "user":
-            user_text = "" if oversized else payload.get("text")
-            if not isinstance(user_text, str):
-                raise UnsupportedHistorySource()
-            parts.append((created, None, None, None, None, history_marker_flags(user_text), None))
-        if kind == "assistant":
-            inline = payload.get("content", [])
-            if not isinstance(inline, list) or len(parts) + len(inline) > 4096:
-                raise UnsupportedHistorySource()
-            for item in inline:
-                if not isinstance(item, dict):
-                    raise UnsupportedHistorySource()
-                parts.append((*history_v2_part(item, time=created), None))
-        for _, call, *_ in parts:
-            if call is not None:
-                if call in calls:
-                    raise UnsupportedHistorySource()
-                calls.add(call)
+            if len(parts) < HISTORY_V2_PART_LIMIT:
+                flags = history_marker_flags(user_text) if isinstance(user_text, str) else 0
+                parts.append((created, None, None, None, None, flags, None))
+            else:
+                skip_parts(1, created)
+        if skipped_inline:
+            skip_parts(skipped_inline, created)
+        if isinstance(inline, list):
+            for position, item in enumerate(inline):
+                if time.monotonic() >= deadline:
+                    raise HistoryReadTimeout()
+                if len(parts) == HISTORY_V2_PART_LIMIT:
+                    # The envelope digest already binds every inline item in order.
+                    skip_parts(len(inline) - position, created)
+                    ambiguous_calls = True
+                    opaque_at = created if opaque_at is None else min(opaque_at, created)
+                    break
+                try:
+                    facts = history_v2_part(item, time=created) if isinstance(item, dict) else None
+                except UnsupportedHistorySource:
+                    facts = None
+                if facts is None:
+                    ambiguous_calls = True
+                    opaque_at = created if opaque_at is None else min(opaque_at, created)
+                    facts = history_v2_opaque_part(created)
+                parts.append((*facts, None))
+        calls = Counter(part[1] for part in parts if part[1] is not None)
+        for position, (part_time, call, *_, part_digest) in enumerate(parts):
+            if call is not None and (ambiguous_calls or calls[call] > 1):
+                opaque_at = part_time if opaque_at is None else min(opaque_at, part_time)
+                parts[position] = (*history_v2_opaque_part(part_time), part_digest)
+        if time.monotonic() >= deadline:
+            raise HistoryReadTimeout()
+        payload = payload or {}
         model = payload.get("model")
         yield (
-            rowid, message, session, created, message_digest,
+            rowid, message, session, created, history_projection_digest(body_digest, [
+                kind, seq, tail_count, tail_digest,
+            ]),
             history_projection_safe_value(payload.get("agent")) if kind == "assistant" else None,
             history_projection_safe_value(model.get("id")) if kind == "assistant" and isinstance(model, dict) else None,
-            None if kind == "assistant" and oversized else kind == "assistant" and payload.get("error") is not None,
-            parts,
+            None if opaque_message else kind == "assistant" and payload.get("error") is not None,
+            opaque_at, tail_count, sorted(set(tail_first + tail_last), key=lambda item: item[1]), parts,
         )
 
 
@@ -17176,13 +17266,8 @@ def command_history_source_index_refresh(args):
             if raw_tool:
                 index.execute("INSERT INTO index_rows VALUES (?,?,?,?,?,?,?,?,?,?,?)", material)
             first = first_rows.setdefault(session_id, [])
-            insort(first, (created, rowid, material))
-            if len(first) > 16:
-                first.pop()
             last = last_rows.setdefault(session_id, [])
-            insort(last, (created, rowid, material))
-            if len(last) > 16:
-                last.pop(0)
+            history_keep_boundary(first, last, (created, rowid, material))
             item = stats[session_id]
             item[0] += 1
             item[1] += int(raw_tool is not None)
@@ -17193,14 +17278,16 @@ def command_history_source_index_refresh(args):
         if v2:
             position = 0
             history_v2_validate_message_metadata(source, layout)
-            for rowid, message, session, created, digest, agent, model, provider_error, parts in (
+            for (rowid, message, session, created, digest, agent, model, provider_error,
+                 opaque_at, skipped, tail, parts) in (
                      history_v2_native_messages(source, layout, stats, deadline=started + 3600)):
                 item = stats[session]
                 if provider_error is None:
                     opaque_messages.add(session)
-                    opaque_tools.add(session)
                 else:
                     item[3] += int(provider_error)
+                if opaque_at is not None:
+                    opaque_tools.add(session)
                 item[5] = history_projection_digest(item[5], ["v2-message", rowid, message, created, digest])
                 if agent:
                     index.execute("INSERT OR IGNORE INTO index_session_values VALUES (?,?,?,?)",
@@ -17209,12 +17296,16 @@ def command_history_source_index_refresh(args):
                     models[session].add(model)
                 message_count += 1
                 for part_time, call, tool, state, failure, flags, part_digest in parts:
-                    if call is not None and tool is None:
-                        opaque_tools.add(session)
                     position += 1
                     project_part(position, call or position, message, session, part_time, flags, tool, state,
                                  failure, ["v2-part", position, part_time, part_digest])
                     part_count += 1
+                for part_time, offset in tail:
+                    project_part(position + offset, position + offset, message, session, part_time, 0,
+                                 None, None, None, ["v2-opaque-boundary", position + offset, part_time])
+                item[0] += skipped - len(tail)
+                position += skipped
+                part_count += skipped
                 check_refresh_bounds()
             layout["part_ceiling"] = position
             index.execute("UPDATE index_generations SET target_part_ceiling=? WHERE generation_id=?",
@@ -17542,16 +17633,6 @@ def history_v2_live_membership(args, source, layout, snapshot, stamp, deadline):
     forgotten = history_v2_privacy_family(source, layout, set(review_index(root)["forgotten_sessions"]),
                                          deadline, tombstones=True)
     excluded = history_v2_privacy_family(source, layout, roots, deadline)
-    source.execute("CREATE TEMP TABLE suppressed_history_session (id TEXT PRIMARY KEY) WITHOUT ROWID")
-    source.executemany("INSERT INTO suppressed_history_session VALUES (?)", ((key,) for key in forgotten | excluded))
-    source.execute(f"""
-        CREATE TEMP VIEW eligible_history_message AS
-        SELECT m.rowid AS native_rowid,m.id,m.session_id,m.type,m.time_created,
-               typeof(m.data) AS data_storage,
-               CASE WHEN {HISTORY_V2_MESSAGE_BYTES}<={HISTORY_V2_PART_BODY_LIMIT} THEN m.data END AS data
-        FROM session_message AS m
-        WHERE NOT EXISTS(SELECT 1 FROM suppressed_history_session AS s WHERE s.id=m.session_id)
-    """)
     privacy_epoch = history_privacy_epoch_digest(root)
     columns = layout["session_columns"]
     optional = ("projectid", "tokensinput", "tokensoutput", "tokensreasoning", "tokenscacheread", "tokenscachewrite")
@@ -17580,128 +17661,33 @@ def history_v2_live_membership(args, source, layout, snapshot, stamp, deadline):
                              "child_count", "delegation_count"), 0),
         }
         values[session] = {"agent": [agent] if agent else [], "model": []}
-    split = ""
-    if layout["part"] is not None:
-        split = f"""
-          UNION ALL SELECT m.native_rowid,m.session_id,0,p.ordinal,p.time_created,
-            CASE WHEN {HISTORY_V2_SPLIT_BYTES}<={HISTORY_V2_PART_BODY_LIMIT} THEN p.data END,
-            p.type,p.call_id
-          FROM eligible_history_message AS m CROSS JOIN session_part AS p ON p.message_id=m.id
-        """
-    # SQLite returns only bounded marker predicates and ordering metadata. No
-    # tool inputs, output or assistant content reach the membership reducer.
-    source.create_function("history_marker_flags", 1, lambda text: history_marker_flags(text or ""), deterministic=True)
-    source.create_function("history_call_digest", 1, lambda value: (
-        hashlib.sha256(value.encode()).hexdigest() if isinstance(value, str) else None), deterministic=True)
-    source.create_function("history_part_type", 1, lambda value: int(value in HISTORY_V2_PART_TYPES), deterministic=True)
-    source.create_function("history_tool_status", 1, lambda value: int(
-        isinstance(value, str) and value in HISTORY_V2_TOOL_STATES), deterministic=True)
     try:
         history_v2_validate_message_metadata(source, layout)
-        if source.execute("""
-            SELECT 1 FROM eligible_history_message
-            WHERE data_storage!='text' OR (data IS NOT NULL AND NOT json_valid(data))
-            LIMIT 1
-        """).fetchone() or source.execute("""
-            SELECT 1 FROM eligible_history_message
-            WHERE data IS NOT NULL AND (json_type(data)!='object'
-               OR (type='user' AND json_type(data,'$.text') IS NOT 'text')
-               OR (type='assistant' AND (coalesce(json_type(data,'$.content'),'array')!='array'
-                                         OR json_array_length(data,'$.content')>4096)))
-            LIMIT 1
-        """).fetchone():
-            raise UnsupportedHistorySource()
-        if source.execute("""
-            SELECT 1 FROM eligible_history_message AS m CROSS JOIN json_tree(m.data) AS j
-            WHERE typeof(j.key)='text' GROUP BY m.native_rowid,j.parent,j.key HAVING count(*)>1 LIMIT 1
-        """).fetchone():
-            raise UnsupportedHistorySource()
-        if layout["part"] is not None and source.execute(f"""
-            SELECT 1 FROM eligible_history_message AS m CROSS JOIN session_part AS p ON p.message_id=m.id
-            WHERE typeof(p.data)!='text'
-               OR CASE WHEN {HISTORY_V2_SPLIT_BYTES}<={HISTORY_V2_PART_BODY_LIMIT}
-                       THEN NOT json_valid(p.data) ELSE 0 END
-            LIMIT 1
-        """).fetchone():
-            raise UnsupportedHistorySource()
-        if layout["part"] is not None and source.execute(f"""
-            SELECT 1 FROM eligible_history_message AS m CROSS JOIN session_part AS p ON p.message_id=m.id
-            CROSS JOIN json_tree(CASE WHEN {HISTORY_V2_SPLIT_BYTES}<={HISTORY_V2_PART_BODY_LIMIT}
-                                      THEN p.data END) AS j
-            WHERE typeof(j.key)='text' GROUP BY m.native_rowid,p.ordinal,j.parent,j.key HAVING count(*)>1 LIMIT 1
-        """).fetchone():
-            raise UnsupportedHistorySource()
-        for session, in source.execute("""
-            SELECT DISTINCT session_id FROM eligible_history_message WHERE type='assistant' AND time_created<=?
-            AND lower(json_extract(data,'$.agent')) IN ('reviewer-openai','builder-openai','builder-bedrock')
-        """, (snapshot,)):
-            sessions[session]["eligible"] = True
-        rows = source.execute(f"""
-            WITH native(msg,session,storage,ordinal,created,body,split_type,split_call) AS NOT MATERIALIZED (
-              SELECT m.native_rowid,m.session_id,1,j.key,m.time_created,j.value,NULL,NULL
-              FROM eligible_history_message AS m CROSS JOIN json_each(m.data,'$.content') AS j WHERE m.type='assistant'
-              {split}
-            ), parts AS MATERIALIZED (
-              SELECT msg,session,storage,ordinal,
-                     coalesce(json_extract(body,'$.time.created'),created) AS created,
-                     CASE WHEN json_extract(body,'$.type')='text'
-                          THEN history_marker_flags(substr(json_extract(body,'$.text'),1,2048)) ELSE 0 END AS flags,
-                      CASE WHEN body IS NULL THEN history_call_digest(split_call)
-                           WHEN json_extract(body,'$.type')='tool'
-                           THEN history_call_digest(json_extract(body,'$.id')) END AS call,
-                      CASE WHEN body IS NULL THEN
-                        NOT history_part_type(split_type)
-                        OR CASE WHEN split_type='tool' THEN typeof(split_call)!='text' OR split_call=''
-                                ELSE split_call IS NOT NULL END
-                      ELSE json_type(body) IS NOT 'object'
-                        OR NOT history_part_type(json_extract(body,'$.type'))
-                       OR coalesce(json_type(body,'$.time'),'object')!='object'
-                       OR coalesce(json_type(body,'$.time.created'),'integer')!='integer'
-                       OR (storage=0 AND (split_type IS NOT json_extract(body,'$.type')
-                           OR split_call IS NOT CASE WHEN split_type='tool' THEN json_extract(body,'$.id') END))
-                       OR CASE WHEN json_extract(body,'$.type')='tool' THEN
-                           json_type(body,'$.id') IS NOT 'text' OR json_extract(body,'$.id')=''
-                           OR json_type(body,'$.name') IS NOT 'text' OR json_extract(body,'$.name')=''
-                            OR NOT history_tool_status(json_extract(body,'$.state.status'))
-                          WHEN json_extract(body,'$.type') IN ('text','reasoning')
-                          THEN json_type(body,'$.text') IS NOT 'text' ELSE 0 END END AS invalid
-              FROM native
-            ), valid AS (
-              SELECT NOT EXISTS(SELECT 1 FROM parts WHERE invalid OR typeof(created)!='integer' OR created<0)
-                 AND NOT EXISTS(SELECT 1 FROM parts GROUP BY msg HAVING count(*)>4096)
-                 AND NOT EXISTS(SELECT 1 FROM parts WHERE call IS NOT NULL
-                                GROUP BY msg,call HAVING count(*)>1) AS accepted
-            ), logical(msg,session,storage,ordinal,created,flags) AS (
-              SELECT native_rowid,session_id,0,0,time_created,history_marker_flags(substr(json_extract(data,'$.text'),1,2048))
-              FROM eligible_history_message WHERE type='user'
-              UNION ALL
-              SELECT msg,session,storage,ordinal,created,flags FROM parts
-            ), positioned AS (
-              SELECT *,row_number() OVER(ORDER BY msg,storage,ordinal) position FROM logical
-            ), boundary AS (
-              SELECT *,row_number() OVER(PARTITION BY session ORDER BY created,position) first_rank,
-                       row_number() OVER(PARTITION BY session ORDER BY created DESC,position DESC) last_rank
-              FROM positioned WHERE created<=? AND typeof(created)='integer' AND created>=0
-            )
-            SELECT session,max(created),max(flags & 1),max(flags & 2),max(flags & 4),
-                   max(flags & 8),(SELECT coalesce(max(position),0) FROM positioned)
-            FROM boundary WHERE first_rank<=16 OR last_rank<=16 GROUP BY session
-            UNION ALL SELECT NULL,NULL,0,0,0,0,
-                CASE WHEN accepted THEN (SELECT coalesce(max(position),0) FROM positioned) ELSE -1 END
-            FROM valid
-        """, (snapshot,))
+        selected = sessions.keys() - forgotten - excluded
+        boundaries = {}
         part_ceiling = 0
-        for session, last, dbsctr, discovery, qa, review, part_ceiling in rows:
-            if session is None:
-                if part_ceiling < 0:
-                    raise UnsupportedHistorySource()
+        for _, _, session, created, _, agent, _, _, _, skipped, tail, parts in (
+                history_v2_native_messages(source, layout, selected, deadline=deadline, snapshot=snapshot)):
+            if created <= snapshot and agent and agent.lower() in ("reviewer-openai", "builder-openai", "builder-bedrock"):
+                sessions[session]["eligible"] = True
+            first, last = boundaries.setdefault(session, ([], []))
+            for part_time, _, _, _, _, flags, _ in parts:
+                part_ceiling += 1
+                if part_time <= snapshot:
+                    history_keep_boundary(first, last, (part_time, part_ceiling, flags))
+            for part_time, offset in tail:
+                history_keep_boundary(first, last, (part_time, part_ceiling + offset, 0))
+            part_ceiling += skipped
+        for session, (first, last) in boundaries.items():
+            if not last:
                 continue
-            if session not in sessions:
-                raise UnsupportedHistorySource()
             item = sessions[session]
-            item["last_activity"] = max(item["last_activity"], last)
-            item["eligible"] = item["eligible"] or bool(dbsctr or discovery or qa)
-            item["review_marker"] = bool(review)
+            item["last_activity"] = max(item["last_activity"], last[-1][0])
+            flags = 0
+            for _, _, marker in first + last:
+                flags |= marker
+            item["eligible"] = item["eligible"] or bool(flags & 7)
+            item["review_marker"] = bool(flags & 8)
     except sqlite3.Error as error:
         if getattr(error, "sqlite_errorcode", None) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED,
                                                        sqlite3.SQLITE_INTERRUPT):
@@ -17724,25 +17710,25 @@ def history_v2_live_membership(args, source, layout, snapshot, stamp, deadline):
 
 def history_v2_live_page_metrics(source, layout, page, candidates, sessions, values, snapshot, deadline):
     selected = {item["session_id"]: item for item in page if item["session_id"] in candidates}
-    for _, _, session, created, _, agent, model, provider_error, parts in (
+    for _, _, session, created, _, agent, model, provider_error, opaque_at, _, _, parts in (
             history_v2_native_messages(source, layout, selected, deadline=deadline)):
         if time.monotonic() >= deadline:
             raise HistorySourceUnavailable()
         item = sessions[session]
         if created <= snapshot:
             if provider_error is None:
-                item.update(provider_error_count=-1, tool_call_count=-1, tool_error_count=-1)
+                item["provider_error_count"] = -1
             elif item["provider_error_count"] >= 0:
                 item["provider_error_count"] += int(provider_error)
             if agent and agent not in values[session]["agent"]:
                 values[session]["agent"].append(agent)
             if model and model not in values[session]["model"]:
                 values[session]["model"].append(model)
-        for part_time, call, tool, tool_state, _, _, _ in parts:
-            if part_time <= snapshot:
-                if call is not None and tool is None:
-                    item.update(tool_call_count=-1, tool_error_count=-1)
-                elif item["tool_call_count"] >= 0:
+        if opaque_at is not None and opaque_at <= snapshot:
+            item.update(tool_call_count=-1, tool_error_count=-1)
+        if item["tool_call_count"] >= 0:
+            for part_time, _, tool, tool_state, _, _, _ in parts:
+                if part_time <= snapshot:
                     item["tool_call_count"] += int(tool is not None)
                     item["tool_error_count"] += int(tool_state == "failed")
     children = Counter(item["parent_session_id"] for item in sessions.values())
