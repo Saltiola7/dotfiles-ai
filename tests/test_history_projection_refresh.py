@@ -224,6 +224,21 @@ def test_failed_duration_includes_execution_and_timeout_cleanup(
     assert capsys.readouterr() == (f"history_projection_refresh={failure}\n", "")
 
 
+@pytest.mark.parametrize(("exit_code", "failure", "state"), [
+    (65, "unsupported_history_source", "failed"),
+    (73, "storage_limit", "failed"),
+    (74, "source_changed", "failed"),
+    (75, "source_unavailable", "failed"),
+    (76, "timeout", "timed_out"),
+])
+def test_scheduler_records_typed_helper_failure(scheduled_run, capsys, exit_code, failure, state):
+    run = scheduled_run
+    run.child.wait.return_value = exit_code
+    assert run.module.run(900) == 1
+    assert_terminal_summary(run, 1, state=state, failure=failure)
+    assert capsys.readouterr() == (f"history_projection_refresh={failure}\n", "")
+
+
 @pytest.mark.parametrize("wall_delta_ns", [
     pytest.param(-60_000_000_000, id="backward"),
     pytest.param(60_000_000_000, id="forward"),

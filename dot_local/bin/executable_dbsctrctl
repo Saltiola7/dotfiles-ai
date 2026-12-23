@@ -157,6 +157,19 @@ class HistorySourceUnavailable(RuntimeError):
     pass
 
 
+class HistoryReadTimeout(HistorySourceUnavailable):
+    pass
+
+
+class HistoryRefreshFailure(RuntimeError):
+    pass
+
+
+class HistorySourceIndexUnsafe(RuntimeError):
+    def __init__(self):
+        super().__init__("history source index is unsafe")
+
+
 class PublicSelectionUnavailable(RuntimeError):
     def __init__(self):
         super().__init__("public_selection_unavailable")
@@ -15948,6 +15961,8 @@ def history_v2_layout(connection):
         "session_id": "id", "session_time": "time_created",
         "session_ceiling": connection.execute("SELECT coalesce(max(rowid),0) FROM session_v2").fetchone()[0],
         "message_ceiling": connection.execute("SELECT coalesce(max(rowid),0) FROM session_message").fetchone()[0],
+        "native_part_ceiling": (connection.execute("SELECT coalesce(max(rowid),0) FROM session_part").fetchone()[0]
+                                if "session_part" in columns else 0),
         "schema_digest": history_projection_digest(
             None, ["opencode-v2", "split-then-inline-visible-family", "directed-forks", schema]),
     }
@@ -15997,12 +16012,10 @@ def history_v2_privacy_family(connection, layout, roots, deadline, *, tombstones
         session_id = pending.pop()
         if time.monotonic() >= deadline:
             raise HistorySourceUnavailable()
-        if session_id not in lineage and not (tombstones and session_id in roots):
+        if session_id not in lineage and session_id in roots and not tombstones:
             raise UnsupportedHistorySource()
         for owner in lineage.get(session_id, ()):
             if owner is not None:
-                if owner not in lineage and not (tombstones and owner in roots):
-                    raise UnsupportedHistorySource()
                 ordered.add(session_id, owner)
         new = related[session_id] - family
         family.update(new)
@@ -16107,10 +16120,10 @@ def open_history_source_index(root, create=False):
     path = history_source_index_path(root)
     if path.exists() or path.is_symlink():
         if path.is_symlink() or not path.is_file():
-            fail("history source index is unsafe")
+            raise HistorySourceIndexUnsafe()
         details = path.stat()
         if details.st_uid != os.getuid() or details.st_mode & 0o077:
-            fail("history source index is unsafe")
+            raise HistorySourceIndexUnsafe()
     elif not create:
         raise SourceIndexUnavailable("source_index_unavailable")
     else:
@@ -16391,9 +16404,22 @@ def history_v2_payload(text):
     return value
 
 
+HISTORY_V2_PART_TYPES = ("text", "reasoning", "tool", "step-start", "step-finish", "patch", "file",
+                         "subtask", "snapshot", "compaction", "retry", "agent")
+HISTORY_V2_TOOL_STATES = {"completed": "success", "error": "failed", "streaming": "other",
+                         "running": "other", "pending": "other", "cancelled": "other"}
+HISTORY_V2_PART_BODY_LIMIT = 4 * 1024 * 1024
+# SQLite can obtain octet_length directly from the record header on newer
+# runtimes. Keep the equivalent expression for older supported sqlite3 builds.
+HISTORY_V2_SPLIT_BYTES = ("octet_length(p.data)" if sqlite3.sqlite_version_info >= (3, 43)
+                          else "length(CAST(p.data AS BLOB))")
+HISTORY_V2_MESSAGE_BYTES = ("octet_length(m.data)" if sqlite3.sqlite_version_info >= (3, 43)
+                            else "length(CAST(m.data AS BLOB))")
+
+
 def history_v2_part(payload, *, native_type=None, native_call=None, time):
     kind = payload.get("type")
-    if kind not in ("text", "reasoning", "tool") or (
+    if kind not in HISTORY_V2_PART_TYPES or (
             native_type is not None and (kind != native_type or native_call != (
                 payload.get("id") if kind == "tool" else None))):
         raise UnsupportedHistorySource()
@@ -16405,19 +16431,38 @@ def history_v2_part(payload, *, native_type=None, native_call=None, time):
         raise UnsupportedHistorySource()
     if kind != "tool":
         text = payload.get("text")
-        if not isinstance(text, str):
+        if kind in ("text", "reasoning") and not isinstance(text, str):
             raise UnsupportedHistorySource()
         return created, None, None, None, None, history_marker_flags(text) if kind == "text" else 0
     call, tool, state = payload.get("id"), payload.get("name"), payload.get("state")
     if (not isinstance(call, str) or not call or not isinstance(tool, str) or not tool
             or not isinstance(state, dict)):
         raise UnsupportedHistorySource()
-    statuses = {"completed": "success", "error": "failed", "streaming": "other", "running": "other"}
     status = state.get("status")
-    if not isinstance(status, str) or status not in statuses:
+    if not isinstance(status, str) or status not in HISTORY_V2_TOOL_STATES:
         raise UnsupportedHistorySource()
     error = incident_failure_class(state, status) if status == "error" else None
-    return created, call, tool, statuses[status], error, 0
+    return created, call, tool, HISTORY_V2_TOOL_STATES[status], error, 0
+
+
+def history_v2_opaque_part(part_type, call, created):
+    if (part_type not in HISTORY_V2_PART_TYPES or type(created) is not int or not 0 <= created < 2**63
+            or (part_type == "tool" and (not isinstance(call, str) or not call))
+            or (part_type != "tool" and call is not None)):
+        raise UnsupportedHistorySource()
+    # Native metadata can identify the part and correlate its call, but it
+    # cannot establish a tool name, result, failure or eligibility marker.
+    return created, call, None, None, None, 0
+
+
+def history_v2_body_digest(source, table, rowid, deadline):
+    digest = hashlib.sha256()
+    with source.blobopen(table, "data", rowid, readonly=True) as body:
+        while chunk := body.read(64 * 1024):
+            if time.monotonic() >= deadline:
+                raise HistoryReadTimeout()
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def history_v2_validate_message_metadata(source, layout):
@@ -16450,8 +16495,9 @@ def history_v2_validate_message_metadata(source, layout):
             raise UnsupportedHistorySource()
 
 
-def history_v2_native_messages(source, layout, sessions=None):
+def history_v2_native_messages(source, layout, sessions=None, *, deadline=None):
     """Stream message envelopes and split parts in native message-row order."""
+    deadline = deadline if deadline is not None else time.monotonic() + 25
     selected = ""
     if sessions is not None:
         if not sessions:
@@ -16460,35 +16506,23 @@ def history_v2_native_messages(source, layout, sessions=None):
         source.execute("DELETE FROM selected_history_session")
         source.executemany("INSERT INTO selected_history_session VALUES (?)", ((key,) for key in sessions))
         selected = " JOIN selected_history_session AS selected ON selected.id=m.session_id"
-    # Bound values before SQLite hands them to Python or a message accumulates
-    # its split and inline parts. Native media stays in its existing store.
-    if source.execute(f"""
-        SELECT 1 FROM session_message AS m {selected}
-        WHERE typeof(m.data)!='text' OR length(CAST(m.data AS BLOB))>4194304
-             OR NOT json_valid(m.data)
-        LIMIT 1
-    """).fetchone():
-        raise UnsupportedHistorySource()
+    # Guard payload transfer in the ordered scan. Parsing below validates each
+    # body once; a second whole-source JSON pass only repeats native reads.
     split = iter(())
     if layout["part"] is not None:
-        if source.execute(f"""
-            SELECT 1 FROM session_part AS p JOIN session_message AS m ON m.id=p.message_id
-            {selected}
-            GROUP BY p.message_id HAVING count(*)>4096
-                OR max(typeof(p.data)!='text' OR length(CAST(p.data AS BLOB))>4194304)
-                OR sum(length(CAST(p.data AS BLOB)))>16777216
-            LIMIT 1
-        """).fetchone():
-            raise UnsupportedHistorySource()
         split = iter(source.execute(f"""
-            SELECT m.rowid,p.ordinal,p.type,p.call_id,p.time_created,p.data
+            SELECT m.rowid,p.ordinal,p.type,p.call_id,p.time_created,p.rowid,
+                   typeof(p.data),{HISTORY_V2_SPLIT_BYTES},
+                   CASE WHEN {HISTORY_V2_SPLIT_BYTES}<={HISTORY_V2_PART_BODY_LIMIT} THEN p.data END
             FROM session_part AS p JOIN session_message AS m ON m.id=p.message_id
             {selected}
             ORDER BY m.rowid,p.ordinal
         """))
     next_part = next(split, None)
-    for rowid, message, session, kind, created, text in source.execute(f"""
-        SELECT m.rowid,m.id,m.session_id,m.type,m.time_created,m.data
+    for rowid, message, session, kind, created, storage, text in source.execute(f"""
+        SELECT m.rowid,m.id,m.session_id,m.type,m.time_created,typeof(m.data),
+               CASE WHEN typeof(m.data)='text' AND {HISTORY_V2_MESSAGE_BYTES}<={HISTORY_V2_PART_BODY_LIMIT}
+                    THEN m.data END
         FROM session_message AS m {selected} ORDER BY m.rowid
     """):
         if (not isinstance(message, str) or not OPAQUE_ID.fullmatch(message)
@@ -16496,21 +16530,35 @@ def history_v2_native_messages(source, layout, sessions=None):
                 or kind not in ("user", "assistant", "compaction", "idle", "synthetic", "system", "shell",
                                 "skill", "agent-switched", "model-switched", "location-switched")):
             raise UnsupportedHistorySource()
-        payload = history_v2_payload(text)
+        if storage != "text":
+            raise UnsupportedHistorySource()
+        oversized = text is None
+        payload = {} if oversized else history_v2_payload(text)
+        message_digest = (history_v2_body_digest(source, "session_message", rowid, deadline) if oversized
+                          else hashlib.sha256(text.encode()).hexdigest())
         parts = []
         last_ordinal = -1
+        decoded_bytes = 0
         calls = set()
         while next_part is not None and next_part[0] == rowid:
-            _, ordinal, part_type, call, part_time, part_text = next_part
-            if ordinal <= last_ordinal:
+            _, ordinal, part_type, call, part_time, native_rowid, storage, byte_count, part_text = next_part
+            if ordinal <= last_ordinal or len(parts) == 4096 or storage != "text":
                 raise UnsupportedHistorySource()
             last_ordinal = ordinal
-            parsed = history_v2_payload(part_text)
-            facts = history_v2_part(parsed, native_type=part_type, native_call=call, time=part_time)
-            parts.append((*facts, hashlib.sha256(part_text.encode()).hexdigest()))
+            if part_text is None:
+                facts = history_v2_opaque_part(part_type, call, part_time)
+                part_digest = history_v2_body_digest(source, "session_part", native_rowid, deadline)
+            else:
+                decoded_bytes += byte_count
+                if decoded_bytes > 16 * 1024 * 1024:
+                    raise UnsupportedHistorySource()
+                parsed = history_v2_payload(part_text)
+                facts = history_v2_part(parsed, native_type=part_type, native_call=call, time=part_time)
+                part_digest = hashlib.sha256(part_text.encode()).hexdigest()
+            parts.append((*facts, part_digest))
             next_part = next(split, None)
         if kind == "user":
-            user_text = payload.get("text")
+            user_text = "" if oversized else payload.get("text")
             if not isinstance(user_text, str):
                 raise UnsupportedHistorySource()
             parts.append((created, None, None, None, None, history_marker_flags(user_text), None))
@@ -16529,10 +16577,11 @@ def history_v2_native_messages(source, layout, sessions=None):
                 calls.add(call)
         model = payload.get("model")
         yield (
-            rowid, message, session, created, hashlib.sha256(text.encode()).hexdigest(),
+            rowid, message, session, created, message_digest,
             history_projection_safe_value(payload.get("agent")) if kind == "assistant" else None,
             history_projection_safe_value(model.get("id")) if kind == "assistant" and isinstance(model, dict) else None,
-            kind == "assistant" and payload.get("error") is not None, parts,
+            None if kind == "assistant" and oversized else kind == "assistant" and payload.get("error") is not None,
+            parts,
         )
 
 
@@ -16602,7 +16651,7 @@ def require_history_source_index(args, part_ceiling=None, generation_id=None, se
     deadline = getattr(args, "history_deadline", time.monotonic() + 25)
     source = connection = None
     try:
-        stamp = history_v2_snapshot_stamp(database)
+        files = history_source_file_stats(database)
         source = sqlite3.connect(database.absolute().as_uri() + "?mode=ro", uri=True, timeout=2)
         source.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
         source.execute("BEGIN")
@@ -16627,7 +16676,8 @@ def require_history_source_index(args, part_ceiling=None, generation_id=None, se
             raise SourceIndexUnavailable("source_index_unavailable")
         forgotten = set(review_index(root)["forgotten_sessions"])
         excluded = set()
-        if layout.get("dialect") == "v2":
+        v2 = layout.get("dialect") == "v2"
+        if v2:
             if (layout["session_ceiling"] < generation["covered_session_ceiling"]
                     or layout["message_ceiling"] < generation["covered_message_ceiling"]):
                 raise SourceIndexUnavailable("source_index_unavailable")
@@ -16648,7 +16698,9 @@ def require_history_source_index(args, part_ceiling=None, generation_id=None, se
             excluded = history_v2_privacy_family(source, layout, roots, deadline)
         if generation["privacy_epoch_digest"] != privacy_digest:
             raise SourceIndexUnavailable("source_index_unavailable")
-        if time.monotonic() >= deadline or history_v2_snapshot_stamp(database) != stamp:
+        stamp = history_source_stamp(files, identity_only=v2)
+        if (time.monotonic() >= deadline
+                or history_v2_snapshot_stamp(database, identity_only=v2) != stamp):
             raise SourceIndexUnavailable("source_index_unavailable")
     except (sqlite3.Error, RuntimeError) as error:
         if isinstance(error, SourceIndexUnavailable):
@@ -16993,6 +17045,44 @@ def command_history_source_index_maintain(args):
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))
 
 
+HISTORY_REFRESH_EXIT = {"refresh_failed": 1, "unsupported_history_source": 65, "storage_limit": 73,
+                        "source_changed": 74, "source_unavailable": 75, "timeout": 76}
+
+
+def history_refresh_failure_class(error):
+    if isinstance(error, HistoryRefreshFailure) and str(error) in HISTORY_REFRESH_EXIT:
+        return str(error)
+    if isinstance(error, HistoryReadTimeout):
+        return "timeout"
+    if isinstance(error, UnsupportedHistorySource):
+        return "unsupported_history_source"
+    if isinstance(error, (HistorySourceUnavailable, HistorySourceIndexUnsafe, SourceIndexUnavailable, FileNotFoundError,
+                          PermissionError)):
+        return "source_unavailable"
+    if isinstance(error, sqlite3.Error):
+        code = getattr(error, "sqlite_errorcode", 0) & 255
+        if code in (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT):
+            return "unsupported_history_source"
+        if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_CANTOPEN):
+            return "source_unavailable"
+        if code == sqlite3.SQLITE_FULL:
+            return "storage_limit"
+        if code == sqlite3.SQLITE_INTERRUPT:
+            return "timeout"
+    return "refresh_failed"
+
+
+def command_history_refresh_cli(args):
+    try:
+        command_history_source_index_refresh(args)
+    except (RuntimeError, OSError, sqlite3.Error) as error:
+        reason = history_refresh_failure_class(error)
+        diagnostic = (f"dbsctrctl: {error}" if isinstance(error, HistorySourceIndexUnsafe)
+                      else f"history_projection_refresh={reason}")
+        print(diagnostic, file=sys.stderr)
+        raise SystemExit(HISTORY_REFRESH_EXIT[reason]) from None
+
+
 def command_history_source_index_refresh(args):
     started = time.monotonic()
     root = review_root(args.state_root)
@@ -17004,9 +17094,6 @@ def command_history_source_index_refresh(args):
         refresh_lock.close()
         command_history_source_index_status(SimpleNamespace(state_root=args.state_root))
         return
-    if shutil.disk_usage(history_source_index_path(root).parent).free < 2048 * 1024 * 1024:
-        refresh_lock.close()
-        fail("history source index refresh has insufficient free space")
     source = index = None
     generation_id = uuid.uuid4().hex
     captured_at = int(time.time() * 1000)
@@ -17014,13 +17101,15 @@ def command_history_source_index_refresh(args):
 
     def check_refresh_bounds():
         if time.monotonic() - started >= 3600:
-            fail("history source index refresh timed out")
+            raise HistoryRefreshFailure("timeout")
         path = history_source_index_path(root)
         if path.exists() and path.stat().st_size > 1536 * 1024 * 1024:
-            fail("history source index preparation exceeds storage limit")
+            raise HistoryRefreshFailure("storage_limit")
 
     try:
-        history_v2_snapshot_stamp(database)
+        if shutil.disk_usage(history_source_index_path(root).parent).free < 2048 * 1024 * 1024:
+            raise HistoryRefreshFailure("storage_limit")
+        source_identity = history_v2_snapshot_stamp(database, identity_only=True)
         source = sqlite3.connect(database.absolute().as_uri() + "?mode=ro", uri=True, timeout=2)
         source.set_progress_handler(lambda: int(time.monotonic() - started >= 3600), 1000)
         source.execute("BEGIN")
@@ -17075,6 +17164,7 @@ def command_history_source_index_refresh(args):
             if processed_source_rows % 1000 == 0:
                 check_refresh_bounds()
         message_count = part_count = 0
+        opaque_messages, opaque_tools = set(), set()
 
         def project_part(rowid, part_id, message_id, session_id, created, flags, raw_tool, tool_state, failure, digest):
             tool_name = incident_summary_tool(raw_tool) if raw_tool else None
@@ -17104,9 +17194,13 @@ def command_history_source_index_refresh(args):
             position = 0
             history_v2_validate_message_metadata(source, layout)
             for rowid, message, session, created, digest, agent, model, provider_error, parts in (
-                    history_v2_native_messages(source, layout, stats)):
+                     history_v2_native_messages(source, layout, stats, deadline=started + 3600)):
                 item = stats[session]
-                item[3] += int(provider_error)
+                if provider_error is None:
+                    opaque_messages.add(session)
+                    opaque_tools.add(session)
+                else:
+                    item[3] += int(provider_error)
                 item[5] = history_projection_digest(item[5], ["v2-message", rowid, message, created, digest])
                 if agent:
                     index.execute("INSERT OR IGNORE INTO index_session_values VALUES (?,?,?,?)",
@@ -17115,6 +17209,8 @@ def command_history_source_index_refresh(args):
                     models[session].add(model)
                 message_count += 1
                 for part_time, call, tool, state, failure, flags, part_digest in parts:
+                    if call is not None and tool is None:
+                        opaque_tools.add(session)
                     position += 1
                     project_part(position, call or position, message, session, part_time, flags, tool, state,
                                  failure, ["v2-part", position, part_time, part_digest])
@@ -17149,7 +17245,10 @@ def command_history_source_index_refresh(args):
             index.execute("UPDATE index_sessions SET eligible=?,review_marker=?,part_count=?,"
                           "tool_call_count=?,tool_error_count=?,provider_error_count=?,last_activity=?,"
                           "source_digest=?,child_count=?,delegation_count=? WHERE generation_id=? AND session_id=?",
-                          (eligible, int(bool(flags & 8)), item[0], item[1], item[2], item[3], item[4],
+                          (eligible, int(bool(flags & 8)), item[0],
+                           -1 if session_id in opaque_tools else item[1],
+                           -1 if session_id in opaque_tools else item[2],
+                           -1 if session_id in opaque_messages else item[3], item[4],
                            item[5], child_counts.get(session_id, 0), child_counts.get(session_id, 0),
                            generation_id, session_id))
             index.executemany("INSERT OR IGNORE INTO index_session_values VALUES (?,?,?,?)",
@@ -17164,25 +17263,31 @@ def command_history_source_index_refresh(args):
         completed_at = int(time.time() * 1000)
         with review_lock(root) as activation_lock:
             fcntl.flock(activation_lock, fcntl.LOCK_EX)
-            current_stamp = history_v2_snapshot_stamp(database)
+            current_stamp = history_v2_snapshot_stamp(database, identity_only=v2)
             current_index = history_source_index_path(root).lstat()
             if (current_index.st_dev, current_index.st_ino) != (index_identity.st_dev, index_identity.st_ino):
-                fail("history projection sidecar changed during refresh")
+                raise HistoryRefreshFailure("source_changed")
             with contextlib.closing(sqlite3.connect(database.absolute().as_uri() + "?mode=ro",
                                                      uri=True, timeout=2)) as current:
                 current.execute("BEGIN")
                 current.set_progress_handler(lambda: int(time.monotonic() - started >= 3600), 1000)
                 current_layout = history_source_layout(database, current)
-                if v2 and current_layout.get("dialect") == "v2" and privacy_digest != history_v2_privacy_digest(
-                        current, current_layout, layout["session_ceiling"], privacy_epoch, started + 3600):
-                    fail("history projection lineage changed during refresh")
-            if history_v2_snapshot_stamp(database) != current_stamp:
-                fail("history projection source changed during activation")
-            if ((current_layout["device"], current_layout["inode"], current_layout["schema_digest"])
+                if v2 and current_layout.get("dialect") == "v2":
+                    if (current_layout["session_ceiling"] < layout["session_ceiling"]
+                            or current_layout["message_ceiling"] < layout["message_ceiling"]
+                            or current_layout["native_part_ceiling"] < layout["native_part_ceiling"]):
+                        raise HistoryRefreshFailure("source_changed")
+                    if privacy_digest != history_v2_privacy_digest(
+                            current, current_layout, layout["session_ceiling"], privacy_epoch, started + 3600):
+                        raise HistoryRefreshFailure("source_changed")
+            if history_v2_snapshot_stamp(database, identity_only=v2) != current_stamp:
+                raise HistoryRefreshFailure("source_changed")
+            if (history_v2_snapshot_stamp(database, identity_only=True) != source_identity
+                    or (current_layout["device"], current_layout["inode"], current_layout["schema_digest"])
                     != (layout["device"], layout["inode"], layout["schema_digest"])):
-                fail("history projection source changed during refresh")
+                raise HistoryRefreshFailure("source_changed")
             if history_privacy_epoch_digest(root) != privacy_epoch:
-                fail("history projection privacy changed during refresh")
+                raise HistoryRefreshFailure("source_changed")
             index.execute("BEGIN IMMEDIATE")
             index.execute("UPDATE index_generations SET state='ready',covered_session_ceiling=?,"
                           "covered_message_ceiling=?,covered_part_ceiling=?,session_row_count=?,"
@@ -17197,19 +17302,23 @@ def command_history_source_index_refresh(args):
             used_pages = (index.execute("PRAGMA page_count").fetchone()[0]
                           - index.execute("PRAGMA freelist_count").fetchone()[0])
             if used_pages * page_size > 1024 * 1024 * 1024:
-                fail("history source index exceeds storage limit")
+                raise HistoryRefreshFailure("storage_limit")
             index.commit()
-        index.execute("VACUUM")
+        # Publication is already committed. Optional compaction cannot turn
+        # that committed snapshot into a failed refresh.
+        with contextlib.suppress(sqlite3.Error):
+            index.execute("VACUUM")
         result = {"schema_version": 1, "state": "ready", "captured_at": captured_at,
                   "duration_ms": int((time.monotonic() - started) * 1000),
                   "indexed_sessions": len(stats), "material_rows": material_count}
     except Exception:
         if index is not None:
-            index.rollback()
-            if index.execute("SELECT 1 FROM sqlite_master WHERE name='index_generations'").fetchone():
-                index.execute("DELETE FROM index_generations WHERE generation_id=? AND state='preparing'",
-                              (generation_id,))
-                index.commit()
+            with contextlib.suppress(sqlite3.Error):
+                index.rollback()
+                if index.execute("SELECT 1 FROM sqlite_master WHERE name='index_generations'").fetchone():
+                    index.execute("DELETE FROM index_generations WHERE generation_id=? AND state='preparing'",
+                                  (generation_id,))
+                    index.commit()
         raise
     finally:
         if source is not None:
@@ -17340,8 +17449,8 @@ def history_projection_scan(args, snapshot):
         raise SourceIndexUnavailable("source_index_unavailable") from None
 
 
-def history_v2_snapshot_stamp(database):
-    stamp = []
+def history_source_file_stats(database):
+    files = []
     shm = database.with_name(database.name + "-shm")
     for path in (database, database.with_name(database.name + "-wal"), shm):
         try:
@@ -17349,20 +17458,43 @@ def history_v2_snapshot_stamp(database):
         except FileNotFoundError:
             if path == database:
                 raise HistorySourceUnavailable() from None
-            if path != shm:
-                stamp.append(None)
+            files.append(None)
             continue
         except OSError:
             raise HistorySourceUnavailable() from None
         if not stat.S_ISREG(details.st_mode) or details.st_uid != os.getuid() or details.st_nlink != 1:
             raise UnsupportedHistorySource()
-        if path != shm:
-            stamp.append([details.st_dev, details.st_ino, details.st_size, details.st_mtime_ns, details.st_ctime_ns])
-    return history_projection_digest(None, stamp)
+        files.append(details)
+    return files
+
+
+def history_source_stamp(files, *, identity_only=False):
+    if identity_only:
+        return history_projection_digest(None, [files[0].st_dev, files[0].st_ino])
+    return history_projection_digest(None, [
+        [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+        if info is not None else None for info in files[:2]
+    ])
+
+
+def history_v2_snapshot_stamp(database, *, identity_only=False):
+    return history_source_stamp(history_source_file_stats(database), identity_only=identity_only)
 
 
 def require_unchanged_history_source(args, source_index):
     try:
+        if source_index.get("dialect") == "v2":
+            current = require_history_source_index(
+                args, part_ceiling=source_index["validated_part_ceiling"],
+                generation_id=source_index["generation_id"],
+                session_ceiling=source_index["validated_session_ceiling"],
+                exclusion_digest=source_index["privacy_exclusion_digest"],
+            )
+            if all(current[key] == source_index[key] for key in (
+                    "source_stamp", "privacy_epoch_digest", "forgotten_sessions",
+                    "privacy_excluded_sessions", "validated_message_ceiling")):
+                return
+            raise SourceIndexUnavailable("source_index_unavailable")
         database = opencode_database(getattr(args, "database", None))
         if history_v2_snapshot_stamp(database) == source_index["source_stamp"]:
             return
@@ -17412,9 +17544,12 @@ def history_v2_live_membership(args, source, layout, snapshot, stamp, deadline):
     excluded = history_v2_privacy_family(source, layout, roots, deadline)
     source.execute("CREATE TEMP TABLE suppressed_history_session (id TEXT PRIMARY KEY) WITHOUT ROWID")
     source.executemany("INSERT INTO suppressed_history_session VALUES (?)", ((key,) for key in forgotten | excluded))
-    source.execute("""
+    source.execute(f"""
         CREATE TEMP VIEW eligible_history_message AS
-        SELECT m.rowid AS native_rowid,m.* FROM session_message AS m
+        SELECT m.rowid AS native_rowid,m.id,m.session_id,m.type,m.time_created,
+               typeof(m.data) AS data_storage,
+               CASE WHEN {HISTORY_V2_MESSAGE_BYTES}<={HISTORY_V2_PART_BODY_LIMIT} THEN m.data END AS data
+        FROM session_message AS m
         WHERE NOT EXISTS(SELECT 1 FROM suppressed_history_session AS s WHERE s.id=m.session_id)
     """)
     privacy_epoch = history_privacy_epoch_digest(root)
@@ -17447,8 +17582,10 @@ def history_v2_live_membership(args, source, layout, snapshot, stamp, deadline):
         values[session] = {"agent": [agent] if agent else [], "model": []}
     split = ""
     if layout["part"] is not None:
-        split = """
-          UNION ALL SELECT m.native_rowid,m.session_id,0,p.ordinal,p.time_created,p.data,p.type,p.call_id
+        split = f"""
+          UNION ALL SELECT m.native_rowid,m.session_id,0,p.ordinal,p.time_created,
+            CASE WHEN {HISTORY_V2_SPLIT_BYTES}<={HISTORY_V2_PART_BODY_LIMIT} THEN p.data END,
+            p.type,p.call_id
           FROM eligible_history_message AS m CROSS JOIN session_part AS p ON p.message_id=m.id
         """
     # SQLite returns only bounded marker predicates and ordering metadata. No
@@ -17456,17 +17593,21 @@ def history_v2_live_membership(args, source, layout, snapshot, stamp, deadline):
     source.create_function("history_marker_flags", 1, lambda text: history_marker_flags(text or ""), deterministic=True)
     source.create_function("history_call_digest", 1, lambda value: (
         hashlib.sha256(value.encode()).hexdigest() if isinstance(value, str) else None), deterministic=True)
+    source.create_function("history_part_type", 1, lambda value: int(value in HISTORY_V2_PART_TYPES), deterministic=True)
+    source.create_function("history_tool_status", 1, lambda value: int(
+        isinstance(value, str) and value in HISTORY_V2_TOOL_STATES), deterministic=True)
     try:
         history_v2_validate_message_metadata(source, layout)
         if source.execute("""
             SELECT 1 FROM eligible_history_message
-            WHERE typeof(data)!='text' OR length(CAST(data AS BLOB))>4194304 OR NOT json_valid(data)
+            WHERE data_storage!='text' OR (data IS NOT NULL AND NOT json_valid(data))
             LIMIT 1
         """).fetchone() or source.execute("""
             SELECT 1 FROM eligible_history_message
-            WHERE json_type(data)!='object' OR (type='user' AND json_type(data,'$.text') IS NOT 'text')
+            WHERE data IS NOT NULL AND (json_type(data)!='object'
+               OR (type='user' AND json_type(data,'$.text') IS NOT 'text')
                OR (type='assistant' AND (coalesce(json_type(data,'$.content'),'array')!='array'
-                                        OR json_array_length(data,'$.content')>4096))
+                                         OR json_array_length(data,'$.content')>4096)))
             LIMIT 1
         """).fetchone():
             raise UnsupportedHistorySource()
@@ -17475,15 +17616,18 @@ def history_v2_live_membership(args, source, layout, snapshot, stamp, deadline):
             WHERE typeof(j.key)='text' GROUP BY m.native_rowid,j.parent,j.key HAVING count(*)>1 LIMIT 1
         """).fetchone():
             raise UnsupportedHistorySource()
-        if layout["part"] is not None and source.execute("""
+        if layout["part"] is not None and source.execute(f"""
             SELECT 1 FROM eligible_history_message AS m CROSS JOIN session_part AS p ON p.message_id=m.id
-            WHERE typeof(p.data)!='text' OR length(CAST(p.data AS BLOB))>4194304 OR NOT json_valid(p.data)
+            WHERE typeof(p.data)!='text'
+               OR CASE WHEN {HISTORY_V2_SPLIT_BYTES}<={HISTORY_V2_PART_BODY_LIMIT}
+                       THEN NOT json_valid(p.data) ELSE 0 END
             LIMIT 1
         """).fetchone():
             raise UnsupportedHistorySource()
-        if layout["part"] is not None and source.execute("""
+        if layout["part"] is not None and source.execute(f"""
             SELECT 1 FROM eligible_history_message AS m CROSS JOIN session_part AS p ON p.message_id=m.id
-            CROSS JOIN json_tree(p.data) AS j
+            CROSS JOIN json_tree(CASE WHEN {HISTORY_V2_SPLIT_BYTES}<={HISTORY_V2_PART_BODY_LIMIT}
+                                      THEN p.data END) AS j
             WHERE typeof(j.key)='text' GROUP BY m.native_rowid,p.ordinal,j.parent,j.key HAVING count(*)>1 LIMIT 1
         """).fetchone():
             raise UnsupportedHistorySource()
@@ -17502,10 +17646,15 @@ def history_v2_live_membership(args, source, layout, snapshot, stamp, deadline):
                      coalesce(json_extract(body,'$.time.created'),created) AS created,
                      CASE WHEN json_extract(body,'$.type')='text'
                           THEN history_marker_flags(substr(json_extract(body,'$.text'),1,2048)) ELSE 0 END AS flags,
-                     CASE WHEN json_extract(body,'$.type')='tool'
-                          THEN history_call_digest(json_extract(body,'$.id')) END AS call,
-                     json_type(body) IS NOT 'object'
-                       OR coalesce(json_extract(body,'$.type'),'') NOT IN ('tool','text','reasoning')
+                      CASE WHEN body IS NULL THEN history_call_digest(split_call)
+                           WHEN json_extract(body,'$.type')='tool'
+                           THEN history_call_digest(json_extract(body,'$.id')) END AS call,
+                      CASE WHEN body IS NULL THEN
+                        NOT history_part_type(split_type)
+                        OR CASE WHEN split_type='tool' THEN typeof(split_call)!='text' OR split_call=''
+                                ELSE split_call IS NOT NULL END
+                      ELSE json_type(body) IS NOT 'object'
+                        OR NOT history_part_type(json_extract(body,'$.type'))
                        OR coalesce(json_type(body,'$.time'),'object')!='object'
                        OR coalesce(json_type(body,'$.time.created'),'integer')!='integer'
                        OR (storage=0 AND (split_type IS NOT json_extract(body,'$.type')
@@ -17513,9 +17662,9 @@ def history_v2_live_membership(args, source, layout, snapshot, stamp, deadline):
                        OR CASE WHEN json_extract(body,'$.type')='tool' THEN
                            json_type(body,'$.id') IS NOT 'text' OR json_extract(body,'$.id')=''
                            OR json_type(body,'$.name') IS NOT 'text' OR json_extract(body,'$.name')=''
-                           OR coalesce(json_extract(body,'$.state.status'),'') NOT IN
-                               ('completed','error','streaming','running')
-                         ELSE json_type(body,'$.text') IS NOT 'text' END AS invalid
+                            OR NOT history_tool_status(json_extract(body,'$.state.status'))
+                          WHEN json_extract(body,'$.type') IN ('text','reasoning')
+                          THEN json_type(body,'$.text') IS NOT 'text' ELSE 0 END END AS invalid
               FROM native
             ), valid AS (
               SELECT NOT EXISTS(SELECT 1 FROM parts WHERE invalid OR typeof(created)!='integer' OR created<0)
@@ -17576,20 +17725,26 @@ def history_v2_live_membership(args, source, layout, snapshot, stamp, deadline):
 def history_v2_live_page_metrics(source, layout, page, candidates, sessions, values, snapshot, deadline):
     selected = {item["session_id"]: item for item in page if item["session_id"] in candidates}
     for _, _, session, created, _, agent, model, provider_error, parts in (
-            history_v2_native_messages(source, layout, selected)):
+            history_v2_native_messages(source, layout, selected, deadline=deadline)):
         if time.monotonic() >= deadline:
             raise HistorySourceUnavailable()
         item = sessions[session]
         if created <= snapshot:
-            item["provider_error_count"] += int(provider_error)
+            if provider_error is None:
+                item.update(provider_error_count=-1, tool_call_count=-1, tool_error_count=-1)
+            elif item["provider_error_count"] >= 0:
+                item["provider_error_count"] += int(provider_error)
             if agent and agent not in values[session]["agent"]:
                 values[session]["agent"].append(agent)
             if model and model not in values[session]["model"]:
                 values[session]["model"].append(model)
-        for part_time, _, tool, tool_state, _, _, _ in parts:
+        for part_time, call, tool, tool_state, _, _, _ in parts:
             if part_time <= snapshot:
-                item["tool_call_count"] += int(tool is not None)
-                item["tool_error_count"] += int(tool_state == "failed")
+                if call is not None and tool is None:
+                    item.update(tool_call_count=-1, tool_error_count=-1)
+                elif item["tool_call_count"] >= 0:
+                    item["tool_call_count"] += int(tool is not None)
+                    item["tool_error_count"] += int(tool_state == "failed")
     children = Counter(item["parent_session_id"] for item in sessions.values())
     for session, record in selected.items():
         item = sessions[session]
@@ -17599,12 +17754,17 @@ def history_v2_live_page_metrics(source, layout, page, candidates, sessions, val
                                                   "telemetry": record["telemetry"]})
 
 
+def history_available_count(value):
+    return value if value >= 0 else "unavailable"
+
+
 def history_v2_live_metrics(item, values, child_count):
     return {
         "project_digest": item["project_digest"] or "unavailable",
-        "child_count": child_count, "tool_count": item["tool_call_count"],
-        "tool_call_count": item["tool_call_count"], "tool_error_count": item["tool_error_count"],
-        "provider_error_count": item["provider_error_count"], "delegation_count": child_count,
+        "child_count": child_count, "tool_count": history_available_count(item["tool_call_count"]),
+        "tool_call_count": history_available_count(item["tool_call_count"]),
+        "tool_error_count": history_available_count(item["tool_error_count"]),
+        "provider_error_count": history_available_count(item["provider_error_count"]), "delegation_count": child_count,
         "cost_total": "unavailable", "token_total": item["token_total"] if item["token_total"] is not None else "unavailable",
         "model_families": sorted({model_family(value) for value in values["model"]
                                   if model_family(value) != "unavailable"}) or "unavailable",
@@ -17673,9 +17833,10 @@ def history_projected_candidates(args, snapshot, source_index, sessions, values)
                 None, set(), family, cycle_cache, exact_session_id=session_id, with_quality=True)
         metrics = {
             "project_digest": item["project_digest"] or "unavailable",
-            "child_count": item["child_count"], "tool_count": item["tool_call_count"],
-            "tool_call_count": item["tool_call_count"], "tool_error_count": item["tool_error_count"],
-            "provider_error_count": item["provider_error_count"],
+            "child_count": item["child_count"], "tool_count": history_available_count(item["tool_call_count"]),
+            "tool_call_count": history_available_count(item["tool_call_count"]),
+            "tool_error_count": history_available_count(item["tool_error_count"]),
+            "provider_error_count": history_available_count(item["provider_error_count"]),
             "delegation_count": item["delegation_count"], "cost_total": "unavailable",
             "token_total": item["token_total"] if item["token_total"] is not None else "unavailable",
             "model_families": sorted({model_family(value) for value in values[session_id]["model"]
@@ -18517,6 +18678,13 @@ def incident_projection_summary(args, source_index):
         index.execute("CREATE TEMP TABLE disposed_signal (id TEXT PRIMARY KEY) WITHOUT ROWID")
         index.executemany("INSERT INTO disposed_signal VALUES (?)", ((key,) for key in dispositions))
         generation_slots = ",".join("?" for _ in chain_ids)
+        if index.execute(f"""
+            SELECT 1 FROM index_sessions AS s JOIN incident_scope AS scope ON scope.id=s.session_id
+            WHERE s.generation_id IN ({generation_slots}) AND s.tool_error_count<0 LIMIT 1
+        """, chain_ids).fetchone():
+            # A body-free projection cannot establish the absence of signals
+            # hidden in an opaque tool or assistant envelope.
+            raise SourceIndexUnavailable("source_index_unavailable")
         projected = index.execute(f"""
             SELECT EXISTS(
                 SELECT 1 FROM index_rows AS success
@@ -36487,7 +36655,7 @@ def parser():
     history_source_refresh = commands.add_parser("history-source-index-refresh")
     history_source_refresh.add_argument("--database")
     history_source_refresh.add_argument("--state-root")
-    history_source_refresh.set_defaults(func=command_history_source_index_refresh)
+    history_source_refresh.set_defaults(func=command_history_refresh_cli)
     history_source_status = commands.add_parser("history-source-index-status")
     history_source_status.add_argument("--state-root")
     history_source_status.set_defaults(func=command_history_source_index_status)

@@ -1,5 +1,18 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## HISTORY-V2-REFRESH-001 — Rebuild V2 History from a pinned snapshot
+
+Accept current V2 part and tool states, pruned lineage, and opaque oversized
+bodies without retaining raw payloads. Keep the last qualified generation on a
+failed rebuild, accept concurrent WAL appends, and expose typed scheduler
+failures. Defer incremental continuation until durable change detection is
+qualified.
+
+Validate with disposable SQLite snapshots, History and Incident reader
+contracts, scheduler fixtures, and committed-source privacy checks. Deliver
+via a draft PR to `main`; installation and live refresh require separate
+approval.
+
 ## TREE-PROOF-ENROLLMENT-001 — Admit signed tree-proof policies
 
 Add an opt-in Linux route for a consumer to install an independently signed

@@ -112,7 +112,7 @@ consumer enrollment remain independent approval boundaries.
 | Order | Build cycle | Accountable context | Promotion and dependency |
 |---|---|---|---|
 | 1 | `GH-CI-FAST-001` | Distribution | Source delivery verified: [PR #521](https://github.com/Saltiola7/dotfiles-ai/pull/521) merged at `e86dc056fbecbd1feb85cd42ca887998b414be1b`. Cycle Record completion requires separate receipt approval. |
-| 2 | `HISTORY-V2-REFRESH-001` | Lifecycle, with Distribution owning the refresh wrapper | Elevated source draft, ready for exact preflight. Qualify the restart-free SQLite snapshot and incremental recovery implementation with disposable fixtures. |
+| 2 | `HISTORY-V2-REFRESH-001` | Lifecycle, with Distribution owning the refresh wrapper | Elevated source draft. Ship snapshot rebuild reliability with disposable-fixture validation. Incremental continuation follows separately after durable change detection is qualified (`INT-134`). |
 | 3 | `TREE-PROOF-SIGNED-CATALOG-001` | Lifecycle, with independent trust and verifier owners | After Slice 2 delivers. Critical. Captured until a deletion- and rollback-resistant independent freshness and recovery authority is selected. |
 
 **Text Equivalent.** One primary owns the three serial source slices. CI has
@@ -120,6 +120,12 @@ merged; History may proceed to preflight. The catalog remains captured. CI work
 does not authorize a Dagger migration, hosted protection edits,
 runtime activation, or changes to `INT-103` routing, agents, models, providers,
 or permissions. Adapter qualification remains a separately isolated operation.
+
+For the next Discovery review, track the adapter's managed `package.json`
+under OpenCode control-plane ownership. It uses name
+`dotfiles-ai-opencode-runtime-adapter`, module type, and export `./index.ts`,
+matching the idle-hold package pattern. Package loading needs separate host
+verification; this is neither History nor signed-catalog implementation.
 
 The [new hosted test attempt](https://github.com/Saltiola7/dotfiles-ai/actions/runs/51261457456)
 reconciled 10,451 collected tests. Attempt 1 took 12m49s from run creation to

@@ -17,7 +17,9 @@ LOCK = DIRECTORY / "run.lock"
 FIELDS = ("schema_version", "state", "failure_class", "consecutive_failures", "started_at",
           "finished_at", "duration_seconds", "snapshot_age_seconds", "snapshot_size_bytes")
 STATES = {"never_run", "running", "succeeded", "failed", "timed_out"}
-FAILURES = {"timeout", "source_unavailable", "refresh_failed", "status_invalid"}
+REFRESH_FAILURES = {65: "unsupported_history_source", 73: "storage_limit", 74: "source_changed",
+                    75: "source_unavailable", 76: "timeout"}
+FAILURES = {"refresh_failed", "status_invalid", *REFRESH_FAILURES.values()}
 
 
 def never_run():
@@ -124,8 +126,8 @@ def run(timeout: int, command: list[str] | None = None) -> int:
                      "duration_seconds": duration_seconds, "consecutive_failures": 0}
             event = "succeeded"
         else:
-            failure = "timeout" if timed_out else "refresh_failed"
-            final = {**running, "state": "timed_out" if timed_out else "failed", "failure_class": failure,
+            failure = "timeout" if timed_out else REFRESH_FAILURES.get(result, "refresh_failed")
+            final = {**running, "state": "timed_out" if failure == "timeout" else "failed", "failure_class": failure,
                      "finished_at": finished, "duration_seconds": duration_seconds,
                      "consecutive_failures": previous["consecutive_failures"] + 1}
             event = failure

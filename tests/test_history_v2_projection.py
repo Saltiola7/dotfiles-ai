@@ -8,6 +8,7 @@ import subprocess
 import sys
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -91,6 +92,206 @@ def test_v2_detail_works_without_an_index(v2_source, tmp_path):
     assert result.returncode == 0, result.stderr
     assert result.stdout
     assert not (state / "reviews/history-source-index.sqlite3").exists()
+
+
+@pytest.mark.parametrize("kind", ["step-start", "step-finish", "patch", "file", "subtask",
+                                   "snapshot", "compaction", "retry"])
+def test_v2_non_tool_parts_have_no_text_or_tool_evidence(core, kind):
+    assert core["history_v2_part"]({"type": kind}, time=42) == (42, None, None, None, None, 0)
+
+
+@pytest.mark.parametrize("status", ["pending", "cancelled"])
+def test_v2_unfinished_tool_is_not_a_failure(core, status):
+    payload = {"type": "tool", "id": "call", "name": "read", "state": {"status": status}}
+    assert core["history_v2_part"](payload, native_type="tool", native_call="call", time=42) == (
+        42, "call", "read", "other", None, 0)
+
+
+def test_v2_pruned_parent_does_not_break_family_privacy(core, v2_source):
+    with closing(sqlite3.connect(v2_source)) as connection, connection:
+        connection.executescript("""
+            INSERT INTO session_v2 VALUES
+                ('ses_one','ses_pruned',NULL,NULL,1),
+                ('ses_two','ses_pruned',NULL,NULL,2),
+                ('ses_copy',NULL,'ses_one',NULL,3),
+                ('ses_other',NULL,'ses_pruned_fork',NULL,4);
+        """)
+        layout = core["history_v2_layout"](connection)
+        family = core["history_v2_privacy_family"](connection, layout, {"ses_one"}, float("inf"))
+        assert family == {"ses_one", "ses_two", "ses_copy", "ses_pruned"}
+        assert core["history_v2_privacy_family"](
+            connection, layout, {"ses_other"}, float("inf")) == {"ses_other"}
+
+
+def test_v2_oversized_split_part_is_projected_without_supplied_body(core, v2_source, tmp_path):
+    with closing(sqlite3.connect(v2_source)) as connection, connection:
+        connection.executescript("""
+            CREATE TABLE session_part(
+                message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT,
+                call_id TEXT, time_created INTEGER, data TEXT
+            );
+            INSERT INTO session_v2 VALUES ('ses_fixture',NULL,NULL,'builder-openai',1784073600000);
+            INSERT INTO session_message VALUES ('msg_fixture','ses_fixture','assistant',0,1784073600000,'{}');
+        """)
+        secret = "PRIVATE_BODY_SENTINEL" * 220_000
+        body = json.dumps({"type": "file", "url": secret})
+        assert len(body) > 4 * 1024 * 1024
+        connection.execute("INSERT INTO session_part VALUES (?,?,0,'file',NULL,1784073600000,?)",
+                           ("msg_fixture", "ses_fixture", body))
+        layout = core["history_v2_layout"](connection)
+        core["history_v2_validate_message_metadata"](connection, layout)
+        rows = list(core["history_v2_native_messages"](connection, layout))
+    assert len(rows) == 1
+    assert rows[0][-1][0][:6] == (1784073600000, None, None, None, None, 0)
+    assert "PRIVATE_BODY_SENTINEL" not in repr(rows)
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, capture_output=True)
+    report = subprocess.run(
+        [sys.executable, str(HELPER), "review-history", "--database", str(v2_source),
+         "--state-root", str(tmp_path / "state")],
+        cwd=tmp_path, capture_output=True, text=True, timeout=30,
+    )
+    assert report.returncode == 0, report.stderr
+    assert "PRIVATE_BODY_SENTINEL" not in report.stdout
+    assert json.loads(report.stdout)["session_ids"] == ["ses_fixture"]
+
+
+def test_v2_projection_read_accepts_wal_append_and_refuses_database_replacement(
+        core, v2_source, tmp_path, capsys):
+    args = SimpleNamespace(database=str(v2_source), state_root=str(tmp_path / "state"))
+    with closing(sqlite3.connect(v2_source)) as writer:
+        assert writer.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        with writer:
+            writer.execute("INSERT INTO session_v2 VALUES ('ses_old',NULL,NULL,NULL,1)")
+            writer.execute("INSERT INTO session_message VALUES ('msg_old','ses_old','user',0,1,'{\"text\":\"DBSCTR\"}')")
+        core["command_history_source_index_refresh"](args)
+        assert json.loads(capsys.readouterr().out)["state"] == "ready"
+        admitted = core["require_history_source_index"](args)
+        with writer:
+            writer.execute("INSERT INTO session_message VALUES ('msg_new','ses_old','user',1,2,'{\"text\":\"new\"}')")
+        core["require_unchanged_history_source"](args, admitted)
+        with writer:
+            writer.execute("UPDATE session_v2 SET parent_id='ses_pruned' WHERE id='ses_old'")
+        with pytest.raises(core["SourceIndexUnavailable"]):
+            core["require_unchanged_history_source"](args, admitted)
+    renamed = tmp_path / "old-source.sqlite"
+    v2_source.rename(renamed)
+    v2_source.write_bytes(renamed.read_bytes())
+    with pytest.raises(core["SourceIndexUnavailable"]):
+        core["require_unchanged_history_source"](args, admitted)
+
+
+def test_v2_oversized_message_refresh_preserves_body_free_partial_evidence(core, v2_source, tmp_path, capsys):
+    with closing(sqlite3.connect(v2_source)) as source, source:
+        source.execute("INSERT INTO session_v2 VALUES ('ses_fixture',NULL,NULL,'builder-openai',1784073600000)")
+        source.execute("INSERT INTO session_message VALUES ('msg_big','ses_fixture','assistant',0,1784073600000,?)",
+                       (json.dumps({"content": [{"type": "file", "url": "PRIVATE_BODY_SENTINEL" * 900_000}]}),))
+    state = tmp_path / "state"
+    args = SimpleNamespace(database=str(v2_source), state_root=str(state))
+    core["command_history_source_index_refresh"](args)
+    assert json.loads(capsys.readouterr().out)["state"] == "ready"
+    path = state / "reviews/history-source-index.sqlite3"
+    with closing(sqlite3.connect(path)) as projection:
+        assert projection.execute(
+            "SELECT tool_call_count,tool_error_count,provider_error_count FROM index_sessions").fetchone() == (-1, -1, -1)
+    assert b"PRIVATE_BODY_SENTINEL" not in path.read_bytes()
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, capture_output=True)
+    report = subprocess.run(
+        [sys.executable, str(HELPER), "review-history", "--database", str(v2_source),
+         "--state-root", str(tmp_path / "live-state")],
+        cwd=tmp_path, capture_output=True, text=True, timeout=30,
+    )
+    assert report.returncode == 0, report.stderr
+    assert "PRIVATE_BODY_SENTINEL" not in report.stdout
+    assert json.loads(report.stdout)["session_ids"] == ["ses_fixture"]
+    refused = subprocess.run(
+        [sys.executable, str(HELPER), "incident-scan", "--summary-only", "--database", str(v2_source),
+         "--state-root", str(state)],
+        cwd=tmp_path, capture_output=True, text=True, timeout=30,
+    )
+    assert (refused.returncode, refused.stdout, refused.stderr) == (75, "", "source_index_unavailable\n")
+
+
+def test_v2_activation_accepts_append_during_its_read_transaction(
+        core, v2_source, tmp_path, monkeypatch, capsys):
+    args = SimpleNamespace(database=str(v2_source), state_root=str(tmp_path / "state"))
+    baseline_digest = core["history_v2_privacy_digest"]
+    observations = []
+    with closing(sqlite3.connect(v2_source)) as writer:
+        assert writer.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        with writer:
+            writer.execute("INSERT INTO session_v2 VALUES ('ses_old',NULL,NULL,NULL,1)")
+            writer.execute("INSERT INTO session_message VALUES ('msg_old','ses_old','user',0,1,'{\"text\":\"DBSCTR\"}')")
+
+        def append_during_activation(*values):
+            observations.append(True)
+            if len(observations) == 2:
+                with writer:
+                    writer.execute("INSERT INTO session_message VALUES "
+                                   "('msg_new','ses_old','user',1,2,'{\"text\":\"new\"}')")
+            return baseline_digest(*values)
+
+        monkeypatch.setitem(core["command_history_source_index_refresh"].__globals__,
+                            "history_v2_privacy_digest", append_during_activation)
+        core["command_history_source_index_refresh"](args)
+    assert len(observations) == 2
+    assert json.loads(capsys.readouterr().out)["state"] == "ready"
+    with closing(sqlite3.connect(Path(args.state_root) / "reviews/history-source-index.sqlite3")) as index:
+        assert index.execute(
+            "SELECT covered_message_ceiling FROM index_generations WHERE state='ready'").fetchone() == (1,)
+
+
+def test_v2_activation_keeps_last_generation_when_lineage_changes(
+        core, v2_source, tmp_path, monkeypatch, capsys):
+    state = tmp_path / "state"
+    args = SimpleNamespace(database=str(v2_source), state_root=str(state))
+    refresh = core["command_history_source_index_refresh"]
+    stamp = core["history_v2_snapshot_stamp"]
+    source_checks = 0
+    with closing(sqlite3.connect(v2_source)) as writer:
+        assert writer.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        with writer:
+            writer.execute("INSERT INTO session_v2 VALUES ('ses_main',NULL,NULL,'builder-openai',1784073600000)")
+        refresh(args)
+        assert json.loads(capsys.readouterr().out)["state"] == "ready"
+        sidecar = state / "reviews/history-source-index.sqlite3"
+
+        def active_generation():
+            with closing(sqlite3.connect(sidecar)) as index:
+                return index.execute("SELECT generation_id FROM active_generation").fetchone()[0]
+
+        previous = active_generation()
+
+        def change_before_activation(database, *, identity_only=False):
+            nonlocal source_checks
+            source_checks += 1
+            if source_checks == 2:
+                with writer:
+                    writer.execute("UPDATE session_v2 SET parent_id='ses_pruned' WHERE id='ses_main'")
+            return stamp(database, identity_only=identity_only)
+
+        with monkeypatch.context() as scoped:
+            scoped.setitem(refresh.__globals__, "history_v2_snapshot_stamp", change_before_activation)
+            with pytest.raises(core["HistoryRefreshFailure"], match="source_changed"):
+                refresh(args)
+        assert capsys.readouterr() == ("", "")
+        assert active_generation() == previous
+        with closing(sqlite3.connect(sidecar)) as index:
+            assert index.execute("SELECT state FROM index_generations").fetchall() == [("ready",)]
+        refresh(args)
+        assert json.loads(capsys.readouterr().out)["state"] == "ready"
+        assert active_generation() != previous
+
+
+def test_refresh_cli_emits_closed_failure_and_hides_private_details(core, monkeypatch, capsys):
+    def unavailable(_args):
+        raise core["HistorySourceUnavailable"]("PRIVATE_BODY_SENTINEL")
+
+    monkeypatch.setitem(core["command_history_refresh_cli"].__globals__,
+                        "command_history_source_index_refresh", unavailable)
+    with pytest.raises(SystemExit) as failure:
+        core["command_history_refresh_cli"](None)
+    assert failure.value.code == 75
+    assert capsys.readouterr() == ("", "history_projection_refresh=source_unavailable\n")
 
 
 def test_v2_live_pages_and_lineage_match_in_linked_checkout(v2_source, tmp_path):
