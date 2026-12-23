@@ -531,6 +531,7 @@ def staged(monkeypatch):
             calls, node = [], self
             while node.made_by is not None:
                 calls.append(node.made_by)
+                assert node.parent is not None, "a chained call must retain the container it received"
                 node = node.parent
             return calls[::-1]
 

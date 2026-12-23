@@ -1,13 +1,13 @@
 # Dagger-only CI cutover
 
-Parity Discovery reviewed against `main` at `b2ce06d0`.
+Parity Discovery amended 2026-12-23 against `main` at `1ffc0a81` (#521, #524).
 **2 of 6 delivered.** [Executor bootstrap](../../specs/dotfiles_ai_distribution/features/ci-executor-bootstrap.md)
 landed in #485 and [Foundation](../../specs/continuous_validation/features/dagger-ci-cutover.md#foundation)
 landed in #500 (`145dc5fc`), with its post-delivery receipt verified.
 [Parity](../../specs/continuous_validation/features/dagger-ci-cutover.md#parity)
-has an existing Build. Preserve its accepted scope, original plan and
-evidence. Reconcile this amendment before changing that scope. Hosted CI
-continues to decide whether a PR may merge.
+has an active Build (`DAGGER-CI-CUTOVER-003`) reconciling the post-#521/#524
+CI baseline, shadow-telemetry retirement and storage/user-namespace rules.
+Hosted CI continues to decide whether a PR may merge.
 
 ## Mandate
 
@@ -18,11 +18,13 @@ Actions keeps only the roles named in INT-003. Validation is local-first with
 reuse: checks run when a commit is made, their receipts are stored, and the
 results are published to the forge (INT-004, INT-005).
 
-Pilot Dagger as advisory. Keep all five Actions checks and their producer
-required throughout. After parity, qualification of issue #453, rollback
-rehearsal and owner approval, each check independently verifies its part of
-the current decision and runs missing work or blocks. Preserve the cold
-hosted path. No protection edits (INT-017, INT-024). This Initiative covers
+Pilot Dagger as advisory; hosted shadow comparison (`validation-shadow.yml`)
+and shadow telemetry are retired. Keep the single required Actions check
+`test (3.14)` and its producer required throughout (#524). After parity,
+qualification of issue #453, rollback rehearsal and owner approval, that
+thin-wrapper gate independently verifies the current decision and runs missing
+work or fails closed, with an instant cold-hosted rollback toggle. No further
+protection edits are required (INT-014, INT-017, INT-024). This Initiative covers
 Dotfiles AI; keep repository-specific selection, actors and producer bindings
 in configuration for later adoption elsewhere (INT-018, INT-023).
 
@@ -63,7 +65,7 @@ Related Initiatives, deliberately not duplicated:
 |---|---|---|
 | INT-001 | requirement | One repository-native Dagger module owns CI test execution and check definitions. The existing suite remains only as specified in INT-014. |
 | INT-002 | decision | The primary executor is the workstation VM: native ARM64 Linux, Podman, and UBI 10 pinned by digest through the Dagger lockfile. |
-| INT-003 | decision | Actions owns the five required verifiers, trigger/report bridges, Semgrep and CodeQL, Dagger x86 nightly, fallback and cold comparison. |
+| INT-003 | decision | Actions owns the required `test (3.14)` verifier, trigger/report bridges, Semgrep and CodeQL, Dagger x86 nightly, fallback and cold comparison. |
 | INT-004 | decision | Admit affected checks immediately on local commit. Poll for PRs, reuse valid results, execute outstanding obligations and publish on the exact candidate. |
 | INT-005 | requirement | Issue #453: prove unchanged per-check inputs, including relevant base, dependencies, definitions, platform and pins. Recompute the complete decision for each candidate. |
 | INT-006 | decision | Require the affected suite and a green full suite on the exact current base. Run nightly and share one on-demand full run for waiting PRs on an unqualified base. A red nightly blocks merging. |
@@ -74,7 +76,7 @@ Related Initiatives, deliberately not duplicated:
 | INT-011 | decision | One rule per forge: a status counts only if the registered CI identity created it on the exact commit. GitHub uses a GitHub App where the repository owner permits it, otherwise a credential the repository admin issues. Forgejo uses a dedicated machine account with a scoped token. |
 | INT-012 | decision | The publisher is hand-written standard-library Python, timer-driven, running under the CI identity. No workflow orchestrator is introduced. |
 | INT-013 | requirement | Coalesce equivalent requests under one execution owner. New work never interrupts an in-progress run. Settle uncertainty before retrying. |
-| INT-014 | decision | Preserve all five required checks and their producer. Qualify whole-wave and selective reuse together against cold execution. Rehearse hosted rollback before enabling reuse. |
+| INT-014 | decision | Preserve the required `test (3.14)` check and its producer. Qualify whole-wave and selective reuse together against cold execution, with an instant cold-hosted rollback toggle. |
 | INT-015 | decision | Provisioning is authorized for end-to-end delivery (owner, 2026-12-09). Each external or irreversible action is confirmed with the owner when it happens. |
 | INT-016 | decision | Prove at least 40 GiB growth and initial free space once. Account for existing use within a 25 GiB CI budget, protect an 8 GiB free-space floor and allow stop under pressure. |
 | INT-017 | decision | Cutover changes eligible execution placement under `linux-ci-cutover` INT-001. Hosted enforcement and independently required hosted work remain. |
@@ -82,17 +84,17 @@ Related Initiatives, deliberately not duplicated:
 | INT-019 | constraint | Dagger native checks exist in the pinned 0.21.10 (`dagger check` since v0.19.7). The pin changes only through the requalification the continuous validation Profile requires. |
 | INT-020 | risk | Nested-capability parity gaps: bubblewrap user namespaces, a systemd boot, or sockets may fail in Dagger even with privileges. Mitigation: a capability census and privileged execution in the foundation slice, and an explicit exception list before the cutover. |
 | INT-021 | risk | A status-writing credential lives on the executor. Mitigation: a dedicated CI identity with the narrowest scope, a separate operating-system identity, and the fact that only identities with write access can create statuses. |
-| INT-022 | risk | Give interactive work priority. Require allocated bytes, bounded peaks, 16 GiB engine GC, 25 GiB total, 8 GiB free and one expensive execution. |
+| INT-022 | risk | Give interactive work priority. Require allocated bytes, bounded peaks, 16 GiB engine GC, 25 GiB total and 8 GiB free on persistent storage, a separate 512 MiB runtime-tmpfs floor (`XDG_RUNTIME_DIR`), and one expensive execution. |
 | INT-023 | constraint | A team repository's CI identity needs its repository administrator. Deferred to that repository's adoption. |
 | INT-024 | constraint | The owner reconfirms live requirements, producer bindings and native protections before the cutover slice. |
 | INT-025 | requirement | Supply validated snapshot identity and tracked inventory to shards and publication checks; reconcile partition, collection, execution and attempt coverage. |
 | INT-026 | decision | A dedicated CI user owns the engine and receipts. Isolate the publisher credential from test code. Rootful fallback requires a demonstrated rootless parity gap and separate approval. |
 | INT-027 | requirement | Qualify managed SDK delivery, generated Quadlets, pinned engine, private socket, CI-only last-success evidence, no-op reapply, verified stop and restart with lingering. |
 | INT-028 | decision | Expand proven affected coverage in the existing map. Use broad validation for uncertain coverage or selection misses. |
-| INT-029 | requirement | Measure progress toward publication-only PRs with private per-check telemetry and sanitized aggregates. |
+| INT-029 | requirement | Retire shadow-workflow telemetry; measure Dagger check/reuse/resource receipts and cycle-performance baselines with sanitized aggregates. |
 | INT-030 | requirement | Qualify the exact candidate on its actual predecessor with current claim or ticket, check plan, producer and attempt evidence. |
 | INT-031 | decision | Use hosted Dagger for forks, other actors and owner PRs without usable local execution. Require settled ownership and trusted publication. |
-| INT-032 | requirement | Preserve or explicitly supersede every hosted trigger, coverage obligation and authority in the workflow inventory. |
+| INT-032 | requirement | Mirror the latest hosted CI inventory in Dagger: single Python 3.14 suite (#524), publication/isolation checks, RHEL UBI 10 smoke, remote/desktop systemd smokes and dependency-lane audit. |
 | INT-033 | decision | Deliver one slice at a time. Prepare independent inputs early, reconcile each join in one checkout and verify inclusion on `main` before the next Build. |
 | INT-034 | decision | A staged source carries no Git metadata; the manifest records what is committed. Tests read that record through one shared inventory or skip as a named gap when they need repository history. |
 
@@ -210,9 +212,10 @@ the cutover. Retiring the hosted reference is a later owner decision.
 2. **Share execution.** A commit, PR poll and another session requesting the
    same candidate, check, inputs and lane observe one owner. Queue different
    work. Separate committed CI from edit supersession in the runner and
-   remove supersession cancellation from `test.yml` and `validation-shadow.yml`
-   when adapting those workflows. Explicit stops and bounded failures remain
-   observable. A late result belongs only to its original run.
+   remove supersession cancellation from `test.yml` when adapting that
+   workflow (`validation-shadow.yml` retired in #521). Explicit stops and
+   bounded failures remain observable. A late result belongs only to its
+   original run.
 3. **Qualify the base.** Keep the blocking full nightly. If PRs need a base
    without a qualifying result, join or enqueue one full run for that exact
    base and plan. A red nightly blocks until a subsequent qualifying full
@@ -244,21 +247,24 @@ the cutover. Retiring the hosted reference is a later owner decision.
 
 ## Workflow coverage and telemetry
 
-Inventory at `0ef38004`; refresh against each delivery base. Foundation maps
-each obligation to a native check or named hosted role. Parity compares actual
+Inventory refreshed at `1ffc0a81` (#521, #524). Foundation mapped the core
+4-partition module and `contracts`. Parity mirrors every remaining active
+hosted CI obligation in Dagger on CPython `3.14` and compares actual
 collection, execution and outcomes, including skips, on the same tested tree.
 
 | Existing source | Required coverage or role |
 |---|---|
-| `test.yml` | Python 3.14 PR/main baseline; retain weekly/manual 3.12–3.15 compatibility. Four shards, aggregate, publication, instruction, isolation and installed-tool checks. Keep the SDK interpreter separate from workload interpreters. |
-| `validation-shadow.yml` | PR or manual affected selection; completed `test` run or manual comparison. Preserve bounded partial results. Incomplete work never counts as success. |
-| `rhel-remote-user.yml`, `remote-opencode-service.yml` | Path-triggered and manual UBI user/install coverage and real systemd boot, lingering and restart. Rendering alone cannot qualify boot. |
-| `dependency-lane-audit.yml` | Preserve advisory duplicate-pin reporting on relevant `main` pushes and manual dispatch. |
-| Semgrep, CodeQL default setup | Retain hosted analyzers and independent verification. Preserve Semgrep PR, filtered push, daily and manual triggers; reconfirm live CodeQL configuration. |
-| `dbsctr-integration.yml` | Preserve manual, scheduled and completed `test`/CodeQL/Semgrep triggers. Enroll and qualify the single coordinator before transferring any writer role. |
+| `test.yml` | Single CPython `3.14` PR, weekly and manual suite (#524 superseded 3.12/3.13/3.15 and removed duplicate `push: [main]` runs). Hosted runs `shard 0` early publication/instructions and `shards 1..15` LPT workers into the single required `test (3.14)` check. Dagger mirrors the identical collected test union across `contracts`, `shard-0..3`, `aggregate` and `full`, keeping the SDK interpreter separate from workload `3.14`. |
+| `validation-shadow.yml` | Retired and removed in #521. Shadow-workflow comparison and shadow telemetry are out of scope; affected selection runs directly through Dagger and the runner. |
+| `rhel-remote-user.yml` | Path-triggered and manual UBI 10 user/install smoke on `uv`-managed Python `3.14` (`test_codex_runtime_state.py`, `rhel_target_smoke.sh`, `test_rhel_target.py`, `test_remote_user_environment.py`, `test_remote_agent_hold.py`, `test_remote_agent_watchdog.py`). Mirror as a native Dagger check (`rhel-smoke`). |
+| `remote-opencode-service.yml` | Path-triggered and manual real systemd `/sbin/init` boot, lingering user manager and container restart across `remote` and `desktop` profiles (`tests/remote_opencode_systemd/boot-smoke.sh`). Qualify in Dagger or record an evidenced rootless-vs-privileged boundary for owner review; rendering alone cannot qualify boot. |
+| `dependency-lane-audit.yml` | Advisory duplicate-pin reporting (`unittest discover -s .github/ci` and `.github/ci/audit-dependency-lanes.py` on `main` pushes and manual dispatch). Mirror as a native Dagger check (`dependency-audit`). |
+| Semgrep, CodeQL default setup | Retain hosted analyzers and independent verification. Preserve Semgrep `push: [main]`, daily and manual triggers (#521) and dynamic CodeQL PR/`main` analysis. |
+| `dbsctr-integration.yml` | Preserve manual `workflow_dispatch` while `DBSCTR_COORDINATOR_ENABLED` is disabled (#524). Enroll and qualify the single coordinator before transferring any writer role. |
 
-Reuse [runner telemetry](../../specs/continuous_validation/README.md#telemetry-and-validation)
-and hosted comparison inputs. Preserve the #466 Unix OTLP endpoint translation.
+Retire shadow-workflow telemetry. Reuse [runner telemetry](../../specs/continuous_validation/README.md#telemetry-and-validation),
+Dagger execution/reuse receipts and `dbsctrctl cycle-performance` baselines.
+Preserve the #466 Unix OTLP endpoint translation.
 Measure commit-to-feedback, PR-to-qualified and PR-to-merge time; split queue,
 snapshot, selection, setup, engine start, execution, verification and publication.
 Record selected, executed, reused and invalidated checks with reasons; distinguish
@@ -271,20 +277,20 @@ platform and concurrency; label differences. Give period, counts, outcomes,
 median, p95 and missing measurements. Use bounded private records and sanitized
 aggregates. Telemetry neither qualifies a check nor authorizes skipping it.
 
-### Hosted baseline, 2026-12-07 through 2026-12-12 UTC
+### Hosted baseline, refreshed through 2026-12-23 UTC
 
-| GitHub Actions PR workflow | Completed runs sampled | Outcomes | Creation to last update, seconds |
-|---|---:|---|---|
-| `test.yml` | 20 | 17 successful, 2 failed, 1 startup failure | Successful only: median 1,270; p95 1,449 |
-| `validation-shadow.yml` | 20 | 20 failed | All: median 730; p95 733 |
+| GitHub Actions PR workflow | Sample / revision | Outcomes | Observed elapsed time |
+|---|---|---|---|
+| `test.yml` (pre-#521 4-shard baseline) | 20 completed PR runs (Dec 7–12) | 17 successful, 2 failed, 1 startup failure | Successful median 1,270 s (21m 10s); p95 1,449 s |
+| `test.yml` (post-#521 12-worker LPT baseline) | PR #523 run `51398030687` | Complete `0..12` reconciliation | Critical-path wall 749 s (12m 29s); max worker JUnit sum 603.6 s (`10,498` tests) |
+| `validation-shadow.yml` (retired in #521) | 20 completed PR runs (Dec 7–12) | 20 failed (`budget_exhausted`) | Median 730 s; retired in favor of direct Dagger checks |
 
-**Text Equivalent:** The latest 20 completed PR runs per workflow at review
-are separate samples, not paired timings. Successful hosted tests took a
-median 21m 10s; affected runs failed after a median 12m 10s. GitHub run
-timestamps approximate elapsed time; nearest-rank p95 is sensitive to small
-samples. Three inspected affected artifacts selected broad coverage and
-exhausted the full-check budget. The map covered only two components. This
-motivates measuring selection; it establishes no Dagger speedup.
+**Text Equivalent:** The initial 20-run sample took a median 21m 10s on 4 hosted
+shards while the advisory shadow workflow timed out at 12m 10s and was retired
+in #521. Rebalanced hosted workers measured 12m 29s on #523 (`10,498` tests)
+and were further consolidated to 15 LPT workers under the single `test (3.14)`
+required check in #524. These figures establish the hosted reference baseline,
+not a Dagger speedup claim.
 
 ## Fallback and rollback
 
@@ -317,12 +323,11 @@ motivates measuring selection; it establishes no Dagger speedup.
    and relevant base moves, wrong candidate/parents, stale attempt, incomplete
    checks, duplicate demand, failed publication and unsettled takeover. Verify
    one fresh complete decision and no duplicate execution or writer.
-5. `dagger-ci-cutover`: reconcile scheduled run `50874540250`, attempt 1 at
-   `d5ed4508`, before switching. Inspect the first worker diagnostics for all
-   3.12 partitions and 3.13 partition 2. Verify the shared matrix result at
-   lane reconciliation and require passing affected workers and summaries.
-   Keep advisory failures distinct. Prove a protected current-base merge
-   with all five Actions checks, tested rollback and matched measurements.
+5. `dagger-ci-cutover`: prove a protected current-base merge under the single
+   required `test (3.14)` thin-wrapper verifier, rehearse the instant
+   cold-hosted rollback toggle (`CI_DAGGER_CUTOVER_DISABLED=true`) restoring
+   full hosted execution under the same `test (3.14)` context, then reapply and
+   verify Dagger evidence consumption and matched cycle-performance records.
 
 ## Engineering Profile overrides
 
@@ -347,12 +352,12 @@ Facts verified in Discovery:
   bubblewrap and libseccomp; the workflow pins chezmoi for x86_64 only.
 - The Forgejo half of local status publication exists as modules; its feature
   document still marks automatic integration blocked.
-- GitHub reported `test (3.14)` and `Full suite (3.14, partition N)` for
-  N = 0–3 on protected `main`, all bound to GitHub Actions app `15368`.
-  At #485 the owner read showed strict base, admin enforcement, conversation
-  resolution and a PR with zero approvals required. Reconfirm all live
-  settings, bypass policy, producers and analyzers at G. Repository coordinator
-  configuration is disabled at the review base.
+- At #485 GitHub reported `test (3.14)` and `Full suite (3.14, partition N)`
+  for N = 0–3 on protected `main`; #524 consolidated `main` to CPython `3.14`
+  only and the single required status check `test (3.14)` bound to GitHub
+  Actions app `15368`, while #521 retired `validation-shadow.yml`. Reconfirm
+  all live settings, bypass policy, producers and analyzers at G. Repository
+  coordinator configuration is disabled at the review base.
 
 Separate accounts prevent accidental credential sharing. Isolation from
 privileged test code needs independent proof under INT-009 before cutover.
@@ -383,12 +388,12 @@ hardening and the comparison record before the owner transition.
 ```mermaid
 flowchart LR
     accTitle: Dagger-only CI authority and trust boundaries
-    accDescr: The registered publisher supplies local or fallback evidence. Five required Actions checks verify it independently. Only the separate coordinator holds the merge credential.
+    accDescr: The registered publisher supplies local or fallback evidence. The required test 3.14 Actions check verifies it independently with instant cold-hosted rollback. Only the separate coordinator holds the merge credential.
     DEV[Developer commits on the VM] --> CI[CI user: Dagger engine, runner, receipts]
     PR[Pull request on the forge] -->|polled| PUB[CI publisher]
     CI -->|receipts| PUB
-    PUB -->|registered CI identity| ST[Status on the exact commit]
-    ST --> VERIFY[Five required Actions checks]
+    PUB -->|registered CI identity| ST[Status and proof on the exact commit]
+    ST --> VERIFY["Required Actions verifier: test (3.14)"]
     VERIFY --> PROT[Branch protection]
     ST --> COORD[Integration coordinator, separate OS identity]
     COORD -->|verified merge reservation| PROT
@@ -396,7 +401,7 @@ flowchart LR
     HOST -->|evidence for verification| PUB
     X86[Hosted Dagger x86 nightly] --> REFOUT[Performance comparison]
     AN[Semgrep and CodeQL] --> PROT
-    REF[Existing hosted CI after cutover] --> REFOUT
+    REF[Cold hosted execution toggle] --> VERIFY
     PROT --> MERGE[Merge]
 ```
 
@@ -405,8 +410,9 @@ the runner, receipts and the publisher inside one isolation boundary. The CI
 publisher polls PRs and verifies local or hosted fallback evidence before
 publishing on the exact commit. Test code has neither credential. The separate
 coordinator inside the same boundary checks the decision and native guards and
-alone holds the merge credential. GitHub retains the five independent
-verifiers, analyzers, advisory x86 nightly and cold comparison after cutover.
+alone holds the merge credential. GitHub retains the single required
+`test (3.14)` independent verifier (with instant cold-hosted fallback/rollback),
+analyzers and advisory x86 nightly after cutover.
 
 ```mermaid
 sequenceDiagram

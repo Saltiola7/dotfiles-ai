@@ -27,6 +27,7 @@ DAGGER = {"dagger": {"engine": "unix:///fixture.sock", "image": "fixture-pinned-
 @pytest.fixture
 def adapter():
     spec = importlib.util.spec_from_file_location("dotfiles_shadow_adapter", SOURCE)
+    assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -76,6 +77,82 @@ def snapshot(tmp_path):
     return _repository(tmp_path)
 
 
+def _action_cli(*args, request, expected=0):
+    payload = request if isinstance(request, bytes) else json.dumps(request).encode()
+    result = subprocess.run([sys.executable, "-IB", str(SOURCE), *args], input=payload,
+                            capture_output=True, timeout=15)
+    assert result.returncode == expected and not result.stderr
+    return json.loads(result.stdout)
+
+
+def test_action_cli_describes_the_runner_manifest(adapter):
+    config = {"dagger": {"uv_version": "0.9.2"}}
+    assert _action_cli("describe", request={"schema_version": 1, "config": config}) == adapter.describe(config)
+
+
+def test_action_cli_selects_committed_dependencies(snapshot):
+    root, base = snapshot
+    request = {"schema_version": 1, "config": {}, "snapshot": str(root), "base": base,
+               "trigger": "commit", "changed_paths": ["private_dot_config/dotfiles-ai/continuous_validation/runner.py"]}
+    assert _action_cli("select", request=request) == {
+        "schema_version": 1, "basis": "affected", "complete": False, "reason": "affected_by_changed_paths",
+        "checks": ["dotfiles.adapter", "dotfiles.portable"],
+    }
+
+
+def test_action_cli_execute_preserves_selection_and_missing_runtime(adapter, snapshot, tmp_path):
+    root, base = snapshot
+    log = tmp_path / "check.log"
+    request = {"schema_version": 1, "config": {}, "snapshot": str(root), "base": base,
+               "trigger": "commit", "log_path": str(log)}
+    for identity, reason in (("dotfiles.syntax", "selection_mismatch"),
+                             ("dotfiles.portable", "dagger_runtime_unconfigured")):
+        value = _action_cli("execute", request={**request, "check": _check(adapter, identity)})
+        assert value == adapter._result(identity, "unavailable", reason)
+    assert not log.exists()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux native syntax lane")
+def test_action_cli_execute_keeps_syntax_details_in_private_log(adapter, snapshot, tmp_path):
+    root, base = snapshot
+    (root / "broken.py").write_text("def broken(:\n")
+    _git(root, "add", "broken.py")
+    _git(root, "commit", "-q", "-m", "syntax fixture")
+    log = tmp_path / "syntax.log"
+    request = {"schema_version": 1, "config": {}, "snapshot": str(root), "base": base,
+               "trigger": "commit", "log_path": str(log), "check": _check(adapter, "dotfiles.syntax")}
+    value = _action_cli("execute", request=request)
+    assert (value["check_id"], value["status"], value["exit_code"]) == ("dotfiles.syntax", "failed", 1)
+    assert value["diagnostic_codes"] == ["python_syntax_error"] and "broken.py" not in json.dumps(value)
+    assert json.loads(log.read_bytes()) == {"syntax_error_paths": ["broken.py"]}
+    assert log.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("args", [(), ("other",), ("extra", "describe"), ("describe", "extra"),
+                                  ("describe", "describe"), ("select", "execute")])
+def test_action_cli_requires_exactly_one_known_action(args):
+    assert _action_cli(*args, request={"schema_version": 1, "config": {}}, expected=2) == {
+        "schema_version": 1, "error": "adapter_protocol_invalid"}
+
+
+@pytest.mark.parametrize("action,request_body", [
+    ("describe", b"{"), ("describe", {"schema_version": 1, "extra": True}),
+    ("describe", {"schema_version": True}), ("describe", {"schema_version": 1, "config": []}),
+    ("select", {"schema_version": 1, "trigger": "commit", "changed_paths": ["../outside"]}),
+    ("execute", []), ("execute", {"schema_version": 1, "check": None}),
+    ("execute", {"schema_version": 1, "check": {"id": []}}),
+])
+def test_action_cli_refuses_invalid_input_without_a_traceback(action, request_body):
+    assert _action_cli(action, request=request_body, expected=2) == {
+        "schema_version": 1, "error": "adapter_protocol_invalid"}
+
+
+def test_action_cli_refuses_oversized_and_deep_requests(adapter):
+    for payload in (b'{"schema_version":1}' + b" " * adapter.LIMIT, b"[" * 2048 + b"]" * 2048):
+        assert _action_cli("describe", request=payload, expected=2) == {
+            "schema_version": 1, "error": "adapter_protocol_invalid"}
+
+
 def test_definitions_are_uncached_and_preserve_native_and_dagger_lanes(adapter):
     value = adapter.describe()
     checks = {check["id"]: check for check in value["checks"]}
@@ -89,6 +166,7 @@ def test_definitions_are_uncached_and_preserve_native_and_dagger_lanes(adapter):
 def test_repository_manifest_is_accepted_by_shared_runner(adapter):
     source = SOURCE.parents[1] / "private_dot_config/dotfiles-ai/continuous_validation/runner.py"
     spec = importlib.util.spec_from_file_location("shadow_manifest_contract", source)
+    assert spec is not None and spec.loader is not None
     runner = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(runner)
     value = adapter.describe()
@@ -345,6 +423,17 @@ def test_rejected_hardlinked_log_does_not_truncate_existing_data(adapter, tmp_pa
     with pytest.raises(ValueError):
         adapter._run(["unused"], root, target, 1)
     assert original.read_text() == "preserve existing private data"
+
+
+def test_native_output_is_drained_to_the_bounded_private_log(adapter, tmp_path, monkeypatch):
+    root = tmp_path / "snapshot"
+    root.mkdir()
+    log = tmp_path / "result.log"
+    monkeypatch.setattr(adapter, "LIMIT", 8)
+    for count, result in [(8, (0, None)), (9, (None, "check_output_limit"))]:
+        cmd = [sys.executable, "-IB", "-c", f"import os; os.write(2, b'x' * {count})"]
+        assert adapter._run(cmd, root, log, 10) == result
+        assert log.read_bytes() == b"x" * 8 and log.stat().st_mode & 0o777 == 0o600
 
 
 def test_syntax_checks_concrete_python_and_leaves_templates_to_rendering_authority(adapter, tmp_path, monkeypatch):

@@ -45,6 +45,8 @@ MAX_PATHS = 16384
 def _identity_module():
     source = Path(__file__).resolve().parents[1] / "private_dot_config/dotfiles-ai/continuous_validation/test_identity.py"
     spec = importlib.util.spec_from_file_location("dotfiles_test_identity", source)
+    if spec is None or spec.loader is None:
+        raise ValueError("test identity module unavailable")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -310,9 +312,11 @@ def _run(argv, root, log_path, timeout):
         process = subprocess.Popen(argv, cwd=root, env=_environment(), stdin=subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         selector = selectors.DefaultSelector()
-        selector.register(process.stdout, selectors.EVENT_READ)
         deadline, size, ended = time.monotonic() + timeout, 0, None
         try:
+            if process.stdout is None:
+                raise ValueError("check output unavailable")
+            selector.register(process.stdout, selectors.EVENT_READ)
             while selector.get_map():
                 if time.monotonic() >= deadline:
                     process.kill()
@@ -322,7 +326,7 @@ def _run(argv, root, log_path, timeout):
                     if time.monotonic() - ended > 1:
                         return None, "descendant_output_unclosed"
                 for key, _ in selector.select(0.1):
-                    block = os.read(key.fileobj.fileno(), 8192)
+                    block = os.read(key.fd, 8192)
                     if not block:
                         selector.unregister(key.fileobj)
                         continue
@@ -338,7 +342,8 @@ def _run(argv, root, log_path, timeout):
             if process.poll() is None:
                 process.kill()
             process.wait(timeout=5)
-            process.stdout.close()
+            if process.stdout is not None:
+                process.stdout.close()
 
 
 def _syntax(root):
@@ -494,8 +499,10 @@ def _budgeted_native(check, root, log_path, deadline):
         except ProcessLookupError:
             pass
         finally:
-            process.stdin.close()
-            process.stdout.close()
+            if process.stdin is not None:
+                process.stdin.close()
+            if process.stdout is not None:
+                process.stdout.close()
             process.wait(timeout=5)
     if process.returncode:
         raise subprocess.CalledProcessError(process.returncode, process.args)
@@ -625,21 +632,29 @@ def main(argv=None):
     if argv and argv[0] in {"plan", "run"}:
         return _command(argv)
     try:
-        if len(argv) != 2 or argv[1] not in {"describe", "select", "execute"}:
+        if len(argv) != 1 or argv[0] not in {"describe", "select", "execute"}:
             raise ValueError("action required")
         raw = sys.stdin.buffer.read(LIMIT + 1)
         if len(raw) > LIMIT:
             raise ValueError("input limit")
         request = json.loads(raw)
-        if argv[1] == "describe":
-            if not isinstance(request, dict) or set(request) - {"schema_version", "config"} or request.get("schema_version") != 1:
+        if (not isinstance(request, dict) or type(request.get("schema_version")) is not int
+                or request["schema_version"] != 1 or not isinstance(request.get("config", {}), dict)):
+            raise ValueError("invalid request")
+        if argv[0] == "describe":
+            if set(request) - {"schema_version", "config"}:
                 raise ValueError("invalid describe request")
             value = describe(request.get("config", {}))
+        elif argv[0] == "select":
+            value = select(request)
         else:
-            value = globals()[argv[1]](request)
+            check = request.get("check")
+            if not isinstance(check, dict) or not isinstance(check.get("id"), str):
+                raise ValueError("invalid execute request")
+            value = execute(request)
         print(json.dumps(value, sort_keys=True))
         return 0
-    except (ValueError, OSError, TypeError):
+    except (ValueError, OSError, TypeError, RecursionError):
         print(json.dumps({"schema_version": 1, "error": "adapter_protocol_invalid"}))
         return 2
 

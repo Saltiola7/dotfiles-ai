@@ -372,11 +372,11 @@ eventual protected context names.
 
 | Workstream | Deliverable and proof |
 |---|---|
-| P1 — complete coverage | Run `shard-0` through `shard-3`, `aggregate`, `contracts` and `full` through the actual engine; Foundation did not run `aggregate` or `full` end to end. Preserve 3.14 PR/main and weekly/manual 3.12–3.15, RHEL install/render, real systemd boot/restart and advisory dependency audit. Reconcile exact trigger, test identity, outcomes and skips with hosted evidence on the same tested tree. |
-| P2 — affected selection | Extend [existing ownership](../../../../.github/validation-ownership.json) and [selector](shift-left-affected-validation.md) with demonstrated dependencies. A local commit immediately requests its affected set. Compare selections to P1; any unknown input, incomplete dependency coverage or miss broadens validation until corrected. |
-| P3 — scheduling | Route committed demand through the existing runner and dedicated CI user without granting developers the private engine socket. The runner and Foundation's executor command share one admission owner before either can start work. Equivalent commit, PR and session demand joins by exact candidate, check, validated inputs and lane. Queue different work; give interactive requests priority at admission, never by cancelling an admitted run. Committed CI is separate from edit supersession. Remove supersession cancellation from adapted `test` and `validation-shadow` workflows without changing required contexts. Keep late results attached to the original attempt. |
+| P1 — complete coverage | Run `shard-0` through `shard-3`, `aggregate`, `contracts` and `full` through the actual engine on CPython `3.14` (#524 superseded 3.12–3.15). Add native Dagger checks mirroring `rhel-remote-user.yml` (`rhel-smoke` on UBI 10 + `uv` Python `3.14`) and `dependency-lane-audit.yml` (`dependency-audit`), and qualify `remote-opencode-service.yml` (`remote` and `desktop` real systemd `/sbin/init` boot, linger and restart) in Dagger or record an evidenced rootless-vs-privileged boundary for owner review. Keep `PYTHONPYCACHEPREFIX` and `TMPDIR` on the engine-backed scratch volume and stage source in one root exec. Reconcile exact collected and executed test node-ID union, outcomes and skips against hosted `test.yml`'s 16-partition (`0..15`) `3.14` union on the same tested tree. |
+| P2 — affected selection | Extend [existing ownership](../../../../.github/validation-ownership.json) and [selector](shift-left-affected-validation.md) with demonstrated dependencies. A local commit immediately requests its affected set (`trigger: commit`). Compare selections to P1 full results directly; `validation-shadow.yml` is retired (#521). Any unknown input, incomplete dependency coverage or miss broadens validation until corrected. |
+| P3 — scheduling | Route committed demand through the existing runner and dedicated CI user without granting developers the private engine socket. The runner and Foundation's executor command share one admission owner before either can start work. Equivalent commit, PR and session demand joins by exact candidate, check, validated inputs and lane. Queue different work; give interactive requests priority at admission, never by cancelling an admitted run. Committed CI is separate from edit supersession. Remove PR supersession cancellation from `test.yml` (`cancel-in-progress: false`) while preserving the single required `test (3.14)` context. Inside an unprivileged user namespace without uid-0 mapping (such as Lifecycle `record-evidence`), `runner.private_dir` permits the kernel overflow uid (`65534`) only on sticky (`01777`) or read-only mount ancestors (`/` and `/tmp`), keeping strict uid and mode checks on the private directory and every owned parent. Keep late results attached to the original attempt. |
 | P4 — hosted execution | Qualify native Linux amd64 with independently verified image/tool digests and a frozen lock, then run the same module nightly on hosted x86 as an advisory lane. Forks and other actors use hosted Dagger without local privilege or access to publisher or merge credentials. Retry invalid owner evidence locally first. If local execution is unavailable, settle its ownership before hosted takeover. Real failures remain failures. ARM64 cannot satisfy an amd64-pinned target. |
-| P5 — matched measurements | Compare P1 and P2 on identical inputs. Include P3 waits, P4 fallback and the [telemetry contract](../../../initiatives/dagger-ci-cutover/README.md#workflow-coverage-and-telemetry). Preserve Unix OTLP handling. Keep raw measurements private; report counts, denominators, unavailable data and platform differences. |
+| P5 — matched measurements | Retire hosted shadow-workflow telemetry. Compare P1 and P2 on identical inputs using Dagger execution/reuse/resource receipts and `dbsctrctl cycle-performance` baselines. Include P3 waits, P4 fallback and the [telemetry contract](../../../initiatives/dagger-ci-cutover/README.md#workflow-coverage-and-telemetry). Preserve Unix OTLP handling. Keep raw measurements private; report counts, denominators, unavailable data and platform differences. |
 
 Run a blocking full nightly on the current base. For waiting PRs missing
 qualification, join or enqueue one full run per exact base and plan. A red
@@ -422,20 +422,29 @@ temporary outputs and retained evidence. Require a successful, complete
 allocated-byte inventory in the executor's namespace. Reject apparent size,
 partial output even with a plausible total, unknown mounts and failed
 walks. The engine's 16 GiB GC target covers only part of this budget.
-Admit only with a measured or
-conservatively bounded peak: total CI use plus new growth stays at or below
-25 GiB, and available space on the affected filesystems minus predicted
-growth stays at or above 8 GiB. Do not count on cache GC, presumed deletion
-or a warm cache. Unknown capacity holds the job.
+Admit only with a measured or conservatively bounded peak across two distinct
+storage tiers:
+
+- **Persistent storage** (CI home, `/tmp`, `/var/tmp`): total CI use plus new
+  growth stays at or below 25 GiB, and available space minus predicted growth
+  stays at or above 8 GiB.
+- **Runtime tmpfs** (`XDG_RUNTIME_DIR`, `/run/user/<ci-uid>`, sized at 10% of
+  guest RAM): available space stays at or above **512 MiB** on both sides of
+  the storage walk with before/after growth sampled, and stage archives,
+  temporary outputs and image pulls stay off `XDG_RUNTIME_DIR`.
+
+Do not count on cache GC, presumed deletion or a warm cache. Unknown capacity
+holds the job.
 
 Foundation's individual measurements reached about 3 GiB peak CI memory;
 they do not bound `aggregate`, `full` or simultaneous work. With one slot,
 measure cold and warm work, internal fan-out, executor cgroup limits, guest
 available memory, swap activity, disk peaks and interactive responsiveness.
-Retain one expensive slot. A higher limit requires fresh approval and
-matched measurements within these bounds. Test coalescing, restart,
-unsettled takeover and arriving interactive requests without assuming
-simultaneous expensive runs.
+Retain one expensive slot; once multi-slot capacity is measured within these
+bounds and separately approved, fast non-partition checks (`contracts`,
+`rhel-smoke`, `dependency-audit`) may run in a bounded side lane beside the
+partition pool. Test coalescing, restart, unsettled takeover and arriving
+interactive requests without assuming simultaneous expensive runs.
 
 ### Readiness review
 

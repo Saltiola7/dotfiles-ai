@@ -42,7 +42,7 @@
     {
       "id": "INT-003",
       "kind": "decision",
-      "text": "GitHub Actions retains the five required checks as independent verifiers, trigger and report bridges, Semgrep and CodeQL, hosted fallback, non-blocking x86 nightly and cold comparison runs.",
+      "text": "GitHub Actions retains the required test (3.14) check as the independent verifier, trigger and report bridges, Semgrep and CodeQL, hosted fallback, non-blocking x86 nightly and cold comparison runs.",
       "disposition": "ready",
       "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/dbsctr_v3_lifecycle/features/dagger-ci-cutover.md"]
     },
@@ -119,7 +119,7 @@
     {
       "id": "INT-014",
       "kind": "decision",
-      "text": "Keep all five required GitHub Actions contexts and their producer throughout. After parity, matched comparison, whole-wave and selective reuse qualification, rollback rehearsal and approval, each verifies immutable execution evidence and runs uncovered obligations or fails closed. Restore hosted execution on rollback.",
+      "text": "Keep the required GitHub Actions context test (3.14) and its producer throughout. After parity, matched comparison, whole-wave and selective reuse qualification, rollback rehearsal and approval, that thin-wrapper gate verifies immutable execution evidence and runs uncovered obligations or fails closed, with an instant cold-hosted rollback toggle.",
       "disposition": "ready",
       "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md"]
     },
@@ -175,7 +175,7 @@
     {
       "id": "INT-022",
       "kind": "risk",
-      "text": "Development and CI contend for the same VM. Prioritize interactive work. Require complete allocated-byte accounting, bounded peak growth, a 16 GiB engine GC target, 25 GiB total managed budget, 8 GiB free floor and one expensive execution at a time.",
+      "text": "Development and CI contend for the same VM. Prioritize interactive work. Require complete allocated-byte accounting, bounded peak growth, a 16 GiB engine GC target, 25 GiB total managed budget and 8 GiB free floor on persistent storage, a separate 512 MiB free floor with growth sampling on the CI user's runtime tmpfs while keeping temp and image writes off XDG_RUNTIME_DIR, and one expensive execution at a time.",
       "disposition": "ready",
       "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md"]
     },
@@ -224,7 +224,7 @@
     {
       "id": "INT-029",
       "kind": "requirement",
-      "text": "Optimize toward publication-only PRs when all obligations qualify. Measure commit feedback, PR latency, execution, reuse, invalidation reasons, fallback, selection misses, cache and resource pressure. Keep raw measurements private and report sanitized aggregates with denominators and unavailable inputs.",
+      "text": "Optimize toward publication-only PRs when all obligations qualify. Retire hosted shadow-workflow telemetry and measure Dagger execution, reuse, invalidation reasons, fallback, selection misses, cache, resource pressure and cycle-performance baselines. Keep raw measurements private and report sanitized aggregates with denominators and unavailable inputs.",
       "disposition": "ready",
       "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md"]
     },
@@ -245,7 +245,7 @@
     {
       "id": "INT-032",
       "kind": "requirement",
-      "text": "Reconcile the full workflow inventory, including runtime matrices, isolation and publication checks, affected comparison, RHEL and real systemd smokes and advisory dependency audit. Preserve each trigger, coverage and authority or record its explicit supersession before cutover.",
+      "text": "Mirror the latest hosted CI inventory in Dagger: single CPython 3.14 suite (3.12, 3.13, 3.15 matrix and validation-shadow.yml superseded on main), isolation and publication checks, RHEL UBI 10 install/render smoke, remote and desktop systemd boot/linger/restart smokes, and advisory dependency-lane audit, while retaining hosted Semgrep, CodeQL and coordinator triggers.",
       "disposition": "ready",
       "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md"]
     },
