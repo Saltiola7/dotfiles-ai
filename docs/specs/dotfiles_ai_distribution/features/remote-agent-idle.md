@@ -4,6 +4,7 @@
 observation shipped. [Observation latency, peer verification and diagnostics](#observation-latency-peer-verification-and-diagnostics)
 shipped in PR #461. [Location-independent heartbeat and eviction continuity](#location-independent-heartbeat-and-eviction-continuity)
 shipped in PR #464. [Prompt-blocked session idle classification](#prompt-blocked-session-idle-classification)
+shipped in PR #508. [Service-restart client attachment verification](#service-restart-client-attachment-verification)
 is specified; its Build awaits registration approval.** The distribution owns the user service, managed launcher,
 user-level orphan watchdog and OpenCode activity plugin on the generic RHEL target. The host
 owner decides whether to consume a hold or stop the guest. The [Engineering Profile](../PROFILE.md),
@@ -440,6 +441,69 @@ records by `(messageID, callID)`.
   once no sibling tool or shell is running, while a parallel running shell tool
   keeps renewing the numeric hold until that shell finishes.
 
+## Service-restart client attachment verification
+
+**Specified; Build awaits registration approval. Elevated risk, draft PR.**
+
+**Field finding (managed RHEL 10 host).** When `opencode-shared.service` restarts
+(via systemd `Restart=on-failure` crash recovery or a managed service restart) on
+the user's stable loopback port with the same installed binary, pre-existing
+managed TUI clients reconnect cleanly to the new `opencode serve --service` PID.
+Because `dot_local/share/dotfiles-ai/remote-agent-watchdog.py` verified only the
+original `receipt.server` PID and `receipt.generation` written at client launch,
+`sample()` classified every reconnected client as `unverified` for the remainder
+of the boot, blocking host idle-stop UI CPU discounting (`agent_unverified`).
+
+**Contract.**
+1. **Unchanged trust boundaries.** Preserve read-only reporting (never signal a
+   process), no server credentials (never read `service.json`), strict private
+   `.attach` receipt validation (boot ID, client PID/start time, client binary
+   device/inode, endpoint URL, port range `1024..65535`), and fail-closed
+   binary-upgrade handling (`os.path.samestat(native_info, target)` required for
+   both client and server; `(deleted)` or mismatched binaries remain `unverified`).
+2. **Absence window unchanged.** When `not listening and not generation_exists`,
+   keep the exact 10-minute `pending` -> `retained` monotonic absence window.
+3. **Same-generation and restarted-service verification (`sample`).** When
+   `listening` is non-empty on `receipt.port` and `os.path.samestat(native_info, target)`
+   holds:
+   - If `generation_exists` is `True`, verify only the recorded `receipt.server`
+     PID exactly as before (never fall back to another process while the original
+     generation still exists).
+   - If `generation_exists` is `False` (the recorded `receipt.server` exited),
+     resolve the replacement managed shared service in the same `/proc` snapshot:
+     a same-UID process whose `/proc/<pid>/exe` satisfies
+     `os.path.samestat(native_info, service_exe)` and whose bounded `cmdline`
+     proves the managed service role (`argv[1] == b"serve"` and `b"--service"` in
+     its leading arguments), that owns **every** listening socket on `receipt.port`
+     (all loopback `0100007F`, same UID) **and** owns the server-side established
+     TCP socket paired with `client_fds` in `pairs[receipt.port]`.
+   - Only when every check passes is `disposition = "healthy"` (clearing any prior
+     absence window); otherwise `disposition = "unverified"`.
+4. **Bounded single-pass `/proc` indexing.** Collect candidate same-UID
+   `serve --service` PIDs matching `native_info` once per `sample()` call rather
+   than rescanning `/proc` per client, keeping verification `O(N)` across dozens
+   of attached terminals.
+
+**Acceptance.**
+- **Unit (`tests/test_remote_agent_watchdog.py`):**
+  1. After `receipt.server` exits and a new same-UID, same-binary `opencode serve --service`
+     PID binds `receipt.port` and holds the client's established loopback TCP pair,
+     `sample()` reports `healthy == 1, unverified == 0, retained == 0` (including
+     recovery after a `pending` or `retained` absence window).
+  2. A replacement listener that lacks `--service`, runs a different or upgraded
+     binary (`ordinary-work` or `(deleted)`), is owned by another UID, does not
+     own every listener on `receipt.port`, or has no established TCP pair with the
+     client remains `unverified == 1, healthy == 0`.
+  3. While the original `receipt.server` generation still exists, a wrong binary or
+     missing listener never falls back to another process (`unverified == 1`).
+  4. All existing absence, PID-reuse, legacy-client, binary-upgrade, protected-sibling
+     and receipt-hygiene tests pass unchanged.
+- **Disposable native service (`tests/remote_opencode_systemd/verify-user.py`):**
+  keep a managed `attached_tui` open across `SIGKILL` + systemd recovery of
+  `opencode-shared.service` (`pid` -> `new_pid` on the same port) and prove
+  `remote-agent-watchdog.py` reports `healthy == 1, unverified == 0` once the
+  client reconnects to `new_pid`.
+
 ## Qualification and recovery
 
 - Test with a fake clock and synthetic same-user clients: reconnect on the same port; two users with
@@ -473,9 +537,13 @@ records by `(messageID, callID)`.
 | Interaction (request byte order) | Required: the request-step table above. A sequence diagram would repeat its single ordering rule. |
 | Interaction and lifecycle (heartbeat) | Required: the contract list in the heartbeat section covers the timer and plugin → `observer.lock` → presenter boundary and the zero-location and eviction lifecycle. A sequence diagram would repeat its single rule: the timer never depends on a loaded location. |
 | State and interaction (prompt-blocked sessions) | Required: the state/action table and numbered active-session classification steps above specify exact transitions between active work (`busy`), sole `permission`/`form` prompt wait (`idle`), and observation failure (`unknown`). |
+| State and trust boundary (service-restart watchdog) | Required: the numbered verification rules above define exact `healthy`, `pending`/`retained`, and fail-closed `unverified` outcomes across `opencode-shared.service` restarts without reading server credentials. |
 | Quantitative | Not applicable: age, session-count (`64`) and duration limits are acceptance boundaries, not measured trends. |
 
-**Text equivalent:** A managed client can reconnect to its user's service. A confirmed orphan
+**Text equivalent:** A managed client can reconnect to its user's service, including across
+same-binary `opencode-shared.service` restarts where the watchdog verifies the replacement
+same-UID `serve --service` listener and TCP pair without reading credentials while failing
+closed on binary upgrades or foreign listeners. A confirmed orphan
 is reported and retained for its owner. Live work renews a bounded hold, whereas a session
 whose streamed turn is blocked solely on unanswered `permission` or `form` prompts with an
 empty inbox and no running sibling tools, jobs or shells does not renew the hold and allows
