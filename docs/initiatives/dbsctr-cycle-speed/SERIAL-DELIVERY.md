@@ -111,15 +111,21 @@ consumer enrollment remain independent approval boundaries.
 
 | Order | Build cycle | Accountable context | Promotion and dependency |
 |---|---|---|---|
-| 1 | `GH-CI-FAST-001` | Distribution | First, elevated source draft. Validate equivalent test coverage and an uninterrupted required-check transition. |
-| 2 | `HISTORY-V2-REFRESH-001` | Lifecycle, with Distribution owning the refresh wrapper | After Slice 1 delivers. Elevated. Confirm the restart-free SQLite snapshot and incremental recovery contracts in fixtures before drafting. |
+| 1 | `GH-CI-FAST-001` | Distribution | Source delivery verified: [PR #521](https://github.com/Saltiola7/dotfiles-ai/pull/521) merged at `e86dc056fbecbd1feb85cd42ca887998b414be1b`. Cycle Record completion requires separate receipt approval. |
+| 2 | `HISTORY-V2-REFRESH-001` | Lifecycle, with Distribution owning the refresh wrapper | Elevated source draft, ready for exact preflight. Qualify the restart-free SQLite snapshot and incremental recovery implementation with disposable fixtures. |
 | 3 | `TREE-PROOF-SIGNED-CATALOG-001` | Lifecycle, with independent trust and verifier owners | After Slice 2 delivers. Critical. Captured until a deletion- and rollback-resistant independent freshness and recovery authority is selected. |
 
-**Text Equivalent.** One primary owns the three serial source slices. Prepare
-only the CI checkout now; later slices receive fresh receipts after prerequisites
-deliver. CI work does not authorize a Dagger migration, hosted protection edits,
+**Text Equivalent.** One primary owns the three serial source slices. CI has
+merged; History may proceed to preflight. The catalog remains captured. CI work
+does not authorize a Dagger migration, hosted protection edits,
 runtime activation, or changes to `INT-103` routing, agents, models, providers,
 or permissions. Adapter qualification remains a separately isolated operation.
+
+The [new hosted test attempt](https://github.com/Saltiola7/dotfiles-ai/actions/runs/51261457456)
+reconciled 10,451 collected tests. Attempt 1 took 12m49s from run creation to
+last required job completion, versus 34m01s for the [PR #520 baseline](https://github.com/Saltiola7/dotfiles-ai/actions/runs/51244403701).
+The slowest worker fell from 33m45s to 11m13s. These are single hosted attempts;
+worker duration includes runner setup and excludes time waiting for the precheck.
 
 ## Retirement Scope Correction
 
