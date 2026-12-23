@@ -65,11 +65,12 @@ future merge. Routing neutrality (`INT-103`) applies throughout.
 
 ## CI and lifecycle audit
 
-The approved next sequence starts with [GitHub Actions rebalancing and main
-security checks](../../specs/dotfiles_ai_distribution/features/ci-fast-rebalance-and-main-security.md)
-so subsequent drafts benefit from faster validated feedback. The [serial
-handoff](SERIAL-DELIVERY.md#ci-and-lifecycle-audit) records the two follow-ups,
-their owners and their promotion stops.
+The [initial CI rebalancing](../../specs/dotfiles_ai_distribution/features/ci-fast-rebalance-and-main-security.md)
+and both V2 History rebuild slices have merged. The approved follow-up sequence
+converges root Python and CI onto single CPython `3.14` with LPT sharding
+([`py314-only-fast-ci.md`](../../specs/dotfiles_ai_distribution/features/py314-only-fast-ci.md)),
+then delivers bytecode-cached CLI startup, OpenCode runtime-adapter packaging,
+and V2 History sidecar detail / Incident summary parity in [serial order](SERIAL-DELIVERY.md#single-python-314-and-fast-ci-streamline).
 
 ## Evidence on a settled candidate
 
