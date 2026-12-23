@@ -212,6 +212,11 @@ running-session restart remain held by the operator.
 
 ## Engineering Profile
 
+The [native DBSCTR runtime adapter](features/native-cycle-runtime-attribution.md)
+is an opt-in Linux remote-user plugin. It contributes private phase observations
+from the authenticated OpenCode service without changing primary declarations
+or any agent, model, routing, or permission default.
+
 The [checkout-independent continuation correction](../../initiatives/dbsctr-delivery-lifecycle/CHECKOUT-INDEPENDENT-CONTINUATION.md)
 owns pending typed release, reachable diagnostics and authoritative routing work.
 The [adapter specification](features/checkout-independent-continuation.md) is ready

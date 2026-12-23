@@ -9,6 +9,8 @@ uv.lock
 .config/systemd/user/history-projection-refresh.service
 .config/systemd/user/history-projection-refresh.timer
 history-projection-refresh-systemd.sh
+.config/dotfiles-ai/opencode-runtime-adapter/**
+.local/share/dotfiles-ai/dbsctr-native-runtime.py
 {{ end }}
 {{ $workstation := and $linux .dotfiles_ai.linux_workstation.enabled }}
 {{ $desktopOpenCode := includeTemplate "opencode-desktop-service.tmpl" . | fromJson }}
@@ -64,6 +66,8 @@ install-04-remote-opencode-service.sh
 .local/share/dotfiles-ai/opencode-shared-server.py
 .local/share/dotfiles-ai/opencode-idle-hold-tick.py
 .config/dotfiles-ai/opencode-idle-hold/**
+.config/dotfiles-ai/opencode-runtime-adapter/**
+.local/share/dotfiles-ai/dbsctr-native-runtime.py
 .local/bin/remote-mise
 .config/mise/
 .bashrc.d/00-dotfiles-ai-mise.sh
@@ -274,6 +278,8 @@ install-dbsctr-quality-services.sh
 {{ if .dotfiles_ai.remote_user_environment.enabled }}
 !.config/dotfiles-ai/opencode-idle-hold
 !.config/dotfiles-ai/opencode-idle-hold/**
+!.config/dotfiles-ai/opencode-runtime-adapter
+!.config/dotfiles-ai/opencode-runtime-adapter/**
 {{ end }}
 {{ if not (and .dotfiles_ai.remote_user_environment.enabled (not .dotfiles_ai.personal_ai.enabled)) }}
 !.config/dotfiles-ai/codex-managed
