@@ -1,0 +1,17 @@
+{
+  "profile": "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
+  "completion": {"schema_version": 1, "contract": "verified_merge"},
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {"applicability": "not_applicable", "reason": "This draft publishes no separately versioned release."},
+    "deploy": {"applicability": "not_applicable", "reason": "Managed installation and manual refresh require separate host approval."},
+    "operate": {"applicability": "not_applicable", "reason": "Disposable SQLite fixtures qualify the source; no live database or scheduler changes are part of this draft."},
+    "maintain_retire": {"applicability": "required"}
+  }
+}
