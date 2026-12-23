@@ -34,6 +34,20 @@ unavailability blocks automatic credit without blocking ordinary cycle work.
 Disable the adapter on rollback and keep compatible readers and prior evidence.
 Do not change any agent, model, tool permissions or provider routing defaults.
 
+The Linux remote-user source installs the plugin entry and a local reader
+without registering a plugin. Separately qualified activation must load that
+entry and set `DOTFILES_AI_DBSCTR_RUNTIME_ADAPTER_ENABLED=1` and
+`DOTFILES_AI_DBSCTR_RUNTIME_ADAPTER_REGISTRATION` to the managed absolute
+`service.json` path. The phase writer additionally requires the existing
+activated workflow policy. No permissions or routing templates opt in.
+
+Record observed waits from the authenticated waiting snapshot, rather than
+backdating them to a request whose blocking state had not been verified.
+The private `phase-report` and schema-2 performance report keep native
+observations separate from primary totals; public cohorts and schema 1 do not
+expose this lane. A complete native sample describes only its closed,
+observed intervals. It does not establish a complete lifecycle timeline.
+
 ## Validation and promotion
 
 Build against the selected producer and verify its actual OpenCode V2 payload

@@ -36,6 +36,19 @@ def test_automatic_timing_without_primary_coverage_stays_partial(core):
     assert report["autonomous_runtime_ms"]["p50"] == "unavailable"
 
 
+def test_native_observations_stay_out_of_primary_and_public_totals(core):
+    records = [{"cycle_id": "cycle-fixture", "created_at": "2026-12-22T00:00:00Z",
+                "completed_at": "2026-12-22T00:00:01Z"}]
+    samples = {"cycle-fixture": {"status": None, "native_runtime": {
+        "schema_version": 1, "status": "complete", "implementation_ms": 250, "operator_wait_ms": 200}}}
+    private = core.cycle_performance_v2(records, {}, {}, samples)
+    assert private["native_runtime"]["implementation_ms"]["p50"] == 250
+    assert private["native_runtime"]["operator_wait_ms"]["p50"] == 200
+    assert private["phases"]["implementation_ms"]["p50"] == "unavailable"
+    assert "native_runtime" not in core.cycle_performance_v2(records, {}, {}, samples, public_cohort=True)
+    assert "native_runtime" not in core.cycle_performance(records, {}, {}, samples)
+
+
 def test_primary_timeline_counts_each_active_millisecond_once(core):
     segments = [
         ("implementation", 10, 80),

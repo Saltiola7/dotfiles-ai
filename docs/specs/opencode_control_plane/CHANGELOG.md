@@ -1,5 +1,12 @@
 # OpenCode Control Plane Changelog
 
+## OPENCODE-RUNTIME-ADAPTER-001 — Observe native DBSCTR activity
+
+Add a default-off OpenCode V2 plugin and a private phase-observation lane.
+Bind native events to the authenticated same-user service and its active
+linked DBSCTR checkout. Preserve primary timing and report incomplete or
+ambiguous observations without reconstructing missing intervals.
+
 ## REVIEW-PROOF-001 — Define read-only native review proof
 
 Import the moving-base Discovery tree (`b31c8253`) and add the version 1

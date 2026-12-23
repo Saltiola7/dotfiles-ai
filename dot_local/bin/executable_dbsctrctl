@@ -20,6 +20,7 @@ import json
 import math
 import os
 import re
+import runpy
 import selectors
 import signal
 import shutil
@@ -2722,6 +2723,27 @@ def telemetry_merge_latency(record):
     return "available", difference // timedelta(milliseconds=1)
 
 
+@functools.lru_cache(maxsize=1)
+def native_runtime_owner():
+    return runpy.run_path(str(Path(__file__).resolve().parent.parent /
+                              "share/dotfiles-ai/dbsctr-native-runtime.py"))
+
+
+def native_runtime_report(connection, repository, record, observations=None):
+    try:
+        if not connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='dbsctr_native_phase_v1'").fetchone():
+            return None
+        if observations is None:
+            observations = telemetry_rows(connection, repository, record)
+        primary = [stamp for kind, _, stamp, _ in observations if kind == "marker"]
+        return native_runtime_owner()["report"](
+            connection, record["cycle_id"], telemetry_binding(repository, record), primary)
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, IndexError, sqlite3.Error):
+        return {"schema_version": 1, "status": "unavailable",
+                "implementation_ms": None, "operator_wait_ms": None}
+
+
 def cycle_performance_v2(records, spans, filters, samples, *, public_cohort=False):
     selected = cycle_performance_records(records, filters)
     report = cycle_performance(selected, spans, filters, samples)
@@ -2747,7 +2769,17 @@ def cycle_performance_v2(records, spans, filters, samples, *, public_cohort=Fals
                     fail("cycle_telemetry_unavailable")
                 reasons[metric][reason] += 1
             reasons[metric]["unavailable"] += total - len(observed)
-    return {**report, "schema_version": 2, "selection": "public_cohort" if public_cohort else "retained",
+    native = [samples.get(record["cycle_id"], {}).get("native_runtime") for record in selected]
+    native_totals = {}
+    if not public_cohort and any(item is not None for item in native):
+        native_totals["native_runtime"] = {
+            name: telemetry_distribution(
+                ("available", item[name]) if item and item["status"] == "complete"
+                else ("partial" if item and item["status"] == "partial" else "unavailable", None)
+                for item in native)
+            for name in ("implementation_ms", "operator_wait_ms")
+        }
+    return {**report, **native_totals, "schema_version": 2, "selection": "public_cohort" if public_cohort else "retained",
             "filters": sorted(filters), "phases": {phase: telemetry_distribution(values) for phase, values in phases.items()},
             "reasons": reasons, "proof": proof, "merge_latency_ms": telemetry_distribution(
                 telemetry_merge_latency(record) for record in selected)}
@@ -2822,6 +2854,9 @@ def prune_phase_spans(root, connection=None):
     cutoff_ms = int((time.time() - REVIEW_RETENTION_SECONDS) * 1000)
     if telemetry_relation(connection):
         connection.execute("DELETE FROM cycle_telemetry_v1 WHERE observed_at<=?", (cutoff_ms,))
+    if connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='dbsctr_native_phase_v1'").fetchone():
+        native_runtime_owner()["prune"](connection, cutoff_ms)
     if connection.execute("SELECT value FROM ledger_meta WHERE key='phase_schema'").fetchone() is None:
         if owned:
             connection.commit()
@@ -21871,6 +21906,8 @@ def telemetry_marker(connection, repository, record, sequence, before, after):
 
 
 def command_phase_span(args):
+    if getattr(args, "native_runtime_event", False):
+        return command_native_runtime_event(args)
     if any(getattr(args, field, None) not in (None, False)
            for field in ("cycle_id", "sequence", "from_state", "to_state", "json")):
         return command_telemetry_marker(args)
@@ -21959,8 +21996,58 @@ def command_phase_span(args):
     print(json.dumps(report, sort_keys=True, separators=(",", ":")))
 
 
+def command_native_runtime_event(args):
+    """Write only the private native lane, under the same active phase authority."""
+    try:
+        if (sys.platform != "linux" or os.environ.get("DOTFILES_AI_DBSCTR_RUNTIME_ADAPTER_ENABLED") != "1"
+                or any(value not in (None, False) for key, value in vars(args).items()
+                       if key not in {"command", "func", "native_runtime_event"})):
+            fail("native_runtime_unavailable")
+        registration = Path(os.environ["DOTFILES_AI_DBSCTR_RUNTIME_ADAPTER_REGISTRATION"])
+        raw = sys.stdin.buffer.read(4097)
+        if len(raw) > 4096:
+            fail("native_runtime_unavailable")
+        owner = native_runtime_owner()
+        event = json.loads(raw, object_pairs_hook=no_duplicate_keys)
+        owner["validate"](event)
+        now_ms = telemetry_stamp()
+        if not 0 <= now_ms - event["created"] <= owner["MAX_AGE_MS"]:
+            fail("native_runtime_unavailable")
+        repository, waiting = owner["observe"](event, registration)
+        with local_completion_git_context():
+            toplevel = lineage_git(repository, "rev-parse", "--show-toplevel").strip()
+        if Path(toplevel) != repository:
+            fail("native_runtime_unavailable")
+        candidate = workflow_cycle(repository)
+        if (not telemetry_record_eligible(candidate) or candidate["state"] != "active"
+                or workflow_effective_policy(repository) is None):
+            fail("native_runtime_unavailable")
+        cycle = candidate["cycle_id"]
+        with evidence_lock(repository, cycle, timeout=0):
+            record = workflow_cycle(repository, cycle)
+            if (not telemetry_record_eligible(record) or record["state"] != "active"
+                    or active_pointer_id(repository, active_path(repository)) != cycle
+                    or workflow_effective_policy(repository) is None):
+                fail("native_runtime_unavailable")
+            lineage_pending_guard(repository, record)
+            with workflow_phase_owner() as connection:
+                started = [item["finished"] for kind, _, _, item in telemetry_rows(connection, repository, record)
+                           if kind == "operation" and item["command"] in ("begin", "start") and item["result"] == "passed"]
+                now_ms = telemetry_stamp()
+                if len(started) != 1 or not started[0] <= event["created"] <= now_ms <= (
+                        event["created"] + owner["MAX_AGE_MS"]):
+                    fail("native_runtime_unavailable")
+                outcome = owner["append"](
+                    connection, cycle, telemetry_binding(repository, record), event, waiting, now_ms)
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, IndexError, RecursionError,
+            sqlite3.Error, subprocess.SubprocessError):
+        fail("native_runtime_unavailable")
+    print(json.dumps({"schema_version": 1, "status": outcome}, sort_keys=True, separators=(",", ":")))
+
+
 def command_phase_report(args):
-    _, record = load(root_dir())
+    repository = root_dir()
+    _, record = load(repository)
     root = review_root(args.state_root)
     require_review_lock_safe(root)
     with existing_review_lock(root):
@@ -21968,8 +22055,13 @@ def command_phase_report(args):
         if ledger_exists(root):
             with ledger_connection(root) as connection:
                 coverage = workflow_operation_coverage(connection, record["cycle_id"])
+                native = native_runtime_report(connection, repository, record)
             if coverage is not None:
                 report = {"schema_version": 2, "phase_profile": report, "workflow_operations": coverage}
+            if native is not None:
+                if coverage is None:
+                    report = {"schema_version": 2, "phase_profile": report}
+                report["native_runtime"] = native
     print(json.dumps(report, sort_keys=True, separators=(",", ":")))
 
 
@@ -22029,6 +22121,9 @@ def command_cycle_performance(args):
                                    for ordinal in reasons):
                                 fail("cycle_telemetry_unavailable")
                             samples[cycle] = sample
+                        if schema == 2 and not public and (native := native_runtime_report(
+                                connection, repository, record, observations)) is not None:
+                            samples.setdefault(cycle, {"status": None, "phases": {}, "reasons": {}})["native_runtime"] = native
                     except (sqlite3.Error, RuntimeError, ValueError, TypeError, KeyError, RecursionError):
                         if schema == 2:
                             samples[cycle] = {"status": "partial", "phases": {}, "reasons": {}}
@@ -36220,6 +36315,7 @@ def parser():
     phase_span.add_argument("--from", dest="from_state", choices=sorted(TELEMETRY_STATES - {"completed"}))
     phase_span.add_argument("--to", dest="to_state", choices=sorted(TELEMETRY_STATES))
     phase_span.add_argument("--json", action="store_true")
+    phase_span.add_argument("--native-runtime-event", action="store_true", help=argparse.SUPPRESS)
     phase_span.set_defaults(func=command_phase_span)
     phase_report = commands.add_parser("phase-report")
     phase_report.add_argument("--state-root")
@@ -36876,7 +36972,7 @@ def main(*, tracker_checkpoint=None):
     quiet_local = sys.argv[1:2] in (["complete-local"], ["complete-external"])
     options = {argument.partition("=")[0] for argument in sys.argv[2:]}
     marker_cli = sys.argv[1:2] == ["phase-span"] and bool(
-        options & {"--cycle-id", "--sequence", "--from", "--to", "--json"})
+        options & {"--cycle-id", "--sequence", "--from", "--to", "--json", "--native-runtime-event"})
     public_cli = sys.argv[1:2] == ["cycle-performance"] and "--public-selection" in options
     counter_token = TELEMETRY_COUNTERS.set(None if quiet_local else {})
     receipt_token = TELEMETRY_OPERATION_RECEIPT.set(None if quiet_local else [])
@@ -36907,6 +37003,9 @@ def main(*, tracker_checkpoint=None):
                     fail("cycle_telemetry_unavailable")
         else:
             args = parser().parse_args()
+        if args.command == "phase-span" and args.native_runtime_event:
+            args.func(args)
+            return 0
         if args.command == "record-evidence" and sys.platform != "linux":
             print("dbsctrctl: record-evidence requires Linux checkout isolation", file=sys.stderr)
             return 1
