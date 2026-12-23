@@ -18,7 +18,8 @@ def text(path: Path | str) -> str:
 
 
 def workflow_steps(workflow: str) -> list[str]:
-    return re.split(r"(?m)^      - ", workflow.split("    steps:\n", 1)[1])[1:]
+    steps = re.split(r"(?m)^    steps:(?: &[a-z-]+)?\n", workflow, maxsplit=1)[1]
+    return re.split(r"(?m)^      - ", steps)[1:]
 
 
 def workflow_job(workflow: str, name: str) -> str:
@@ -219,24 +220,23 @@ def test_public_lifecycle_commands_are_unversioned_and_thin():
 def test_early_publication_and_editorial_remediation_contract():
     workflow = text(".github/workflows/test.yml")
     worker = workflow_job(workflow, "test-shard")
+    early = workflow_job(workflow, "test-early")
     aggregate = workflow_job(workflow, "test")
-    early = worker.index("- name: Check publication and instruction contracts")
-    full = worker.index("- name: Check full-suite partition\n")
-    assert early < full
-    command = worker[early:full]
+    assert "    needs: test-early" in worker and "    steps: &pytest-worker" in worker
+    assert "shard: [0]" in early and "    steps: *pytest-worker" in early
+    shard_source = text("tests/ci_shard.py")
+    selectors = shard_source.split("EARLY_SELECTION = (\n", 1)[1].split("\n)", 1)[0]
     for authority in ("tests/test_portable_distribution.py::test_public_tree_has_no_maintainer_identifiers",
                       "tests/test_opencode_control_plane.py", "tests/test_dbsctr_lifecycle.py"):
-        assert authority in command
-    pytest_steps = [step for step in workflow_steps(worker)
-                    if re.search(r"\buv run\s+[^\n]*\bpytest\b", " ".join(step.split()))]
-    assert len(pytest_steps) == 1
+        assert authority in selectors
+    assert not any(re.search(r"\buv run\s+[^\n]*\bpytest\b", " ".join(step.split()))
+                   for step in workflow_steps(worker))
     partition_step = next(step for step in workflow_steps(worker)
                           if step.startswith("name: Check full-suite partition\n"))
     aggregate_step = next(step for step in workflow_steps(aggregate)
                           if step.startswith("name: Verify complete lane coverage\n"))
-    invocations = [(step, "pytest") for step in pytest_steps]
-    invocations += [(partition_step, "python tests/ci_shard.py run"),
-                    (aggregate_step, "python tests/ci_shard.py verify")]
+    invocations = [(partition_step, "python tests/ci_shard.py run"),
+                   (aggregate_step, "python tests/ci_shard.py verify")]
     for step, program in invocations:
         invocation = re.search(r"\buv run\s+(.*?)\b" + re.escape(program) + r"\b", " ".join(step.split()))
         assert invocation, "each root authority must use the selected uv environment"
@@ -244,8 +244,9 @@ def test_early_publication_and_editorial_remediation_contract():
         assert re.search(r"(?:^|\s)--frozen(?:\s|$)", options)
         assert re.search(r'--python\s+[\"\']?\$\{\{\s*matrix\.python-version\s*\}\}[\"\']?', options)
         assert re.search(r"--group\s+test(?:\s|$)", options)
-    assert worker.index("- name: Verify selected Python runtime") < early
-    assert '"--maxfail=1"' in text("tests/ci_shard.py")
+        assert "--hosted" in step
+    assert worker.index("- name: Verify selected Python runtime") < worker.index("- name: Check full-suite partition")
+    assert '"--maxfail=1"' in shard_source
     discovery = text(SKILLS / "discovery/SKILL.md")
     assert "publication checks before receipt, preflight, or push" in discovery
     assert "exact candidate artifact set" in discovery
@@ -261,13 +262,19 @@ def test_early_publication_and_editorial_remediation_contract():
 def test_full_suite_partitions_keep_native_required_checks_fail_closed():
     workflow = text(".github/workflows/test.yml")
     assert "test-shard:" in workflow
-    assert 'shard: [0, 1, 2, 3]' in workflow
-    assert "needs: test-shard" in workflow
-    aggregate = workflow[workflow.index("  test:\n"):]
+    assert "needs: [test-early, test-shard]" in workflow
+    assert "needs: test-early" in workflow
+    aggregate = workflow_job(workflow, "test")
     assert "if: ${{ always() }}" in aggregate
     assert "needs.test-shard.result" in aggregate
     assert "tests/ci_shard.py verify" in aggregate
     assert "name: test (${{ matrix.python-version }})" in aggregate
+    protected = workflow_job(workflow, "protected-partition")
+    assert "name: Full suite (3.14, partition ${{ matrix.partition }})" in protected
+    assert "partition: [0, 1, 2, 3]" in protected
+    assert "needs: test" in protected and "if: ${{ always() }}" in protected
+    assert "CI_SUITE_RESULT: ${{ needs.test.result }}" in protected
+    assert 'test "$CI_SUITE_RESULT" = success' in protected
     assert "tests/ci_shard.py run" in workflow
     assert "PYTEST_ADDOPTS:" in workflow and "PYTEST_PLUGINS:" in workflow
     assert "--run-id" in workflow and "--attempt" in workflow
@@ -855,7 +862,7 @@ def test_ci_and_specs_cover_lifecycle_sources():
     workflow = text(".github/workflows/test.yml")
     ordinary_lanes = {("3.14", "0.83.0")}
     compatibility_lanes = ordinary_lanes | {(version, "0.83.0") for version in ("3.12", "3.13", "3.15")}
-    for name in ("test-shard", "test"):
+    for name in ("test-shard", "test-early", "test"):
         job = workflow_job(workflow, name)
         selection = re.search(
             r"(?m)^        python-version:\s*\$\{\{\s*fromJSON\(\((.*?)\)\s*"
@@ -873,9 +880,10 @@ def test_ci_and_specs_cover_lifecycle_sources():
         assert worktrunk
         worktrunk_versions = json.loads(worktrunk.group(1))
         shard = re.search(r"(?m)^        shard:\s*(\[[^\n]+\])\s*$", job)
-        if name == "test-shard":
-            assert shard and json.loads(shard.group(1)) == [0, 1, 2, 3]
-            partitions = ["0", "1", "2", "3"]
+        if name in {"test-shard", "test-early"}:
+            numbers = list(range(1, 13)) if name == "test-shard" else [0]
+            assert shard and json.loads(shard.group(1)) == numbers
+            partitions = list(map(str, numbers))
         else:
             assert shard is None, "aggregate jobs must represent whole lanes"
             partitions = [""]

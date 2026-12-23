@@ -13,12 +13,25 @@ import stat
 import subprocess
 import sys
 from typing import NamedTuple
+from unittest import TestCase
 import xml.etree.ElementTree as ET
 
 import pytest
 
 
 PARTITIONS = 4
+HOSTED_PARTITIONS = 13  # Publication precheck plus twelve suite workers.
+EARLY_SELECTION = (
+    "tests/test_portable_distribution.py::test_public_tree_has_no_maintainer_identifiers",
+    "tests/test_opencode_control_plane.py",
+    "tests/test_dbsctr_lifecycle.py",
+    "tests/test_dbsctrctl.py::DbsctrctlTest::test_evidence_descendants_cannot_write_original_paths",
+    "tests/test_dbsctrctl.py::DbsctrctlTest::test_formatter_cannot_pass_by_rewriting_the_validation_candidate",
+)
+HOSTED_SPLIT_MODULES = frozenset({
+    "tests/test_dbsctrctl.py",
+    "tests/test_draft_merge_completion.py",
+})
 MAX_BYTES = 32 * 1024 * 1024
 MAX_NODEID = 4 * 1024 * 1024
 MAX_SUBTESTS = 100_000
@@ -51,13 +64,36 @@ class ExecutionCounts(NamedTuple):
     subtests_skipped: int
 
 
-def partition(nodeid: str) -> int:
+def early_selector(nodeid: str) -> str:
+    module = nodeid.split("::", 1)[0]
+    return module if module in EARLY_SELECTION else nodeid
+
+
+def partition(nodeid: str, *, hosted: bool = False) -> int:
     """Keep module fixtures together and spread unmeasured modules across all shards."""
     identifiers([nodeid])
     module = nodeid.split("::", 1)[0]
+    if hosted:
+        if early_selector(nodeid) in EARLY_SELECTION:
+            return 0
+        if module in HOSTED_MODULE_SHARDS:
+            return HOSTED_MODULE_SHARDS[module]
+        # Keep all parameters of an independent method together.
+        key = nodeid.split("[", 1)[0] if module in HOSTED_SPLIT_MODULES else module
+        return 1 + int.from_bytes(hashlib.sha256(key.encode()).digest()[:4]) % (HOSTED_PARTITIONS - 1)
     if module in MODULE_SHARDS:
         return MODULE_SHARDS[module]
     return hashlib.sha256(module.encode()).digest()[-1] % PARTITIONS
+
+
+def select_partition(collected: list[str], shard: int, *, hosted: bool = False) -> list[str]:
+    selected = [nodeid for nodeid in collected if partition(nodeid, hosted=hosted) == shard]
+    if hosted and shard == 0:
+        if {early_selector(nodeid) for nodeid in selected} != set(EARLY_SELECTION):
+            raise ValueError("missing early publication test identity")
+        selected.sort(key=lambda nodeid: EARLY_SELECTION.index(early_selector(nodeid)))
+    return selected
+
 
 def identifiers(value: object) -> list[str]:
     if not isinstance(value, list) or not 0 < len(value) <= 100_000:
@@ -100,21 +136,31 @@ def unique_object(pairs: list[tuple[str, object]]) -> dict:
     return value
 
 
-def load_allocation() -> dict[str, int]:
-    path = Path(__file__).with_name(Path(ALLOCATION).name)
-    allocation = json.loads(read_bounded(path), object_pairs_hook=unique_object)
+def validate_allocation(allocation: object, partitions: range) -> dict[str, int]:
     if not isinstance(allocation, dict):
         raise ValueError("invalid shard allocation")
     modules = identifiers(list(allocation))
     if (any("::" in module for module in modules)
-            or any(type(shard) is not int or shard not in range(PARTITIONS)
+            or any(type(shard) is not int or shard not in partitions
                    for shard in allocation.values())
-            or set(allocation.values()) != set(range(PARTITIONS))):
+            or set(allocation.values()) != set(partitions)):
         raise ValueError("invalid shard allocation")
     return allocation
 
 
-MODULE_SHARDS = load_allocation()
+def load_allocations() -> tuple[dict[str, int], dict[str, int]]:
+    path = Path(__file__).with_name(Path(ALLOCATION).name)
+    allocation = json.loads(read_bounded(path), object_pairs_hook=unique_object)
+    if not isinstance(allocation, dict) or "hosted" not in allocation:
+        raise ValueError("invalid shard allocation lanes")
+    hosted = validate_allocation(allocation.pop("hosted"), range(1, HOSTED_PARTITIONS))
+    baseline = validate_allocation(allocation, range(PARTITIONS))
+    if HOSTED_SPLIT_MODULES.intersection(hosted):
+        raise ValueError("hosted allocation overrides a split module")
+    return baseline, hosted
+
+
+MODULE_SHARDS, HOSTED_MODULE_SHARDS = load_allocations()
 
 
 def check_identity(value: dict) -> None:
@@ -266,13 +312,14 @@ def same_execution(identity: dict, expected: dict) -> bool:
             and int(identity["attempt"]) <= int(expected["attempt"]))
 
 
-def verify(root: Path, expected: dict, workers_result: str) -> dict:
+def verify(root: Path, expected: dict, workers_result: str, *, hosted: bool = False) -> dict:
     """Fail closed on native job failures or incomplete/unrelated evidence."""
     check_identity(expected)
     if workers_result != "success":
         raise ValueError("native worker jobs did not all succeed")
+    shards = range(HOSTED_PARTITIONS if hosted else PARTITIONS)
     names = {f"pytest-{expected['python_version']}-{expected['worktrunk_version']}-{s}"
-             for s in range(PARTITIONS)}
+             for s in shards}
     if root.is_symlink() or not root.is_dir() or {p.name for p in root.iterdir()} != names:
         raise ValueError("missing or unexpected partition evidence")
     universe = None
@@ -280,7 +327,7 @@ def verify(root: Path, expected: dict, workers_result: str) -> dict:
     skipped_collectors = None
     covered: set[str] = set()
     passed = skipped = subtests_passed = subtests_skipped = 0
-    for shard in range(PARTITIONS):
+    for shard in shards:
         directory = root / f"pytest-{expected['python_version']}-{expected['worktrunk_version']}-{shard}"
         if (directory.is_symlink() or not directory.is_dir()
                 or {p.name for p in directory.iterdir()} != {"manifest.json", "junit.xml"}):
@@ -307,12 +354,15 @@ def verify(root: Path, expected: dict, workers_result: str) -> dict:
             universe = collected
         if collected != universe:
             raise ValueError("workers disagree about full collection")
-        if selected != [nodeid for nodeid in collected if partition(nodeid) == shard]:
+        if selected != select_partition(collected, shard, hosted=hosted):
             raise ValueError("partition assignment mismatch")
         if covered.intersection(selected):
             raise ValueError("overlapping partition execution")
         covered.update(selected)
         counts = execution_counts(receipt, selected)
+        if hosted and shard == 0 and selected != [
+                item["nodeid"] for item in receipt["reports"] if item["when"] == "setup"]:
+            raise ValueError("early publication execution order mismatch")
         if set(collectors).intersection(node.split("::", 1)[0] for node in collected):
             raise ValueError("skipped collector also contains executable items")
         check_junit(directory / "junit.xml", selected, counts.junit_skips, collectors,
@@ -329,9 +379,10 @@ def verify(root: Path, expected: dict, workers_result: str) -> dict:
 
 
 class PartitionPlugin:
-    def __init__(self, shard: int, modules: set[str]):
+    def __init__(self, shard: int, modules: set[str], *, hosted: bool = False):
         self.shard = shard
         self.modules = modules
+        self.hosted = hosted
         self.visited: set[str] = set()
         self.collection_reports: list[dict[str, str]] = []
         self.collected: list[str] = []
@@ -363,16 +414,31 @@ class PartitionPlugin:
             raise pytest.UsageError("full-suite collection was filtered or rewritten")
         if not {node.split("::", 1)[0] for node in self.collected}.issubset(self.modules):
             raise pytest.UsageError("collected test module is outside the source inventory")
-        selected, deselected = [], []
+        self.selected = select_partition(self.collected, self.shard, hosted=self.hosted)
+        identifiers(self.selected)
+        by_id = {item.nodeid: item for item in items}
+        selected_ids = set(self.selected)
         for item in items:
             if any(name == "ci_nodeid" for name, _ in item.user_properties):
                 raise pytest.UsageError("reserved CI item identity already exists")
             item.user_properties.append(("ci_nodeid", item.nodeid))
-            (selected if partition(item.nodeid) == self.shard else deselected).append(item)
-        self.selected = [item.nodeid for item in selected]
-        identifiers(self.selected)
-        items[:] = selected
-        config.hook.pytest_deselected(items=deselected)
+        items[:] = [by_id[nodeid] for nodeid in self.selected]
+        config.hook.pytest_deselected(items=[item for nodeid, item in by_id.items()
+                                             if nodeid not in selected_ids])
+
+    def pytest_fixture_setup(self, fixturedef, request):
+        owner = fixturedef.baseid.split("::", 1)[0]
+        if self.hosted and fixturedef.scope != "function" and owner in HOSTED_SPLIT_MODULES:
+            # Pytest registers a class fixture even for unittest's no-op hooks.
+            cls = request.cls
+            if (fixturedef.func.__module__ == "_pytest.unittest"
+                    and fixturedef.argname.startswith("_unittest_setUpClass_fixture_")
+                    and cls is not None
+                    and all(getattr(getattr(cls, name), "__func__", None)
+                            is getattr(TestCase, name).__func__
+                            for name in ("setUpClass", "tearDownClass"))):
+                return
+            raise pytest.UsageError("shared fixture requires keeping the hosted module together")
 
     def pytest_collection_finish(self, session):
         if self.visited != self.modules or [item.nodeid for item in session.items] != self.selected:
@@ -664,7 +730,7 @@ def run(args: argparse.Namespace, identity: dict, snapshot: dict | None = None) 
         modules = snapshot_modules(snapshot)
     if not modules:
         raise ValueError("tracked full-suite module inventory is empty")
-    plugin = PartitionPlugin(args.shard, modules)
+    plugin = PartitionPlugin(args.shard, modules, hosted=args.hosted)
     result = int(pytest.main([
         "--maxfail=1", "--durations=25", "-ra", f"--junitxml={args.output / 'junit.xml'}",
     ], plugins=[plugin]))
@@ -701,7 +767,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--attempt", required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--shard", type=int, choices=range(PARTITIONS))
+    parser.add_argument("--shard", type=int)
+    parser.add_argument("--hosted", action="store_true", help="use the GitHub Actions allocation")
     parser.add_argument("--workers-result")
     # A snapshot replaces every Git read: identity, tracked inventory and both rechecks.
     parser.add_argument("--snapshot", type=Path, help="canonical manifest of the committed tree")
@@ -726,12 +793,12 @@ def main(argv: list[str] | None = None) -> int:
         else:
             identity = checkout_identity(args)
         if args.mode == "run":
-            if args.shard is None or args.workers_result is not None:
-                raise ValueError("run requires one partition and no aggregate result")
+            if args.shard not in range(HOSTED_PARTITIONS if args.hosted else PARTITIONS) or args.workers_result is not None:
+                raise ValueError("run requires one partition in the selected lane and no aggregate result")
             return run(args, identity, snapshot)
         if args.shard is not None:
             raise ValueError("verify does not select a partition")
-        print(json.dumps(verify(args.output, identity, args.workers_result), sort_keys=True))
+        print(json.dumps(verify(args.output, identity, args.workers_result, hosted=args.hosted), sort_keys=True))
         return 0
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         print(f"CI evidence rejected: {type(error).__name__}", file=sys.stderr)

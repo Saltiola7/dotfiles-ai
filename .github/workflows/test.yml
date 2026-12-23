@@ -18,7 +18,8 @@ concurrency:
 
 jobs:
   test-shard:
-    name: Full suite (${{ matrix.python-version }}, partition ${{ matrix.shard }})
+    name: Pytest (${{ matrix.python-version }}, worker ${{ matrix.shard }})
+    needs: test-early
     runs-on: ubuntu-24.04
     # ponytail: partitions measured 85-87 min on the retired macOS runners
     # (PR #321); Linux hosted runners complete the same collection
@@ -28,11 +29,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Every lane retains the complete collection across four partitions.
         python-version: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["3.12", "3.13", "3.14", "3.15"]' || '["3.14"]') }}
         worktrunk-version: ["0.83.0"]
-        shard: [0, 1, 2, 3]
-    steps:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    steps: &pytest-worker
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
@@ -154,15 +154,6 @@ jobs:
             sudo apparmor_parser --add "$profile"
             probe
           fi
-      - name: Check publication and instruction contracts
-        run: >-
-          uv run --frozen --python "${{ matrix.python-version }}" --group test pytest
-          tests/test_portable_distribution.py::test_public_tree_has_no_maintainer_identifiers
-          tests/test_opencode_control_plane.py
-          tests/test_dbsctr_lifecycle.py
-          tests/test_dbsctrctl.py::DbsctrctlTest::test_evidence_descendants_cannot_write_original_paths
-          tests/test_dbsctrctl.py::DbsctrctlTest::test_formatter_cannot_pass_by_rewriting_the_validation_candidate
-          -q
       - name: Check full-suite partition
         env:
           CI_PYTHON_VERSION: ${{ matrix.python-version }}
@@ -175,6 +166,7 @@ jobs:
         run: >-
           DBSCTR_OPENCODE_NATIVE_TEST_EXECUTABLE="$(bun pm bin -g)/opencode"
           uv run --frozen --python "${{ matrix.python-version }}" --group test python tests/ci_shard.py run
+          --hosted
           --shard "$CI_SHARD" --python-version "$CI_PYTHON_VERSION"
           --worktrunk-version "$CI_WORKTRUNK_VERSION"
           --repository "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA"
@@ -189,9 +181,21 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  test-early:
+    name: Publication and instructions (${{ matrix.python-version }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["3.12", "3.13", "3.14", "3.15"]' || '["3.14"]') }}
+        worktrunk-version: ["0.83.0"]
+        shard: [0]
+    steps: *pytest-worker
+
   test:
     name: test (${{ matrix.python-version }})
-    needs: test-shard
+    needs: [test-early, test-shard]
     if: ${{ always() }}
     # Verification reconciles partition evidence; workers execute natively on Linux.
     runs-on: ubuntu-24.04
@@ -223,7 +227,7 @@ jobs:
             sleep $((attempt * 10))
           done
       - name: Qualify portable artifact verifier
-        run: uv run --frozen --group test pytest tests/test_ci_shard.py -q
+        run: uv run --frozen --python "${{ matrix.python-version }}" --group test pytest tests/test_ci_shard.py -q
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: pytest-${{ matrix.python-version }}-${{ matrix.worktrunk-version }}-*
@@ -232,11 +236,30 @@ jobs:
         env:
           CI_PYTHON_VERSION: ${{ matrix.python-version }}
           CI_WORKTRUNK_VERSION: ${{ matrix.worktrunk-version }}
-          CI_WORKERS_RESULT: ${{ needs.test-shard.result }}
+          CI_WORKERS_RESULT: ${{ needs.test-early.result == 'success' && needs.test-shard.result || 'failure' }}
         run: >-
           uv run --frozen --python "${{ matrix.python-version }}" --group test python tests/ci_shard.py verify
+          --hosted
           --python-version "$CI_PYTHON_VERSION"
           --worktrunk-version "$CI_WORKTRUNK_VERSION"
           --repository "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA"
           --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
           --workers-result "$CI_WORKERS_RESULT" --output ci-results
+
+  protected-partition:
+    # Preserve the four existing protection contexts during the source cutover.
+    # Each reports success only after all workers and exact coverage reconcile.
+    name: Full suite (3.14, partition ${{ matrix.partition }})
+    needs: test
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [0, 1, 2, 3]
+    steps:
+      - name: Require reconciled suite coverage
+        env:
+          CI_SUITE_RESULT: ${{ needs.test.result }}
+        run: test "$CI_SUITE_RESULT" = success

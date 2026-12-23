@@ -34,7 +34,12 @@ def test_shared_action_uses_its_pinned_source_and_keeps_data_out_of_shell_source
 
 def test_worker_is_a_separate_short_trusted_wakeup_with_no_pr_code_checkout() -> None:
     text = (ROOT / ".github/workflows/dbsctr-integration.yml").read_text()
-    assert "workflow_dispatch:" in text and "workflow_run:" in text and "schedule:" in text
+    assert "workflow_dispatch:" in text and "workflow_run:" in text and "schedule:" not in text
+    assert "workflows: [test, Semgrep]" in text
+    semgrep = (ROOT / ".github/workflows/semgrep.yml").read_text().split("\njobs:", 1)[0]
+    assert "pull_request" not in semgrep and "paths:" not in semgrep
+    assert "push:\n    branches: [main]" in semgrep
+    assert "schedule:" in semgrep and "workflow_dispatch:" in semgrep
     assert "pull_request_target:" not in text and "pull_request:" not in text
     assert "cancel-in-progress: false" in text
     assert "environment: dbsctr-integration" in text
