@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env python3.14
 """Run the managed default-off advisory validator."""
 from pathlib import Path
 import sys

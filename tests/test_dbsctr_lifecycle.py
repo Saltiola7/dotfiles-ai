@@ -222,7 +222,7 @@ def test_early_publication_and_editorial_remediation_contract():
     worker = workflow_job(workflow, "test-shard")
     early = workflow_job(workflow, "test-early")
     aggregate = workflow_job(workflow, "test")
-    assert "    needs: test-early" in worker and "    steps: &pytest-worker" in worker
+    assert "    needs: test-early" not in worker and "    steps: &pytest-worker" in worker
     assert "shard: [0]" in early and "    steps: *pytest-worker" in early
     shard_source = text("tests/ci_shard.py")
     selectors = shard_source.split("EARLY_SELECTION = (\n", 1)[1].split("\n)", 1)[0]
@@ -263,18 +263,15 @@ def test_full_suite_partitions_keep_native_required_checks_fail_closed():
     workflow = text(".github/workflows/test.yml")
     assert "test-shard:" in workflow
     assert "needs: [test-early, test-shard]" in workflow
-    assert "needs: test-early" in workflow
+    assert "needs: test-early" not in workflow
+    assert "\n  protected-partition:\n" not in workflow
     aggregate = workflow_job(workflow, "test")
     assert "if: ${{ always() }}" in aggregate
     assert "needs.test-shard.result" in aggregate
     assert "tests/ci_shard.py verify" in aggregate
     assert "name: test (${{ matrix.python-version }})" in aggregate
-    protected = workflow_job(workflow, "protected-partition")
-    assert "name: Full suite (3.14, partition ${{ matrix.partition }})" in protected
-    assert "partition: [0, 1, 2, 3]" in protected
-    assert "needs: test" in protected and "if: ${{ always() }}" in protected
-    assert "CI_SUITE_RESULT: ${{ needs.test.result }}" in protected
-    assert 'test "$CI_SUITE_RESULT" = success' in protected
+    assert "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" in workflow
+    assert "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333" in workflow
     assert "tests/ci_shard.py run" in workflow
     assert "PYTEST_ADDOPTS:" in workflow and "PYTEST_PLUGINS:" in workflow
     assert "--run-id" in workflow and "--attempt" in workflow
@@ -860,49 +857,34 @@ def test_qa_accepts_v3_capabilities_without_breaking_scoped_mode():
 
 def test_ci_and_specs_cover_lifecycle_sources():
     workflow = text(".github/workflows/test.yml")
-    ordinary_lanes = {("3.14", "0.83.0")}
-    compatibility_lanes = ordinary_lanes | {(version, "0.83.0") for version in ("3.12", "3.13", "3.15")}
+    lanes = {("3.14", "0.83.0")}
     for name in ("test-shard", "test-early", "test"):
         job = workflow_job(workflow, name)
-        selection = re.search(
-            r"(?m)^        python-version:\s*\$\{\{\s*fromJSON\(\((.*?)\)\s*"
-            r"&&\s*'([^']+)'\s*\|\|\s*'([^']+)'\)\s*\}\}\s*$", job)
-        assert selection, "both matrices must retain distinct compatibility and ordinary-event branches"
-        condition = re.fullmatch(
-            r"\s*github\.event_name\s*==\s*'([^']+)'\s*\|\|\s*"
-            r"github\.event_name\s*==\s*'([^']+)'\s*", selection.group(1))
-        assert condition
-        compatibility_events = set(condition.groups())
-        assert compatibility_events == {"schedule", "workflow_dispatch"}
-        compatibility = json.loads(selection.group(2))
-        ordinary = json.loads(selection.group(3))
+        python_axis = re.search(r"(?m)^        python-version:\s*(\[[^\n]+\])\s*$", job)
+        assert python_axis, f"{name} must pin a static single Python matrix"
+        versions = json.loads(python_axis.group(1))
         worktrunk = re.search(r"(?m)^        worktrunk-version:\s*(\[[^\n]+\])\s*$", job)
         assert worktrunk
         worktrunk_versions = json.loads(worktrunk.group(1))
         shard = re.search(r"(?m)^        shard:\s*(\[[^\n]+\])\s*$", job)
         if name in {"test-shard", "test-early"}:
-            numbers = list(range(1, 13)) if name == "test-shard" else [0]
+            numbers = list(range(1, 16)) if name == "test-shard" else [0]
             assert shard and json.loads(shard.group(1)) == numbers
             partitions = list(map(str, numbers))
         else:
             assert shard is None, "aggregate jobs must represent whole lanes"
             partitions = [""]
-        included = re.search(r"(?m)^        include:\n((?: {10,}[^\n]*\n)+)", job)
-        included_jobs = re.findall(
-            r'(?m)^          - python-version:[ \t]*"([^"]+)"\n'
-            r'            worktrunk-version:[ \t]*"([^"]+)"'
-            r'(?:\n            shard: ([0-3]))?', included.group(1)) if included else []
-        assert included_jobs == []
-        for event in ("push", "pull_request", "schedule", "workflow_dispatch"):
-            versions = compatibility if event in compatibility_events else ordinary
-            actual_jobs = [(version, tool, partition) for version in versions
-                           for tool in worktrunk_versions for partition in partitions] + included_jobs
-            lanes = compatibility_lanes if event in compatibility_events else ordinary_lanes
-            expected_jobs = [(version, tool, partition) for version, tool in lanes for partition in partitions]
-            assert Counter(actual_jobs) == Counter(expected_jobs), (name, event)
+        assert re.search(r"(?m)^        include:\n", job) is None
+        actual_jobs = [(version, tool, partition) for version in versions
+                       for tool in worktrunk_versions for partition in partitions]
+        expected_jobs = [(version, tool, partition) for version, tool in lanes for partition in partitions]
+        assert Counter(actual_jobs) == Counter(expected_jobs), name
         assert "fail-fast: false" in job
-    assert "push:\n    branches: [main]" in workflow
+    header = workflow.split("\njobs:\n", 1)[0]
+    assert "push:" not in header
     assert "pull_request:\n\n" in workflow
+    assert "workflow_dispatch:\n" in workflow
+    assert "schedule:\n" in workflow
     assert "fail-fast: false" in workflow
     assert "timeout-minutes: 150" in workflow
     assert "contents: read" in workflow

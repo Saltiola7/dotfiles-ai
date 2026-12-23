@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env python3.14
 """Reserve one managed foreground task launch; never allocate or redirect worktrees."""
 import argparse
 import fcntl

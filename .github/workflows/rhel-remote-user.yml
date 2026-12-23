@@ -80,7 +80,7 @@ jobs:
       - run: dnf -y install bubblewrap || true
       - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e  # v10.3.2
         with:
-          python-version: "3.12"
+          python-version: "3.14"
       - name: Check legacy Codex projection upgrades
         run: >-
           uv run --frozen --group test pytest

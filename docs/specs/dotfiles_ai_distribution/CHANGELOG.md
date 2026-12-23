@@ -1,5 +1,35 @@
 # dotfiles-ai Distribution Changelog
 
+## PY314-ONLY-CI-001 — Single Python 3.14 policy and 15-worker LPT CI
+
+Converge root `pyproject.toml` (`>=3.14,<3.15`), `uv.lock`, hosted workflows
+(`.github/workflows/test.yml`, `.github/workflows/rhel-remote-user.yml`),
+sharding/benchmark fixtures (`tests/ci_shard.py`,
+`tests/benchmarks/fixtures/cli_workloads.json`), normative Engineering Profiles,
+and RHEL 10 managed root CLI helpers (`install/rhel.py`,
+`run_after_install-02-remote-tools.sh.tmpl`, root `dot_local/bin/executable_*`)
+onto single supported CPython `3.14`, while keeping isolated optional tool locks
+(`prefect-mcp`, `hermes`, `dagger_runtime`, retired `DKS`) with their existing
+owners.
+
+Run `test-early` (`shard 0`) in parallel with 15 method- and module-level
+LPT-allocated pytest workers (`shards 1..15`, `HOSTED_PARTITIONS = 16`) within
+the 20-runner public-repository concurrency ceiling, upgrade artifact actions to
+Node 24 (`upload-artifact` v7.0.2, `download-artifact` v8.0.2), remove duplicate
+`push: main` `test.yml` reruns and disabled `dbsctr-integration.yml`
+`workflow_run` triggers, and retire the four compatibility `protected-partition`
+jobs for operator-approved branch-protection cutover to `test (3.14)`.
+
+Validate root `uv lock --check`, `ty check --python-version 3.14`, affected
+pytest suites (`test_ci_shard.py`, `test_dbsctr_lifecycle.py`,
+`test_dependency_lanes.py`, `test_integration_workflow.py`,
+`test_python_performance.py`, `test_rhel_target.py`,
+`test_remote_personalisation.py`, `test_remote_user_environment.py`,
+`test_opencode_control_plane.py`, `test_portable_distribution.py`,
+`test_dependency_maintenance.py`), and hosted PR execution on `main`. Roll back
+by restoring the five branch-protection contexts together with the prior
+workflow and allocation revisions.
+
 ## GH-CI-FAST-001 — Rebalance required GitHub validation
 
 Run publication checks once per runtime, then distribute remaining pytest
