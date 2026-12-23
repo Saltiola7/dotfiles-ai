@@ -1,5 +1,16 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## HISTORY-V2-OPAQUE-FALLBACK-001 — Keep V2 History rebuilds available
+
+Treat unsupported and over-budget V2 payloads as opaque after structural
+admission. Hash admitted bytes in order, keep verified evidence, and report
+affected counts as unavailable. Ambiguous calls contribute no tool evidence.
+Live History uses the same payload decisions as full rebuilds.
+
+Qualify with disposable SQLite snapshots and History, Incident, scheduler, and
+publication checks. Deliver via a draft PR to `main`; scoped installation and
+live rebuild qualification follow separately.
+
 ## HISTORY-V2-REFRESH-001 — Rebuild V2 History from a pinned snapshot
 
 Accept current V2 part and tool states, pruned lineage, and opaque oversized
