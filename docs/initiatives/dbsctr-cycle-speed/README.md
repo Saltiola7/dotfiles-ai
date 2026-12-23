@@ -52,13 +52,13 @@ manifest own the order and launch stops:
 |---|---|
 | Distribution | [Linux user History refresh](../../specs/dotfiles_ai_distribution/features/history-projection-refresh-systemd.md): first source slice, extending PR #148 without changing its macOS job. |
 | Lifecycle | [Merge Queue receipt correspondence](../../specs/dbsctr_v3_lifecycle/features/merge-queue-delivery-correspondence.md): native contribution proof before attribution, without taking over moving-base work or granting retirement. |
-| OpenCode control plane, then lifecycle | [Native runtime attribution](../../specs/opencode_control_plane/features/native-cycle-runtime-attribution.md), then [remote validate-once and bounded repair guidance](../../specs/dbsctr_v3_lifecycle/features/remote-validate-once-repair-loop.md). Consumer producer and repair ownership remain with their original owners. |
+| Lifecycle, then OpenCode control plane | [Remote validate-once and bounded repair guidance](../../specs/dbsctr_v3_lifecycle/features/remote-validate-once-repair-loop.md) uses the delivered receipt and evidence contracts. [Native runtime attribution](../../specs/opencode_control_plane/features/native-cycle-runtime-attribution.md) remains blocked on its producer contract. Consumer producer and repair ownership remain with their original owners. |
 | Lifecycle with independent enrollment owners | [Non-sudo tree-proof enrollment](../../specs/dbsctr_v3_lifecycle/features/tree-proof-enrollment-evolution.md): preserve independent trust and exact launch binding across controlled profile evolution. |
 
 **Text Equivalent.** One primary moves through the Linux scheduler, queue
-proof, native adapter, validation guidance and enrollment in that order.
-Only the first slice has specification readiness. Later candidate plans are
-planning metadata, and their feature drafts stay with their later owners.
+proof, validation guidance, native attribution when qualified, and enrollment.
+Linux and queue source have merged. Validation guidance is ready for preflight;
+later feature drafts stay with their owners.
 An audit baseline cannot qualify native authority, resident software, or a
 future merge. Routing neutrality (`INT-103`) applies throughout.
 

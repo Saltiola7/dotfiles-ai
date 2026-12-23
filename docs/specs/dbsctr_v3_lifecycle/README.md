@@ -291,6 +291,9 @@ Supervised mechanical CI repair accounting is specified in
 [`features/supervised-ci-repairs.md`](features/supervised-ci-repairs.md).
 It is independent of automatic integration policy, grants no merge or gate
 authority and requires separate reviewed managed activation before consumer use.
+The [settled remote validation guidance](features/remote-validate-once-repair-loop.md)
+defines when to reuse a complete result and when an exact, supervised repair
+may be proposed. Local gates and native protected-branch checks still apply.
 
 [Evidence rerun invalidation](features/gate-evidence-invalidation.md) specifies
 the PY-02 repair: replacing a disposed gate with failed or unavailable evidence
