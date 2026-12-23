@@ -91,14 +91,15 @@ unchanged.
 | Order | Slice | Promotion constraint |
 |---|---|---|
 | 1 | `linux-history-refresh` | Source delivery verified: [PR #516](https://github.com/Saltiola7/dotfiles-ai/pull/516) merged at `2cb379bfc243237fc9492e984fcfa33916d6df80`. Cycle Record completion requires separate receipt approval. |
-| 2 | `merge-queue-delivery-receipts` | Own post-merge receipts and latency readback. Moving-base and target-turn retain active coordination. Require authenticated PR-specific native evidence of the tested queue candidate before promotion. |
-| 3 | `opencode-runtime-adapter` | Preserve its historical serial dependencies and predecessors; require an authoritative native lifecycle event and ownership contract before promotion. No implicit event attribution or activation. |
-| 4 | `remote-validate-once` | After adapter delivery; retain supervised, durable per-attempt approval and stop rules, required consumer checks and producer ownership. Unattended repair remains deferred. |
+| 2 | `merge-queue-delivery-receipts` | Source delivery verified: [PR #517](https://github.com/Saltiola7/dotfiles-ai/pull/517) merged at `a8949f169cb8719eaa8d6258faebc1dcddd328dc`. Moving-base and target-turn retain active coordination. |
+| 3 | `remote-validate-once` | Ready for preflight. Use delivered receipt and evidence contracts plus existing supervised repair. Retain per-attempt approval, durable stop rules, required consumer checks and producer ownership. |
+| 4 | `opencode-runtime-adapter` | Blocked until its owner qualifies an authoritative native lifecycle event and ownership contract. No implicit event attribution or activation. |
 | 5 | `tree-proof-enrollment-evolution` | After guidance delivery; qualify independent enrollment and profile-policy evolution before any new admission. |
 
-**Text Equivalent.** The Linux slice has merged. Authenticated native evidence
-links a tested queue candidate to its PR and landed result. Slice 2 is ready
-for preflight and requires separate exact launch approval.
+**Text Equivalent.** Linux scheduling and queue correspondence have merged.
+Remote validation guidance proceeds next on existing evidence and supervised
+repair contracts; native event producer selection remains a separate blocker.
+Every launch still requires exact approval.
 The later Markdown features were explicitly deferred in the Linux import receipt;
 later applicability plans may travel as Initiative metadata but grant no
 authority. Every subsequent receipt needs fresh source, prerequisites, and
