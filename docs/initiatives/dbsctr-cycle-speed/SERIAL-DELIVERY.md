@@ -93,13 +93,13 @@ unchanged.
 | 1 | `linux-history-refresh` | Source delivery verified: [PR #516](https://github.com/Saltiola7/dotfiles-ai/pull/516) merged at `2cb379bfc243237fc9492e984fcfa33916d6df80`. Cycle Record completion requires separate receipt approval. |
 | 2 | `merge-queue-delivery-receipts` | Source delivery verified: [PR #517](https://github.com/Saltiola7/dotfiles-ai/pull/517) merged at `a8949f169cb8719eaa8d6258faebc1dcddd328dc`. Moving-base and target-turn retain active coordination. |
 | 3 | `remote-validate-once` | Source delivery verified: [PR #518](https://github.com/Saltiola7/dotfiles-ai/pull/518) merged at `d9934ba9a6b7cfa52818f1645a7f5a551bf6f168`. Consumer enrollment, per-attempt repair approval and required native checks remain separate. |
-| 4 | `opencode-runtime-adapter` | Ready for source preflight. Use the opt-in OpenCode V2 plugin and authenticated session-to-cycle binding. Qualify actual event payloads and ownership before activation. |
-| 5 | `tree-proof-enrollment-evolution` | Blocked on verified adapter delivery. The selected contract uses signed OpenSSH Ed25519 enrollment, separate profile and policy binding, and descriptor-pinned execution. Qualify independent trust and byte custody before new admission. |
+| 4 | `opencode-runtime-adapter` | Source delivery verified: [PR #519](https://github.com/Saltiola7/dotfiles-ai/pull/519) merged at `cf91aed8f5d0c95ea22e39bcd7b2cb083dd6593f`. Runtime qualification and activation remain separate. |
+| 5 | `tree-proof-enrollment-evolution` | Ready for source preflight. Use signed OpenSSH Ed25519 enrollment, separate profile and policy binding, and descriptor-pinned execution. Qualify independent trust and byte custody before new admission. |
 
 **Text Equivalent.** Linux scheduling, queue correspondence and remote
-validation guidance have merged. The adapter proceeds next on the selected
-native event and ownership contract. Non-sudo enrollment follows only after
-adapter delivery. Every launch requires exact approval.
+validation guidance and the adapter have merged. Non-sudo enrollment proceeds
+next on the selected trust and verifier contract. Every launch requires exact
+approval.
 The later Markdown features were explicitly deferred in the Linux import receipt;
 later applicability plans may travel as Initiative metadata but grant no
 authority. Every subsequent receipt needs fresh source, prerequisites, and
