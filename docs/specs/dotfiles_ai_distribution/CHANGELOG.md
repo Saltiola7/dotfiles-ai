@@ -1,5 +1,28 @@
 # dotfiles-ai Distribution Changelog
 
+## OCIDLE-WATCHDOG-001 — Verify reconnected clients after service restart
+
+When `opencode-shared.service` restarts on the same loopback port with the same
+installed binary, pre-existing managed TUI clients reconnect cleanly, but
+`remote-agent-watchdog.py` previously left them permanently `unverified` because
+their launch-time server PID exited, blocking host idle-stop UI CPU discounting.
+
+- Update `dot_local/share/dotfiles-ai/remote-agent-watchdog.py` (`is_service_role`,
+  `sample`) to collect same-UID, same-binary `serve --service` candidates in one
+  `/proc` pass and verify listener plus established client TCP socket ownership
+  when `receipt.server` exited, while preserving fail-closed `unverified` results
+  on binary upgrades (`(deleted)`/mismatched inode), foreign listeners, live
+  original generations, unconnected clients, and unregistered legacy clients.
+- Extend `tests/test_remote_agent_watchdog.py` and
+  `tests/remote_opencode_systemd/verify-user.py` (`verify_reconnection`) to prove
+  both same-binary restart continuity (`healthy == 2, unverified == 0`) and
+  fail-closed binary upgrade (`healthy == 0, unverified == 2`).
+- Validation: red-first unit check (`ev-2942ab24...`), `pytest` across
+  `tests/test_remote_agent_watchdog.py`, `tests/test_remote_agent_hold.py`, and
+  publication hygiene (`ev-d5ad5dbb...`), `ty` zero diagnostics, and hosted
+  `test` + `remote-opencode-service` disposable systemd CI. Intended Final Push
+  target: draft PR to `Saltiola7/dotfiles-ai` `main`.
+
 ## GH-CI-FAST-001 — Rebalance required GitHub validation
 
 Run publication checks once per runtime, then distribute remaining pytest
