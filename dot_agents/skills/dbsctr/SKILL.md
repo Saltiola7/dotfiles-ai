@@ -607,6 +607,8 @@ output to private `TMPDIR`. Keep `uv run`, `pre-commit` and other managers
 that download packages or write a home cache out of evidence. A zero exit
 cannot excuse candidate changes or source drift.
 
+### Validate the settled tree once
+
 When the approved plan declares `tree_proof`, keep focused TDD and all
 declared local checks in that sandbox with the 600-second maximum. After the
 last Gate Commit, including reconciliation and documentation, have the
@@ -618,6 +620,27 @@ tests, coverage, typing and every additional check. This command only reads
 the verifier. A missing, stale or failed result holds publication. Retain
 attempts and recheck changed inputs. Keep credentials out of local checks.
 Proof confers no gate, protected merge, deployment or activation authority.
+
+Reuse only a current, complete result bound to the same repository, settled
+tree, approved profile and plan, producer, runtime, and toolchain. A receipt
+check does not rerun the suite.
+If matching proof is missing, leave any in-flight run with its owner. The producer
+owns any new run. A changed tree or material binding requires fresh proof and
+fresh affected checks; do not substitute a heavy local run for unavailable
+remote evidence. Unenrolled cycles keep their configured validation route.
+
+For failed remote, PR, or Merge Queue checks, retain the failure and authenticate
+the exact tested candidate and producer before diagnosing it. For a qualified
+mechanical remedy, follow `dbsctr-pr-review`'s supervised `ci-repair` procedure:
+require exact `repair_digest` approval for each attempt before reserving or
+editing. The durable limit is three attempts per problem across heads and
+restarts.
+Recheck affected gates, eligible proof, and required native CI after the repair.
+Stop on green, uncertain diagnosis or unsafe remedy, material scope change,
+expired approval, missing authority, lost custody, or exhausted budget.
+Unattended repair remains deferred.
+
+### Publish the validated source
 
 The primary alone stages, commits, and pushes. If hooks reject a commit, fix the
 issue and create a new commit; never bypass hooks or rewrite published history.

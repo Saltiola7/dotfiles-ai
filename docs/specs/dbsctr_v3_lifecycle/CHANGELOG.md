@@ -1,5 +1,14 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## REMOTE-VALIDATE-ONCE-001 — Reuse settled remote validation
+
+Document exact-input reuse in `dbsctr` and `qa`: keep focused local gates,
+accept only a complete authenticated result for the settled tree, and
+leave runs with their producer. Failures retain evidence and use the
+existing supervised repair procedure with one exact approval per attempt
+and a durable cap of three. Source guidance does not enroll consumers or
+activate a repair route.
+
 ## MERGE-QUEUE-RECEIPTS-REPAIR-001 — Refresh the CLI benchmark pin
 
 Refresh the pinned helper digest for PR #517 so the benchmark can verify
