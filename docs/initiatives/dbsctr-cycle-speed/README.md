@@ -53,15 +53,23 @@ manifest own the order and launch stops:
 | Distribution | [Linux user History refresh](../../specs/dotfiles_ai_distribution/features/history-projection-refresh-systemd.md): first source slice, extending PR #148 without changing its macOS job. |
 | Lifecycle | [Merge Queue receipt correspondence](../../specs/dbsctr_v3_lifecycle/features/merge-queue-delivery-correspondence.md): native contribution proof before attribution, without taking over moving-base work or granting retirement. |
 | Lifecycle, then OpenCode control plane | [Remote validate-once and bounded repair guidance](../../specs/dbsctr_v3_lifecycle/features/remote-validate-once-repair-loop.md) uses the delivered receipt and evidence contracts. [Native runtime attribution](../../specs/opencode_control_plane/features/native-cycle-runtime-attribution.md) has merged on the selected opt-in V2 plugin route. Consumer producer and repair ownership remain with their original owners. |
-| Lifecycle with independent enrollment owners | [Non-sudo tree-proof enrollment](../../specs/dbsctr_v3_lifecycle/features/tree-proof-enrollment-evolution.md) follows adapter delivery. Signed enrollment binds stable validation policy separately from exact launch profile bytes and pins the verifier to an open descriptor. |
+| Lifecycle with independent enrollment owners | [Non-sudo tree-proof enrollment](../../specs/dbsctr_v3_lifecycle/features/tree-proof-enrollment-evolution.md) merged in [PR #520](https://github.com/Saltiola7/dotfiles-ai/pull/520). Signed enrollment binds stable validation policy separately from exact launch profile bytes and runs the verifier from a sealed descriptor. |
 
 **Text Equivalent.** One primary moves through the Linux scheduler, queue
 proof, validation guidance, native attribution, and enrollment.
-Linux scheduling, queue correspondence, validation guidance and the adapter
-have merged. Adapter activation still requires qualified events. Non-sudo
-enrollment is ready for source preflight.
+All five source slices have merged. Adapter activation still requires qualified
+events. Live enrollment requires independent trust, verifier custody, and
+activation approval.
 An audit baseline cannot qualify native authority, resident software, or a
 future merge. Routing neutrality (`INT-103`) applies throughout.
+
+## CI and lifecycle audit
+
+The approved next sequence starts with [GitHub Actions rebalancing and main
+security checks](../../specs/dotfiles_ai_distribution/features/ci-fast-rebalance-and-main-security.md)
+so subsequent drafts benefit from faster validated feedback. The [serial
+handoff](SERIAL-DELIVERY.md#ci-and-lifecycle-audit) records the two follow-ups,
+their owners and their promotion stops.
 
 ## Evidence on a settled candidate
 
