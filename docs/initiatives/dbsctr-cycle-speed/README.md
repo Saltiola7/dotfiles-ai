@@ -52,13 +52,14 @@ manifest own the order and launch stops:
 |---|---|
 | Distribution | [Linux user History refresh](../../specs/dotfiles_ai_distribution/features/history-projection-refresh-systemd.md): first source slice, extending PR #148 without changing its macOS job. |
 | Lifecycle | [Merge Queue receipt correspondence](../../specs/dbsctr_v3_lifecycle/features/merge-queue-delivery-correspondence.md): native contribution proof before attribution, without taking over moving-base work or granting retirement. |
-| Lifecycle, then OpenCode control plane | [Remote validate-once and bounded repair guidance](../../specs/dbsctr_v3_lifecycle/features/remote-validate-once-repair-loop.md) uses the delivered receipt and evidence contracts. [Native runtime attribution](../../specs/opencode_control_plane/features/native-cycle-runtime-attribution.md) remains blocked on its producer contract. Consumer producer and repair ownership remain with their original owners. |
-| Lifecycle with independent enrollment owners | [Non-sudo tree-proof enrollment](../../specs/dbsctr_v3_lifecycle/features/tree-proof-enrollment-evolution.md): preserve independent trust and exact launch binding across controlled profile evolution. |
+| Lifecycle, then OpenCode control plane | [Remote validate-once and bounded repair guidance](../../specs/dbsctr_v3_lifecycle/features/remote-validate-once-repair-loop.md) uses the delivered receipt and evidence contracts. [Native runtime attribution](../../specs/opencode_control_plane/features/native-cycle-runtime-attribution.md) is ready for source preflight on the selected opt-in V2 plugin route. Consumer producer and repair ownership remain with their original owners. |
+| Lifecycle with independent enrollment owners | [Non-sudo tree-proof enrollment](../../specs/dbsctr_v3_lifecycle/features/tree-proof-enrollment-evolution.md) follows adapter delivery. Signed enrollment binds stable validation policy separately from exact launch profile bytes and pins the verifier to an open descriptor. |
 
 **Text Equivalent.** One primary moves through the Linux scheduler, queue
-proof, validation guidance, native attribution when qualified, and enrollment.
-Linux and queue source have merged. Validation guidance is ready for preflight;
-later feature drafts stay with their owners.
+proof, validation guidance, native attribution, and enrollment.
+Linux scheduling, queue correspondence, and validation guidance have merged.
+The adapter may enter source preflight; activation still requires qualified
+events. Enrollment remains blocked on verified adapter delivery.
 An audit baseline cannot qualify native authority, resident software, or a
 future merge. Routing neutrality (`INT-103`) applies throughout.
 
