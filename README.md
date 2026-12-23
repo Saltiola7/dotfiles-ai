@@ -51,7 +51,7 @@ skill licenses remain per bundle, including service-scoped Databricks material. 
 - [Homebrew](https://brew.sh/)
 - [chezmoi](https://www.chezmoi.io/)
 - [Herdr](https://herdr.dev/)
-- Python 3.12+ and `uv` for repository validation
+- CPython `3.14` (`>=3.14,<3.15`) and `uv` for repository validation and root managed CLI helpers
 - Worktrunk for task checkout management; `lsof` for removal checks (`xz` also required on Linux)
 - Optional: 1Password CLI for `op-session`
 - Optional: Hermes for autonomous R&D; enabled installations manage it through

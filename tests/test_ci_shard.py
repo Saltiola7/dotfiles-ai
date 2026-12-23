@@ -139,6 +139,36 @@ def test_hosted_selection_keeps_exact_early_order_and_disjoint_coverage(core):
         core.select_partition(collected[0:-1], 0, hosted=True)
 
 
+def test_hosted_method_pins_keep_parameters_together_and_reject_invalid_selectors(core):
+    pinned_method = next(key for key in core.HOSTED_MODULE_SHARDS if "::" in key)
+    pinned_shard = core.HOSTED_MODULE_SHARDS[pinned_method]
+    assert 1 <= pinned_shard < core.HOSTED_PARTITIONS
+    assert core.partition(pinned_method, hosted=True) == pinned_shard
+    assert core.partition(f"{pinned_method}[alpha]", hosted=True) == pinned_shard
+    assert core.partition(f"{pinned_method}[beta::gamma]", hosted=True) == pinned_shard
+    assert core.HOSTED_PARTITIONS == 16
+    assert set(core.HOSTED_MODULE_SHARDS.values()) == set(range(1, core.HOSTED_PARTITIONS))
+
+    base_hosted = {f"tests/test_worker_{index}.py": index for index in range(1, core.HOSTED_PARTITIONS)}
+    for bad in (
+        {**base_hosted, "tests/test_unsplit.py::test_method": 1},
+        {**base_hosted, "tests/test_dbsctrctl.py::DbsctrctlTest::test_param[a]": 1},
+        {**base_hosted, "tests/test_dbsctrctl.py::": 1},
+        {**base_hosted, "tests/test_dbsctrctl.py": 1},
+        {**base_hosted, "tests/test_dbsctr_lifecycle.py": 1},
+        {**base_hosted, "tests/test_out_of_range.py": 0},
+        {**base_hosted, "tests/test_out_of_range.py": core.HOSTED_PARTITIONS},
+    ):
+        with pytest.raises(ValueError):
+            core.validate_allocation(bad, range(1, core.HOSTED_PARTITIONS), allow_methods=True)
+    with pytest.raises(ValueError):
+        core.validate_allocation(
+            {"tests/test_dbsctrctl.py::test_only_hosted": 0, "tests/test_b.py": 1,
+             "tests/test_c.py": 2, "tests/test_d.py": 3},
+            range(core.PARTITIONS),
+        )
+
+
 def test_hosted_verifier_reconciles_early_execution_once(core, receipts):
     root, expected, manifests, nodes = receipts
     for entry in root.iterdir():
@@ -177,7 +207,7 @@ def test_complete_union_preserves_existing_setup_and_call_skips(core, receipts):
     assert result["skipped"] == 2
 
 
-@pytest.mark.parametrize("python_version", ["3.12", "3.13", "3.14", "3.15"])
+@pytest.mark.parametrize("python_version", ["3.14"])
 def test_complete_union_accepts_each_selected_python_runtime(core, receipts, python_version):
     root, expected, manifests, nodes = receipts
     expected["python_version"] = python_version
@@ -195,7 +225,7 @@ def test_complete_union_accepts_each_selected_python_runtime(core, receipts, pyt
     assert result["skipped"] == 2
 
 
-@pytest.mark.parametrize("python_version", ["3.11", "3.16", "3.15t", "3.15.0"])
+@pytest.mark.parametrize("python_version", ["3.11", "3.12", "3.13", "3.15", "3.16", "3.14t", "3.14.10"])
 def test_complete_union_rejects_unselected_python_runtime(core, receipts, python_version):
     root, expected, _, _ = receipts
     expected["python_version"] = python_version

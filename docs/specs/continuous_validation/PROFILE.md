@@ -4,7 +4,7 @@
 |---|---|
 | Deliverable | Portable Python runner, versioned repository adapter and repository-owned Dagger checks for advisory development feedback and staged CI qualification |
 | Accountable owner | Dotfiles owner; repository maintainers own check definitions and validation authorities |
-| Languages/frameworks | Python `>=3.12`, Python Dagger SDK and native checks, native subprocess backend for host checks, JSON requests/results/events |
+| Languages/frameworks | CPython `3.14` (`>=3.14,<3.15`) for root runner/tests (isolated `dagger_runtime` retains `>=3.12,<3.15`), Python Dagger SDK and native checks, native subprocess backend for host checks, JSON requests/results/events |
 | Applicable modules | Python, Security and Cloud/platform for the executor; Shell when changing shell semantics |
 | Runtime/platform support | Native ARM64 Linux workstation VM with rootless Podman for Dotfiles AI CI. Hosted Linux amd64 and other targets require independent qualification. Consumer-owned remote execution has its own contract below. |
 | Compatibility | Versioned closed runner/adapter protocol; explicit snapshot/check/lane identities; preserve repository-owned test, affected-selection, coverage, and vulnerability authorities |

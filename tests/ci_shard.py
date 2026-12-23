@@ -20,7 +20,7 @@ import pytest
 
 
 PARTITIONS = 4
-HOSTED_PARTITIONS = 13  # Publication precheck plus twelve suite workers.
+HOSTED_PARTITIONS = 16  # Publication precheck plus fifteen suite workers.
 EARLY_SELECTION = (
     "tests/test_portable_distribution.py::test_public_tree_has_no_maintainer_identifiers",
     "tests/test_opencode_control_plane.py",
@@ -29,8 +29,18 @@ EARLY_SELECTION = (
     "tests/test_dbsctrctl.py::DbsctrctlTest::test_formatter_cannot_pass_by_rewriting_the_validation_candidate",
 )
 HOSTED_SPLIT_MODULES = frozenset({
+    "tests/test_completion_binding_cli.py",
+    "tests/test_completion_segments.py",
+    "tests/test_cross_repository_amendment.py",
+    "tests/test_dbsctr_external_completion.py",
+    "tests/test_dbsctr_forgejo_completion.py",
     "tests/test_dbsctrctl.py",
+    "tests/test_draft_batch_enroll.py",
     "tests/test_draft_merge_completion.py",
+    "tests/test_initiative_authority_amendment.py",
+    "tests/test_lineage_recovery.py",
+    "tests/test_post_delivery_receipts.py",
+    "tests/test_published_feature_followup.py",
 })
 MAX_BYTES = 32 * 1024 * 1024
 MAX_NODEID = 4 * 1024 * 1024
@@ -76,11 +86,15 @@ def partition(nodeid: str, *, hosted: bool = False) -> int:
     if hosted:
         if early_selector(nodeid) in EARLY_SELECTION:
             return 0
+        if module in HOSTED_SPLIT_MODULES:
+            # Keep all parameters of an independent method together.
+            method = nodeid.split("[", 1)[0]
+            if method in HOSTED_MODULE_SHARDS:
+                return HOSTED_MODULE_SHARDS[method]
+            return 1 + int.from_bytes(hashlib.sha256(method.encode()).digest()[:4]) % (HOSTED_PARTITIONS - 1)
         if module in HOSTED_MODULE_SHARDS:
             return HOSTED_MODULE_SHARDS[module]
-        # Keep all parameters of an independent method together.
-        key = nodeid.split("[", 1)[0] if module in HOSTED_SPLIT_MODULES else module
-        return 1 + int.from_bytes(hashlib.sha256(key.encode()).digest()[:4]) % (HOSTED_PARTITIONS - 1)
+        return 1 + int.from_bytes(hashlib.sha256(module.encode()).digest()[:4]) % (HOSTED_PARTITIONS - 1)
     if module in MODULE_SHARDS:
         return MODULE_SHARDS[module]
     return hashlib.sha256(module.encode()).digest()[-1] % PARTITIONS
@@ -136,13 +150,21 @@ def unique_object(pairs: list[tuple[str, object]]) -> dict:
     return value
 
 
-def validate_allocation(allocation: object, partitions: range) -> dict[str, int]:
+def validate_allocation(allocation: object, partitions: range, *, allow_methods: bool = False) -> dict[str, int]:
     if not isinstance(allocation, dict):
         raise ValueError("invalid shard allocation")
-    modules = identifiers(list(allocation))
-    if (any("::" in module for module in modules)
-            or any(type(shard) is not int or shard not in partitions
-                   for shard in allocation.values())
+    entries = identifiers(list(allocation))
+    for entry in entries:
+        if "::" in entry:
+            if (not allow_methods or "[" in entry or "]" in entry
+                    or any(not part for part in entry.split("::"))
+                    or entry.split("::", 1)[0] not in HOSTED_SPLIT_MODULES):
+                raise ValueError("invalid shard allocation")
+        elif allow_methods and entry in HOSTED_SPLIT_MODULES:
+            raise ValueError("hosted allocation overrides a split module")
+        if allow_methods and early_selector(entry) in EARLY_SELECTION:
+            raise ValueError("hosted allocation overrides an early selector")
+    if (any(type(shard) is not int or shard not in partitions for shard in allocation.values())
             or set(allocation.values()) != set(partitions)):
         raise ValueError("invalid shard allocation")
     return allocation
@@ -153,10 +175,8 @@ def load_allocations() -> tuple[dict[str, int], dict[str, int]]:
     allocation = json.loads(read_bounded(path), object_pairs_hook=unique_object)
     if not isinstance(allocation, dict) or "hosted" not in allocation:
         raise ValueError("invalid shard allocation lanes")
-    hosted = validate_allocation(allocation.pop("hosted"), range(1, HOSTED_PARTITIONS))
+    hosted = validate_allocation(allocation.pop("hosted"), range(1, HOSTED_PARTITIONS), allow_methods=True)
     baseline = validate_allocation(allocation, range(PARTITIONS))
-    if HOSTED_SPLIT_MODULES.intersection(hosted):
-        raise ValueError("hosted allocation overrides a split module")
     return baseline, hosted
 
 
@@ -170,7 +190,7 @@ def check_identity(value: dict) -> None:
         "repository": r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+",
         "commit": r"[0-9a-f]{40}", "tree": r"[0-9a-f]{40}",
         "run_id": r"[1-9][0-9]{0,19}", "attempt": r"[1-9][0-9]{0,5}",
-        "python_version": r"3\.(12|13|14|15)", "worktrunk_version": r"0\.(80|81|83)\.0",
+        "python_version": r"3\.14", "worktrunk_version": r"0\.(80|81|83)\.0",
     }
     for name, pattern in patterns.items():
         if not isinstance(value[name], str) or not re.fullmatch(pattern, value[name]):

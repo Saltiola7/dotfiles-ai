@@ -5,7 +5,7 @@
 | Deliverable | Explicitly invoked local PM/Jira reporting workflow, CLI, and optional PostgreSQL projection |
 | Owner | dotfiles-ai maintainer |
 | Languages/frameworks | Python, Markdown, SQL, Bash, and Go templates |
-| Runtime/platform support | Python 3.12+, Git, OpenCode; optional rootless Podman and PostgreSQL 19 on macOS and configured Fedora Lima workspaces |
+| Runtime/platform support | CPython `3.14` (`>=3.14,<3.15`), Git, OpenCode; optional rootless Podman and PostgreSQL 19 on macOS and configured Linux workspaces |
 | Compatibility | Existing PM rows migrate without loss; lifecycle consumers do not consume PM Kernel tickets; Jira remains optional and explicitly invoked |
 | Trust/data | Local PM files may contain private project context; Jira payloads and generated reports are private |
 | Delivery | Feature branch and draft pull request; local deployment only after affected gates pass |
@@ -42,13 +42,13 @@ unknown types and suppressions are reported separately from file coverage.
 In the root uv environment, the planned authoritative typing command is:
 
 ```sh
-uv run --locked --group test ty check --python .venv --python-version 3.12 --error-on-warning dot_local/bin/executable_pmctl tests/test_pm_kernel.py tests/test_pm_kernel_policies.py
+uv run --locked --group test ty check --python .venv --python-version 3.14 --error-on-warning dot_local/bin/executable_pmctl tests/test_pm_kernel.py tests/test_pm_kernel_policies.py
 ```
 
 Pass any additional affected Python path explicitly. Explicit selection includes
 the extensionless executable; checking only its dynamic import tests is
 insufficient. The selected rule policy is documented defaults with warnings
-treated as failure and the Python 3.12 target explicitly supplied. The CLI can
+treated as failure and the Python 3.14 target explicitly supplied. The CLI can
 merge project/user configuration: before qualification, record effective project,
 ancestor, user and environment configuration inputs, including `TY_CONFIG_FILE`.
 Undeclared rule overrides or exclusions block setup acceptance; do not edit
@@ -80,8 +80,9 @@ record the exact Python/Hypothesis versions for replay. Do not change unrelated
 tests through a global profile. Property acceptance and runtime example tests
 remain separate from typing acceptance.
 
-The root Python `>=3.12` support and existing CI remain unchanged: PR checks use
-3.14; weekly/manual compatibility includes 3.12, 3.13, and 3.14. Type-model target
+Root CPython `3.14` (`>=3.14,<3.15`) applies across PR, scheduled, and manual CI
+checks under [the single-Python 3.14 policy](../dotfiles_ai_distribution/features/py314-only-fast-ci.md).
+Type-model target
 evidence is not execution on each interpreter/platform. Qualification uses the
 root environment only; optional Dagger, model and other runtime environments
 are outside this slice. Private check evidence stays in existing lifecycle

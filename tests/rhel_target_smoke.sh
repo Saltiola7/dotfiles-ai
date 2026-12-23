@@ -139,6 +139,8 @@ done
 "$HOME/.local/bin/mise" --version
 "$HOME/.local/bin/gh" --version
 "$HOME/.local/bin/uv" --version
+[[ $("$HOME/.local/bin/python3.14" --version) == "Python 3.14."* ]]
+"$HOME/.local/bin/dbsctrctl" --help >/dev/null
 test -x "$HOME/.local/bin/codex"
 test "$("$HOME/.local/bin/graphify" --version | grep -Fx 'graphify 0.9.97')" = "graphify 0.9.97"
 test -s "$HOME/.config/opencode/skills/graphify/SKILL.md"

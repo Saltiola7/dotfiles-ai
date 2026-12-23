@@ -6,7 +6,7 @@
 | Owner | Dotfiles owner |
 | Languages/frameworks | Language-neutral Markdown prompts; Python helpers and contract tests; TypeScript OpenCode adapters |
 | Modules | Python, Shell, Mojo, Security, Data, Cloud, ML/AI, Analytics, Web/UI |
-| Runtime/platform support | Delivered OpenCode harness and planned Codex peer on the managed dotfiles environment; Python `>=3.12`; Bun for OpenCode adapters |
+| Runtime/platform support | Delivered OpenCode harness and planned Codex peer on the managed dotfiles environment; CPython `3.14` (`>=3.14,<3.15`); Bun for OpenCode adapters |
 | Compatibility | Unversioned lifecycle skills; current Method Revision `3.30` and record schema 5; schemas 3/4 remain readable without implicit migration; V1 removed; V2 source archived |
 | Trust/data | Git specifications contain sanitized durable authority; transcripts, credentials, machine paths, and private runtime identity stay outside Git |
 | Delivery | Feature branch and draft pull request; managed local deployment only after affected gates pass |

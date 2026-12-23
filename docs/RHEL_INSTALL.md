@@ -15,7 +15,7 @@ installer checks them and stops before writing anything if one is missing.
 |---|---|
 | `bubblewrap`, with `/usr/bin/bwrap` root-owned, no setuid or setgid, and no group or other write | DBSCTR evidence sandbox |
 | `git` | Source checkout, Worktrunk, DBSCTR |
-| System Python 3.12 to 3.14 (`python3`) | Installer, DBSCTR, helpers |
+| System Python 3.12 to 3.14 (`python3`) | Bootstrapping `install/rhel.py` (apply then provisions `uv`-managed `python3.14` in `~/.local/bin` for managed root CLI helpers) |
 | `curl` and `tar` | Downloads |
 | A systemd user manager with linger enabled for you (`loginctl enable-linger <user>`, run by an administrator) | Herdr and the OpenCode service survive logout and start at boot |
 | Rootless Podman with subordinate IDs | Only if you choose PM Kernel |

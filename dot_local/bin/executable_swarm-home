@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env python3.14
 """Open once, or reuse, the one Swarm home's coordinator on this host.
 
 Grants nothing. Herdr is driven through HERDR_BIN, default `herdr`. The binding is read back

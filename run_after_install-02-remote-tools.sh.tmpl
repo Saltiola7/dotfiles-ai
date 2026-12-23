@@ -62,3 +62,7 @@ if ! { [[ -x "$bin/uv" ]] && printf '%s  %s\n' "$uv_binary_sha256" "$bin/uv" | s
     "$candidate" --version >/dev/null
     mv -f "$candidate" "$bin/uv"
 fi
+# Managed root Python CLI helpers bind python3.14 so RHEL 10 system Python 3.12 is not selected.
+if [[ ! -x "$bin/python3.14" ]] && ! command -v python3.14 >/dev/null 2>&1; then
+    UV_PYTHON_DOWNLOADS=manual XDG_BIN_HOME="$bin" "$bin/uv" python install 3.14
+fi
