@@ -21,10 +21,49 @@ records the literal profile the cycle used even when an independently approved
 validation policy survives harmless profile edits. Older readers keep existing
 authority; a new route requires separately qualified activation.
 
-The signing, policy-projection and descriptor-execution contracts are selected.
-The consumer and distribution owners must still qualify the trust-anchor and
-revocation channel and the verifier's byte custody before activation. Do not
-admit an unsigned home-directory fallback or broaden the current root route. The
+## Signed route on Linux
+
+The independently managed `/etc/dotfiles-ai/tree-proof-enrollment` directory
+holds `issuer.pub` (a bare `ssh-ed25519` public key), `allowed_signers` (one
+matching `dotfiles-ai-tree-proof` principal restricted to the enrollment
+namespace), and `current.json`. The schema-1 catalog's `enrollments` array
+has at most one entry per repository and profile. Each entry lists
+`repository`, `profile`, `authority_id`, `policy_serial`, `min_valid_serial`,
+`revoked_serials` (sorted and unique), `valid_from`, `valid_until`, and
+`policy_sha256`. The distribution owner publishes the exact authorized
+bundle digest and advances the serial and floor; the catalog must not be
+rolled back or republished past expiry. Normal publication cannot change it.
+These files must be root-owned with mode `0444` or `0400`, and readable to
+the helper.
+
+The consumer installs `<policy_sha256>.json` and its detached `.sig` under
+`~/.config/dotfiles-ai/tree-proof-enrollments` with mode `0400` or `0600`
+and no local sudo. The bundle is schema 1, repeats the catalog entry except
+`policy_sha256`, and adds `verifier`, `verifier_sha256`, and `validation_policy`.
+The verifier runs from a sealed memory FD containing the approved bytes;
+its interpreter and dependencies must also be under independent custody.
+
+A signed plan uses `tree_proof.schema_version: 2` and names `authority_id`,
+`check_plan_digest`, and `validation_policy_digest`. The profile contains one
+`dbsctr-validation-policy` fenced JSON object. The projection contains
+`schema_version` (1), `gates` (name to applicability), `evidence_policy`,
+`graphify` (use `null` for absent plan declarations), `checks` (sorted unique
+names), `producer`, `verifier_version`, `check_plan_digest`,
+`environment_digest`, and `toolchain_digest`. The independently defined check
+plan digest binds detailed checks, thresholds, authorities, selectors, and
+scope; the environment and toolchain digests bind the runtime. The projection
+digest uses key-sorted, compact ASCII JSON. A new launch can reuse the
+signed projection after a prose revision; an existing launch stays bound to
+its original blob and byte digest.
+
+The signed verifier uses the same result schema as the root-owned route.
+Request schema 2 adds `profile_sha256` and `policy_serial` to the original
+request, and the response still binds the complete request digest. To suspend
+admission, withdraw the named bundle or expire or revoke its catalog entry;
+retain the entry to prevent downgrade. Existing receipts remain readable
+offline. The consumer and distribution owners must qualify the trust-anchor
+and current revocation channel, verifier custody, and compatible runtime
+before activation. The
 [candidate plan](../../../initiatives/dbsctr-cycle-speed/TREE-PROOF-ENROLLMENT.plan.json)
 is not enrollment approval.
 

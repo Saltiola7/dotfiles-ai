@@ -8831,15 +8831,21 @@ def completion_requirement_dispositions(record, decisions):
 
 
 TREE_PROOF_POLICY = Path("/etc/dotfiles-ai/tree-proof.json")
+TREE_PROOF_TRUST = Path("/etc/dotfiles-ai/tree-proof-enrollment")
+TREE_PROOF_BUNDLES = Path(".config/dotfiles-ai/tree-proof-enrollments")
 TREE_PROOF_UID = 0
 
 
 def tree_proof_selection(value):
-    if (not isinstance(value, dict) or set(value) != {"schema_version", "authority_id", "check_plan_digest"}
-            or type(value["schema_version"]) is not int or value["schema_version"] != 1
+    version = value.get("schema_version") if isinstance(value, dict) else None
+    fields = {"schema_version", "authority_id", "check_plan_digest"}
+    if version == 2:
+        fields.add("validation_policy_digest")
+    if (not isinstance(value, dict) or set(value) != fields
+            or type(version) is not int or version not in (1, 2)
             or not isinstance(value["authority_id"], str) or not OPAQUE_ID.fullmatch(value["authority_id"])
-            or not isinstance(value["check_plan_digest"], str)
-            or not re.fullmatch(r"[0-9a-f]{64}", value["check_plan_digest"])):
+            or any(not isinstance(value[key], str) or not re.fullmatch(r"[a-f0-9]{64}", value[key])
+                   for key in fields - {"schema_version", "authority_id"})):
         fail("invalid tree proof selection")
     return value
 
@@ -8857,10 +8863,45 @@ def tree_proof_owner():
     return tree_proof
 
 
+def tree_proof_trust_present():
+    try:
+        TREE_PROOF_TRUST.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        fail("signed tree proof trust unavailable")
+    return True
+
+
 def tree_proof_policy(root, repository, profile, plan):
     """No policy and no declaration preserves the original offline path."""
     declaration = tree_proof_selection(plan["tree_proof"]) if "tree_proof" in plan else None
     try:
+        if tree_proof_trust_present() or (declaration and declaration["schema_version"] == 2):
+            if sys.platform != "linux":
+                fail("signed tree proof enrollment requires Linux")
+            slug = git_repository_slug(root)
+            if repository is not None and slug.lower() != repository.lower():
+                fail("tree proof repository changed")
+            owner = tree_proof_owner()
+            signed_path = Path(owner.__file__).with_name("tree_proof_enrollment.py")
+            if signed_path.resolve(strict=True) != signed_path or not stat.S_ISREG(signed_path.lstat().st_mode):
+                fail("signed tree proof owner unavailable")
+            from integration_coordinator import tree_proof_enrollment as signed
+            if Path(signed.__file__) != signed_path:
+                fail("signed tree proof owner unavailable")
+
+            def profile_bytes():
+                blob = profile["blob"]
+                if not external_oid(blob):
+                    fail("signed tree proof profile unavailable")
+                return initiative_section_bytes(root, blob, limit=signed.MAX_POLICY)
+
+            selected = signed.select(
+                TREE_PROOF_TRUST, Path.home() / TREE_PROOF_BUNDLES,
+                TREE_PROOF_UID, root, slug, profile, declaration, profile_bytes, plan, now(), owner._time)
+            if selected is not None:
+                return selected
         try:
             TREE_PROOF_POLICY.lstat()
         except FileNotFoundError:
@@ -8872,8 +8913,16 @@ def tree_proof_policy(root, repository, profile, plan):
             fail("tree proof repository changed")
         return tree_proof_owner().select(TREE_PROOF_POLICY, TREE_PROOF_UID, root, slug,
                                          profile["path"], profile["blob"], declaration)
-    except (OSError, ImportError, RuntimeError, ValueError, KeyError, TypeError, RecursionError):
+    except (OSError, ImportError, RuntimeError, ValueError, KeyError, TypeError, RecursionError,
+            AttributeError, subprocess.SubprocessError):
         fail("tree proof enrollment or verifier unavailable")
+
+
+def tree_proof_launch_binding(policy, profile, plan_digest):
+    binding = {"policy_digest": continuation_digest(policy), "profile": profile, "plan_digest": plan_digest}
+    if "profile_sha256" in policy:
+        binding["profile_sha256"] = policy["profile_sha256"]
+    return binding
 
 
 def tree_proof_launch(source, authority, receipt, plan, args):
@@ -8881,7 +8930,7 @@ def tree_proof_launch(source, authority, receipt, plan, args):
         if "tree_proof" in plan:
             fail("tree proof requires approved GitHub draft delivery")
         return {}
-    if "tree_proof" not in plan:
+    if "tree_proof" not in plan and not tree_proof_trust_present():
         try:
             TREE_PROOF_POLICY.lstat()
         except FileNotFoundError:
@@ -8897,8 +8946,7 @@ def tree_proof_launch(source, authority, receipt, plan, args):
         return {}
     if args.delivery_intent != "draft_pr":
         fail("tree proof requires approved GitHub draft delivery")
-    return {"tree_proof": {"policy_digest": continuation_digest(policy), "profile": profile,
-                           "plan_digest": args.expected_plan_digest}}
+    return {"tree_proof": tree_proof_launch_binding(policy, profile, args.expected_plan_digest)}
 
 
 def tree_proof_binding(record, launch):
@@ -8952,10 +9000,13 @@ def validate_tree_proof_record(root, record):
     try:
         store = record["tree_proof"]
         launch, attempts, frozen = store["launch"], store["attempts"], store["frozen"]
+        digests = {"policy_digest", "plan_digest"}
+        if tree_proof_selection(record["applicability_plan"]["tree_proof"])["schema_version"] == 2:
+            digests.add("profile_sha256")
         if (not native_workspace_execution(record) or set(store) != {"launch", "binding", "attempts", "frozen"}
-                or set(launch) != {"policy_digest", "plan_digest", "profile"}
+                or set(launch) != digests | {"profile"}
                 or launch["profile"] != record["engineering_profile"]
-                or any(not re.fullmatch("[0-9a-f]{64}", launch[k]) for k in ("plan_digest", "policy_digest"))
+                or any(not re.fullmatch("[0-9a-f]{64}", launch[k]) for k in digests)
                 or store["binding"] != tree_proof_binding(record, launch)
                 or not isinstance(attempts, list) or len(attempts) > 4096
                 or any(not re.fullmatch("[0-9a-f]{64}", item) for item in attempts)
@@ -9047,7 +9098,9 @@ def tree_proof_observation(root, path, record, *, verify_target=None):
             return last
     def current_policy():
         value = tree_proof_policy(root, repository, record["engineering_profile"], record["applicability_plan"])
-        if continuation_digest(value) != store["launch"]["policy_digest"]:
+        launch = store["launch"]
+        if (value is None
+                or tree_proof_launch_binding(value, record["engineering_profile"], launch["plan_digest"]) != launch):
             fail("tree proof policy changed")
         return value
 
@@ -9056,6 +9109,9 @@ def tree_proof_observation(root, path, record, *, verify_target=None):
         owner = tree_proof_owner()
         request = {"schema_version": 1, "tree_sha": tree,
                    **{k: policy[k] for k in ("repository", "authority_id", "profile_blob", "check_plan_digest")}}
+        if "profile_sha256" in policy:
+            request.update(schema_version=2, profile_sha256=policy["profile_sha256"],
+                           policy_serial=policy["policy_serial"])
         result = owner.verify(policy, TREE_PROOF_UID, root, request, preservation_output)
     except (ValueError, TypeError, KeyError, RecursionError):
         return retain("failed", "verification_failed")
@@ -9450,8 +9506,7 @@ def start_cycle(root, args, plan, git_env=None, discovery_import=None, initiativ
         root, getattr(args, "github_repository", None), profile, plan)
     if proof_policy is not None or proof_launch is not None:
         if (not initiative or not initiative_approval or proof_policy is None or stacked_on is not None
-                or proof_launch != {"policy_digest": continuation_digest(proof_policy), "profile": profile,
-                                    "plan_digest": args.expected_plan_digest}):
+                or proof_launch != tree_proof_launch_binding(proof_policy, profile, args.expected_plan_digest)):
             fail("tree proof requires unchanged approved Initiative enrollment")
     if "evidence_policy" in plan:
         if initiative is None or initiative_approval is None:

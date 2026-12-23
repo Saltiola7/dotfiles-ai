@@ -1,7 +1,7 @@
 """Independent host policy and the read-only publication verifier protocol."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime
 import hashlib
 import json
@@ -119,11 +119,19 @@ def verify(policy: dict, uid: int, checkout: Path, request: dict, read_output) -
     """Only the installed consumer has access to its native provenance service."""
     payload = json.dumps(request, sort_keys=True, separators=(",", ":")).encode()
     _require(len(payload) <= 4096)
-    with _installed(Path(policy["verifier"]), uid, checkout, executable=True) as stream:
-        _require(hashlib.file_digest(stream, "sha256").hexdigest() == policy["verifier_sha256"])
-        stream.seek(0)
-        fd = stream.fileno()
-        with subprocess.Popen([f"/dev/fd/{fd}", "verify"], pass_fds=(fd,), cwd="/",
+    with ExitStack() as stack:
+        if "signed_enrollment" in policy:
+            from .tree_proof_enrollment import sealed_verifier
+
+            fd = stack.enter_context(sealed_verifier(policy, checkout))
+            executable = f"/proc/self/fd/{fd}"
+        else:
+            stream = stack.enter_context(_installed(Path(policy["verifier"]), uid, checkout, executable=True))
+            _require(hashlib.file_digest(stream, "sha256").hexdigest() == policy["verifier_sha256"])
+            stream.seek(0)
+            fd = stream.fileno()
+            executable = f"/dev/fd/{fd}"
+        with subprocess.Popen([executable, "verify"], pass_fds=(fd,), cwd="/",
                               env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, start_new_session=True,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
             assert child.stdin is not None

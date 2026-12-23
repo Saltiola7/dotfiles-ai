@@ -1,5 +1,13 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## TREE-PROOF-ENROLLMENT-001 — Admit signed tree-proof policies
+
+Add an opt-in Linux route for a consumer to install an independently signed
+policy without local sudo. Bind each launch and proof to the literal profile
+bytes and the current policy serial; execute approved verifier bytes from a
+sealed file descriptor. The root-owned route and offline receipt readers remain
+compatible. Trust provisioning and consumer activation are separate.
+
 ## REMOTE-VALIDATE-ONCE-001 — Reuse settled remote validation
 
 Document exact-input reuse in `dbsctr` and `qa`: keep focused local gates,

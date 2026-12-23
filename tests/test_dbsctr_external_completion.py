@@ -146,7 +146,9 @@ def cycle(monkeypatch, request, capsys):
         plan_path.write_text(json.dumps({**json.loads(plan_path.read_text()),
             "completion": {"schema_version": 1, "contract": "verified_merge"}}))
     if configure_proof:
-        configure_proof(core, root, plan_path, monkeypatch)
+        configure_proof(core, root, plan_path, monkeypatch, request=request)
+        base = core.git(root, "rev-parse", "HEAD").stdout.strip()
+        core.git(root, "update-ref", "refs/remotes/origin/main", base)
     argv = [
         "begin" if initiative else "start", "--cycle-id", "cycle-1", "--context", "test", "--risk", "routine",
         "--delivery-intent", "draft_pr", "--plan", str(plan_path),
