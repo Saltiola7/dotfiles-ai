@@ -12,7 +12,9 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
+import tempfile
 from types import SimpleNamespace
 
 import pytest
@@ -66,7 +68,7 @@ def amend(ws, capsys):
 bound = pytest.mark.parametrize("cycle", ["merge"], indirect=True)
 
 
-def configure_tree_proof(core, root, plan_path, monkeypatch, *, repository=external.REPOSITORY):
+def configure_tree_proof(core, root, plan_path, monkeypatch, *, repository=external.REPOSITORY, request=None):
     """Independent installer and native result stand-in. No credential or production enrollment."""
     verifier = plan_path.parent / "verifier"
     verifier.write_text(f"""#!{sys.executable} -I
@@ -100,6 +102,101 @@ print(json.dumps(result))
 
 
 proof_cycle = pytest.mark.parametrize("cycle", [configure_tree_proof], indirect=True)
+
+
+@contextlib.contextmanager
+def configure_signed_tree_proof(core, root, plan_path, monkeypatch):
+    if sys.platform != "linux" or not Path("/usr/bin/ssh-keygen").is_file():
+        pytest.skip("signed enrollment requires Linux and OpenSSH")
+    from integration_coordinator import tree_proof_enrollment as signed
+
+    # Evidence uses a user namespace and a scratch directory under /tmp.
+    # Qualify the two mount ancestors by inode in this fixture.
+    scratch_ancestors = (Path("/").stat(), Path("/tmp").stat())
+    safe_directory = signed.safe_directory
+    monkeypatch.setattr(signed, "safe_directory",
+                        lambda info, uid: any(os.path.samestat(info, parent) for parent in scratch_ancestors)
+                        or safe_directory(info, uid))
+    with tempfile.TemporaryDirectory(prefix="tree-proof-fixture-") as directory:
+        location = Path(directory)
+        trust = location / "trust"
+        bundles = location / "bundles"
+        trust.mkdir()
+        bundles.mkdir()
+        verifier = location / "verifier"
+        verifier.write_text(f"""#!{sys.executable} -I
+import hashlib, json, os, sys
+from pathlib import Path
+assert sys.argv[1:] == ["verify"]
+assert set(os.environ) <= {{"LC_ALL", "PATH"}}
+assert Path.cwd() == Path("/")
+assert __file__.startswith("/proc/self/fd/")
+request = sys.stdin.buffer.read()
+value = json.loads(request)
+assert value["schema_version"] == 2 and value["policy_serial"] == 7
+assert len(value["profile_sha256"]) == 64
+result = json.loads(Path({str(location / "result")!r}).read_bytes())
+result["request_digest"] = hashlib.sha256(request).hexdigest()
+print(json.dumps(result))
+""")
+        verifier.chmod(0o700)
+        plan = json.loads(plan_path.read_bytes())
+        plan["profile"] = "docs/specs/test/PROFILE.md"
+        projection = {
+            "schema_version": 1, "checks": ["coverage", "partition-2", "tests", "typing"],
+            "producer": "fixture", "verifier_version": "1.2", "check_plan_digest": "1" * 64,
+            "environment_digest": "2" * 64, "toolchain_digest": "3" * 64,
+            "gates": {gate: item["applicability"] for gate, item in plan["gates"].items()},
+            "evidence_policy": plan.get("evidence_policy"), "graphify": plan.get("graphify"),
+        }
+        plan["tree_proof"] = {"schema_version": 2, "authority_id": "dagger", "check_plan_digest": "1" * 64,
+                              "validation_policy_digest": hashlib.sha256(signed.canonical(projection)).hexdigest()}
+        plan_path.write_bytes(signed.canonical(plan))
+        profile = root / plan["profile"]
+        profile.write_bytes(b"Profile prose.\n\n```dbsctr-validation-policy\n" + signed.canonical(projection) + b"\n```\n")
+        real("add", plan["profile"], cwd=root)
+        real("commit", "-m", "Synthetic validation profile", cwd=root)
+        key = location / "fixture-key"
+        ssh = "/usr/bin/ssh-keygen"
+        subprocess.run([ssh, "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+        anchor = b" ".join(key.with_suffix(".pub").read_bytes().split()[:2])
+        (trust / "issuer.pub").write_bytes(anchor + b"\n")
+        (trust / "allowed_signers").write_bytes(
+            f'{signed.ISSUER} namespaces="{signed.NAMESPACE}" '.encode() + anchor + b"\n")
+        entry = {
+            "repository": external.REPOSITORY, "profile": plan["profile"], "authority_id": "dagger",
+            "policy_serial": 7, "min_valid_serial": 6, "revoked_serials": [5],
+            "valid_from": "2020-01-01T00:00:00Z", "valid_until": "2099-01-01T00:00:00Z",
+        }
+        bundle = signed.canonical({"schema_version": 1, **entry, "validation_policy": projection,
+                                   "verifier": str(verifier),
+                                   "verifier_sha256": hashlib.sha256(verifier.read_bytes()).hexdigest()})
+        digest = hashlib.sha256(bundle).hexdigest()
+        (bundles / f"{digest}.json").write_bytes(bundle)
+        with (bundles / f"{digest}.sig").open("wb") as output:
+            subprocess.run([ssh, "-Y", "sign", "-f", str(key), "-n", signed.NAMESPACE],
+                           input=bundle, stdout=output, stderr=subprocess.PIPE, check=True)
+        for path in bundles.iterdir():
+            path.chmod(0o600)
+        key.unlink()
+        (trust / "current.json").write_bytes(
+            signed.canonical({"schema_version": 1, "enrollments": [{**entry, "policy_sha256": digest}]}))
+        for path in trust.iterdir():
+            path.chmod(0o444)
+        monkeypatch.setattr(core, "TREE_PROOF_TRUST", trust)
+        monkeypatch.setattr(core, "TREE_PROOF_BUNDLES", bundles)
+        monkeypatch.setattr(core, "TREE_PROOF_UID", os.getuid())
+        monkeypatch.setattr(core, "TREE_PROOF_POLICY", location / "unused-tree-proof.json")
+        yield
+
+
+def signed_cycle_setup(core, root, plan_path, monkeypatch, *, request):
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(configure_signed_tree_proof(core, root, plan_path, monkeypatch))
+        request.addfinalizer(stack.pop_all().close)
+
+
+signed_cycle = pytest.mark.parametrize("cycle", [signed_cycle_setup], indirect=True)
 
 
 def test_tree_proof_host_policy_rejects_untrusted_installations(launch, monkeypatch):
@@ -214,6 +311,137 @@ def candidate(cycle, monkeypatch, capsys):
 def record_proof(ws):
     assert ws.invoke("record-tree-proof", "--json") == 0, ws.capsys.readouterr().err
     return json.loads(ws.capsys.readouterr().out)
+
+
+@signed_cycle
+def test_signed_tree_proof_binds_literal_profile(cycle):
+    ws = cycle
+    core = ws.core
+    record = json.loads(ws.path.read_bytes())
+    profile = record["engineering_profile"]
+    launch = record["tree_proof"]["launch"]
+    literal = (ws.root / profile["path"]).read_bytes()
+    assert launch["profile_sha256"] == hashlib.sha256(literal).hexdigest()
+    plan = record["applicability_plan"]
+    repository = external.REPOSITORY
+    policy = core.tree_proof_policy(ws.root, repository, profile, plan)
+
+    def write_blob(content):
+        return subprocess.check_output(["git", "hash-object", "-w", "--stdin"],
+                                       cwd=ws.root, input=content).decode().strip()
+
+    revised = write_blob(b"More prose.\n" + literal)
+    updated = core.tree_proof_policy(ws.root, repository, {**profile, "blob": revised}, plan)
+    assert updated["signed_enrollment"] == policy["signed_enrollment"]
+    assert updated["profile_sha256"] != launch["profile_sha256"]
+    assert updated["profile_blob"] != policy["profile_blob"]
+    for change in (literal.replace(b'"typing"', b'"other"'), literal + b"\n```dbsctr-validation-policy\n"):
+        blob = write_blob(change)
+        with pytest.raises(RuntimeError, match="tree proof"):
+            core.tree_proof_policy(ws.root, repository, {**profile, "blob": blob}, plan)
+    for declaration in (None, {k: v for k, v in plan["tree_proof"].items() if k != "validation_policy_digest"}
+                        | {"schema_version": 1}):
+        candidate_plan = {k: v for k, v in plan.items() if k != "tree_proof"}
+        if declaration is not None:
+            candidate_plan["tree_proof"] = declaration
+        with pytest.raises(RuntimeError, match="tree proof"):
+            core.tree_proof_policy(ws.root, repository, profile, candidate_plan)
+
+
+@signed_cycle
+def test_signed_tree_proof_survives_offline_readback(candidate, monkeypatch):
+    ws = candidate
+    core = ws.core
+    produce(ws)
+    assert record_proof(ws)["status"] == "verified"
+    assert ws.invoke("final-push") == 0, ws.capsys.readouterr().err
+    ws.capsys.readouterr()
+    assert ws.writes == [ws.head]
+    (core.TREE_PROOF_TRUST / "current.json").unlink()
+    ws.result.unlink()
+    post.land(ws)
+    other = elsewhere(ws, monkeypatch)
+    report = preview(ws, other)
+    assert append(ws, other, report["receipt_digest"])["cycle_state"] == "completed"
+
+
+@signed_cycle
+def test_signed_tree_proof_rejects_stale_authority_and_untrusted_paths(cycle):
+    from integration_coordinator import tree_proof_enrollment as signed
+
+    core = cycle.core
+    record = json.loads(cycle.path.read_bytes())
+
+    def select():
+        return core.tree_proof_policy(cycle.root, external.REPOSITORY,
+                                      record["engineering_profile"], record["applicability_plan"])
+
+    policy = select()
+    trust = core.TREE_PROOF_TRUST
+    catalog = trust / "current.json"
+    retained = catalog.read_bytes()
+    entry = json.loads(retained)["enrollments"][0]
+    signature = core.TREE_PROOF_BUNDLES / (policy["signed_enrollment"] + ".sig")
+    verifier = Path(policy["verifier"])
+    for update in ({"policy_serial": 8, "min_valid_serial": 8}, {"min_valid_serial": 8},
+                   {"revoked_serials": [7]}, {"valid_until": "2021-01-01T00:00:00Z"},
+                   {"policy_sha256": "0" * 64}):
+        catalog.chmod(0o600)
+        catalog.write_bytes(signed.canonical({"schema_version": 1, "enrollments": [{**entry, **update}]}))
+        catalog.chmod(0o444)
+        with pytest.raises(RuntimeError, match="tree proof"):
+            select()
+    catalog.chmod(0o600)
+    catalog.write_bytes(retained)
+    catalog.chmod(0o444)
+    for path in (catalog, trust / "issuer.pub", trust / "allowed_signers", signature, verifier):
+        moved = path.rename(path.with_suffix(".original"))
+        path.symlink_to(moved)
+        with pytest.raises(RuntimeError, match="tree proof"):
+            select()
+        moved.replace(path)
+    for path in (trust, core.TREE_PROOF_BUNDLES, verifier.parent):
+        mode = stat.S_IMODE(path.stat().st_mode)
+        path.chmod(mode | 0o022)
+        with pytest.raises(RuntimeError, match="tree proof"):
+            select()
+        path.chmod(mode)
+    original = signature.read_bytes()
+    signature.write_bytes(b"wrong signature\n")
+    with pytest.raises(RuntimeError, match="tree proof"):
+        select()
+    signature.write_bytes(original)
+    assert select() == policy
+
+
+@signed_cycle
+@pytest.mark.parametrize("replacement", ["in-place", "rename"])
+def test_signed_tree_proof_executes_sealed_bytes(cycle, monkeypatch, replacement):
+    ws = cycle
+    record = json.loads(ws.path.read_bytes())
+    policy = ws.core.tree_proof_policy(ws.root, external.REPOSITORY, record["engineering_profile"],
+                                       record["applicability_plan"])
+    verifier = Path(policy["verifier"])
+    ws.result = verifier.with_name("result")
+    ws.tree = "a" * 40
+    ws.executions = 0
+    produce(ws)
+    request = {"schema_version": 2, "tree_sha": ws.tree, **{key: policy[key] for key in (
+        "repository", "authority_id", "profile_blob", "check_plan_digest", "profile_sha256", "policy_serial")}}
+    popen = subprocess.Popen
+
+    def replace_at_spawn(argv, *args, **kwargs):
+        if argv[0].startswith("/proc/self/fd/") and argv[-1] == "verify":
+            if replacement == "rename":
+                verifier.rename(verifier.with_suffix(".original"))
+            verifier.write_bytes(b"#!/bin/sh\nexit 99\n")
+            verifier.chmod(0o700)
+        return popen(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", replace_at_spawn)
+    result = tree_proof.verify(policy, os.getuid(), ws.root, request, ws.core.preservation_output)
+    tree_proof.validate(result, request, policy, ws.core.now())
+    assert verifier.read_bytes() == b"#!/bin/sh\nexit 99\n"
 
 
 @proof_cycle

@@ -193,7 +193,7 @@
       "release_group": "evidence-source"
     },
     {"id": "lifecycle-runtime-summary", "context": "dbsctr_v3_lifecycle", "state": "delivered", "requirements": ["INT-001", "INT-002", "INT-003", "INT-005", "INT-007", "INT-010", "INT-012"], "depends_on": [], "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/cycle-performance.md"], "release_group": "measurement-foundation"},
-    {"id": "opencode-runtime-adapter", "context": "opencode_control_plane", "state": "ready", "requirements": ["INT-001", "INT-005", "INT-007", "INT-008", "INT-103", "INT-121", "INT-122", "INT-127"], "depends_on": ["lifecycle-runtime-summary", "merge-queue-delivery-receipts", "remote-validate-once"], "artifacts": ["docs/specs/opencode_control_plane/features/native-cycle-runtime-attribution.md", "docs/initiatives/dbsctr-cycle-speed/RUNTIME-ADAPTER.plan.json", "docs/specs/opencode_control_plane/PROFILE.md"], "deferred_documents": {"schema_version": 1, "documents": [
+    {"id": "opencode-runtime-adapter", "context": "opencode_control_plane", "state": "delivered", "requirements": ["INT-001", "INT-005", "INT-007", "INT-008", "INT-103", "INT-121", "INT-122", "INT-127"], "depends_on": ["lifecycle-runtime-summary", "merge-queue-delivery-receipts", "remote-validate-once"], "artifacts": ["docs/specs/opencode_control_plane/features/native-cycle-runtime-attribution.md", "docs/initiatives/dbsctr-cycle-speed/RUNTIME-ADAPTER.plan.json", "docs/specs/opencode_control_plane/PROFILE.md"], "deferred_documents": {"schema_version": 1, "documents": [
       {"path": "docs/specs/dbsctr_v3_lifecycle/features/tree-proof-enrollment-evolution.md", "owner": "tree-proof-enrollment-evolution"}
     ]}, "execution_owner": "build", "release_group": "measurement-foundation"},
     {"id": "federated-cycle-trends", "context": "dotfiles_ai_distribution", "state": "captured", "requirements": ["INT-003", "INT-004", "INT-007", "INT-008"], "depends_on": ["opencode-runtime-adapter"], "artifacts": [], "release_group": "measurement-foundation"},
@@ -243,7 +243,7 @@
       {"path": "docs/specs/opencode_control_plane/features/native-cycle-runtime-attribution.md", "owner": "opencode-runtime-adapter"},
       {"path": "docs/specs/dbsctr_v3_lifecycle/features/tree-proof-enrollment-evolution.md", "owner": "tree-proof-enrollment-evolution"}
     ]}, "execution_owner": "build", "release_group": "cycle-audit-followup"},
-    {"id": "tree-proof-enrollment-evolution", "context": "dbsctr_v3_lifecycle", "state": "blocked", "requirements": ["INT-005", "INT-103", "INT-125", "INT-126", "INT-127"], "depends_on": ["remote-validate-once", "opencode-runtime-adapter"], "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/tree-proof-enrollment-evolution.md", "docs/initiatives/dbsctr-cycle-speed/TREE-PROOF-ENROLLMENT.plan.json", "docs/specs/dbsctr_v3_lifecycle/PROFILE.md"], "execution_owner": "build", "release_group": "cycle-audit-followup"}
+    {"id": "tree-proof-enrollment-evolution", "context": "dbsctr_v3_lifecycle", "state": "ready", "requirements": ["INT-005", "INT-103", "INT-125", "INT-126", "INT-127"], "depends_on": ["remote-validate-once", "opencode-runtime-adapter"], "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/tree-proof-enrollment-evolution.md", "docs/initiatives/dbsctr-cycle-speed/TREE-PROOF-ENROLLMENT.plan.json", "docs/specs/dbsctr_v3_lifecycle/PROFILE.md"], "execution_owner": "build", "release_group": "cycle-audit-followup"}
   ],
   "release_groups": [
     {"id": "telemetry-source", "members": ["cycle-swarm-telemetry"], "state": "delivered"},
