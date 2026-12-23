@@ -133,6 +133,10 @@ binds the contract; v1 receipts remain the route for historical records.
 
 After two to 32 clean target updates on an original published GitHub draft,
 preview the actual merged PR head and merge with `complete-external --cycle-id`.
+For the qualified single-PR GitHub queue squash shape, select
+[`--proof merge_queue_squash`](features/merge-queue-delivery-correspondence.md)
+to bind the native tested candidate and landed result. Queue evidence may
+account for merge latency; it does not authorize retirement.
 The [refresh history table](features/draft-merge-completion.md#consecutive-clean-base-updates)
 shows how `base_refresh_chain` verifies each step against protected history
 and preserves the original Gate Commits. Qualify readers before recording

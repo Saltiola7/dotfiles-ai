@@ -1,5 +1,20 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## MERGE-QUEUE-RECEIPTS-REPAIR-001 — Refresh the CLI benchmark pin
+
+Refresh the pinned helper digest for PR #517 so the benchmark can verify
+the queue-squash helper on committed source. The existing CLI help oracles
+and benchmark admission checks remain in place.
+
+## MERGE-QUEUE-RECEIPTS-001 — Verify GitHub queue squash delivery
+
+An exact published PR can use `complete-external --proof merge_queue_squash`
+to preview its delivery. The proof binds the tested native queue candidate
+and its single landed contribution, and requires isolated Git replay to
+reproduce the landed tree. An approved receipt feeds existing merge-latency
+readback. Ambiguous or unsupported queue observations are unavailable;
+the receipt does not qualify source for retirement.
+
 ## CYCLE-TELEMETRY-001 — Report cycle timing and OpenCode V2 History
 
 Added explicit cycle activity and pause boundaries, reconciliation against

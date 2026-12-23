@@ -613,6 +613,93 @@ def test_published_amended_cycle_frees_its_slot_and_completes_by_id_from_another
     assert stored["completed_at"] == record["completed_at"] != stored["merged_at"]
 
 
+def queue_squash_fixture(ws, monkeypatch, defect, start, end):
+    post.advance_base(ws)
+    tree = real("merge-tree", "--write-tree", ws.new_base, ws.head, cwd=ws.root).splitlines()[0]
+    if defect == "wrong_tree":
+        tree = post.tree_with(ws, tree, additions=[("foreign.txt", "Other PR\n")])
+    post.land(ws, tree=tree, parents=(ws.new_base,))
+    ws.native.pull["merged_at"] = end
+    introduction = {**ws.native.pull}
+    queue_ref = f"gh-readonly-queue/main/pr-{NUMBER}-{ws.new_base}"
+    run = {"id": 123, "event": "merge_group", "head_branch": queue_ref,
+           "head_sha": ws.merge, "head_commit": {"id": ws.merge, "tree_id": tree},
+           "status": "completed", "conclusion": "success", "created_at": start,
+           "updated_at": start, "repository": {"full_name": external.REPOSITORY},
+           "head_repository": {"full_name": external.REPOSITORY}}
+    if defect == "wrong_ref":
+        run["head_branch"] = queue_ref.replace(f"pr-{NUMBER}-", "pr-999-")
+    if defect == "late_run":
+        run["updated_at"] = "2099-01-01T00:00:00Z"
+    original = ws.core.external_github
+
+    def provider(root, env, endpoint):
+        if endpoint == f"repos/{external.REPOSITORY}":
+            return {"full_name": external.REPOSITORY, "default_branch": "main"}
+        if "/actions/runs?" in endpoint:
+            return {"total_count": 0, "workflow_runs": []} if defect == "no_run" else {
+                "total_count": 1, "workflow_runs": [run]}
+        if endpoint.endswith("/pulls?per_page=2"):
+            return [introduction, introduction] if defect == "grouped" else [introduction]
+        if "/timeline?" in endpoint:
+            return [{"event": "added_to_merge_queue", "created_at": start},
+                    {"event": "removed_from_merge_queue", "created_at": end},
+                    {"event": "merged", "created_at": end, "commit_id": ws.merge}]
+        return original(root, env, endpoint)
+
+    monkeypatch.setattr(ws.core, "external_github", provider)
+
+
+@pytest.mark.parametrize("defect", [None, "grouped", "wrong_ref", "no_run", "wrong_tree", "late_run"])
+def test_queue_squash_correspondence(cycle, monkeypatch, defect):
+    ws = cycle
+    ws.tree = post.tree_with(ws, f"{ws.base}^{{tree}}", additions=[("source.txt", "PR change\n")])
+    ws.head = post.commit_tree(ws, ws.tree, ws.base)
+    ws.native = external.NativeGitHub(ws.core, ws.root, ws.base, ws.head, None)
+    start, end = "2026-07-12T12:00:00Z", "2026-07-12T12:00:05Z"
+    queue_squash_fixture(ws, monkeypatch, defect, start, end)
+    target = post.commit_tree(ws, f"{ws.merge}^{{tree}}", ws.merge)
+    real("update-ref", "refs/remotes/origin/main", target, cwd=ws.root)
+    record = {"publication": {"head": ws.head}, "delivery": {"github": {"repository": external.REPOSITORY}}}
+    binding = {"kind": "publication", "cycle_base": ws.base, "recorded_commits": [ws.head]}
+    native = {"head": ws.head, "merge": ws.merge, "merge_parent": ws.new_base, "target_branch": "main",
+              "target_head": target, "merged_at": end, "pull_request": {"number": NUMBER, "url": post.URL}}
+    before = snapshot(ws)
+    with ws.core.local_completion_git_context():
+        report = ws.core.queue_squash_correspondence(ws.root, ws.root, record, {}, binding, native)
+    assert snapshot(ws) == before
+    if defect:
+        assert report["status"] == "unavailable" and report["proof"] is None
+    else:
+        assert report["proof"] == "merge_queue_squash" and report["queue"]["candidate"] == ws.merge
+        assert ws.core.valid_queue_squash_observation({"binding": binding, "native": native, "delivery": report})
+        report["queue"]["candidate"] = ws.head
+        assert not ws.core.valid_queue_squash_observation({"binding": binding, "native": native, "delivery": report})
+
+
+@bound
+def test_queue_squash_observation(published, monkeypatch):
+    ws = published
+    start = ws.publication["published_at"]
+    end = (ws.core.datetime.fromisoformat(start.replace("Z", "+00:00"))
+           + ws.core.timedelta(seconds=5)).isoformat()
+    queue_squash_fixture(ws, monkeypatch, None, start, end)
+    other = elsewhere(ws, monkeypatch)
+    flag = ("--proof", "merge_queue_squash")
+    report = preview(ws, other, *flag)
+    assert report["delivery"]["proof"] == "merge_queue_squash"
+    assert report["delivery"]["queue"]["candidate"] == ws.merge
+    assert report["completion"] == {"status": "ready"}
+    receipt = append(ws, other, report["receipt_digest"], *flag)
+    assert receipt["cycle_state"] == "completed"
+    assert status(ws)["merge_completion"]["proof"] == "merge_queue_squash"
+    assert append(ws, other, report["receipt_digest"], *flag)["mode"] == "already_recorded"
+    record = json.loads(ws.path.read_text())
+    assert ws.core.telemetry_merge_latency(record) == ("available", 5000)
+    with pytest.raises(RuntimeError, match="retirement"):
+        ws.core.cleanup_cycle(other, "cycle-1", False)
+
+
 @bound
 def test_accepted_base_refresh_completes_and_an_absent_pointer_stays_absent(published, monkeypatch):
     ws = published

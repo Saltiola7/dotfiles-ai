@@ -11028,6 +11028,8 @@ def cleanup_cycle(root, cycle_id, immediate):
     record = read_cycle_record(root, path)
     if record.get("state") != "completed":
         fail("only a completed cycle can be cleaned up")
+    if record.get("merge_completion", {}).get("proof") == "merge_queue_squash":
+        fail("queue squash correspondence does not authorize retirement")
     if record.get("worktree", {}).get("created_by_dbsctr") is not True:
         fail("cleanup only removes DBSCTR-created worktrees")
     worktree = record_worktree(root, record)
@@ -14781,6 +14783,9 @@ def workspace_remove_check(root):
     if any(local_only_cycle(record) for record in records):
         return {"schema_version": 2, "eligible": False,
                 "reasons": ["unpublished_local_completion"],
+                "state_digest": None, "reservation_id": None}
+    if any(record.get("merge_completion", {}).get("proof") == "merge_queue_squash" for record in records):
+        return {"schema_version": 2, "eligible": False, "reasons": ["queue_squash_retirement_unverified"],
                 "state_digest": None, "reservation_id": None}
     if not selected:
         return legacy_workspace_remove_check(root)
@@ -32226,6 +32231,22 @@ def rebased_git_safety(root):
             fail("rebased proof does not support configured filters or merge drivers")
 
 
+def require_replay_tree(root, tree, proof):
+    for entry in lineage_git(root, "ls-tree", "-r", "-z", tree).split("\0"):
+        if not entry:
+            continue
+        metadata, name = entry.split("\t", 1)
+        if metadata.startswith("160000 "):
+            fail(f"{proof} proof does not support submodules")
+        if name.rsplit("/", 1)[-1] == ".gitattributes":
+            attrs = lineage_git(root, "cat-file", "blob", metadata.split()[2])
+            for line in attrs.splitlines():
+                if not line.lstrip().startswith("#") and any(
+                        token.lstrip("-!").split("=", 1)[0] in {"merge", "filter", "working-tree-encoding"}
+                        for token in line.split()[1:]):
+                    fail(f"{proof} proof does not support merge or filter attributes")
+
+
 def rebased_mapping(root, record, merge):
     """Prove each complete source delta against its landed predecessor."""
     commits = [entry["id"] for entry in record["commits"]]
@@ -32262,20 +32283,7 @@ def rebased_mapping(root, record, merge):
             if tree in checked:
                 continue
             checked.add(tree)
-            for entry in lineage_git(root, "ls-tree", "-r", "-z", tree).split("\0"):
-                if not entry:
-                    continue
-                metadata, name = entry.split("\t", 1)
-                if metadata.startswith("160000 "):
-                    fail("rebased proof does not support submodules")
-                if name.rsplit("/", 1)[-1] == ".gitattributes":
-                    attrs = lineage_git(root, "cat-file", "blob", metadata.split()[2])
-                    for line in attrs.splitlines():
-                        if line.lstrip().startswith("#"):
-                            continue
-                        if any(token.lstrip("-!").split("=", 1)[0] in {"merge", "filter", "working-tree-encoding"}
-                               for token in line.split()[1:]):
-                            fail("rebased proof does not support merge or filter attributes")
+            require_replay_tree(root, tree, "rebased")
         if lineage_merge_tree(root, landed_parent, source, base=source_parent) != landed_tree:
             fail("rebased commit does not preserve the original change")
         mapping.append({"original": source, "landed": destination})
@@ -33432,7 +33440,7 @@ POST_DELIVERY_FIELDS = {"schema_version", "kind", "sequence", "digest", "approva
 POST_DELIVERY_APPROVAL = {"method": "agent_confirmed", "attribution": "caller_assertion"}
 OBSERVATION_CORE = ("cycle_id", "previous", "binding", "native", "delivery", "gates", "conditions", "completion")
 OBSERVATION_PROOFS = ("unchanged_head", "base_refresh", "base_refresh_chain", "follow_up_extension",
-                      "base_refresh_segments")
+                      "base_refresh_segments", "merge_queue_squash")
 MAX_BASE_REFRESHES = 32
 MAX_FOLLOW_UP_COMMITS = 1024
 # One custody owner and one sequence per cycle: v1 verified landings and v2 merge observations.
@@ -33868,7 +33876,7 @@ def valid_publication_observation_time(receipt, record):
 
 def within_proof_extent(delivered, source):
     """Whether a verified delivery adds no more and no fewer commits than its proof allows around the source."""
-    fewest, most = {"unchanged_head": (0, 0), "base_refresh": (1, 1),
+    fewest, most = {"unchanged_head": (0, 0), "merge_queue_squash": (0, 0), "base_refresh": (1, 1),
                     "follow_up_extension": (1, MAX_FOLLOW_UP_COMMITS),
                     "base_refresh_chain": (2, MAX_BASE_REFRESHES),
                     "base_refresh_segments": (2, MAX_BASE_REFRESHES + MAX_FOLLOW_UP_COMMITS)}[delivered["proof"]]
@@ -33946,6 +33954,8 @@ def post_delivery_chain(root, cycle_id):
                        or value["previous"] != (chain[-1]["digest"] if chain else None)
                        or value["approval"] != POST_DELIVERY_APPROVAL
                        or not shapes[kind]()
+                       or (kind == "merge_observation" and value["delivery"].get("proof") == "merge_queue_squash"
+                           and not valid_queue_squash_observation(value))
                        or (kind == "merge_observation"
                            and value["delivery"].get("proof") in ("base_refresh_chain", "base_refresh_segments")
                            and not (valid_refresh_observation(value)
@@ -34452,6 +34462,102 @@ def merge_native_fact(root, record, args, env, store, target):
             "merge": merge, "merge_parent": parents[0], "target_branch": branch, "target_head": target}
 
 
+def queue_squash_ref(native):
+    return (f"gh-readonly-queue/{native['target_branch']}/"
+            f"pr-{native['pull_request']['number']}-{native['merge_parent']}")
+
+
+def queue_squash_times(*values):
+    if not all(external_timestamp(value) for value in values):
+        return False
+    ordered = [datetime.fromisoformat(value.replace("Z", "+00:00")) for value in values]
+    return ordered == sorted(ordered)
+
+
+def valid_queue_squash_observation(receipt):
+    binding, native, delivered = (receipt[key] for key in ("binding", "native", "delivery"))
+    queue = delivered.get("queue")
+    commits = binding.get("recorded_commits")
+    return (isinstance(queue, dict)
+            and set(queue) == {"run_id", "ref", "candidate", "tree", "queued_at",
+                               "started_at", "finished_at", "removed_at"}
+            and type(queue["run_id"]) is int and 0 < queue["run_id"] < 2**53
+            and external_oid(native["merge"]) and queue["candidate"] == native["merge"]
+            and external_oid(queue["tree"], len(native["merge"]))
+            and queue["ref"] == queue_squash_ref(native)
+            and queue_squash_times(queue["queued_at"], queue["started_at"], queue["finished_at"],
+                                   queue["removed_at"], native["merged_at"])
+            and binding["kind"] == "publication" and delivered["status"] == "verified"
+            and isinstance(commits, list) and 1 <= len(commits) <= 1024
+            and delivered["recorded_commits"] == commits and delivered["head"] == commits[-1] == native["head"])
+
+
+def queue_squash_correspondence(root, store, record, env, binding, native):
+    """Admit the native single-PR queue shape on an exact frozen source only."""
+    unavailable = {"status": "unavailable", "proof": None, "head": None, "recorded_commits": None,
+                   "reason": "queue_squash_correspondence_unavailable"}
+    head, merge, parent = (native[key] for key in ("head", "merge", "merge_parent"))
+    commits, base = binding["recorded_commits"], binding["cycle_base"]
+    if (binding["kind"] != "publication" or head != record["publication"]["head"] or "follow_up" in record["delivery"]
+            or not 1 <= len(commits) <= 1024 or commits[-1] != head or not post_delivery_source(store, binding)):
+        return unavailable
+    repository = record["delivery"]["github"]["repository"]
+    endpoint = f"repos/{repository}"
+    pull, merged_at = native["pull_request"], native["merged_at"]
+    try:
+        if (lineage_git(store, "show", "-s", "--format=%P", merge).split() != [parent]
+                or lineage_git(store, "merge-base", "--all", parent, head).split() != [base]):
+            return unavailable
+        chain = lineage_git(store, "rev-list", "--parents", "--reverse", "--max-count=1025",
+                            f"{base}..{head}").splitlines()
+        if chain != [f"{oid} {previous}" for oid, previous in zip(commits, [base, *commits[:-1]], strict=True)]:
+            return unavailable
+        tree = lineage_git(store, "rev-parse", f"{merge}^{{tree}}").strip()
+        parent_tree = lineage_git(store, "rev-parse", f"{parent}^{{tree}}").strip()
+        for replay_tree in (base, parent_tree, head, tree):
+            require_replay_tree(store, replay_tree, "queue squash")
+        if tree == parent_tree or lineage_merge_tree(store, parent, head) != tree:
+            return unavailable
+        repo = external_github(root, env, endpoint)
+        if (str(repo.get("full_name", "")).casefold() != repository.casefold()
+                or repo.get("default_branch") != native["target_branch"]):
+            return unavailable
+        require_rebased_introduction(external_github(root, env, f"{endpoint}/commits/{merge}/pulls?per_page=2"),
+                                     repository, pull, merged_at)
+        timeline = external_github(root, env, f"{endpoint}/issues/{pull['number']}/timeline?per_page=100")
+        event_types = ("added_to_merge_queue", "removed_from_merge_queue", "merged")
+        if not isinstance(timeline, list) or len(timeline) >= 100:
+            return unavailable
+        events = [event for event in timeline if event.get("event") in event_types][-3:]
+        if ([event["event"] for event in events] != list(event_types)
+                or events[2].get("commit_id") != merge or events[2].get("created_at") != merged_at):
+            return unavailable
+        queued_at, removed_at = (event.get("created_at") for event in events[:2])
+        runs = external_github(root, env, f"{endpoint}/actions/runs?head_sha={merge}&event=merge_group&per_page=10")
+        candidates = runs.get("workflow_runs")
+        if (not isinstance(candidates, list) or not 1 <= len(candidates) <= 10
+                or runs.get("total_count") != len(candidates)):
+            return unavailable
+        for run in candidates:
+            if (run.get("event") != "merge_group" or run.get("head_branch") != queue_squash_ref(native)
+                    or run.get("head_sha") != merge or run.get("head_commit", {}).get("id") != merge
+                    or run.get("head_commit", {}).get("tree_id") != tree
+                    or run.get("status") != "completed" or run.get("conclusion") != "success"
+                    or any(run.get(key, {}).get("full_name", "").casefold() != repository.casefold()
+                           for key in ("repository", "head_repository"))):
+                continue
+            queue = {"run_id": run.get("id"), "ref": run["head_branch"], "candidate": merge, "tree": tree,
+                     "queued_at": queued_at, "started_at": run.get("created_at"),
+                     "finished_at": run.get("updated_at"), "removed_at": removed_at}
+            delivered = {"status": "verified", "proof": "merge_queue_squash", "reason": None,
+                         "head": head, "recorded_commits": commits, "queue": queue}
+            if valid_queue_squash_observation({"binding": binding, "native": native, "delivery": delivered}):
+                return delivered
+    except (RuntimeError, OSError, ValueError, TypeError, AttributeError, KeyError, subprocess.SubprocessError):
+        pass
+    return unavailable
+
+
 def merge_observation_landing(root, record, args, binding):
     """Observe the native merge, then judge this cycle's delivery against it, from any checkout."""
     delivery, github = record["delivery"], record["delivery"]["github"]
@@ -34467,8 +34573,15 @@ def merge_observation_landing(root, record, args, binding):
             target = post_delivery_target(store, binding, url, env, delivery["base_branch"])
             with local_completion_git_context():
                 native = merge_native_fact(root, record, args, env, store, target)
-                delivered = merge_delivery_correspondence(root, store, record, args, binding, native)
-                if delivered["status"] == "verified":
+                queue_squash = args.proof == "merge_queue_squash"
+                if queue_squash:
+                    delivered = queue_squash_correspondence(root, store, record, env, binding, native)
+                    if delivered["status"] == "verified" and merge_native_fact(
+                            root, record, args, env, store, target) != native:
+                        fail("merge observation native merge changed during verification")
+                else:
+                    delivered = merge_delivery_correspondence(root, store, record, args, binding, native)
+                if delivered["status"] == "verified" and not queue_squash:
                     # The same qualified proof as the active-cycle route, read from the disposable store.
                     # A follow-up's pull request branch starts at the protected base, not at its own baseline.
                     lineage = {**record, "git": {**record["git"], "head": binding["cycle_base"]}}
@@ -34476,6 +34589,7 @@ def merge_observation_landing(root, record, args, binding):
                                                  delivered["recorded_commits"], observed_target=target, objects=store)
                     if proof["merged_at"] != native["merged_at"]:
                         fail("merge observation native merge time changed during verification")
+                if delivered["status"] == "verified":
                     require_completion_target_pin(root, record, env, target)
     finally:
         LOCAL_COMPLETION_GIT.reset(token)
@@ -34542,7 +34656,7 @@ def release_owned_pointer(root, record):
 
 def merge_observation(args):
     """Preview, or append after exact approval, one observation of a published delivery."""
-    if args.delivery_segment or args.proof != "exact_tree":
+    if args.delivery_segment or args.proof not in ("exact_tree", "merge_queue_squash"):
         fail("--delivery-segment and --proof apply to the active-cycle completion route")
     root, path, admitted, record = merge_observation_select(args)
     if args.preview and (args.expected_receipt_digest is not None or args.approval is not None):
@@ -34562,7 +34676,9 @@ def merge_observation(args):
             if stored is not None:
                 # An acknowledged or interrupted identical append is never duplicated.
                 if (stored["kind"] != "merge_observation" or stored["native"].get("head") != args.expected_head
-                        or stored["native"].get("merge") != args.expected_merge):
+                        or stored["native"].get("merge") != args.expected_merge
+                        or (stored["delivery"].get("proof") == "merge_queue_squash")
+                           != (args.proof == "merge_queue_squash")):
                     fail("merge observation retry pins do not match the stored receipt")
                 try:
                     # Repeat the custody syncs that an interrupted writer may not have finished.
@@ -34601,6 +34717,8 @@ def merge_observation(args):
             return
         if digest != args.expected_receipt_digest:
             fail("merge observation plan changed; preview again before approval")
+        if args.proof == "merge_queue_squash" and delivered["status"] != "verified":
+            fail("queue squash correspondence is unavailable; nothing to record")
         if path.read_bytes() != raw:
             fail("cycle record changed during verification")
         receipt = {"schema_version": 2, "kind": "merge_observation", "sequence": len(chain) + 1, **core,
@@ -34663,6 +34781,8 @@ def command_complete_external(args):
     root = root_dir()
     pointer = resolved_active_path(root, bindings=False)
     explicit = args.cycle_id is not None
+    if args.proof == "merge_queue_squash" and not explicit:
+        fail("queue squash correspondence requires a frozen publication and --cycle-id")
     if explicit:
         if not OPAQUE_ID.fullmatch(args.cycle_id):
             fail("invalid external completion cycle ID")
@@ -34672,6 +34792,8 @@ def command_complete_external(args):
         if record.get("state") != "completed" or "external_completion" not in record:
             # A frozen publication or a historical Final Push record is observed, never completed by rerun.
             return merge_observation(args)
+        if args.proof == "merge_queue_squash":
+            fail("queue squash correspondence requires a frozen publication")
         if selectors:
             fail("--review-evidence, --owner-review, --expected-receipt-digest and --approval require --post-delivery "
                  "or an observed --cycle-id")
@@ -36608,7 +36730,8 @@ def parser():
     complete_local.add_argument("--cycle-id", help="retry an already completed local-only cycle in its native checkout")
     complete_local.set_defaults(func=command_complete_local)
     complete_external = commands.add_parser("complete-external")
-    complete_external.add_argument("--proof", choices=("exact_tree", "rebased_commits"), default="exact_tree")
+    complete_external.add_argument("--proof", choices=("exact_tree", "rebased_commits", "merge_queue_squash"),
+                                   default="exact_tree")
     complete_external.add_argument("--cycle-id",
                                    help="verify/retry an already externally completed cycle, or observe a published "
                                         "or historically completed delivery by exact ID")

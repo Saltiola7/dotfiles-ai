@@ -90,14 +90,16 @@ unchanged.
 
 | Order | Slice | Promotion constraint |
 |---|---|---|
-| 1 | `linux-history-refresh` | Source-only distribution draft on the approved base. Existing Linux state, product profile and schedule semantics apply. Await exact launch approval. |
-| 2 | `merge-queue-delivery-receipts` | After verified first-slice delivery, reconcile overlapping moving-base and target-turn ownership. Require authenticated PR-specific native queue observations; otherwise keep blocked. |
+| 1 | `linux-history-refresh` | Source delivery verified: [PR #516](https://github.com/Saltiola7/dotfiles-ai/pull/516) merged at `2cb379bfc243237fc9492e984fcfa33916d6df80`. Cycle Record completion requires separate receipt approval. |
+| 2 | `merge-queue-delivery-receipts` | Own post-merge receipts and latency readback. Moving-base and target-turn retain active coordination. Require authenticated PR-specific native evidence of the tested queue candidate before promotion. |
 | 3 | `opencode-runtime-adapter` | Preserve its historical serial dependencies and predecessors; require an authoritative native lifecycle event and ownership contract before promotion. No implicit event attribution or activation. |
 | 4 | `remote-validate-once` | After adapter delivery; retain supervised, durable per-attempt approval and stop rules, required consumer checks and producer ownership. Unattended repair remains deferred. |
 | 5 | `tree-proof-enrollment-evolution` | After guidance delivery; qualify independent enrollment and profile-policy evolution before any new admission. |
 
-**Text Equivalent.** Only the Linux slice can proceed to preflight now.
-The later Markdown features are explicitly deferred in its import receipt;
+**Text Equivalent.** The Linux slice has merged. Authenticated native evidence
+links a tested queue candidate to its PR and landed result. Slice 2 is ready
+for preflight and requires separate exact launch approval.
+The later Markdown features were explicitly deferred in the Linux import receipt;
 later applicability plans may travel as Initiative metadata but grant no
 authority. Every subsequent receipt needs fresh source, prerequisites, and
 approval. Preserve neighboring checkouts, required failure evidence and all

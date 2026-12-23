@@ -124,7 +124,7 @@
     {"id": "INT-117", "kind": "requirement", "text": "Extend the delivered schedule to an opt-in Linux systemd user timer at 04:30 local, low priority and single flight with coalesced missed runs.", "disposition": "ready", "artifacts": ["docs/specs/dotfiles_ai_distribution/features/history-projection-refresh-systemd.md"]},
     {"id": "INT-118", "kind": "constraint", "text": "Bound Linux refresh and cleanup to at most 60 minutes; preserve any valid prior generation on failure. Stop only the owned schedule on disablement and require separate live rollout authority.", "disposition": "ready", "artifacts": ["docs/specs/dotfiles_ai_distribution/features/history-projection-refresh-systemd.md"]},
     {"id": "INT-119", "kind": "requirement", "text": "Admit a combined-tree queue receipt only with authenticated PR-specific native correspondence; preserve exact-tree and per-commit rebase evidence and independent retirement safeguards.", "disposition": "ready", "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/merge-queue-delivery-correspondence.md"]},
-    {"id": "INT-120", "kind": "risk", "text": "Queue proof readiness depends on the moving-base owner and representative native producer evidence sufficient to attribute one PR without borrowing a neighboring contribution.", "disposition": "blocked", "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/merge-queue-delivery-correspondence.md"]},
+    {"id": "INT-120", "kind": "risk", "text": "Post-merge receipts and active moving-base coordination have separate owners. A representative authenticated single-PR GitHub squash binds the tested candidate, queue base and landed contribution; refuse unsupported shapes without equivalent native evidence.", "disposition": "ready", "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/merge-queue-delivery-correspondence.md"]},
     {"id": "INT-121", "kind": "requirement", "text": "Qualify typed automatic OpenCode activity and pause observations, with exact ownership, idempotence, explicit incomplete timing, and no historical backfill.", "disposition": "ready", "artifacts": ["docs/specs/opencode_control_plane/features/native-cycle-runtime-attribution.md"]},
     {"id": "INT-122", "kind": "risk", "text": "The supported OpenCode native event and current-turn attribution contract must be proven by its owner before adapter launch or activation.", "disposition": "blocked", "artifacts": ["docs/specs/opencode_control_plane/features/native-cycle-runtime-attribution.md"]},
     {"id": "INT-123", "kind": "requirement", "text": "For qualified consumers retain focused local evidence, target under three seconds per focused check, and verify one complete remote result for the settled tree and pinned inputs.", "disposition": "ready", "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/remote-validate-once-repair-loop.md"]},
@@ -219,7 +219,7 @@
     {
       "id": "linux-history-refresh",
       "context": "dotfiles_ai_distribution",
-      "state": "ready",
+      "state": "delivered",
       "execution_owner": "build",
       "requirements": ["INT-005", "INT-007", "INT-044", "INT-047", "INT-051", "INT-103", "INT-117", "INT-118", "INT-127"],
       "depends_on": ["history-projection-refresh-schedule", "cycle-swarm-telemetry"],
@@ -232,7 +232,11 @@
       ]},
       "release_group": "cycle-audit-followup"
     },
-    {"id": "merge-queue-delivery-receipts", "context": "dbsctr_v3_lifecycle", "state": "blocked", "requirements": ["INT-005", "INT-103", "INT-119", "INT-120", "INT-127"], "depends_on": ["linux-history-refresh"], "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/merge-queue-delivery-correspondence.md", "docs/initiatives/dbsctr-cycle-speed/QUEUE-RECEIPTS.plan.json", "docs/specs/dbsctr_v3_lifecycle/PROFILE.md"], "execution_owner": "build", "release_group": "cycle-audit-followup"},
+    {"id": "merge-queue-delivery-receipts", "context": "dbsctr_v3_lifecycle", "state": "ready", "requirements": ["INT-005", "INT-103", "INT-119", "INT-120", "INT-127"], "depends_on": ["linux-history-refresh"], "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/merge-queue-delivery-correspondence.md", "docs/initiatives/dbsctr-cycle-speed/QUEUE-RECEIPTS.plan.json", "docs/specs/dbsctr_v3_lifecycle/PROFILE.md"], "deferred_documents": {"schema_version": 1, "documents": [
+      {"path": "docs/specs/opencode_control_plane/features/native-cycle-runtime-attribution.md", "owner": "opencode-runtime-adapter"},
+      {"path": "docs/specs/dbsctr_v3_lifecycle/features/remote-validate-once-repair-loop.md", "owner": "remote-validate-once"},
+      {"path": "docs/specs/dbsctr_v3_lifecycle/features/tree-proof-enrollment-evolution.md", "owner": "tree-proof-enrollment-evolution"}
+    ]}, "execution_owner": "build", "release_group": "cycle-audit-followup"},
     {"id": "remote-validate-once", "context": "dbsctr_v3_lifecycle", "state": "captured", "requirements": ["INT-005", "INT-020", "INT-103", "INT-123", "INT-124", "INT-127"], "depends_on": ["opencode-runtime-adapter", "evidence-cycle-speed"], "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/remote-validate-once-repair-loop.md", "docs/initiatives/dbsctr-cycle-speed/REMOTE-VALIDATE-ONCE.plan.json", "docs/specs/dbsctr_v3_lifecycle/PROFILE.md"], "execution_owner": "build", "release_group": "cycle-audit-followup"},
     {"id": "tree-proof-enrollment-evolution", "context": "dbsctr_v3_lifecycle", "state": "blocked", "requirements": ["INT-005", "INT-103", "INT-125", "INT-126", "INT-127"], "depends_on": ["remote-validate-once"], "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/tree-proof-enrollment-evolution.md", "docs/initiatives/dbsctr-cycle-speed/TREE-PROOF-ENROLLMENT.plan.json", "docs/specs/dbsctr_v3_lifecycle/PROFILE.md"], "execution_owner": "build", "release_group": "cycle-audit-followup"}
   ],
