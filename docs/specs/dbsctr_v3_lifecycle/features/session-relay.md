@@ -101,11 +101,27 @@ An operator answer of `always` is saved by the runtime for the whole
 repository project, across its worktrees, as a command prefix: `dbsctrctl *`
 for any `dbsctrctl` command. The helper treats a saved pattern as matching
 when it covers the command. It lists saved permissions and removes one by ID
-through two admitted routes, and does nothing else with them. A dispatch
-command in supervised mode refuses while a saved allow covers it. The end of
-a grant, seen by a dispatch, resume or status command, removes every matching
-one and reports each outcome; a failure is reported and never described as
-removed.
+only through the two admitted routes,
+`GET /api/permission/saved?projectID=<exact selected project>` and
+`DELETE /api/permission/saved/{id}`, and does nothing else with them. The
+selected project is bound explicitly: `--project` must be one token matching
+`[A-Za-z0-9][A-Za-z0-9._-]{0,127}`. Missing `--project` is a usage refusal; a
+malformed selection is held as `project_invalid`, and a mismatched or
+ambiguous binding is held as `project_mismatch`, with zero permission writes,
+deletes or replay. Before a permission decision, verify service identity,
+operator role `swarm`, session `projectID` and coordinator directory. Legacy
+records without `project` remain readable with `state_root` preserved. The
+exact project-scoped service-local lookup identifies the selected owner's
+project instead of a service default that may differ. Bare, extra-query,
+duplicate-query, malformed-project and wrong-project `GET` requests, and every
+other method or path, are refused as `Invalid` before any request. `Route`
+fields remain unchanged for journal compatibility. An unresolvable or
+mismatched project fails closed without reading or deleting another project's
+entries. A dispatch command in supervised mode refuses while a saved allow
+covers it. The end of a grant, seen by a dispatch, resume or status command,
+removes every matching one and reports each outcome; a failure is reported
+and never described as removed. Existing saved entries are preserved by
+previews and verification.
 
 ## Visual Evidence
 
@@ -119,7 +135,7 @@ table with the native and private journal contracts.
 | Claimed → queued → consumed | Check explicit session and message IDs, user type, delivery, `payload.text` and metadata in the inbox. After departure require the exact session-scoped message GET, matching ID, top-level text and metadata. A conflicting session fails. A POST alone proves neither step. |
 | Consumed → zero or more updates → one terminal | Require a completed, explicitly correlated producer response from its exact session at the right revision. Store evidence by reference. Coalesce progress, retain questions and blockers, and fence conflicting sequences or terminal outcomes transactionally. |
 | Exchange → at most one digest | Summarize results and omissions privately, reserve and verify the origin delivery like a request. Reconnect reads current facts. Never answer an acknowledgement. |
-| Ordinary send → one receipt | One verified top-level recipient, idle with an empty inbox, a never-used request key and no saved allow for the command. One post, then an exact read-back of text and metadata. Creates no journal, grant or reservation. |
+| Ordinary send → one receipt | One verified top-level recipient, idle with an empty inbox, a never-used request key and no saved allow for the command in the explicitly bound project. One post, then an exact read-back of text and metadata. Creates no journal, grant or reservation. |
 
 **Text Equivalent.** A private reservation precedes every managed send. An
 ordinary send has none: the operator's answer to OpenCode's prompt is its

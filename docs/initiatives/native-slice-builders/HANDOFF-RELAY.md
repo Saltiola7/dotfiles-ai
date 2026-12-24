@@ -196,7 +196,7 @@ old conversations and evidence. Defer removal of an installed copy needed
 by a live or restorable binding. Never silently switch a conversation or
 copy the old unrestricted shell permission.
 
-### One home per host, open once and restore
+### One home per host
 
 Give the operator one **Swarm** space with a **Coordinator** tab and pane
 on Omarchy and one on RHEL. Each has a distinct host-local OpenCode
@@ -207,15 +207,17 @@ Neither takes ownership from the origin or starts a second dispatcher.
 | --- | --- |
 | Space prepared, no coordinator selected | Keep a shell pane. Installation and use of `/handoff-relay` elsewhere do not start an agent. |
 | First explicit use of the Swarm primary in that home | Under native controls, bind one session to that service, operator, role, pane and directory. Verify the binding before reporting success. Concurrent opens or lost acknowledgements reconcile the same launch. |
-| Operator returns or normal Herdr recovery runs | Reuse the live pane or reattach its exact previously opened session through [native recovery](../../specs/dotfiles_ai_distribution/features/opencode-v2-session-recovery.md) and the selected host's restore owner. An unopened home stays unopened. No new prompt or idle turn. |
+| Operator returns to the exact live coordinator | Verify the recorded session and binding again, then report `reused`. No new prompt, pane or idle turn. |
+| The recorded coordinator is no longer live in its pane | Return `held` with `coordinator_missing` and exit 3. Keep the record and pane intact. Never send input, invoke a recovery owner or launch a replacement. If the same session becomes live again, verify it before reuse. |
 | Ambiguous label, unexpected occupant, archived or missing identity, or unavailable service | Hold attachment and report the host-local gap. Never inject terminal input, move workers, steal focus, recreate an absent ID or borrow the other host's identity. |
 
-**Text Equivalent.** Open each host's coordinator once on explicit use.
-Restore that same session on later use. The two views share facts, never
-launch rights or execution ownership. With Herdr absent, surface permitted
-native session references privately. Continuation works without either
-pane. Distribution owns restoration and updates this contract with OpenCode
-when the selected Herdr runtime or identity checks change.
+**Text Equivalent.** Open once on explicit use. Reuse a verified live
+coordinator or hold. [Native Herdr resume](../../specs/dotfiles_ai_distribution/features/opencode-v2-session-recovery.md)
+is separate from [Swarm home selection](../../specs/opencode_control_plane/features/swarm-primary.md).
+An unopened home stays unopened during recovery. The two views share facts,
+never launch rights or execution ownership. With Herdr absent, surface
+permitted native session references privately. Continuation works without
+either pane. Distribution and OpenCode maintain this boundary together.
 
 ## Acceptance and later work
 
@@ -226,7 +228,7 @@ when the selected Herdr runtime or identity checks change.
 | `worker-permission` | A request for several owners | Deny the preview, change one recipient, then approve a fresh scope | No early sends. One bounded request per selected owner, one digest, no reply loop after replay or compaction. |
 | `handoff-relay` | A burst of duplicate CI events and one real blocker | Owners are busy and one session quotes an approval | No progress wakeups, no consent, one outstanding decision. Confirm the size and wakeup bounds and that a targeted query recovers omitted detail. |
 | `swarm-primary` | First install, upgrade and reconnect | Exercise ordinary Plan, Build, provider-specific roles and `swarm` | Resolve exactly one skill and command, preserve permissions and provider affinity, verify retirement and rollback, and avoid duplicate panes or sessions. |
-| `swarm-primary` | Two homes and one decision | Open only one, restore both, then explicitly open the second and replay a notification | One verified identity per opened host, no implicit launch, one question at the origin and the same resolution in both views. |
+| `swarm-primary` | Two homes and one decision | Open and reuse the first, then explicitly open the second and replay a notification | One verified identity per opened host, no implicit launch, one question at the origin and the same resolution in both views. |
 
 Design and management reporting are future routing candidates. Existing
 owner-supplied security findings may enter the same evidence and refinement

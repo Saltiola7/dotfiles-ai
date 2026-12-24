@@ -113,7 +113,8 @@ class Native:
         core._integer(times["created"])
         for field in ("providerID", "id"):
             l.text(model[field])
-        binding = l.digest([times["created"], l.text(row["projectID"]), l.text(location["directory"], 4096), model])
+        project = wire.project_id(row.get("projectID"))
+        binding = l.digest([times["created"], project, l.text(location["directory"], 4096), model])
         return Route(self.host, self.service, sid, l.text(row["agent"]), binding), row
 
     def route(self, sid: str) -> Route:

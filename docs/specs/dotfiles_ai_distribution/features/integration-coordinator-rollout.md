@@ -101,12 +101,18 @@ and a fixed-purpose broker. This exception does not amend
    distinct inert values via `LoadCredentialEncrypted=` in the user unit.
    Check correct role delivery, swapped/missing values, service recovery,
    expiry and clean rollback. A failed host holds paired activation.
-2. After separate approval, the operator personally provisions two expiring
-   fine-grained credentials for this repository alone: writer with necessary
-   contents/PR writes and required reads, no Administration; verifier with
-   Administration read and mandatory metadata only. Verify grants and
-   rotation independently. Keep encrypted material outside the checkout
-   and managed templates; policy contains role references only.
+2. After approval of the exact enrollment, the operator personally provisions
+   two independent fine-grained credentials for this repository alone.
+   For the permanent personal service select a non-expiring writer with
+   Contents and Pull requests read/write, Metadata read and no Administration.
+   The expiring verifier retains Administration read and mandatory metadata
+   only. Verify effective grants and lifetime independently before activation.
+   If the provider cannot meet the policy, hold enrollment. Neither a
+   temporary sign-in nor its timeout establishes token lifetime. Exercise
+   revocation and replacement of each role independently. Keep encrypted
+   material outside the checkout and managed templates; policy contains role
+   references only. The writer's lifetime does not extend a grant, turn,
+   pilot isolation exception or runtime permission.
 3. Controller → [Lifecycle adapter](../../dbsctr_v3_lifecycle/features/github-protection-reader.md)
    → GitHub. Build receives only an activation reference. Strip credential
    locators and close inherited descriptors before child launch. Neither
@@ -148,6 +154,19 @@ invalid recipe that every reader refuses.
 
 ## Qualification
 
+After PR #524 (`1ffc0a81`) on dotfiles-ai the single required PR check is
+`test (3.14)` from GitHub Actions app `15368`; the legacy partition contexts
+and `push: [main]` test workflow are retired. `target-turn` uses ordinary
+merge commits (`merge_method: "merge"`) with ordered `[base, head]` parents,
+provider base-race refusal and tested-tree/race-proof accounting
+(`tree(merge_commit) == tree(tested_pr)` plus configured main push checks)
+with no redundant post-merge full-suite rerun. A2 `review-proof` stays
+deferred with `review_unavailable`; `managed-run` qualifies sequential
+supervised and terminal-consented multi-worker `BEGIN`/`discovery-approval`/
+`draft-worker-batch` modes, and `swarm-view` remains before L3 and
+`linux-qualification`. L1–L4 run on Omarchy only; L5–L8 wait for restored
+RHEL IAP SSH authentication.
+
 | Case | Required result |
 |---|---|
 | Fresh/shared defaults | No credential access, state branch creation, submission or worker activation |
@@ -171,7 +190,10 @@ Quantitative is not_applicable: this document reports no measured speedup.
 **Text Equivalent:** Deliver the common source first, then qualify hooks, one
 policy owner and a compatible installed generation. Separately enroll the exact
 repository, durable state and credential. Preserve native CI while one candidate
-owns integration. Disable preserves custody; original tasks retain repairs and
+owns integration: after #524 keep the single `test (3.14)` app `15368` check,
+ordinary `[base, head]` merge and tested-tree/race proof, without a redundant
+full-suite rerun. L1–L4 run on Omarchy first and L5–L8 wait for restored RHEL
+IAP auth. Disable preserves custody; original tasks retain repairs and
 local cleanup authority. Owner: distribution maintainer with lifecycle and native
 CI owners. Update both tables and this text when installation, authority, versions,
 runtime, recovery or rollout dependencies change.

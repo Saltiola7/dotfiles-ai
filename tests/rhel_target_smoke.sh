@@ -200,4 +200,126 @@ test "$(git -C "$source" rev-parse HEAD)" = "$head"
 if dotfiles-ai-update --rollback abc1234 >/dev/null 2>&1; then echo "abbreviated commit accepted" >&2; exit 1; fi
 dotfiles-ai-update
 test "$(git -C "$source" symbolic-ref --short HEAD)" = main
+
+# Scoped preview/apply/rollback uses isolated state/cache, private preimage,
+# captures state precondition, is empty on second apply and refuses drift.
+file_digest() {
+  if [[ -f "$1" ]]; then sha256sum "$1" | cut -d' ' -f1; else printf 'absent\n'; fi
+}
+scoped_pin=$(git -C "$source" rev-parse HEAD)
+scoped_target_rel=".bashrc.d/00-dotfiles-ai-env.sh"
+scoped_target="$HOME/$scoped_target_rel"
+installer_state="$HOME/.local/state/dotfiles-ai/chezmoi.boltdb"
+scoped_state="$HOME/.local/state/dotfiles-ai/scoped-smoke.boltdb"
+scoped_config="$HOME/.config/dotfiles-ai/scoped-smoke.toml"
+scoped_orig_backup="$HOME/.local/state/dotfiles-ai/scoped-smoke-target.orig"
+scoped_refusal_preimage="$HOME/.local/state/dotfiles-ai/rollout-preimages/scoped-smoke-refusal"
+scoped_preimage="$HOME/.local/state/dotfiles-ai/rollout-preimages/scoped-smoke"
+scoped_second_preimage="$HOME/.local/state/dotfiles-ai/rollout-preimages/scoped-smoke-second"
+test -f "$installer_state"
+scoped_orig_backup=$(mktemp "$HOME/.local/state/dotfiles-ai/scoped-smoke-target.XXXXXX") || exit 1
+cp -p "$scoped_target" "$scoped_orig_backup"
+scoped_clean=$(file_digest "$scoped_target")
+installer_state_before=$(file_digest "$installer_state")
+test ! -e "$scoped_state"
+test ! -e "$scoped_config"
+test ! -e "$scoped_refusal_preimage"
+test ! -e "$scoped_preimage"
+test ! -e "$scoped_second_preimage"
+printf '\n# scoped-smoke-preimage\n' >> "$scoped_target"
+scoped_tampered=$(file_digest "$scoped_target")
+test "$scoped_tampered" != "$scoped_clean"
+scoped_preview_args=(--scoped preview --pin "$scoped_pin" --target "$scoped_target_rel")
+scoped_original_apply_args=(--scoped apply --pin "$scoped_pin" --target "$scoped_target_rel" --preimage "$scoped_refusal_preimage")
+scoped_preview_out=$(dotfiles-ai-update "${scoped_preview_args[@]}")
+grep -q "$scoped_target_rel" <<<"$scoped_preview_out"
+grep -q 'diff --git' <<<"$scoped_preview_out"
+test "$(file_digest "$scoped_target")" = "$scoped_tampered"
+test "$(file_digest "$installer_state")" = "$installer_state_before"
+if scoped_refusal_out=$(dotfiles-ai-update "${scoped_original_apply_args[@]}" 2>&1); then
+  echo "scoped apply overwrote local edit without --force" >&2; exit 1
+fi
+grep -q 'scoped apply failed; preimage retained without replay' <<<"$scoped_refusal_out"
+test -f "$scoped_refusal_preimage/manifest.json"
+test "$(stat -c %a "$scoped_refusal_preimage")" = 700
+test "$(stat -c %a "$scoped_refusal_preimage/manifest.json")" = 600
+test "$(file_digest "$scoped_target")" = "$scoped_tampered"
+test "$(file_digest "$installer_state")" = "$installer_state_before"
+python3 - "$config" "$scoped_config" "$scoped_state" <<'PY'
+from pathlib import Path
+import json, os, re, sys
+source, destination, state = (Path(value) for value in sys.argv[1:4])
+text = source.read_text()
+replacement = "persistentState = " + json.dumps(str(state))
+updated, count = re.subn(r"(?m)^persistentState\s*=\s*.*$", lambda _: replacement, text, count=1)
+assert count == 1, "persistentState missing"
+descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+try:
+    os.write(descriptor, updated.encode())
+    os.fsync(descriptor)
+finally:
+    os.close(descriptor)
+os.chmod(destination, 0o600)
+PY
+test "$(stat -c %a "$scoped_config")" = 600
+test ! -e "$scoped_state"
+scoped_preview_out=$(DOTFILES_AI_CONFIG="$scoped_config" dotfiles-ai-update "${scoped_preview_args[@]}")
+grep -q "$scoped_target_rel" <<<"$scoped_preview_out"
+grep -q 'diff --git' <<<"$scoped_preview_out"
+test ! -e "$scoped_state"
+test "$(file_digest "$scoped_target")" = "$scoped_tampered"
+test "$(file_digest "$installer_state")" = "$installer_state_before"
+scoped_apply_args=(--scoped apply --pin "$scoped_pin" --target "$scoped_target_rel" --preimage "$scoped_preimage")
+DOTFILES_AI_CONFIG="$scoped_config" dotfiles-ai-update "${scoped_apply_args[@]}"
+test "$(file_digest "$scoped_target")" = "$scoped_clean"
+test "$(stat -c %a "$scoped_preimage")" = 700
+test "$(stat -c %a "$scoped_preimage/manifest.json")" = 600
+test "$(stat -c %a "$scoped_state")" = 600
+scoped_state_after_apply=$(file_digest "$scoped_state")
+test "$scoped_state_after_apply" != absent
+test "$(file_digest "$installer_state")" = "$installer_state_before"
+python3 - "$scoped_preimage/manifest.json" "$scoped_pin" "$scoped_target_rel" "$scoped_state" <<'PY'
+import json, sys
+manifest = json.load(open(sys.argv[1]))
+assert manifest["schema_version"] == 1
+assert manifest["pin"] == sys.argv[2]
+assert manifest["targets"] == [sys.argv[3]]
+for key in ("before", "after", "state_precondition", "state_after"):
+    assert key in manifest, key
+assert manifest["before"][sys.argv[3]]["kind"] == "file"
+assert manifest["after"][sys.argv[3]]["kind"] == "file"
+assert manifest["state_precondition"]["exists"] is False
+assert manifest["state_precondition"]["path"] == sys.argv[4]
+assert manifest["state_after"]["exists"] is True
+PY
+scoped_second_apply_args=(--scoped apply --pin "$scoped_pin" --target "$scoped_target_rel" --preimage "$scoped_second_preimage")
+DOTFILES_AI_CONFIG="$scoped_config" dotfiles-ai-update "${scoped_second_apply_args[@]}"
+test ! -e "$scoped_second_preimage"
+test "$(file_digest "$scoped_target")" = "$scoped_clean"
+test "$(file_digest "$scoped_state")" = "$scoped_state_after_apply"
+test "$(file_digest "$installer_state")" = "$installer_state_before"
+scoped_rollback_args=(--scoped rollback --pin "$scoped_pin" --target "$scoped_target_rel" --preimage "$scoped_preimage")
+DOTFILES_AI_CONFIG="$scoped_config" dotfiles-ai-update "${scoped_rollback_args[@]}"
+test "$(file_digest "$scoped_target")" = "$scoped_tampered"
+test ! -e "$scoped_state"
+test "$(file_digest "$installer_state")" = "$installer_state_before"
+cp -p "$scoped_orig_backup" "$scoped_target"
+rm -f "$scoped_orig_backup"
+test "$(file_digest "$scoped_target")" = "$scoped_clean"
+test "$(file_digest "$installer_state")" = "$installer_state_before"
+if dotfiles-ai-update --scoped preview --pin abc1234 --target "$scoped_target_rel" >/dev/null 2>&1; then
+  echo "scoped abbreviated pin accepted" >&2; exit 1
+fi
+if dotfiles-ai-update --scoped preview --pin ffffffffffffffffffffffffffffffffffffffff --target "$scoped_target_rel" >/dev/null 2>&1; then
+  echo "scoped unknown pin accepted" >&2; exit 1
+fi
+if dotfiles-ai-update --scoped preview --pin "$scoped_pin" --target ../escape >/dev/null 2>&1; then
+  echo "scoped traversal target accepted" >&2; exit 1
+fi
+if dotfiles-ai-update --scoped preview --pin "$scoped_pin" --target "$scoped_target_rel" --force >/dev/null 2>&1; then
+  echo "scoped --force accepted" >&2; exit 1
+fi
+test "$(file_digest "$scoped_target")" = "$scoped_clean"
+test ! -e "$scoped_state"
+test "$(file_digest "$installer_state")" = "$installer_state_before"
 echo "rhel target smoke: passed"

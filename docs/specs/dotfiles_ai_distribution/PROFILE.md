@@ -135,3 +135,59 @@ deployment or activation.
   remote-user flag. Kernel, Review/Integrate, Deploy, Operate and
   Maintain/Retire are required; Release is not applicable. The contract is
   [`features/worktrunk-upgrade.md`](features/worktrunk-upgrade.md).
+
+## LINUX-WORKER-ROLLOUT cycle overrides
+
+Risk is `critical`: the rollout changes active host configuration,
+permissions, agent routes, relay behavior and Herdr homes on the Omarchy
+workstation and the RHEL workspace. Scope is the paired activation of the
+already merged worker generation, plus its contract and runbook. It adds no
+new runtime feature, updater, enrollment, credential or merge path. The ready
+`linux-rollout-source` prerequisite source slice owns the three source fixes
+(explicit `--project` helper/relay selection, scoped RHEL updater and
+preview-safe Omarchy state-database guard) and is disjoint from
+`executable_dbsctrctl`; D8 is preserved.
+
+Delivery intent is merge for the contract and runbook, with Deploy and Operate
+evidence from host activation. Domain, Behavior, Spec, Contract,
+Test-driven implementation, Refactor, Review/Integrate, Deploy, Operate and
+Maintain/Retire are required. Release is not applicable: both targets consume
+the same reviewed default-branch revision directly through their managed update
+owners.
+
+The rollout delivers and applies one exact merged revision: L1–L4 on Omarchy
+first, then L5–L8 on RHEL only after restored RHEL IAP SSH authentication and
+Omarchy verification, through their managed update owners. It preserves local
+edits, sessions, worktrees, private preimages and evidence, and never restarts
+the system or the running OpenCode service. Installed bytes, rendered policy,
+helper and CLI identity, and active behavior are verified separately. OpenCode
+agent, permission and command changes that load at service start are recorded
+installed but inactive until the next legitimate service start. Auto and
+protected delivery stay disabled; draft delivery is the default acceptance
+route. Under #524 the single required PR check is `test (3.14)` app `15368`;
+tested-tree/race-proof accounting replaces redundant post-merge full-suite
+reruns. The contract is
+[`LINUX-WORKER-ROLLOUT.md`](../../initiatives/native-slice-builders/LINUX-WORKER-ROLLOUT.md).
+
+## Visual Evidence
+
+The linked distribution feature and rollout contracts own the canonical
+diagrams and acceptance tables. This profile records the cycle overrides and
+their evidence plan without duplicating those canonical views.
+
+| Concern | Decision and review question |
+| --- | --- |
+| Boundary | required: the LINUX-WORKER-ROLLOUT ownership and Parts tables show which Distribution, OpenCode and Codex surfaces change and which remain outside; `linux-rollout-source` is explicitly separate. |
+| Interaction | required: the rollout Behavior/acceptance table and source-slice contract show the ordered preview, apply, activation and rollback handoffs. |
+| State | required: installed-but-inactive versus active and rollback transitions are preserved in the linked rollout contract. |
+| Data/trust | required: private preimages, exact revision binding, and no credential or enrollment transfer are stated in the rollout contract and Risks. |
+| Schema | not_applicable: existing policy, journal, receipt and configuration schemas retain their owners; this profile changes only cycle overrides. |
+| Dependency/deployment | required: `linux-rollout-source` → Omarchy L1–L4 → RHEL L5–L8 after IAP auth restoration is the deployment sequence. |
+| Quantitative | not_applicable: no measured speedup or throughput claim is made. |
+
+**Text Equivalent.** The profile preserves Distribution ownership and the
+paired rollout outcomes. The linked rollout contract holds the boundary,
+interaction, state, data/trust and deployment tables; the only new source
+prerequisite is the disjoint `linux-rollout-source` slice. Distribution
+maintains this plan with the rollout contract when profile overrides,
+ownership, dependency order or safety evidence change.

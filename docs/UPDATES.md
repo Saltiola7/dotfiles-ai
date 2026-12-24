@@ -211,7 +211,7 @@ only when it is missing; keep it private. It records these non-secret settings:
 | TOML key | Type / value | Ownership |
 |---|---|---|
 | `sourceDir` | absolute path to the source clone, tracking `main` | Installer |
-| `persistentState` | absolute user-owned chezmoi state file | Installer |
+| `persistentState` | absolute user-owned chezmoi state file | Installer. Scoped preview and preimage checks isolate both `--persistent-state <scratch>/state.boltdb` and `--cache <scratch>/cache` and create no state database or unlisted path outside the reviewed selection; apply captures the verified state and target precondition in the private `0700`/`0600` preimage before writing. |
 | `data.dotfiles_ai.remote_user_environment.enabled` | boolean `true` | RHEL target selection |
 | `data.dotfiles_ai.workspaces.schema_version` | integer `1` | Existing Worktrunk policy |
 | `data.dotfiles_ai.workspaces.root` | absolute `HOME/.local/state/worktrees` | Policy retains `<repo>-<path-hash>/<branch>` |
@@ -233,6 +233,27 @@ edit its `enabled` key and run `dotfiles-ai-update`.
 `remote-user-foundation` (`apply`, `retry`, `rollback`, `status`, `refresh-auth`,
 `supported-flags`) are retired on this target; `dotfiles-ai-update` follows `main`
 and `dotfiles-ai-update --rollback <full sha>` applies an earlier commit.
+Scoped operations are:
+
+```bash
+dotfiles-ai-update --scoped preview  --pin <40hex> --target <home-rel>...
+dotfiles-ai-update --scoped apply    --pin <40hex> --target <home-rel>... --preimage <dir>
+dotfiles-ai-update --scoped rollback --pin <40hex> --target <home-rel>... --preimage <dir>
+```
+
+`--pin` is a full lowercase 40-hex commit matching clean fetched `origin main`;
+targets are canonical relative non-symlink paths in pinned `managed` output with
+expected file/directory kind. Local edits, drift, wrong types, traversal,
+symlinks, abbreviated/unknown pins, unlisted mutations, `--force`, `--parent-dirs`,
+flag conflicts and unsafe preimages or state paths are refused. Preview and
+preimage checks pass isolated `--persistent-state <scratch>/state.boltdb` and
+`--cache <scratch>/cache`; preview creates no configured or outside state
+database. Apply captures the exact target tree and configured state precondition
+in a private `0700`/`0600` `<preimage>/manifest.json` before writing; a second
+apply is empty, and partial failure retains the preimage without replay. Rollback
+refuses and preserves intervening target, unmanaged or state edits, otherwise
+restoring captured bytes, modes and state. Plain update and rollback behavior
+remain unchanged.
 Keys this target no longer reads (`herdr.runtime`, the `herdr_core` table) are
 reported as ignored and left in place.
 
