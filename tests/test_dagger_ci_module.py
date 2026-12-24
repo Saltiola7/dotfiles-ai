@@ -237,10 +237,11 @@ def test_only_the_recorded_checks_run_with_root_capabilities(toolchain):
         assert f"| {check} |" in records, f"{check} has no escalation record"
 
 
-def test_contract_command_equals_the_hosted_step(toolchain):
-    hosted = step("Check publication and instruction contracts")
-    hosted = hosted.replace("${{ matrix.python-version }}", toolchain.LANE_PYTHON)
-    assert shlex.split(hosted) == toolchain.contract_command()
+def test_dagger_contract_command_keeps_the_hosted_early_selectors(toolchain):
+    # GitHub executes these as one partition; Dagger still invokes them directly.
+    source = (ROOT / "tests/ci_shard.py").read_text()
+    early = source.split("EARLY_SELECTION = (\n", 1)[1].split("\n)", 1)[0]
+    assert re.findall(r'"([^"]+)"', early) == toolchain.contract_command()[-6:-1]
     env = toolchain.lane_environment("a" * 64)
     assert env["PYTEST_ADDOPTS"] == "" and env["PYTEST_PLUGINS"] == ""
     assert env["CI_SNAPSHOT_SHA256"] == "a" * 64
@@ -256,6 +257,7 @@ def test_partition_command_matches_the_hosted_step_and_adds_only_the_snapshot(to
         hosted = hosted.replace(symbol, value)
     hosted = shlex.split(hosted)
     assert hosted[0].startswith("DBSCTR_OPENCODE_NATIVE_TEST_EXECUTABLE="), "The hosted step opts into OpenCode"
+    hosted.remove("--hosted")
     native = toolchain.partition_command("example/project", "b" * 40, "987654", "3", "c" * 64, 2)
     snapshot_only = {"--snapshot", "--snapshot-sha256", "--source"}
     kept, index = [], 0
@@ -519,7 +521,7 @@ def staged(monkeypatch):
         def chain(self):
             """The calls that led here, from the root."""
             calls, node = [], self
-            while node.made_by is not None:
+            while node is not None and node.made_by is not None:
                 calls.append(node.made_by)
                 node = node.parent
             return calls[::-1]

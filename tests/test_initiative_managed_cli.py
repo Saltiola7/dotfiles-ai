@@ -181,8 +181,12 @@ def test_qualify_replaces_valid_witness_after_source_changes(launch, monkeypatch
     assert (actual.writer_digest, actual.origin) == ("2" * 64, "http://127.0.0.1:8400")
 
 
-@pytest.mark.parametrize("failure", ["unavailable", "malformed", "version", "endpoint", "transport"])
+@pytest.mark.parametrize("failure", [
+    "unavailable", "malformed", "version", "endpoint", "pid", "info_pid", "info_version", "transport",
+])
 def test_failed_qualification_writes_nothing(launch, monkeypatch, capsys, failure):
+    from integration_coordinator import initiative_opencode as native
+
     helper, fixture, _ = launch
     managed = helper.ManagedInitiativeRuntime(fixture.native_task)
     valid = qualification_connection()
@@ -194,6 +198,16 @@ def test_failed_qualification_writes_nothing(launch, monkeypatch, capsys, failur
         isolated_service(monkeypatch, valid, {**valid, "version": "2.5.1"})
     elif failure == "endpoint":
         isolated_service(monkeypatch, valid, {**valid, "endpoint": "http://127.0.0.1:8401"})
+    elif failure == "pid":
+        isolated_service(monkeypatch, valid, {**valid, "pid": 4322})
+    elif failure in {"info_pid", "info_version"}:
+        import runpy
+
+        monkeypatch.setattr(runpy, "run_path", lambda _path: {"_opencode_service": lambda _root: dict(valid)})
+        live = {"pid": 9999 if failure == "info_pid" else valid["pid"],
+                "version": "2.5.1" if failure == "info_version" else valid["version"]}
+        monkeypatch.setattr(native.LoopbackTransport, "request",
+                            lambda self, method, path, payload=None: native.Response(200, live))
     else:
         isolated_service(monkeypatch, valid)
         monkeypatch.setattr(helper.ManagedInitiativeRuntime, "_transport",
@@ -205,7 +219,7 @@ def test_failed_qualification_writes_nothing(launch, monkeypatch, capsys, failur
     assert not managed.custody.directory.exists()
 
 
-@pytest.mark.parametrize("existing", ["malformed", "open", "symlink", "schema"])
+@pytest.mark.parametrize("existing", ["malformed", "open", "symlink", "schema", "digest"])
 def test_qualify_refuses_to_replace_invalid_existing_witness(launch, monkeypatch, capsys, existing):
     helper, fixture, _ = launch
     managed = helper.ManagedInitiativeRuntime(fixture.native_task)
@@ -223,6 +237,14 @@ def test_qualify_refuses_to_replace_invalid_existing_witness(launch, monkeypatch
         target.write_text("{}\n")
         target.chmod(0o600)
         path.symlink_to(target)
+    elif existing == "digest":
+        driver, writer = managed.running_identities()
+        path.write_text(json.dumps({
+            "schema_version": 1, "origin": "http://127.0.0.1:8400", "pid": 4321,
+            "version": "2.5.0", "writer_digest": writer, "controller_digest": driver,
+            "evidence_digest": "invalid-digest",
+        }))
+        path.chmod(0o600)
     else:
         path.write_text(json.dumps({"schema_version": 2}))
         path.chmod(0o600)

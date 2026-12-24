@@ -1,23 +1,11 @@
 {
   "schema_version": 1,
-  "helper_sha256": "28e62c044972709ab1a3594cb16184a439eb6e41231db4dc5b29f46f5f05736f",
+  "helper_sha256": "703f3d7b2a00f465c397bb778dc6c7af235cad5a491812e7d937a895d6705e6f",
   "columns": 100,
   "runtime_help": {
-    "3.12": {
-      "version": "3.12.16",
-      "stdout_sha256": "9a8d92bcb90d4e17f08d62d96c88f6e18cab1648e87c1eb5ced48c8d65937243"
-    },
-    "3.13": {
-      "version": "3.13.18",
-      "stdout_sha256": "51ad2d1ee164a8653373f13ff6908b92029ef77a389f2f4f1123101128fd5104"
-    },
     "3.14": {
       "version": "3.14.10",
-      "stdout_sha256": "51ad2d1ee164a8653373f13ff6908b92029ef77a389f2f4f1123101128fd5104"
-    },
-    "3.15": {
-      "version": "3.15.2",
-      "stdout_sha256": "51ad2d1ee164a8653373f13ff6908b92029ef77a389f2f4f1123101128fd5104"
+      "stdout_sha256": "592756ba51fc9c5dbbb530acb5ab79b032b500c940af046b992e1c25cac78ed2"
     }
   },
   "histories": [

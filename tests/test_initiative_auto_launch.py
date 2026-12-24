@@ -62,6 +62,63 @@ def test_explicit_auto_waiting_check_preserves_strict_default_and_manual_receipt
             ["initiative-check", "--auto-waiting", "--manifest", str(manifest), "--json"]))
 
 
+@pytest.mark.parametrize("bad_state", ["captured", "discovering", "building", "blocked", "deferred", "rejected"])
+@pytest.mark.parametrize("intermediate_state", [None, "ready", "delivered"])
+def test_auto_waiting_rejects_non_ready_prerequisites_directly_and_transitively(
+        launch, bad_state, intermediate_state):
+    helper, fixture, _ = launch
+    manifest = fixture.repo / "docs/initiatives/test/MANIFEST.json"
+    document = json.loads(manifest.read_text())
+    base = deepcopy(document["slices"][0])
+    document["slices"][0]["state"] = bad_state
+    group = next(group for group in document["release_groups"] if group["id"] == base["release_group"])
+    if intermediate_state is None:
+        waiting = {**deepcopy(base), "id": "waiting-slice", "depends_on": ["slice-a"]}
+        document["slices"].append(waiting)
+        group["members"].append("waiting-slice")
+    else:
+        middle = {**deepcopy(base), "id": "middle-slice", "state": intermediate_state, "depends_on": ["slice-a"]}
+        waiting = {**deepcopy(base), "id": "waiting-slice", "depends_on": ["middle-slice"]}
+        document["slices"].extend([middle, waiting])
+        group["members"].extend(["middle-slice", "waiting-slice"])
+    manifest.write_text(json.dumps(document))
+
+    parser = helper.parser()
+    with pytest.raises(RuntimeError, match="dependency is not ready or delivered: slice-a"):
+        helper.command_initiative_check(parser.parse_args(
+            ["initiative-check", "--auto-waiting", "--manifest", str(manifest), "--json"]))
+
+
+def test_auto_waiting_accepts_transitive_ready_chain_and_rejects_unknown_or_cyclic(launch):
+    helper, fixture, _ = launch
+    manifest = fixture.repo / "docs/initiatives/test/MANIFEST.json"
+    document = json.loads(manifest.read_text())
+    base = deepcopy(document["slices"][0])
+    middle = {**deepcopy(base), "id": "middle-slice", "depends_on": ["slice-a"]}
+    waiting = {**deepcopy(base), "id": "waiting-slice", "depends_on": ["middle-slice"]}
+    document["slices"].extend([middle, waiting])
+    group = next(group for group in document["release_groups"] if group["id"] == base["release_group"])
+    group["members"].extend(["middle-slice", "waiting-slice"])
+    manifest.write_text(json.dumps(document))
+
+    summary = helper.initiative_summary(manifest, auto_waiting=True)
+    assert summary["ready_slices"] == ["middle-slice", "slice-a", "waiting-slice"]
+    with pytest.raises(RuntimeError, match="dependency is not delivered: "):
+        helper.initiative_receipt(manifest, "waiting-slice")
+
+    cyclic = deepcopy(document)
+    cyclic["slices"][0]["depends_on"] = ["waiting-slice"]
+    manifest.write_text(json.dumps(cyclic))
+    with pytest.raises(RuntimeError, match="cycle"):
+        helper.initiative_summary(manifest, auto_waiting=True)
+
+    unknown = deepcopy(document)
+    unknown["slices"][-1]["depends_on"] = ["missing-slice"]
+    manifest.write_text(json.dumps(unknown))
+    with pytest.raises(RuntimeError, match="unknown slice dependency missing-slice: waiting-slice"):
+        helper.initiative_summary(manifest, auto_waiting=True)
+
+
 def test_auto_preflight_is_bound_and_does_not_consume_confirmation(launch, capsys):
     helper, fixture, _ = launch
     seen = []

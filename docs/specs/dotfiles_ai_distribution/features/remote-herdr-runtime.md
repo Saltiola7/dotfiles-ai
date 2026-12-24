@@ -56,9 +56,9 @@ User-manager lingering is already owned by Fork A, not enabled by this source.
 - Setup writes `[data.dotfiles_ai.herdr] runtime = "herdr-core"` or `"tui"` in
   the user's local foundation TOML. `tui` is the compatibility default, not an
   inferred owner preference. Invalid values fail render and foundation checks.
-- Native TUI `session.resume_agents_on_restore` is true only for TUI selection.
-  `herdr-opencode-restore`, including its watcher and paced launches, also honors
-  this gate. Non-remote behavior retains its existing defaults.
+- In this historical runtime selection, native TUI
+  `session.resume_agents_on_restore` was enabled only for TUI selection.
+  The retired recovery helper no longer participates in agent resume.
 - Core 0.1.18 is installed at `~/.local/bin/herdr-core`; add relative
   `hc -> herdr-core` only if no entry exists, preserving even dangling aliases.
   `remote-herdr-core check` reports drift without repair; explicit `install`

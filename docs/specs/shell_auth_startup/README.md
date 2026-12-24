@@ -7,20 +7,16 @@ gate applicability/results, and release qualification remain pending coordinator
 authority and primary verification; prior completion and RWUE checks remain
 history for their recorded cycles and platforms.
 
-## OpenCode capture uncertainty
+## Herdr OpenCode recovery helper retirement
 
-The [guarded maintenance contract](../dotfiles_ai_distribution/features/opencode-safe-maintenance.md)
-extends the existing capture owner with schema 3. Reads remain compatible with
-v1/v2; capture writes pane-unique entries that may share a session ID. Missing
-observed mappings, conflicting occupants and malformed/unavailable observations
-retain the old identity as uncertain. Existing explicit pending intent is retained;
-seeing the same session in another pane does not prove that intent was moved.
-Uncertain entries cannot be automatically cleared, converted to pending or launched
-by startup restore. Exact route evidence comes from the separately managed V2
-observer and maintenance checkpoints; the legacy native/argv identity remains a
-limited observation. Short `-s` launch arguments are recognized. Startup pacing,
-V2 database admission and the separately qualified legacy launch policy remain.
-This is source behavior awaiting separate deployment, not a live watcher change.
+Native Herdr owns agent resume on Omarchy and RHEL. The dotfiles no longer
+ship `herdr-opencode-restore`, `herdr-server-owner`, or their paced-start and
+manifest watcher paths. The OpenCode wrapper still routes the state root and
+adds one `--auto` for interactive Herdr launches. The separate
+[guarded maintenance contract](../dotfiles_ai_distribution/features/opencode-safe-maintenance.md)
+still governs its own capture and uncertainty handling. See the
+[retirement record](../../initiatives/gpt6-herdr-recovery/recovery.md#recovery-helper-retirement)
+for scope and host cleanup.
 
 
 ## Versioned probe-only update boundary
@@ -115,46 +111,6 @@ The eighty-session qualification supersedes the earlier thirty-session target,
 and total paced admission is now ten minutes while stalled admission remains
 twenty seconds. Managed Herdr source pins select 0.9.1/protocol 22; installation
 and exact live restoration remain separate operation evidence.
-
-## Pacing handover and cancellation contract
-
-The paced start takes one in-process `flock` on the shared native startup
-lock file and holds it until the handover: the descriptor closes at `exec`,
-so no later start is admitted before the earlier session has been handed
-over. The lock file stays in place, the `flock` is the only arbiter, and a
-start that finds the path no longer names its open lock queues again. A
-start that finds a handover recorded within the last minute, or a record
-ahead of the clock, waits six seconds from its own admission; with an older
-or missing record it hands over at once. The lock file is never written.
-Given SIGINT, SIGTERM, SIGHUP or SIGQUIT arriving after lock creation but
-before acquisition returns, cancellation is deferred until the helper
-records whether it owns the lock. The helper releases its own lock
-before returning the signal exit status and never removes or rewrites the
-lock file, so another owner's lock remains intact. The queue deadlines and
-the exec argument boundary are unchanged. macOS is not supported and its
-`shlock` path is removed. This source change does not activate the helper
-or restart existing sessions.
-
-## Session Recovery Repair Evidence
-
-HARNESS-HERDR-INDEPENDENCE implements the
-[approved launcher/recovery boundary](../../initiatives/ssd-toolchain-recovery/HARNESS-HERDR-INDEPENDENCE.md).
-Ordinary OpenCode commands no longer consult Herdr Host or invoke recovery pacing.
-Explicit restore invokes the existing paced-start helper before the wrapper,
-retaining state-root routing and exact session arguments. This supersedes the
-wrapper-owned pacing described below; native storage/service admission remains
-unchanged. Source qualification alone is not deployment evidence.
-
-HERDR-SESSION-RECOVERY implements the
-[approved paced-start and pending-entry contract](../../initiatives/gpt6-herdr-recovery/recovery.md).
-The wrapper delegates paced launches through the existing Python recovery helper,
-which holds one native `flock` until the handover and keeps the exec argument
-boundary. The
-helper uses monotonic queue deadlines and schema-2 pending/observed recovery
-entries under one capture/restore lock. This supersedes the older fixed-budget
-startup and schema-1 capture behavior described in historical cycle sections.
-Source/fixture qualification does not constitute installed or live restart proof.
-The operator's no-restart hold remains in effect.
 
 **Status:** AUTH-016 probe-only host is signed, installed, registered, FDA-approved,
 and healthy; AUTH-014 remains deployed and authoritative. Activation and restart
@@ -312,7 +268,7 @@ Glossary:
 | Concern | Decision | Review question | Canonical source | Owner/change trigger |
 |---|---|---|---|---|
 | Boundary | required: authentication decision flow and Herdr responsibility chain | Which executable owns authentication and removable-volume policy decisions? | Domain, HerdrServer scenarios, and contracts | Shell-auth owner; authentication or process-ancestry changes |
-| Interaction | required: authentication decision flow and OpenCode restore sequence | In what order are authentication sources and restored OpenCode sessions started? | Behavior Scenarios | Shell-auth owner; precedence, restore order, or failure changes |
+| Interaction | required: authentication decision flow and native Herdr launch behavior | Which authentication sources and wrapper arguments apply to a Herdr launch? | Behavior Scenarios | Shell-auth owner; precedence or launch behavior changes |
 | State | required: authentication decision flow and external-volume health state | Where must loading fail instead of prompting, and when must new OpenCode work be circuit-broken without restarting existing processes? | OnePasswordSessionCache and ExternalVolumeHealthController invariants | Shell-auth owner; session-state or volume-health changes |
 | Data/trust | required: authentication decision flow and health-record boundary | Where can a service-account token originate, and what minimal health evidence may remain on the internal disk? | SecretLoader, Keychain, and ExternalVolumeHealthStatus contracts | Shell-auth owner; credential-source or health-data changes |
 | Schema | not_applicable: projected JSON and optional health diagnostics are fully defined by field/validation contracts; no entity relationship changes | - | SecretLoader invariants and Volume-probe diagnostic contract | Shell-auth owner |
@@ -428,34 +384,6 @@ Only the exact volume plus a successful read/write probe returns the host to
 `Healthy`; otherwise it remains failed closed. Recovery never restarts Herdr or
 OpenCode automatically.
 
-```mermaid
-sequenceDiagram
-    accTitle: Paced OpenCode session restoration
-    accDescr: Herdr restores each recorded OpenCode session through the managed wrapper. The wrapper adds automatic permission approval, takes a stale-safe lock, waits until five seconds after the previous session start, records the new start, and launches the exact session. A failed entry does not prevent the manifest watcher from starting.
-    participant H as Herdr owner
-    participant R as Restore helper
-    participant W as Managed OpenCode wrapper
-    participant O as OpenCode
-    H->>R: Restore recorded pane/session entries
-    loop Each valid unoccupied entry
-        R->>W: opencode --session exact-id --auto
-        W->>W: Acquire stale-safe startup lock
-        W->>W: Wait for five-second spacing
-        W->>O: Launch exact session with one --auto
-        R->>R: Verify pane reports exact session
-    end
-    R-->>H: Success or actionable partial failure
-    H->>R: Start manifest watcher regardless
-```
-
-**Text Equivalent:** The Herdr owner asks the restore helper to process valid,
-unoccupied manifest entries. Each entry invokes the managed wrapper with its
-exact session ID and automatic permission approval. The wrapper uses a stale-safe
-lock and a shared timestamp so session starts occur at least five seconds apart,
-then OpenCode starts. The helper verifies the exact pane/session identity. Any
-entry failure remains actionable but does not prevent the owner from starting
-the manifest watcher.
-
 ## Behavior Scenarios
 
 ### Feature: Startup-safe Herdr panes
@@ -466,14 +394,11 @@ the manifest watcher.
 - Then no `SecretLoader` runs automatically
 - And no `OnePasswordCommand` runs from shell startup
 
-**Scenario: Herdr resumes OpenCode sessions without a startup stampede**
-- Given multiple recorded `OpenCodeSession` identities require restoration
-- When the managed restore helper starts them
-- Then each exact identity starts in its recorded `HerdrPane`
-- And starts are serialized at least five seconds apart
-- And each OpenCode process receives exactly one `--auto` flag
-- And a non-Herdr OpenCode invocation receives no implicit permission flag or delay
-- And a failed restore entry does not prevent manifest capture from continuing
+**Scenario: Native Herdr starts an interactive OpenCode session**
+- Given native Herdr starts or resumes an agent through the managed wrapper
+- When the invocation is interactive and has no explicit `--auto`
+- Then the wrapper adds `--auto` and forwards the original arguments
+- And a non-Herdr invocation receives no implicit permission flag
 
 **Scenario: Herdr server starts in the GUI security context**
 - Given the user has an active Aqua login session

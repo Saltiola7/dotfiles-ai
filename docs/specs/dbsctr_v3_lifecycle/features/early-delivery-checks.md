@@ -52,17 +52,21 @@ coverage. Existing approval tests remain authoritative for CLI consent behavior.
 ## CI runtime cadence
 
 The distribution owner maintains the hosted validation workflow; lifecycle owns
-the early publication contract. This bounded cadence amendment is elevated risk
-and serves distribution Product Intent journey 12: submit reviewable source
-without repeating every compatibility run on every edit. Python support remains
-`>=3.12`; this changes validation cadence, not supported runtimes or test scope.
+the early publication contract. [`py314-only-fast-ci.md`](../../dotfiles_ai_distribution/features/py314-only-fast-ci.md)
+(`PY314-ONLY-CI-001`) supersedes the earlier multi-version (`3.12`–`3.15`),
+4-partition, and duplicate `push: main` cadence below: root Python support is
+now single CPython `3.14` (`>=3.14,<3.15`), `shard 0` early checks run in
+parallel with 15 LPT-allocated pytest workers (`shards 1..15`) within the
+20-runner public concurrency ceiling, `test.yml` runs on `pull_request`, weekly
+`schedule`, and `workflow_dispatch` (while `Semgrep` and `CodeQL` remain on
+`push: main`), and `test (3.14)` is the single required status check after
+operator-approved branch-protection cutover.
 
-| Event | Full macOS suite runtimes | Cancellation and merge consequence |
+| Event | Full Linux suite runtime | Cancellation and merge consequence |
 |---|---|---|
-| Pull request | Python 3.14 | A newer run for the same PR cancels its predecessor; only the current head's successful `test (3.14)` can satisfy the native required check |
-| Push to `main` | Python 3.14 | Main validation is separate from PR runs and is not cancelled by a PR update |
-| Weekly schedule, Monday 09:17 UTC | Python 3.12, 3.13, 3.14, 3.15 | Preserve full supported-runtime coverage; a failed matrix member must not cancel the other compatibility results |
-| Manual workflow dispatch | Python 3.12, 3.13, 3.14, 3.15 | Maintainers can request the complete compatibility matrix without changing source |
+| Pull request | Python 3.14 (`shard 0` + `shards 1..15`) | A newer run for the same PR cancels its predecessor; only the current head's successful `test (3.14)` can satisfy the native required check under `strict: true` |
+| Weekly schedule, Monday 09:17 UTC | Python 3.14 (`shard 0` + `shards 1..15`) | Detects upstream or environment drift on `main` without repeating exact-tree post-merge runs |
+| Manual workflow dispatch | Python 3.14 (`shard 0` + `shards 1..15`) | Maintainers can request a full hosted run on demand without changing source |
 
 Every selected runtime retains the same pinned tooling, early publication checks,
 native Swift authority and complete pytest population. Four independent workers

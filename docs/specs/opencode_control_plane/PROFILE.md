@@ -6,7 +6,7 @@
 | Owner | Dotfiles owner |
 | Languages/frameworks | JSON/JSONC and Go-template configuration; Markdown prompts; TypeScript adapters and plugins; Python contract tests |
 | Modules | ML/AI, Security |
-| Runtime/platform support | OpenCode on managed macOS and Fedora 44 Lima guests; intended RHEL 10 x86_64 remote-workspace successor (release qualification pending); Bun; Python `>=3.12` tests |
+| Runtime/platform support | OpenCode on managed macOS and Fedora 44 Lima guests; intended RHEL 10 x86_64 remote-workspace successor (release qualification pending); Bun; CPython `3.14` (`>=3.14,<3.15`) tests |
 | Compatibility | Preserve native Plan-to-Build and provider-affine Build workflows; capability-probe experimental or version-dependent interfaces |
 | Trust/data | Local configuration and public provider metadata; credentials, transcripts, and private runtime identity remain outside Git |
 | Delivery | Feature branch and draft pull request; managed OpenCode apply only after affected gates pass |

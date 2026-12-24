@@ -161,15 +161,32 @@ def test_unqualified_preview_refuses_before_any_private_write(enrolled, monkeypa
     assert not runtime.custody.directory.exists()
 
 
-def test_one_approval_registers_real_cycle_and_resumes_across_a_service_restart(enrolled, monkeypatch):
+def enroll_proof(helper, fixture, tmp_path, monkeypatch):
+    from test_draft_merge_completion import configure_tree_proof
+
+    plan = tmp_path / "proof-plan.json"
+    plan.write_bytes((fixture.repo / PLAN).read_bytes())
+    configure_tree_proof(helper, fixture.repo, plan, monkeypatch, repository="example/test")
+    (fixture.repo / PLAN).write_bytes(plan.read_bytes())
+    helper.git(fixture.repo, "commit", "-am", "Enroll worker profile")
+
+
+@pytest.mark.parametrize("with_proof", [False, True])
+def test_one_approval_registers_real_cycle_and_resumes_across_a_service_restart(
+        enrolled, monkeypatch, tmp_path, with_proof):
     helper, fixture, request, spec, service, task = enrolled
+    if with_proof:
+        enroll_proof(helper, fixture, tmp_path, monkeypatch)
     runtime = helper.DraftWorkerRuntime(fixture.native_task, request=request)
-    _, grant = accept(runtime, spec)
+    review, grant = accept(runtime, spec)
     writer = HeldWriter(batch.journal(runtime.custody, grant, "slice-a"))
     writer.release_locked = True
     monkeypatch.setattr(helper.DraftWorkerRuntime, "worker_writer", lambda self, item: writer)
     assert batch.build(runtime, grant, lambda: NOW)["slice-a"]["state"] == "release_accepted"
     record = helper.load(task)[1]
+    assert record["execution"]["schema_version"] == (2 if with_proof else 1)
+    if with_proof:
+        assert record["tree_proof"]["launch"] == review["graph"]["workers"]["slice-a"]["plan"]["tree_proof"]
     assert record["initiative_approval"]["method"] == "initiative_auto"
     assert record["delivery_intent"] == "draft_pr" and record["risk"] == "critical"
     assert writer.release_receipt is not None
@@ -437,9 +454,13 @@ def test_managed_verified_merge_submits_the_frozen_publication_once(enrolled, mo
 
 
 @pytest.mark.parametrize("ordinary", [False, True])
-@pytest.mark.parametrize("expire_during", [None, "claim", "url"])
-def test_real_publication_recovers_both_lost_responses(enrolled, monkeypatch, ordinary, expire_during):
+@pytest.mark.parametrize("expire_during,with_proof", [
+    (None, False), ("claim", False), ("url", False), (None, True), ("claim", True)])
+def test_real_publication_recovers_both_lost_responses(
+        enrolled, monkeypatch, tmp_path, ordinary, expire_during, with_proof):
     helper, fixture, request, spec, service, task = enrolled
+    if with_proof:
+        enroll_proof(helper, fixture, tmp_path, monkeypatch)
     spec["slice-a"]["write_set"] += ["tracked.txt", "docs/specs/test/CHANGELOG.md"]
     if ordinary:
         runtime, grant, writer = managed_publication(helper, fixture, spec, task, monkeypatch)
@@ -456,6 +477,12 @@ def test_real_publication_recovers_both_lost_responses(enrolled, monkeypatch, or
     monkeypatch.chdir(task)
     ws = SimpleNamespace(core=helper, root=task)
     post.prepare(ws, deferred=())
+    if with_proof:
+        from test_draft_merge_completion import produce
+
+        ws.result, ws.executions = tmp_path / "result", 0
+        produce(ws, repository="example/test")
+        helper.command_record_tree_proof(helper.parser().parse_args(["record-tree-proof", "--json"]))
     path, record = helper.load(task)
     assert helper.integration_publication_mode(task, record) == ("ordinary" if ordinary else "draft_pr")
     effects = []
@@ -489,6 +516,7 @@ def test_real_publication_recovers_both_lost_responses(enrolled, monkeypatch, or
 
     monkeypatch.setattr(helper, "github_json", read)
     monkeypatch.setattr(helper, "github_remote_head", lambda root, url, ref, env:
+                        [record["delivery"]["base_head"], ref] if ref == "refs/heads/main" else
                         [ws.head, ref] if "push" in visible else [])
     monkeypatch.setattr(helper.subprocess, "run", gh)
     monkeypatch.setattr(helper, "link_improvement_pull_request", lambda *args: None)
@@ -553,6 +581,8 @@ def test_real_publication_recovers_both_lost_responses(enrolled, monkeypatch, or
         assert runtime.custody.optional_link("birth", "local-1") is None
     assert effects == ["push", "create"]
     proof = helper.read_cycle_record(task, path, historical=True)
+    if with_proof:
+        assert ws.executions == 1 and proof["tree_proof"]["frozen"]["tree_sha"] == ws.tree
     assert proof["state"] == "completed" and proof["delivery"]["pull_request"]["number"] == 17
     assert proof["delivery"]["pull_request"]["draft"] is not ordinary
     assert helper.git(task, "rev-parse", "origin/main").stdout.strip() == newer
@@ -745,6 +775,76 @@ def test_owned_publication_checks_each_commit_from_the_reviewed_base(enrolled, c
             helper.git(task, "revert", "--no-edit", "HEAD")
     with pytest.raises(RuntimeError, match="lineage changed|write set"):
         helper.require_worker_lineage(task, record, activation, worker)
+
+
+def test_claims_directory_and_file_share_approval_and_refuse_drift(enrolled, capsys, monkeypatch):
+    helper, fixture, request, spec, _, _ = enrolled
+    directory = "docs/initiatives/test/claims"
+    source = fixture.repo
+    (source / directory).mkdir()
+    entry = source / directory / "slice-a.json"
+    entry.write_text(json.dumps(spec["slice-a"], sort_keys=True))
+    (source / "CLAIMS.json").write_text(json.dumps(spec))
+    helper.git(source, "add", directory, "CLAIMS.json")
+    helper.git(source, "commit", "-m", "Equivalent claim representations")
+
+    def command(action, claims, *extra):
+        args = helper.parser().parse_args(["draft-worker-batch", action, "--claims", claims,
+            "--source", request["source"], "--manifest", MANIFEST, "--base-branch", "main",
+            "--github-account", "example", "--writer-agent", "build",
+            "--approved-at", APPROVED_AT, "--expires-at", EXPIRES, *extra])
+        helper.command_draft_worker_batch(args)
+        return json.loads(capsys.readouterr().out)
+
+    legacy = command("preview", "CLAIMS.json")
+    assert command("preview", directory) == legacy
+    assert all(not item["path"].startswith(directory) for item in
+               legacy["graph"]["workers"]["slice-a"]["plan"]["artifacts"])
+    approval = ["--approval", "agent-confirmed", "--approval-digest", legacy["approval_digest"]]
+    prepare = batch.prepare
+
+    def change_during_accept(*args):
+        preview = prepare(*args)
+        entry.write_text("{}")
+        return preview
+
+    with monkeypatch.context() as patch:
+        patch.setattr(batch, "prepare", change_during_accept)
+        with pytest.raises(RuntimeError, match="claim"):
+            command("accept", directory, *approval)
+    entry.write_text(json.dumps({**spec["slice-a"], "write_set": ["other"]}))
+    with pytest.raises(RuntimeError, match="claim"):
+        command("accept", directory, *approval)
+    helper.git(source, "commit", "-am", "Changed selection")
+    with pytest.raises(RuntimeError, match="approval changed"):
+        command("accept", directory, *approval)
+    custody = helper.DraftWorkerRuntime(fixture.native_task).custody
+    assert not list(custody.directory.glob("draft-batch-*"))
+    updated = command("preview", directory)
+    accepted = command("accept", directory, "--approval", "agent-confirmed",
+                       "--approval-digest", updated["approval_digest"])
+    grant = accepted["grant_digest"]
+    writer = HeldWriter(batch.journal(custody, grant, "slice-a"))
+    writer.release_locked = True
+    monkeypatch.setattr(helper.DraftWorkerRuntime, "worker_writer", lambda self, item: writer)
+    for _ in range(2):
+        resumed = helper.DraftWorkerRuntime(fixture.native_task)
+        assert batch.build(resumed, grant, lambda: NOW)["slice-a"]["state"] == "release_accepted"
+    assert len(writer.created) == len(writer.release_calls) == 1
+
+
+def test_claims_directory_cannot_fall_back_to_a_replacement_file(enrolled):
+    helper, fixture, _, spec, _, _ = enrolled
+    directory = "docs/initiatives/test/claims"
+    (fixture.repo / directory).write_text(json.dumps(spec))
+    helper.git(fixture.repo, "add", directory)
+    helper.git(fixture.repo, "commit", "-m", "Replaced directory")
+    args = helper.parser().parse_args(["draft-worker-batch", "preview", "--claims", directory,
+        "--source", str(fixture.repo), "--manifest", MANIFEST, "--base-branch", "main",
+        "--github-account", "example", "--writer-agent", "build",
+        "--approved-at", APPROVED_AT, "--expires-at", EXPIRES])
+    with pytest.raises(RuntimeError, match="claim"):
+        helper.command_draft_worker_batch(args)
 
 
 def test_cli_passes_draft_only_request_and_reads_claims_from_stdin(launch, tmp_path, monkeypatch, capsys):

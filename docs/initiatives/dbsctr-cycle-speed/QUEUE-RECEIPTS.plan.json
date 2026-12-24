@@ -1,0 +1,17 @@
+{
+  "profile": "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
+  "completion": {"schema_version": 1, "contract": "verified_merge"},
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {"applicability": "not_applicable", "reason": "No separate package or versioned runtime is published."},
+    "deploy": {"applicability": "not_applicable", "reason": "Installing and enrolling this proof on a consumer route have separate authority."},
+    "operate": {"applicability": "not_applicable", "reason": "The source slice uses disposable Git graphs and native observation fixtures; it issues no live queue or cleanup actions."},
+    "maintain_retire": {"applicability": "required"}
+  }
+}

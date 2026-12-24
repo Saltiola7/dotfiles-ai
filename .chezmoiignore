@@ -5,8 +5,15 @@ pyproject.toml
 uv.lock
 .config/dotfiles-ai/runtime/dvc/requirements.in
 {{ $linux := eq .chezmoi.os "linux" }}
+{{ if not $linux }}
+.config/systemd/user/history-projection-refresh.service
+.config/systemd/user/history-projection-refresh.timer
+history-projection-refresh-systemd.sh
+.config/dotfiles-ai/opencode-runtime-adapter/**
+.local/share/dotfiles-ai/dbsctr-native-runtime.py
+{{ end }}
 {{ $workstation := and $linux .dotfiles_ai.linux_workstation.enabled }}
-{{ $desktopOpenCode := and $workstation (not .dotfiles_ai.remote_user_environment.enabled) (not .dotfiles_ai.headless_server.enabled) (eq (dig "osRelease" "id" "" .chezmoi) "omarchy") (or (eq .chezmoi.arch "arm64") (eq .chezmoi.arch "amd64")) }}
+{{ $desktopOpenCode := includeTemplate "opencode-desktop-service.tmpl" . | fromJson }}
 {{ $vertex := false }}
 {{ if and $linux (or $workstation .dotfiles_ai.remote_user_environment.enabled) }}
 {{ $selection := includeTemplate "vertex-project.tmpl" . | fromJson }}
@@ -58,15 +65,21 @@ install-04-remote-opencode-service.sh
 .config/systemd/user/opencode-idle-hold.timer
 .local/share/dotfiles-ai/opencode-shared-server.py
 .local/share/dotfiles-ai/opencode-idle-hold-tick.py
-.local/share/dotfiles-ai/remote-agent-hold.py
-.local/share/dotfiles-ai/remote-agent-watchdog.py
 .config/dotfiles-ai/opencode-idle-hold/**
+.config/dotfiles-ai/opencode-runtime-adapter/**
+.local/share/dotfiles-ai/dbsctr-native-runtime.py
 .local/bin/remote-mise
 .config/mise/
 .bashrc.d/00-dotfiles-ai-mise.sh
 {{ end }}
 {{ if not (or .dotfiles_ai.remote_user_environment.enabled $desktopOpenCode) }}
 .config/systemd/user/opencode-shared.service
+.local/share/dotfiles-ai/remote-agent-hold.py
+.local/share/dotfiles-ai/remote-agent-watchdog.py
+{{ end }}
+{{ if not (or $desktopOpenCode (and $linux (eq .chezmoi.arch "amd64") .dotfiles_ai.remote_user_environment.enabled)) }}
+.local/bin/opencode-upgrade
+.local/share/dotfiles-ai/opencode-upgrade.py
 {{ end }}
 {{ if not $desktopOpenCode }}
 .config/systemd/user/opencode-shared.service.d/
@@ -154,9 +167,6 @@ enable-atuin-server.sh
 install-starship.sh
 install-atuin.sh
 install-bash-preexec.sh
-# Retired on the RHEL target with the herdr-host restore path (stock Herdr resumes agents).
-.local/bin/herdr-server-owner
-.local/bin/herdr-opencode-restore
 {{ if not .dotfiles_ai.personal_ai.enabled }}
 # Personal AI is optional on the RHEL target (INT-097).
 .local/bin/codex
@@ -268,6 +278,8 @@ install-dbsctr-quality-services.sh
 {{ if .dotfiles_ai.remote_user_environment.enabled }}
 !.config/dotfiles-ai/opencode-idle-hold
 !.config/dotfiles-ai/opencode-idle-hold/**
+!.config/dotfiles-ai/opencode-runtime-adapter
+!.config/dotfiles-ai/opencode-runtime-adapter/**
 {{ end }}
 {{ if not (and .dotfiles_ai.remote_user_environment.enabled (not .dotfiles_ai.personal_ai.enabled)) }}
 !.config/dotfiles-ai/codex-managed

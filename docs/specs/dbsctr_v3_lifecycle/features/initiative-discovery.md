@@ -107,8 +107,10 @@ their context is deliberately migrated.
 `dbsctrctl initiative-check --manifest PATH --json` validates the complete
 manifest and returns its canonical SHA-256 digest plus ready slices.
 `dbsctrctl initiative-check --auto-waiting --manifest PATH --json` explicitly
-validates a reviewed Auto manifest whose ready slice waits on a ready but
-undelivered prerequisite; default validation and manual receipt issuance retain
+validates a reviewed Auto manifest whose ready slice waits on a ready or
+delivered prerequisite chain, rejecting non-ready, unknown, or cyclic
+prerequisites directly and transitively; default validation and manual receipt
+issuance retain
 their strict dependency refusal. `dbsctrctl initiative-receipt --manifest PATH
 --slice ID --json` emits a bounded receipt only for a valid ready slice. These
 commands write no repository files.

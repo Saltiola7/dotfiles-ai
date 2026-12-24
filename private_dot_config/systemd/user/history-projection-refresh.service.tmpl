@@ -1,0 +1,34 @@
+{{ $schedule := includeTemplate "history-projection-calendar.tmpl" . | fromJson -}}
+{{ $root := .dotfiles_ai.state.root -}}
+{{ $centralized := and (not .dotfiles_ai.remote_user_environment.enabled) (ne $root "") -}}
+[Unit]
+Description=Refresh the user History projection
+
+[Service]
+Type=oneshot
+{{ if not .dotfiles_ai.history_projection.enabled -}}
+ExecCondition=/usr/bin/false
+{{ end -}}
+TimeoutStartSec={{ sub $schedule.budget 5 }}s
+TimeoutStopSec=5s
+KillMode=control-group
+Nice=10
+IOSchedulingClass=idle
+UMask=0077
+NoNewPrivileges=yes
+WorkingDirectory=%h
+Environment=HOME=%h
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+{{ if $centralized -}}
+{{ $root = replace "%" "%%" $root -}}
+Environment=HISTORY_PROJECTION_CENTRALIZED=1
+Environment={{ printf "DOTFILES_AI_STATE_ROOT=%s" $root | toJson }}
+Environment={{ printf "XDG_DATA_HOME=%s/xdg/data" $root | toJson }}
+Environment={{ printf "DBSCTR_STATE_ROOT=%s/dbsctr" $root | toJson }}
+{{ else -}}
+Environment=HISTORY_PROJECTION_CENTRALIZED=0
+Environment=DOTFILES_AI_STATE_ROOT=%h/.local/state
+Environment=XDG_DATA_HOME=%h/.local/share
+Environment=DBSCTR_STATE_ROOT=%h/.local/state/dbsctr
+{{ end -}}
+ExecStart="%h/.local/bin/history-projection-refresh" run-linux {{ $schedule.budget }}

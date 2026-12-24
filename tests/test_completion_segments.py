@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from test_dbsctr_external_completion import (
-    NUMBER, REPOSITORY, arguments, cycle, ready, record_evidence, snapshot,
+    NUMBER, REPOSITORY, arguments, cycle, exact_tree_merge, ready, record_evidence, snapshot,
 )
 
 
@@ -208,13 +208,13 @@ def test_later_target_revert_prevents_composed_completion(ready, monkeypatch, ca
 
 def test_single_pr_fast_forward_checkout_uses_one_segment_reconciliation(ready, capsys):
     core, root = ready.core, ready.root
-    ready.merge = core.git(root, "commit-tree", ready.tree, "-p", ready.base, "-p", ready.head,
-                           "-m", "Native exact accepted tree").stdout.strip()
-    ready.native.pull["merge_commit_sha"] = ready.merge
-    core.git(root, "update-ref", "refs/remotes/origin/main", ready.merge)
-    core.git(root, "merge", "--ff-only", ready.merge)
+    core.git(root, "merge", "--ff-only", exact_tree_merge(ready))
     before = json.loads(ready.path.read_text())
     capsys.readouterr()
+    assert ready.invoke(*arguments(ready, "--preview")) == 0
+    preview = json.loads(capsys.readouterr().out)
+    assert preview["stages"]["evidence"]["status"] == "passed"
+    assert preview["receipt"]["head"] == ready.head
     assert ready.invoke(*arguments(ready)) == 0
     receipt = json.loads(capsys.readouterr().out)
     assert receipt["schema_version"] == 3 and len(receipt["segments"]) == 1
@@ -222,6 +222,22 @@ def test_single_pr_fast_forward_checkout_uses_one_segment_reconciliation(ready, 
     assert after["commits"] == before["commits"] and after["evidence"] == before["evidence"]
     assert core.git(root, "rev-parse", "HEAD").stdout.strip() == ready.merge
     assert ready.invoke(*arguments(ready, "--cycle-id", "cycle-1")) == 0
+
+
+def test_fast_forward_checkout_must_retain_the_reviewed_changelog(ready, capsys):
+    core, root = ready.core, ready.root
+    core.git(root, "merge", "--ff-only", exact_tree_merge(ready))
+    (root / "docs/specs/test/CHANGELOG.md").write_text("Later target entry.\n")
+    core.git(root, "commit", "-am", "Replace the reviewed entry")
+    core.git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    before = snapshot(ready)
+    capsys.readouterr()
+    assert ready.invoke(*arguments(ready, "--preview")) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert "reviewed_changelog_not_committed" in report["stages"]["evidence"]["reason_codes"]
+    assert report["stages"]["delivery"]["status"] == "not_evaluated"
+    assert not ready.native.calls
+    assert snapshot(ready) == before
 
 
 def test_target_change_during_custody_preparation_blocks_completion(ready, monkeypatch, capsys):

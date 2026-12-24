@@ -73,7 +73,9 @@ class Fixture:
         pytest.fail("ordinary approval reuse reached a hosted client or provider mutation")
 
     def fixture_git(self, root, *args, **options):
-        if args[0] in {"fetch", "ls-remote", "push"}:
+        if args[0] == "ls-remote":
+            assert args[1:3] == ("--heads", "upstream") and root in self.local_upstreams
+        elif args[0] in {"fetch", "push"}:
             assert args[0] == "fetch" and args[1] == "upstream" and root in self.local_upstreams
         return self.real_git(root, *args, **options)
 
@@ -136,6 +138,7 @@ class Fixture:
 def ordinary_pair(tmp_path, monkeypatch, capsys):
     loader = importlib.machinery.SourceFileLoader("discovery_approval_reuse_cli", str(harness.SCRIPT))
     spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec is not None
     helper = importlib.util.module_from_spec(spec)
     loader.exec_module(helper)
     runtime = Fixture(tmp_path, monkeypatch, capsys, helper)

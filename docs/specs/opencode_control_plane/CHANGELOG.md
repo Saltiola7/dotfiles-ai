@@ -1,5 +1,44 @@
 # OpenCode Control Plane Changelog
 
+## OPENCODE-RUNTIME-ADAPTER-001 — Observe native DBSCTR activity
+
+Add a default-off OpenCode V2 plugin and a private phase-observation lane.
+Bind native events to the authenticated same-user service and its active
+linked DBSCTR checkout. Preserve primary timing and report incomplete or
+ambiguous observations without reconstructing missing intervals.
+
+## REVIEW-PROOF-001 — Define read-only native review proof
+
+Import the moving-base Discovery tree (`b31c8253`) and add the version 1
+resolver (`5d35f088`, with review hardening in this entry's commit). Only a
+current decision bound to the exact reviewed proposal returns a binding.
+Without a qualified native owner, the route holds with `review_unavailable`.
+
+Validate the resolver fixtures, affected OpenCode and relay suites with Bun
+1.4.4, affected Python types, and the public-tree inventory. Deliver through
+a draft pull request to `main`. No gate exception, deployment, or restart.
+Native owner qualification remains with the paired rollout; the existing
+exact Begin route stays available.
+
+## SWARM-HOME-HELPER-RETIREMENT-001 — Remove restore-owner reattachment from swarm-home
+
+Remove the restore-owner companion resolution, dynamic import, state-root and
+owner manifest/lock handling, and `reattach` path from
+`dot_local/bin/executable_swarm-home`. Preserve the helper-location guard,
+absent-home open, one named launch, live-coordinator reuse, binding read-back
+and existing holds. A recorded home whose coordinator is no longer live now
+returns `status: held`, `reason: coordinator_missing` with exit 3, unchanged
+record and pane, no replacement start, no pane input and no recovery-owner
+call; an exact recorded session that is live again is still reused and
+verified. Existing records carrying legacy `state_root` remain readable and
+the field is ignored. Remove the real restore-owner fixture and dedicated
+owner-backed cases from `tests/test_swarm_home.py`; add missing-coordinator,
+manual-reuse, legacy-record and no-owner-dependency coverage. Update the
+swarm-primary specification and context README to the revised contract.
+Source-only verified merge; no deployment, service restart, host cleanup or
+rollout contract edit occurs here. The paired Linux rollout must pin the
+combined reviewed tree and amend its contract before live deployment.
+
 ## COMMAND-PREFIX-GUARD-001 — Command prefix guard
 
 Every rule that starts at the command and asks now has a wildcard-led ask

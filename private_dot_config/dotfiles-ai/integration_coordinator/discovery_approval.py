@@ -168,6 +168,11 @@ def _require_scope(original: dict, scope: dict) -> None:
                      if _scope_key(approved) == _scope_key(scope)), None)
     _require(selected is not None, "discovery_approval_scope_unreviewed")
     assert selected is not None
+    require_contraction(selected, scope)
+
+
+def require_contraction(selected: dict, scope: dict) -> None:
+    """Only exact previously reviewed imports may remain in a fresh launch."""
     _require(all(selected[key] == scope[key] for key in _SCOPE_FIELDS - {"artifacts"})
              and _artifacts(scope["artifacts"]).items() <= _artifacts(selected["artifacts"]).items(),
              "discovery_approval_scope_changed")

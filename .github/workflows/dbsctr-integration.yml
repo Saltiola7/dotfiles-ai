@@ -8,11 +8,6 @@ on:
         required: false
         default: ''
         type: string
-  workflow_run:
-    workflows: [test, CodeQL, Semgrep]
-    types: [completed]
-  schedule:
-    - cron: '*/5 * * * *'
 
 permissions:
   contents: read

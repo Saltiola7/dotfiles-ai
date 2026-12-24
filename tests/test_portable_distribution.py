@@ -775,13 +775,6 @@ def test_local_data_renders_complete_configs(tmp_path: Path) -> None:
         "theme": "catppuccin",
     }
 
-    herdr = chezmoi("-D", str(home), "cat", str(home / ".config/herdr/config.toml")).stdout
-    # herdr-server LaunchAgent retired 2026-11-18
-    wrapper = chezmoi("-D", str(home), "cat", str(home / ".local/bin/herdr-server-owner")).stdout
-    assert '/usr/local/bin/herdr' in wrapper
-
-    # sandbox registry retired with the lima subsystem (2026-11-18)
-
 
 def test_tailscale_defaults_and_local_state_stay_out_of_git() -> None:
     defaults = (ROOT / ".chezmoidata.toml").read_text()

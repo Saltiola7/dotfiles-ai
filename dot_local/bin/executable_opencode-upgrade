@@ -1,0 +1,11 @@
+#!/bin/bash
+if (( $# != 0 )); then
+    echo 'Usage: opencode-upgrade' >&2
+    exit 64
+fi
+helper="$HOME/.local/share/dotfiles-ai/opencode-upgrade.py"
+if [[ ! -f $helper || ! -r $helper || -L $helper ]]; then
+    echo 'OpenCode upgrade stopped during preflight: managed helper is unavailable.' >&2
+    exit 75
+fi
+exec /usr/bin/python3 -I "$helper"

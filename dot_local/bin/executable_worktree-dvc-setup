@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env python3.14
 """Configure or check an explicit shared DVC cache without hydrating data."""
 import argparse
 import configparser

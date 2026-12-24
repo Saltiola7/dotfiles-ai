@@ -1,0 +1,152 @@
+{
+  "schema_version": 1,
+  "id": "swarm-home-helper-retirement",
+  "title": "Swarm home recovery-helper retirement dependency",
+  "state": "discovering",
+  "coordinator_repository": "Saltiola7/dotfiles-ai",
+  "contexts": [
+    {
+      "id": "opencode_control_plane",
+      "repository": "Saltiola7/dotfiles-ai",
+      "status": "ready",
+      "depends_on": []
+    }
+  ],
+  "statements": [
+    {
+      "id": "INT-001",
+      "kind": "requirement",
+      "text": "Remove the owner-backed reattachment dependency from dot_local/bin/executable_swarm-home: no herdr-opencode-restore companion path, dynamic import, owner manifest or lock, DOTFILES_AI_STATE_ROOT requirement, or owner invocation remains on any supported path.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/swarm-home-helper-retirement/SWARM-HOME-HELPER-RETIREMENT.md"
+      ]
+    },
+    {
+      "id": "INT-002",
+      "kind": "requirement",
+      "text": "Preserve exact absent-home open and live-coordinator reuse: one named launch on absent homes, verified binding read-back, no duplicate session or pane, and the existing lock, ambiguity, occupant, identity, service, lost-acknowledgement and Herdr-absence holds.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/swarm-home-helper-retirement/SWARM-HOME-HELPER-RETIREMENT.md",
+        "docs/specs/opencode_control_plane/features/swarm-primary.md"
+      ]
+    },
+    {
+      "id": "INT-003",
+      "kind": "decision",
+      "text": "When a recorded home has no live coordinator, /swarm holds with status held, reason coordinator_missing, exit 3, unchanged record and pane, no replacement start, no pane input and no recovery-owner call. An exact recorded session that becomes live again is reused and verified.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/swarm-home-helper-retirement/SWARM-HOME-HELPER-RETIREMENT.md",
+        "docs/specs/opencode_control_plane/features/swarm-primary.md"
+      ]
+    },
+    {
+      "id": "INT-004",
+      "kind": "requirement",
+      "text": "Remove the real restore-owner import and dedicated owner-backed reattachment tests from tests/test_swarm_home.py; keep open/reuse coverage and add missing-coordinator and no-owner-dependency assertions so the remaining tests do not require either retired recovery script.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/swarm-home-helper-retirement/SWARM-HOME-HELPER-RETIREMENT.md"
+      ]
+    },
+    {
+      "id": "INT-005",
+      "kind": "requirement",
+      "text": "Reconcile docs/specs/opencode_control_plane/features/swarm-primary.md and the context README to remove owner-backed reattach promises and document exact open, live reuse and coordinator_missing hold behavior.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/specs/opencode_control_plane/features/swarm-primary.md",
+        "docs/specs/opencode_control_plane/README.md"
+      ]
+    },
+    {
+      "id": "INT-006",
+      "kind": "constraint",
+      "text": "Deliver source-only verified merge with no deployment, service restart, host cleanup, recovery-helper deletion or rollout contract edit in this cycle. The paired Linux rollout owns later pin refresh, contract amendment and live activation.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/swarm-home-helper-retirement/README.md",
+        "docs/initiatives/swarm-home-helper-retirement/SWARM-HOME-HELPER-RETIREMENT.md"
+      ]
+    },
+    {
+      "id": "INT-007",
+      "kind": "constraint",
+      "text": "Keep swarm permissions and model route, /swarm command, legacy discovery-coordinator retirement, relay read-back, record location and helper-location guard unchanged. Preserve compatibility with existing records carrying the legacy state_root field without requiring or using it.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/specs/opencode_control_plane/features/swarm-primary.md",
+        "docs/initiatives/swarm-home-helper-retirement/SWARM-HOME-HELPER-RETIREMENT.md"
+      ]
+    },
+    {
+      "id": "INT-008",
+      "kind": "risk",
+      "text": "A stale installed helper can still load the retired recovery owner, or a caller can mistake a held missing coordinator for a successful reattach. Source tests and docs must not claim live behavior; the rollout pins the combined revision and verifies installed bytes before use.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/swarm-home-helper-retirement/SWARM-HOME-HELPER-RETIREMENT.md"
+      ]
+    },
+    {
+      "id": "INT-009",
+      "kind": "decision",
+      "text": "Land this opencode_control_plane corrective slice on protected main first; RECOVERY-HELPER-RETIREMENT-001/INT-032 validates the combined tree and lands next; linux-worker-rollout then refreshes its pin and amends its rollout contract before any deployment.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/swarm-home-helper-retirement/README.md",
+        "docs/initiatives/swarm-home-helper-retirement/SWARM-HOME-HELPER-RETIREMENT.md"
+      ]
+    },
+    {
+      "id": "INT-010",
+      "kind": "non-goal",
+      "text": "Do not add a replacement recovery helper, automatic session resume, new permissions or routes, or change other OpenCode agents, commands, providers or distribution targets.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/swarm-home-helper-retirement/README.md",
+        "docs/specs/opencode_control_plane/features/swarm-primary.md"
+      ]
+    }
+  ],
+  "slices": [
+    {
+      "id": "swarm-home-helper-retirement",
+      "context": "opencode_control_plane",
+      "state": "ready",
+      "execution_owner": "build",
+      "requirements": [
+        "INT-001",
+        "INT-002",
+        "INT-003",
+        "INT-004",
+        "INT-005",
+        "INT-006",
+        "INT-007",
+        "INT-008",
+        "INT-009",
+        "INT-010"
+      ],
+      "depends_on": [],
+      "artifacts": [
+        "docs/initiatives/swarm-home-helper-retirement/README.md",
+        "docs/initiatives/swarm-home-helper-retirement/SWARM-HOME-HELPER-RETIREMENT.md",
+        "docs/initiatives/swarm-home-helper-retirement/SWARM-HOME-HELPER-RETIREMENT.plan.json",
+        "docs/specs/opencode_control_plane/features/swarm-primary.md",
+        "docs/specs/opencode_control_plane/README.md"
+      ],
+      "release_group": "source-repair"
+    }
+  ],
+  "release_groups": [
+    {
+      "id": "source-repair",
+      "members": [
+        "swarm-home-helper-retirement"
+      ],
+      "state": "planning"
+    }
+  ]
+}

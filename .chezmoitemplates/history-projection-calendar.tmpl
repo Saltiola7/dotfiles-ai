@@ -1,0 +1,10 @@
+{{- $schedule := .dotfiles_ai.history_projection -}}
+{{- $hour := toJson $schedule.refresh_hour -}}
+{{- $minute := toJson $schedule.refresh_minute -}}
+{{- $budget := toJson $schedule.refresh_timeout_seconds -}}
+{{- if or (not (regexMatch "^(0|[1-9][0-9]?)$" $hour)) (gt (atoi $hour) 23)
+          (not (regexMatch "^(0|[1-9][0-9]?)$" $minute)) (gt (atoi $minute) 59)
+          (not (regexMatch "^[1-9][0-9]{2,3}$" $budget)) (lt (atoi $budget) 900) (gt (atoi $budget) 3600) -}}
+{{- fail "invalid History projection schedule" -}}
+{{- end -}}
+{{- dict "clock" (printf "%02d:%02d:00" (atoi $hour) (atoi $minute)) "budget" (atoi $budget) | toJson -}}

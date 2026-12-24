@@ -1,0 +1,17 @@
+{
+  "profile": "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
+  "completion": {"schema_version": 1, "contract": "verified_merge"},
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {"applicability": "not_applicable", "reason": "This source draft produces no separate package, release or published runtime."},
+    "deploy": {"applicability": "not_applicable", "reason": "Managed installation, verifier enrollment and consumer adoption require a separately authorized rollout."},
+    "operate": {"applicability": "not_applicable", "reason": "Disposable fixtures exercise the source contract without operating a cluster, queue or worker service."},
+    "maintain_retire": {"applicability": "required"}
+  }
+}

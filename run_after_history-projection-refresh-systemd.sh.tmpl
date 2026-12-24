@@ -1,0 +1,27 @@
+#!/bin/bash
+set -euo pipefail
+{{ if eq .chezmoi.os "linux" -}}
+timer=history-projection-refresh.timer
+service=history-projection-refresh.service
+units="$HOME/.config/systemd/user"
+owns_unit() {
+    [[ "$(systemctl --user show --property=FragmentPath --value "$1" 2>/dev/null)" == "$units/$1" ]]
+}
+unavailable() {
+    echo 'history_projection_schedule_unavailable' >&2
+    exit 75
+}
+{{ if .dotfiles_ai.history_projection.enabled -}}
+systemctl --user daemon-reload >/dev/null 2>&1 || unavailable
+owns_unit "$timer" && owns_unit "$service" || unavailable
+systemctl --user enable --now "$timer" >/dev/null 2>&1 || unavailable
+{{ else -}}
+if systemctl --user is-active --quiet "$timer" 2>/dev/null ||
+    systemctl --user is-enabled --quiet "$timer" 2>/dev/null; then
+    owns_unit "$timer" || unavailable
+    systemctl --user disable --now "$timer" >/dev/null 2>&1 || unavailable
+elif [[ -L "$units/timers.target.wants/$timer" ]]; then
+    unavailable
+fi
+{{ end -}}
+{{ end -}}

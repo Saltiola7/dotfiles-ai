@@ -123,8 +123,11 @@ Build family's helper allows and the global scan allows follow the same rule,
 so a carried verb no longer overrides an ask or a deny there. Plan and `swarm` refuse every redirection. The legacy
 `discovery-coordinator` profile leaves managed source; an installed copy stays until
 the paired Linux rollout removes it. `/swarm` opens one coordinator per host on explicit
-use, reads its binding back, and only reuses or reattaches it afterwards. A real home on
-either host is exercised by the rollout, not in source.
+use, reads its binding back, reuses a live coordinator, and holds with
+`coordinator_missing` when the recorded coordinator is no longer live; the
+[recovery-helper retirement amendment](../../initiatives/swarm-home-helper-retirement/SWARM-HOME-HELPER-RETIREMENT.md)
+removes owner-backed reattachment. A real home on either host is exercised by
+the rollout, not in source.
 
 **COMMAND-PREFIX-GUARD:** The [command prefix guard specification](features/command-prefix-guard.md)
 gives every rule that starts at the command and asks a wildcard-led ask twin
@@ -208,6 +211,11 @@ running-session restart remain held by the operator.
 **Provider-native harness:** Delivered; GPT activation passed and unavailable Opus 5 invocation remains a provider-local follow-up
 
 ## Engineering Profile
+
+The [native DBSCTR runtime adapter](features/native-cycle-runtime-attribution.md)
+is an opt-in Linux remote-user plugin. It contributes private phase observations
+from the authenticated OpenCode service without changing primary declarations
+or any agent, model, routing, or permission default.
 
 The [checkout-independent continuation correction](../../initiatives/dbsctr-delivery-lifecycle/CHECKOUT-INDEPENDENT-CONTINUATION.md)
 owns pending typed release, reachable diagnostics and authoritative routing work.

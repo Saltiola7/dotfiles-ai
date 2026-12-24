@@ -18,13 +18,32 @@ def text(path: Path | str) -> str:
 
 
 def workflow_steps(workflow: str) -> list[str]:
-    return re.split(r"(?m)^      - ", workflow.split("    steps:\n", 1)[1])[1:]
+    steps = re.split(r"(?m)^    steps:(?: &[a-z-]+)?\n", workflow, maxsplit=1)[1]
+    return re.split(r"(?m)^      - ", steps)[1:]
 
 
 def workflow_job(workflow: str, name: str) -> str:
     match = re.search(rf"(?ms)^  {re.escape(name)}:\n(.*?)(?=^  [a-zA-Z0-9_-]+:\n|\Z)", workflow)
     assert match, f"workflow must retain the {name} job"
     return match.group(1)
+
+
+def test_worker_inputs_and_remote_proof_handoff():
+    lifecycle = text("docs/specs/dbsctr_v3_lifecycle/README.md")
+    discovery = text(SKILLS / "discovery/SKILL.md")
+    build = text(SKILLS / "dbsctr/SKILL.md")
+    handoff = text(SKILLS / "dbsctr/references/delegation-handoff.md")
+    for source in (lifecycle, discovery, build):
+        assert "changelog.d/<cycle_id>.md" in source
+        assert "tree_proof" in source and "check_plan_digest" in source
+    for source in (lifecycle, discovery, handoff):
+        assert "claims/<slice_id>.json" in source and "CLAIMS.json" in source
+    for source in (build, lifecycle):
+        for term in ("record-tree-proof --json", "tested_tree_sha", "HEAD^{tree}", "overall_ok",
+                     "coverage", "typing", "GKE Dagger"):
+            assert term in source
+    assert "record-evidence" in build and "600-second" in build
+    assert "TREE-PROOF.md" in lifecycle and "WORKER-FILES.md" in lifecycle
 
 
 def test_discovery_records_the_full_python_typing_contract():
@@ -201,24 +220,23 @@ def test_public_lifecycle_commands_are_unversioned_and_thin():
 def test_early_publication_and_editorial_remediation_contract():
     workflow = text(".github/workflows/test.yml")
     worker = workflow_job(workflow, "test-shard")
+    early = workflow_job(workflow, "test-early")
     aggregate = workflow_job(workflow, "test")
-    early = worker.index("- name: Check publication and instruction contracts")
-    full = worker.index("- name: Check full-suite partition\n")
-    assert early < full
-    command = worker[early:full]
+    assert "    needs: test-early" not in worker and "    steps: &pytest-worker" in worker
+    assert "shard: [0]" in early and "    steps: *pytest-worker" in early
+    shard_source = text("tests/ci_shard.py")
+    selectors = shard_source.split("EARLY_SELECTION = (\n", 1)[1].split("\n)", 1)[0]
     for authority in ("tests/test_portable_distribution.py::test_public_tree_has_no_maintainer_identifiers",
                       "tests/test_opencode_control_plane.py", "tests/test_dbsctr_lifecycle.py"):
-        assert authority in command
-    pytest_steps = [step for step in workflow_steps(worker)
-                    if re.search(r"\buv run\s+[^\n]*\bpytest\b", " ".join(step.split()))]
-    assert len(pytest_steps) == 1
+        assert authority in selectors
+    assert not any(re.search(r"\buv run\s+[^\n]*\bpytest\b", " ".join(step.split()))
+                   for step in workflow_steps(worker))
     partition_step = next(step for step in workflow_steps(worker)
                           if step.startswith("name: Check full-suite partition\n"))
     aggregate_step = next(step for step in workflow_steps(aggregate)
                           if step.startswith("name: Verify complete lane coverage\n"))
-    invocations = [(step, "pytest") for step in pytest_steps]
-    invocations += [(partition_step, "python tests/ci_shard.py run"),
-                    (aggregate_step, "python tests/ci_shard.py verify")]
+    invocations = [(partition_step, "python tests/ci_shard.py run"),
+                   (aggregate_step, "python tests/ci_shard.py verify")]
     for step, program in invocations:
         invocation = re.search(r"\buv run\s+(.*?)\b" + re.escape(program) + r"\b", " ".join(step.split()))
         assert invocation, "each root authority must use the selected uv environment"
@@ -226,8 +244,9 @@ def test_early_publication_and_editorial_remediation_contract():
         assert re.search(r"(?:^|\s)--frozen(?:\s|$)", options)
         assert re.search(r'--python\s+[\"\']?\$\{\{\s*matrix\.python-version\s*\}\}[\"\']?', options)
         assert re.search(r"--group\s+test(?:\s|$)", options)
-    assert worker.index("- name: Verify selected Python runtime") < early
-    assert '"--maxfail=1"' in text("tests/ci_shard.py")
+        assert "--hosted" in step
+    assert worker.index("- name: Verify selected Python runtime") < worker.index("- name: Check full-suite partition")
+    assert '"--maxfail=1"' in shard_source
     discovery = text(SKILLS / "discovery/SKILL.md")
     assert "publication checks before receipt, preflight, or push" in discovery
     assert "exact candidate artifact set" in discovery
@@ -243,13 +262,16 @@ def test_early_publication_and_editorial_remediation_contract():
 def test_full_suite_partitions_keep_native_required_checks_fail_closed():
     workflow = text(".github/workflows/test.yml")
     assert "test-shard:" in workflow
-    assert 'shard: [0, 1, 2, 3]' in workflow
-    assert "needs: test-shard" in workflow
-    aggregate = workflow[workflow.index("  test:\n"):]
+    assert "needs: [test-early, test-shard]" in workflow
+    assert "needs: test-early" not in workflow
+    assert "\n  protected-partition:\n" not in workflow
+    aggregate = workflow_job(workflow, "test")
     assert "if: ${{ always() }}" in aggregate
     assert "needs.test-shard.result" in aggregate
     assert "tests/ci_shard.py verify" in aggregate
     assert "name: test (${{ matrix.python-version }})" in aggregate
+    assert "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" in workflow
+    assert "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333" in workflow
     assert "tests/ci_shard.py run" in workflow
     assert "PYTEST_ADDOPTS:" in workflow and "PYTEST_PLUGINS:" in workflow
     assert "--run-id" in workflow and "--attempt" in workflow
@@ -835,48 +857,34 @@ def test_qa_accepts_v3_capabilities_without_breaking_scoped_mode():
 
 def test_ci_and_specs_cover_lifecycle_sources():
     workflow = text(".github/workflows/test.yml")
-    ordinary_lanes = {("3.14", "0.83.0")}
-    compatibility_lanes = ordinary_lanes | {(version, "0.83.0") for version in ("3.12", "3.13", "3.15")}
-    for name in ("test-shard", "test"):
+    lanes = {("3.14", "0.83.0")}
+    for name in ("test-shard", "test-early", "test"):
         job = workflow_job(workflow, name)
-        selection = re.search(
-            r"(?m)^        python-version:\s*\$\{\{\s*fromJSON\(\((.*?)\)\s*"
-            r"&&\s*'([^']+)'\s*\|\|\s*'([^']+)'\)\s*\}\}\s*$", job)
-        assert selection, "both matrices must retain distinct compatibility and ordinary-event branches"
-        condition = re.fullmatch(
-            r"\s*github\.event_name\s*==\s*'([^']+)'\s*\|\|\s*"
-            r"github\.event_name\s*==\s*'([^']+)'\s*", selection.group(1))
-        assert condition
-        compatibility_events = set(condition.groups())
-        assert compatibility_events == {"schedule", "workflow_dispatch"}
-        compatibility = json.loads(selection.group(2))
-        ordinary = json.loads(selection.group(3))
+        python_axis = re.search(r"(?m)^        python-version:\s*(\[[^\n]+\])\s*$", job)
+        assert python_axis, f"{name} must pin a static single Python matrix"
+        versions = json.loads(python_axis.group(1))
         worktrunk = re.search(r"(?m)^        worktrunk-version:\s*(\[[^\n]+\])\s*$", job)
         assert worktrunk
         worktrunk_versions = json.loads(worktrunk.group(1))
         shard = re.search(r"(?m)^        shard:\s*(\[[^\n]+\])\s*$", job)
-        if name == "test-shard":
-            assert shard and json.loads(shard.group(1)) == [0, 1, 2, 3]
-            partitions = ["0", "1", "2", "3"]
+        if name in {"test-shard", "test-early"}:
+            numbers = list(range(1, 16)) if name == "test-shard" else [0]
+            assert shard and json.loads(shard.group(1)) == numbers
+            partitions = list(map(str, numbers))
         else:
             assert shard is None, "aggregate jobs must represent whole lanes"
             partitions = [""]
-        included = re.search(r"(?m)^        include:\n((?: {10,}[^\n]*\n)+)", job)
-        included_jobs = re.findall(
-            r'(?m)^          - python-version:[ \t]*"([^"]+)"\n'
-            r'            worktrunk-version:[ \t]*"([^"]+)"'
-            r'(?:\n            shard: ([0-3]))?', included.group(1)) if included else []
-        assert included_jobs == []
-        for event in ("push", "pull_request", "schedule", "workflow_dispatch"):
-            versions = compatibility if event in compatibility_events else ordinary
-            actual_jobs = [(version, tool, partition) for version in versions
-                           for tool in worktrunk_versions for partition in partitions] + included_jobs
-            lanes = compatibility_lanes if event in compatibility_events else ordinary_lanes
-            expected_jobs = [(version, tool, partition) for version, tool in lanes for partition in partitions]
-            assert Counter(actual_jobs) == Counter(expected_jobs), (name, event)
+        assert re.search(r"(?m)^        include:\n", job) is None
+        actual_jobs = [(version, tool, partition) for version in versions
+                       for tool in worktrunk_versions for partition in partitions]
+        expected_jobs = [(version, tool, partition) for version, tool in lanes for partition in partitions]
+        assert Counter(actual_jobs) == Counter(expected_jobs), name
         assert "fail-fast: false" in job
-    assert "push:\n    branches: [main]" in workflow
+    header = workflow.split("\njobs:\n", 1)[0]
+    assert "push:" not in header
     assert "pull_request:\n\n" in workflow
+    assert "workflow_dispatch:\n" in workflow
+    assert "schedule:\n" in workflow
     assert "fail-fast: false" in workflow
     assert "timeout-minutes: 150" in workflow
     assert "contents: read" in workflow
@@ -1236,3 +1244,24 @@ def test_evidence_authority_guidance_names_the_sandbox_rules():
     for phrase in ("read-only host view", "no network", "ignored files", "absolute path",
                    "pytest -p no:cacheprovider", "ruff --no-cache", "`uv run`", "`pre-commit`"):
         assert phrase in source, phrase
+    for phrase in ("PYTHONDONTWRITEBYTECODE=1", "declared absence", "bin/python", "sys.prefix",
+                   "project lock", "`-I` or `-E`", "`-B`", "program_unavailable"):
+        assert phrase in source, phrase
+
+
+def test_evidence_guidance_orders_commit_and_final_obligations():
+    assert "(features/evidence-cycle-speed.md)" in text("docs/specs/dbsctr_v3_lifecycle/README.md")
+    evidence = text(SKILLS / "dbsctr/SKILL.md").split("## Evidence And Git", 1)[1]
+    steps = ("evidence-plan --gate", "reference-evidence GATE", "record-evidence",
+             "gate-commit --gates", "status --json", "record-tree-proof --json", "final-push")
+    positions = [evidence.index(step) for step in steps]
+    assert positions == sorted(positions)
+    for term in ("--paths", "no-file gates", "evidence_head_advanced", "uncommitted gate evidence HEAD is stale"):
+        assert term in evidence, term
+
+
+def test_shadow_guidance_keeps_failures_and_required_ci_independent():
+    review = text(SKILLS / "dbsctr/SKILL.md").split("### Review/Integrate", 1)[1].split("### Release", 1)[0]
+    for term in ("budget_exhausted", "zero credit", "completed failure", "comparison unavailable",
+                 "required CI", "merge authority"):
+        assert term in " ".join(review.split()), term

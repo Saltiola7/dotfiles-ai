@@ -1,4 +1,4 @@
-"""The Swarm home helper against a fake Herdr and a fake service reader; reattachment through the real restore owner."""
+"""The Swarm home helper against a fake Herdr and a fake service reader."""
 import fcntl
 import importlib.machinery
 import importlib.util
@@ -7,21 +7,17 @@ import os
 import pathlib
 import shutil
 import socket
-import sqlite3
 import stat
-import subprocess
 import sys
-import time
 
 import pytest
 
 from test_opencode_control_plane import ROOT
 
 HELPER = ROOT / "dot_local/bin/executable_swarm-home"
-OWNER = ROOT / "dot_local/bin/executable_herdr-opencode-restore"
 
 FAKE = '''#!/usr/bin/env python3
-import json, os, sqlite3, sys, time
+import json, os, sys, time
 from pathlib import Path
 state_path, calls_path = Path(os.environ["FAKE_HERDR_STATE"]), Path(os.environ["FAKE_HERDR_CALLS"])
 state = json.loads(state_path.read_text())
@@ -77,14 +73,6 @@ elif a[:2] == ["pane", "process-info"]:
                           "foreground_process_group_id": pid, "foreground_processes": processes}})
 elif a[:2] == ["pane", "read"]:
     print("user@host:~\\n❯")
-elif a[:2] == ["pane", "run"]:
-    pane = pane_by(a[2])
-    command = a[3]
-    pane is None and fail("no such pane")
-    "--session " in command or fail("no session in command")
-    session = command.split("--session ", 1)[1].split(" ", 1)[0]
-    pane.update(agent="opencode", agent_session={"agent": "opencode", "kind": "id", "source": "herdr:opencode", "value": session})
-    save()
 elif a[:2] == ["agent", "list"]:
     rows = [pane_row(p) for p in state["panes"] if p.get("agent_session")]
     rows += [dict(pane_row(pane_by(n["pane_id"]) or {}), name=n["name"], agent_status=n.get("agent_status", "idle"),
@@ -105,8 +93,6 @@ elif a[:2] == ["agent", "start"]:
     identity = {"agent": "opencode", "kind": "id", "source": "herdr:opencode", "value": session}
     pane.update(agent=a[a.index("--kind") + 1], agent_session=identity)
     state["named"].append({"name": a[2], "pane_id": pane["pane_id"], "session": session})
-    with sqlite3.connect(os.environ["FAKE_DB"]) as db:
-        db.execute("INSERT INTO session_v2 VALUES (?, ?)", (session, pane["cwd"]))
     save()
     if os.environ.get("FAKE_ACK") == "lost": fail("connection lost after the start")
     out({"ok": True})
@@ -132,17 +118,10 @@ class Home:
         opencode = home / ".local/bin/opencode"
         opencode.write_text("#!/bin/sh\necho 'opencode v2.5.1'\n")
         opencode.chmod(0o755)
-        self.state_root = tmp_path / "root"
-        database = self.state_root / "xdg/data/opencode/opencode.db"
-        database.parent.mkdir(parents=True)
-        with sqlite3.connect(database) as db:
-            db.execute("CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT)")
-            db.execute("CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT)")
         for name, value in {"HERDR_BIN": str(fake), "FAKE_HERDR_STATE": str(self.state), "FAKE_HERDR_CALLS": str(self.calls),
-                            "FAKE_OWNER_PID": str(os.getpid()), "FAKE_DB": str(database), "SWARM_HOME_STATE": str(self.record),
-                            "XDG_DATA_HOME": str(self.state_root / "xdg/data"),
+                            "FAKE_OWNER_PID": str(os.getpid()), "SWARM_HOME_STATE": str(self.record),
                             "HERDR_HOST_BIN": str(tmp_path / "no-herdr-host"), "HOME": str(home),
-                            "DOTFILES_AI_STATE_ROOT": str(self.state_root), "FAKE_ACK": "ok"}.items():
+                            "FAKE_ACK": "ok"}.items():
             monkeypatch.setenv(name, value)
         loader = importlib.machinery.SourceFileLoader("swarm_home", str(HELPER))
         self.home = importlib.util.module_from_spec(importlib.util.spec_from_loader("swarm_home", loader))
@@ -225,51 +204,45 @@ def test_a_start_whose_answer_is_lost_is_still_the_same_launch(home, monkeypatch
     assert len([call for call in home.made() if call[:2] == ["agent", "start"]]) == 1
 
 
-def test_an_ended_session_is_reattached_through_the_restore_owner(home):
-    saved = home.started()
+def test_an_ended_recorded_session_holds_coordinator_missing_without_owner(home):
+    saved = ended(home)
+    before = home.record.read_text()
+    code, report = home.run()
+    assert code == 3 and report == {"status": "held", "reason": "coordinator_missing", "detail": None}
+    made = home.made()
+    assert not [call for call in made if call[:2] in (["agent", "start"], ["pane", "run"], ["workspace", "create"])]
+    assert home.record.read_text() == before and home.saved()["session"] == saved["session"]
+
+
+def test_an_exact_recorded_session_live_again_is_reused(home):
+    saved = ended(home)
     data = home.data()
-    # The session ended: the pane is a shell again and Herdr no longer lists the launch.
-    data["panes"][0].update(agent=None, agent_session=None)
-    data["named"] = []
+    data["panes"][0].update(agent="opencode", agent_session={
+        "agent": "opencode", "kind": "id", "source": "herdr:opencode", "value": saved["session"]})
     home.state.write_text(json.dumps(data))
     code, report = home.run()
-    assert code == 0 and report["status"] == "reattached" and report["session"] == saved["session"]
+    assert code == 0 and report["status"] == "reused" and report["session"] == saved["session"]
     made = home.made()
-    assert not [call for call in made if call[:2] == ["agent", "start"]]
-    runs = [call for call in made if call[:2] == ["pane", "run"]]
-    assert len(runs) == 1 and runs[0][2] == "w1:p1" and "--session ses_0001" in runs[0][3]
-    assert "--pace-start" in runs[0][3] and f"DOTFILES_AI_STATE_ROOT={home.state_root}" in runs[0][3]
-    # The owner's own lock was taken, and the one-entry manifest it worked from is gone again.
-    assert (home.state_root / "herdr/opencode-restore.lock").is_file()
-    assert not [path for path in (home.state_root / "herdr").iterdir() if path.name.startswith("swarm-coordinator-")]
-    assert not [call for call in made if call[:2] == ["workspace", "create"]]
+    assert not [call for call in made if call[:2] in (["agent", "start"], ["pane", "run"], ["workspace", "create"])]
 
 
-def test_the_restore_owner_accepts_the_entry_the_helper_hands_it():
-    loader = importlib.machinery.SourceFileLoader("restore_owner", str(OWNER))
-    owner = importlib.util.module_from_spec(importlib.util.spec_from_loader("restore_owner", loader))
-    loader.exec_module(owner)
-    entry = {"pane_id": "w1:p1", "directory": "/home/tis/Projects/x", "session_id": "ses_0001", "recovery_state": "pending"}
-    assert owner.validate_entries({"schema_version": 3, "sessions": [entry]}) == [entry]
-    assert list(__import__("inspect").signature(owner.restore).parameters) == [
-        "manifest", "entries", "database", "opencode", "check", "qualified_shells"]
-
-
-def test_a_refused_reattachment_is_held_with_the_owner_s_reason(home):
-    saved = home.started()
-    data = home.data()
-    data["panes"][0].update(agent=None, agent_session=None)
-    data["named"] = []
-    home.state.write_text(json.dumps(data))
-    # The service no longer knows the session: the owner must refuse to start anything.
-    subprocess.run([sys.executable, "-I", "-c", "import sqlite3, sys; db = sqlite3.connect(sys.argv[1]); db.execute('DELETE FROM session_v2'); db.commit()",
-                    os.environ["FAKE_DB"]], check=True)
+def test_existing_state_root_records_remain_readable(home):
+    saved = ended(home)
+    saved["state_root"] = str(home.root / "legacy-owner-root")
+    home.record.write_text(json.dumps(saved))
     code, report = home.run()
-    assert code == 3 and report["status"] == "held" and report["reason"] == "restore_owner_refused"
-    assert "session or directory unavailable" in report["detail"]
-    made = home.made()
-    assert not [call for call in made if call[:2] == ["agent", "start"]] and not [call for call in made if call[:2] == ["pane", "run"]]
-    assert home.saved()["session"] == saved["session"]
+    assert code == 3 and report["reason"] == "coordinator_missing"
+    assert home.saved()["state_root"] == str(home.root / "legacy-owner-root")
+
+
+def test_helper_has_no_restore_owner_dependency(home):
+    text = HELPER.read_text()
+    assert "herdr-opencode-restore" not in text
+    assert "herdr-server-owner" not in text
+    assert "reattach" not in text
+    assert "DOTFILES_AI_STATE_ROOT" not in text
+    assert "importlib" not in text
+    assert not hasattr(home.home, "reattach")
 
 
 def test_an_unexpected_occupant_is_held_without_starting(home):
@@ -563,18 +536,6 @@ def test_two_coordinator_tabs_and_two_panes_are_held(home):
     assert not [call for call in home.made() if call[1] in ("start", "run")]
 
 
-def test_a_pane_that_disappears_during_a_reattachment_is_held(home, monkeypatch):
-    ended(home)
-
-    def vanished(record):
-        data = home.data()
-        data["panes"] = []
-        home.state.write_text(json.dumps(data))
-    monkeypatch.setattr(home.home, "reattach", vanished)
-    code, report = home.run()
-    assert code == 3 and report["reason"] == "pane_missing"
-
-
 def test_a_launch_that_is_ambiguous_elsewhere_or_in_conflict_is_held(home):
     home.started()
     saved = home.saved()
@@ -643,48 +604,17 @@ def test_a_session_herdr_reports_with_another_source_kind_or_agent_is_not_ours(h
     assert not [call for call in home.made() if call[1] == "start"]
 
 
-def test_the_helper_s_own_reattach_confirmation_holds(home, monkeypatch):
-    ended(home)
-    monkeypatch.setattr(home.home, "reattach", lambda record: None)
-    code, report = home.run()
-    assert code == 3 and report["reason"] == "reattach_unconfirmed"
-    assert not [call for call in home.made() if call[:2] == ["pane", "run"]]
-
-
-def test_an_absent_unconfigured_or_disabled_restore_owner_holds(home, monkeypatch):
+def test_owner_absence_or_configuration_does_not_affect_missing_hold(home, monkeypatch):
     saved = ended(home)
-    owner, package = home.home.companions()
-    monkeypatch.setattr(home.home, "companions", lambda: (owner.with_name("absent-restore-owner"), package))
-    code, report = home.run()
-    assert code == 3 and report["reason"] == "restore_owner_unavailable"
-    monkeypatch.setattr(home.home, "companions", lambda: (owner, package))
-    monkeypatch.delenv("DOTFILES_AI_STATE_ROOT")
-    saved.pop("state_root")
+    monkeypatch.delenv("DOTFILES_AI_STATE_ROOT", raising=False)
+    saved.pop("state_root", None)
     home.record.write_text(json.dumps(saved))
-    code, report = home.run()
-    assert code == 3 and report["reason"] == "restore_owner_unconfigured"
     config = pathlib.Path.home() / ".config/herdr"
-    config.mkdir(parents=True)
+    config.mkdir(parents=True, exist_ok=True)
     (config / "config.toml").write_text("[session]\nresume_agents_on_restore = false\n")
-    monkeypatch.setenv("DOTFILES_AI_STATE_ROOT", str(home.state_root))
     code, report = home.run()
-    assert code == 3 and report["reason"] == "restore_disabled"
-    assert not [call for call in home.made() if call[1] in ("start", "run")]
-
-
-def test_a_reason_the_owner_raises_is_kept_as_the_detail(home):
-    ended(home)
-    lock = home.state_root / "herdr/opencode-restore.lock"
-    lock.parent.mkdir(parents=True, exist_ok=True)
-    descriptor = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        started = time.monotonic()
-        code, report = home.run()
-    finally:
-        os.close(descriptor)
-    assert code == 3 and report["reason"] == "restore_owner_refused" and report["detail"] == "recovery state busy"
-    assert time.monotonic() - started >= 5
+    assert code == 3 and report["reason"] == "coordinator_missing"
+    assert not [call for call in home.made() if call[:2] in (["agent", "start"], ["pane", "run"])]
 
 
 def test_a_herdr_failure_or_unreadable_answer_is_held(home, monkeypatch):
@@ -738,12 +668,11 @@ def test_a_copy_run_from_an_unmanaged_location_holds_before_any_change(home, tmp
 
 def test_a_missing_relay_package_and_an_unexpected_error_are_held_reports(home, tmp_path, monkeypatch):
     fresh = unpatched()
-    owner, _ = fresh.companions()
     # A package that cannot be imported, first on the path: the test process may import the real one.
     broken = tmp_path / "broken-package/integration_coordinator"
     broken.mkdir(parents=True)
     (broken / "__init__.py").write_text("raise ImportError('simulated absent package')\n")
-    monkeypatch.setattr(fresh, "companions", lambda: (owner, broken.parent))
+    monkeypatch.setattr(fresh, "relay_package", lambda: broken.parent)
     for name in [name for name in sys.modules if name.split(".")[0] == "integration_coordinator"]:
         monkeypatch.delitem(sys.modules, name)
     code, report = fresh.main(["open", str(home.project)])

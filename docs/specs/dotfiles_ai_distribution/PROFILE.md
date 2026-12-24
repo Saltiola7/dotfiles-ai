@@ -6,7 +6,7 @@
 | Owner | Project maintainers |
 | Languages/frameworks | Go templates, TOML, JSON, Markdown, Python, Bash, launchd plist, and TypeScript/Bun for OpenCode server plugins |
 | Modules | Python, Security, Cloud |
-| Runtime/platform support | Try Omarchy VM (Arch Linux aarch64 workstation, the sole workstation target since the 2026-11-18 retirement); the generic RHEL target for any RHEL 10 x86_64 machine ([features/rhel-target.md](features/rhel-target.md), RRW-007L; qualification pending); optional default-off Omarchy security-toolchain profile. Apple macOS remains an apply target but is neither a development host nor tested in CI (owner decision 2026-11-24); Fedora Lima guests retired 2026-11-18; chezmoi; OpenCode; Codex CLI; Herdr; launchd/systemd user services; Python `>=3.12` tests |
+| Runtime/platform support | Try Omarchy VM (Arch Linux aarch64 workstation, the sole workstation target since the 2026-11-18 retirement); the generic RHEL target for any RHEL 10 x86_64 machine ([features/rhel-target.md](features/rhel-target.md), RRW-007L; qualification pending); optional default-off Omarchy security-toolchain profile. Apple macOS remains an apply target but is neither a development host nor tested in CI (owner decision 2026-11-24); Fedora Lima guests retired 2026-11-18; chezmoi; OpenCode; Codex CLI; Herdr; launchd/systemd user services; root CPython `3.14` (`>=3.14,<3.15`) tests and managed CLI helpers |
 | Compatibility | Stable local TOML keys and managed state boundaries; OpenCode-default automation; sanitized defaults; qualified native platform-local installer ownership with compatibility and recovery checks |
 | Trust/data | Public configuration; credentials and machine identifiers remain local |
 | Delivery | Feature branch and draft pull request; managed local deployment only after affected gates pass |
@@ -14,8 +14,20 @@
 | Product Intent | `docs/specs/dotfiles_ai_distribution/PRODUCT.md` |
 
 The [desktop OpenCode service](features/remote-opencode-service.md#omarchy-desktop-startup)
-also supports managed native Omarchy Linux workstations on x86-64 and ARM64.
-This feature-specific scope does not expand other workstation support.
+also covers managed native Omarchy Linux workstations on x86-64 and ARM64.
+The [managed upgrade contract](features/opencode-managed-upgrades.md) extends
+this service and its guarded launcher to managed Arch Linux ARM workstations
+on ARM64. Other workstation features retain their own platform selections.
+
+For these Linux service changes, use the root frozen test group and its
+`ty==0.0.95` (`uv run --frozen --group test ty check` with affected paths),
+root project configuration and supported Python floor. Check owned Python
+helpers, scripts, tests and fixtures, including new and rendered Python.
+Record the interpreter, analyzed paths, omissions and diagnostics separately
+in private gate evidence. Require complete affected analysis and clean results
+without new exclusions or suppressions. Qualify rendered units, native updates
+and retained clients in disposable systemd environments. Keep per-machine
+operation and recovery evidence separate from source qualification.
 
 Historical RWUE-001 is elevated risk because it adds a standalone Linux platform,
 shell startup, executable installers, user-service recovery, and rollback contracts.
@@ -42,21 +54,23 @@ Requalify on runtime or provider API changes. Withdraw the owned registration
 before retiring its package. See the [source handoff](../../initiatives/opencode-vertex-isolation/README.md#rhel-source-handoff)
 for scope, gate applicability and downstream acceptance.
 
-## Python runtime review and qualification
+## Python runtime review and single-Python 3.14 policy
 
-[Python runtime qualification](features/python-runtime-qualification.md) defines
-monthly owner review and urgent security intake through `docs/UPDATES.md`, which
-remains the canonical installer inventory. The root floor stays `>=3.12`.
-PY-08 adds a standard CPython 3.15 weekly/manual compatibility target while
-retaining 3.14 PR/main authority. Exact hosted qualification evidence belongs to
-the private Cycle Record; source preparation alone does not qualify a runtime.
-No installed or isolated runtime pin changes.
+[Single Python 3.14 and fast CI](features/py314-only-fast-ci.md) supersedes the
+multi-version root CI matrix in [Python runtime qualification](features/python-runtime-qualification.md):
+root metadata, hosted CI (`pull_request`, `schedule`, `workflow_dispatch`),
+sharding/benchmark fixtures, and RHEL 10 managed CLI helpers converge on
+standard CPython `3.14` (`>=3.14,<3.15`). Monthly owner review and urgent
+security intake through `docs/UPDATES.md` remain active, and isolated optional
+tool locks (`prefect-mcp`, `hermes`, `dagger_runtime`, and retired `DKS`) keep
+their own pinned runtimes and owners.
 
-The PY-08 cycle is elevated risk, uses Python and Security, and delivers source
-and hosted CI changes only. Kernel, Review/Integrate and Maintain/Retire gates
-are required. Release, Deploy and Operate are not applicable because no separately
-versioned artifact or managed runtime activation is selected. Existing source,
-platform and owner-specific runtime obligations remain unchanged.
+The `PY314-ONLY-CI-001` cycle is elevated risk, uses Python and Security, and
+delivers repository Python `3.14`, RHEL helper-binding, and hosted CI sharding
+source changes. Kernel, Review/Integrate and Maintain/Retire gates are required;
+Release, Deploy and Operate are not applicable to source preparation, while
+`main` branch-protection cutover to `test (3.14)` occurs at explicit operator
+merge cutover.
 
 ## RRW-002 Approved Successor Discovery
 

@@ -1,6 +1,8 @@
 # Hosted validation shadow
 
-Status: specification ready; implementation and measurements are pending.
+Status: historical workflow contract. `GH-CI-FAST-001` retires the hosted
+workflow. The comparison script and continuous-validation components remain
+available for historical evidence and future separately qualified integrations.
 Slice `hosted-validation-shadow` in the
 [shift-left-validation Initiative](../../../initiatives/shift-left-validation/README.md).
 Owner: distribution maintainers own the workflow and the comparison script;

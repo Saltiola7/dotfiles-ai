@@ -1,0 +1,17 @@
+{
+  "profile": "docs/specs/opencode_control_plane/PROFILE.md",
+  "completion": {"schema_version": 1, "contract": "verified_merge"},
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {"applicability": "not_applicable", "reason": "Managed OpenCode interfaces ship from the reviewed source tree without a separate package release."},
+    "deploy": {"applicability": "not_applicable", "reason": "This source change does not apply agent configuration or install a native decision owner. The paired distribution stage owns activation."},
+    "operate": {"applicability": "not_applicable", "reason": "Controlled protocol and permission tests do not operate live sessions. The paired stage verifies served behavior and recovery."},
+    "maintain_retire": {"applicability": "required"}
+  }
+}

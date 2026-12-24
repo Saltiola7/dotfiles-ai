@@ -3,9 +3,7 @@ import json
 import os
 import plistlib
 import pytest
-import runpy
 import shlex
-import sqlite3
 import subprocess
 import sys
 import time
@@ -859,20 +857,14 @@ def test_herdr_host_probe_faults_never_restart_or_touch_processes() -> None:
     assert "server stop" not in source
 
 
-def test_opencode_restore_and_owner_preflight_active_herdr_host() -> None:
+def test_opencode_wrapper_leaves_herdr_host_preflight_to_state_guard() -> None:
     wrapper = (ROOT / "dot_local/bin/executable_opencode.tmpl").read_text()
-    restore = (ROOT / "dot_local/bin/executable_herdr-opencode-restore").read_text()
-    owner = (ROOT / "dot_local/bin/executable_herdr-server-owner.tmpl").read_text()
     guard = (ROOT / "dot_local/bin/executable_state-root-exec").read_text()
 
     assert "preflight --if-active" not in wrapper
     assert '[[ -f "$DOTFILES_AI_STATE_ROOT/.dotfiles-ai-state" ]]' in wrapper
-    assert "preflight_host" in restore
-    assert restore.index("preflight_host") < restore.index("opencode-sessions.json")
-    assert "preflight --if-active" in owner
-    assert "preflight --if-active --cached" in owner
     assert "preflight --if-active --cached" in guard
-    assert "launchctl" not in wrapper + restore + owner + guard
+    assert "launchctl" not in wrapper + guard
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Herdr Host macOS app qualification")
@@ -1070,8 +1062,7 @@ def test_opencode_wrapper_adds_auto_only_for_herdr(tmp_path) -> None:
     environment = {**os.environ, "HOME": str(tmp_path / "home")}
     helper = tmp_path / "home/.local/bin/herdr-opencode-restore"
     helper.parent.mkdir(parents=True)
-    helper.write_text((ROOT / "dot_local/bin/executable_herdr-opencode-restore").read_text().replace(
-        "#!/usr/bin/env python3", f"#!{sys.executable}", 1))
+    helper.write_text("#!/bin/sh\nexit 91\n")
     helper.chmod(0o755)
 
     plain = subprocess.run(
@@ -1117,47 +1108,6 @@ def test_opencode_wrapper_adds_auto_only_for_herdr(tmp_path) -> None:
     assert resumed.stdout.splitlines() == ["--standalone", "--session", "ses_second", "--auto"]
 
 
-def test_session_detection_ignores_unrelated_processes(monkeypatch) -> None:
-    script = runpy.run_path(str(ROOT / "dot_local/bin/executable_herdr-opencode-restore"))
-    monkeypatch.setitem(script["pane_state"].__globals__, "run", lambda *_: {
-        "result": {"pane": {}, "process_info": {"foreground_processes": [
-            {"argv": ["other", "--session", "ses_wrong"]},
-            {"argv": ["/tmp/opencode", "--session=ses_right", "--auto"]},
-        ]}}
-    })
-
-    assert script["pane_state"]("w1:p1") == ("ses_right", True)
-
-
-def test_session_watcher_survives_capture_failure(monkeypatch, capsys, tmp_path) -> None:
-    script = runpy.run_path(str(ROOT / "dot_local/bin/executable_herdr-opencode-restore"))
-    script_globals = script["main"].__globals__
-    calls = 0
-
-    def capture(_manifest) -> None:
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            raise RuntimeError("prompt=secret session=ses_private project=hidden")
-        raise KeyboardInterrupt
-
-    monkeypatch.setitem(script_globals, "capture", capture)
-    monkeypatch.setattr(script["time"], "sleep", lambda _: None)
-    monkeypatch.setattr(script["sys"], "argv", ["herdr-opencode-restore", "--watch"])
-    monkeypatch.setenv("DOTFILES_AI_STATE_ROOT", str(tmp_path))
-    try:
-        script["main"]()
-    except KeyboardInterrupt:
-        pass
-
-    assert calls == 2
-    error = capsys.readouterr().err
-    assert "OpenCode session capture failed: unexpected internal error" in error
-    assert "secret" not in error
-    assert "ses_private" not in error
-    assert "hidden" not in error
-
-
 def test_centralized_state_guard_fails_closed() -> None:
     guard = ROOT / "dot_local/bin/executable_state-root-exec"
     result = subprocess.run(
@@ -1166,232 +1116,3 @@ def test_centralized_state_guard_fails_closed() -> None:
     )
     assert result.returncode == 75
     assert "state root is unavailable" in result.stderr
-
-
-def test_herdr_owner_recovers_exact_sessions_after_server_start() -> None:
-    owner = (ROOT / "dot_local/bin/executable_herdr-server-owner.tmpl").read_text()
-
-    assert '"$HERDR" server' in owner
-    assert '"$HOME/.local/bin/herdr-opencode-restore"' in owner
-    assert 'while [[ $stopping == 0 && $failures -lt 5 ]]' in owner
-    assert 'if [[ $stopping == 1 ]]; then status=0; else status=1; fi' in owner
-    assert 'wait "$server_pid"\n    status=$?\n    server_pid=' in owner
-
-
-def test_herdr_owner_stays_alive_after_handoff_child_exits(tmp_path) -> None:
-    home = tmp_path / "home"
-    (home / ".local/bin").mkdir(parents=True)
-    state = tmp_path / "running"
-    calls = tmp_path / "calls"
-    herdr = tmp_path / "herdr"
-    herdr.write_text(
-        '#!/bin/bash\n'
-        'case "$*" in\n'
-        f'  server) touch "{state}"; sleep 0.1 ;;\n'
-        '  "status server --json")\n'
-        f'    calls=$(cat "{calls}" 2>/dev/null || printf 0); calls=$((calls + 1)); printf %s "$calls" > "{calls}"\n'
-        f'    [[ -f "{state}" ]] && printf \'{{"running":true}}\\n\' ;;\n'
-        'esac\n'
-    )
-    herdr.chmod(0o755)
-    restore = home / ".local/bin/herdr-opencode-restore"
-    watch = tmp_path / "watch"
-    restore.write_text(
-        '#!/bin/bash\n'
-        '[[ ${1:-} == --watch ]] || exit 1\n'
-        'touch "$WATCH"\n'
-        'sleep 10\n'
-    )
-    restore.chmod(0o755)
-    owner = _render_herdr_script(".local/bin/herdr-server-owner", {
-        "dotfiles_ai": {"herdr": {"executable": str(herdr)}}
-    })
-
-    process = subprocess.Popen(["bash"], stdin=subprocess.PIPE, text=True, env={
-        **os.environ, "HOME": str(home), "WATCH": str(watch),
-    })
-    process.stdin.write(owner)
-    process.stdin.close()
-    for _ in range(100):
-        if state.exists():
-            break
-        time.sleep(0.01)
-    time.sleep(1.2)
-    assert process.poll() is None
-    assert watch.exists()
-    process.terminate()
-    assert process.wait(timeout=3) == 0
-
-
-def test_herdr_owner_tolerates_transient_monitor_probe_failure(tmp_path) -> None:
-    home = tmp_path / "home"
-    (home / ".local/bin").mkdir(parents=True)
-    calls = tmp_path / "calls"
-    herdr = tmp_path / "herdr"
-    herdr.write_text(
-        '#!/bin/bash\n'
-        f'calls=$(cat "{calls}" 2>/dev/null || printf 0)\n'
-        'calls=$((calls + 1))\n'
-        f'printf %s "$calls" > "{calls}"\n'
-        '[[ $calls == 3 ]] || printf \'{"running":true}\\n\'\n'
-    )
-    herdr.chmod(0o755)
-    restore = home / ".local/bin/herdr-opencode-restore"
-    restore.write_text("#!/bin/bash\nexit 1\n")
-    restore.chmod(0o755)
-    owner = _render_herdr_script(".local/bin/herdr-server-owner", {
-        "dotfiles_ai": {"herdr": {"executable": str(herdr)}}
-    })
-
-    process = subprocess.Popen(["bash"], stdin=subprocess.PIPE, text=True, env={
-        **os.environ, "HOME": str(home),
-    })
-    process.stdin.write(owner)
-    process.stdin.close()
-    time.sleep(0.5)
-    assert process.poll() is None
-    process.terminate()
-    assert process.wait(timeout=3) == 0
-
-
-def test_herdr_owner_live_health_latches_before_five_server_failures(tmp_path) -> None:
-    home = tmp_path / "home"
-    (home / ".local/bin").mkdir(parents=True)
-    herdr_calls = tmp_path / "herdr-calls"
-    host_calls = tmp_path / "host-calls"
-    herdr = tmp_path / "herdr"
-    herdr.write_text(
-        '#!/bin/bash\n'
-        f'calls=$(cat "{herdr_calls}" 2>/dev/null || printf 0)\n'
-        'calls=$((calls + 1))\n'
-        f'printf %s "$calls" > "{herdr_calls}"\n'
-        '[[ $calls == 1 ]] && printf \'{"running":true}\\n\'\n'
-    )
-    herdr.chmod(0o755)
-    restore = home / ".local/bin/herdr-opencode-restore"
-    restore.write_text("#!/bin/bash\nexit 1\n")
-    restore.chmod(0o755)
-    host = tmp_path / "herdr-host"
-    host.write_text(
-        '#!/bin/bash\n'
-        f'printf "%s\\n" "$*" >> "{host_calls}"\n'
-        '[[ "$*" == preflight\\ --if-active* ]] && exit 75\n'
-        'exit 0\n'
-    )
-    host.chmod(0o755)
-    owner = _render_herdr_script(".local/bin/herdr-server-owner", {
-        "dotfiles_ai": {"herdr": {"executable": str(herdr)}}
-    })
-
-    process = subprocess.Popen(
-        ["bash"], stdin=subprocess.PIPE, text=True,
-        env={**os.environ, "HOME": str(home), "HERDR_HOST_BIN": str(host)},
-    )
-    process.stdin.write(owner)
-    process.stdin.close()
-    time.sleep(7.2)
-    assert process.poll() is None
-    calls = host_calls.read_text().splitlines()
-    assert calls.count("preflight --if-active") == 1
-    assert calls.count("preflight --if-active --cached") == 1
-    process.terminate()
-    assert process.wait(timeout=3) == 0
-
-
-def test_herdr_owner_exits_nonzero_after_five_monitor_failures(tmp_path) -> None:
-    home = tmp_path / "home"
-    (home / ".local/bin").mkdir(parents=True)
-    calls = tmp_path / "calls"
-    herdr = tmp_path / "herdr"
-    herdr.write_text(
-        '#!/bin/bash\n'
-        f'calls=$(cat "{calls}" 2>/dev/null || printf 0)\n'
-        'calls=$((calls + 1))\n'
-        f'printf %s "$calls" > "{calls}"\n'
-        '[[ $calls == 1 ]] && printf \'{"running":true}\\n\'\n'
-    )
-    herdr.chmod(0o755)
-    restore = home / ".local/bin/herdr-opencode-restore"
-    restore.write_text("#!/bin/bash\nexit 1\n")
-    restore.chmod(0o755)
-    owner = _render_herdr_script(".local/bin/herdr-server-owner", {
-        "dotfiles_ai": {"herdr": {"executable": str(herdr)}}
-    })
-
-    result = subprocess.run(
-        ["bash"], input=owner, text=True, timeout=8,
-        env={**os.environ, "HOME": str(home)},
-    )
-
-    assert result.returncode != 0
-
-
-def test_session_restore_uses_manifest_database_and_managed_wrapper() -> None:
-    restore = (ROOT / "dot_local/bin/executable_herdr-opencode-restore").read_text()
-
-    assert 'opencode-sessions.json' in restore
-    assert 'opencode.db' in restore
-    assert 'Path.home() / ".local/bin/opencode"' in restore
-    assert '"pane", "run"' in restore
-    assert '"--session"' in restore
-    assert '"--check"' in restore
-    assert '"--capture"' in restore
-    assert '"--watch"' in restore
-    assert "shlex.join" in restore
-
-
-def test_session_restore_skips_running_and_restores_exact_identity(tmp_path) -> None:
-    state = tmp_path / "state"
-    data = state / "xdg/data/opencode"
-    directory = tmp_path / "repo"
-    bin_dir = tmp_path / "bin"
-    for path in (data, state / "herdr", directory, bin_dir):
-        path.mkdir(parents=True)
-    database = data / "opencode.db"
-    connection = sqlite3.connect(database)
-    connection.execute("CREATE TABLE session (id TEXT PRIMARY KEY,directory TEXT)")
-    connection.executemany("INSERT INTO session VALUES (?,?)", [("ses_running", str(directory)), ("ses_restore", str(directory))])
-    connection.commit()
-    connection.close()
-    (state / "herdr/opencode-sessions.json").write_text(json.dumps({
-        "schema_version": 1,
-        "sessions": [
-            {"pane_id": "w1:p1", "directory": str(directory), "session_id": "ses_running"},
-            {"pane_id": "w1:p2", "directory": str(directory), "session_id": "ses_restore"},
-        ],
-    }))
-    home = tmp_path / "home"
-    wrapper = home / ".local/bin/opencode"
-    wrapper.parent.mkdir(parents=True)
-    wrapper.write_text("#!/bin/sh\nprintf '1.18.31\\n'\n")
-    wrapper.chmod(0o700)
-    herdr = bin_dir / "herdr"
-    herdr.write_text(
-        '#!/bin/sh\n'
-        'printf "%s\\n" "$*" >> "$CALLS"\n'
-        'case "$1 $2" in\n'
-        '  "agent list") printf \'{"result":{"agents":[{"agent_session":{"value":"ses_running"}}]}}\\n\' ;;\n'
-        f'  "pane get") printf \'{{"result":{{"pane":{{"cwd":"{directory}"}}}}}}\\n\' ;;\n'
-        '  "pane run") sleep 0.2; touch "$STARTED" ;;\n'
-        '  "pane process-info") if [ "$4" = w1:p1 ]; then printf \'{"result":{"process_info":{"foreground_processes":[{"argv":["opencode","--session","ses_running","--auto"]}]}}}\\n\'; elif [ -f "$STARTED" ]; then printf \'{"result":{"process_info":{"foreground_processes":[{"argv":["opencode","--session","ses_restore","--auto"]}]}}}\\n\'; else printf \'{"result":{"process_info":{"foreground_processes":[]}}}\\n\'; fi ;;\n'
-        'esac\n'
-    )
-    herdr.chmod(0o755)
-
-    command = [sys.executable, str(ROOT / "dot_local/bin/executable_herdr-opencode-restore")]
-    env = {
-        **os.environ,
-        "HOME": str(home),
-        "PATH": f"{bin_dir}:{os.environ['PATH']}",
-        "CALLS": str(tmp_path / "calls"),
-        "STARTED": str(tmp_path / "started"),
-        "DOTFILES_AI_STATE_ROOT": str(state),
-        "XDG_DATA_HOME": str(state / "xdg/data"),
-    }
-    processes = [subprocess.Popen(command, text=True, stderr=subprocess.PIPE, env=env) for _ in range(2)]
-    results = [(process.wait(timeout=10), process.stderr.read()) for process in processes]
-    assert results == [(0, ""), (0, "")]
-    calls = (tmp_path / "calls").read_text()
-    assert "ses_running" not in calls
-    helper = ROOT / "dot_local/bin/executable_herdr-opencode-restore"
-    assert calls.count(f"pane run w1:p2 exec env DOTFILES_AI_STATE_ROOT={state} {helper} --pace-start {wrapper} --session ses_restore --auto") == 1

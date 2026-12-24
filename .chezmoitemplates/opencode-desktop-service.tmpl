@@ -1,0 +1,4 @@
+{{- $osID := dig "osRelease" "id" "" .chezmoi -}}
+{{- $arch := .chezmoi.arch -}}
+{{- $desktop := or (and (eq $osID "omarchy") (or (eq $arch "amd64") (eq $arch "arm64"))) (and (eq $arch "arm64") (or (eq $osID "arch") (eq $osID "archarm"))) -}}
+{{- and $desktop (eq .chezmoi.os "linux") .dotfiles_ai.linux_workstation.enabled (not .dotfiles_ai.remote_user_environment.enabled) (not .dotfiles_ai.headless_server.enabled) | toJson -}}
