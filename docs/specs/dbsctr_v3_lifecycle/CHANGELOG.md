@@ -1,5 +1,29 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## HISTORY-V2-READER-PARITY-001 — Sidecar V2 detail, partial Incident summary, pre-commit reuse
+
+Route interactive `dbsctrctl review-history` detail pagination through an
+admitted ready V2 `history-source-index.sqlite3` generation first (falling back
+to bounded live V2 reading only when no ready sidecar exists), eliminating the
+25-second interactive timeout on multi-GiB V2 databases without reading native
+message or part payload bodies.
+
+Update `dbsctrctl incident-scan --summary-only` to report verified signal
+groups from clean sessions alongside explicit `coverage` (`complete`/`partial`),
+`verified_session_count`, and `opaque_session_count` fields rather than
+hard-failing (`rc=75`) when any session in scope contains opaque V2 tool rows.
+
+Retain read-only pre-commit gate evidence (`domain`, `behavior`, `spec`,
+`contract`) across unrelated `gate-commit` and disjoint `reconcile-target`
+advances when explicit `--path` input blobs are unchanged and no post-evidence
+amendment intervened; gates without declared paths or with any mutated input
+blob continue to fail closed.
+
+Qualify with SQLite-authorizer zero-body-read pagination tests, mixed
+clean/opaque Incident summary tests, pre-commit retention and drift-refusal
+tests, benchmark fixture verification, and hosted 15-worker CI. Scoped host
+installation of `dbsctrctl_core.py` follows separately.
+
 ## DBSCTRCTL-FAST-IMPORT-001 — Bytecode-cached CLI core and fast CI fixtures
 
 Split `dot_local/bin/executable_dbsctrctl` into a thin CLI launcher and a

@@ -204,12 +204,18 @@ def test_v2_oversized_message_refresh_preserves_body_free_partial_evidence(core,
     assert report.returncode == 0, report.stderr
     assert "PRIVATE_BODY_SENTINEL" not in report.stdout
     assert json.loads(report.stdout)["session_ids"] == ["ses_fixture"]
-    refused = subprocess.run(
+    partial = subprocess.run(
         [sys.executable, str(HELPER), "incident-scan", "--summary-only", "--database", str(v2_source),
          "--state-root", str(state)],
         cwd=tmp_path, capture_output=True, text=True, timeout=30,
     )
-    assert (refused.returncode, refused.stdout, refused.stderr) == (75, "", "source_index_unavailable\n")
+    assert partial.returncode == 0, partial.stderr
+    assert "PRIVATE_BODY_SENTINEL" not in partial.stdout
+    summary = json.loads(partial.stdout)
+    assert summary["coverage"] == "partial"
+    assert summary["opaque_session_count"] == 1
+    assert summary["verified_session_count"] == 0
+    assert summary["signal_count"] == 0 and summary["groups"] == []
 
 
 def test_v2_activation_accepts_append_during_its_read_transaction(
@@ -414,21 +420,24 @@ def test_v2_opaque_rows_preserve_independent_evidence(core, v2_source, tmp_path,
     assert b"PRIVATE_BODY_SENTINEL" not in sidecar.read_bytes()
     assert b"PRIVATE_CALL" not in sidecar.read_bytes()
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, capture_output=True)
-    for arguments, code in [(["review-history"], 0), (["incident-scan", "--summary-only"], 75)]:
+    for arguments in (["review-history"], ["incident-scan", "--summary-only"]):
         result = subprocess.run(
             [sys.executable, str(HELPER), *arguments, "--database", str(v2_source), "--state-root", str(state)],
             cwd=tmp_path, capture_output=True, text=True, timeout=30,
         )
-        assert result.returncode == code, result.stderr
-        if code == 75:
-            assert (result.stdout, result.stderr) == ("", "source_index_unavailable\n")
+        assert result.returncode == 0, result.stderr
+        assert "PRIVATE_BODY_SENTINEL" not in result.stdout
+        assert "PRIVATE_CALL" not in result.stdout
+        report = json.loads(result.stdout)
+        if arguments[0] == "incident-scan":
+            assert report["coverage"] == "partial"
+            assert report["opaque_session_count"] == 1
+            assert report["verified_session_count"] == 0
+            assert report["signal_count"] == 0 and report["groups"] == []
         else:
-            report = json.loads(result.stdout)
             assert report["session_ids"] == ["ses_fixture"]
             assert report["candidates"][0]["aggregates"]["tool_call_count"] == "unavailable"
             assert report["candidates"][0]["aggregates"]["tool_error_count"] == "unavailable"
-            assert "PRIVATE_BODY_SENTINEL" not in result.stdout
-            assert "PRIVATE_CALL" not in result.stdout
 
 
 @pytest.mark.parametrize("bound", ["body", "cumulative", "split", "inline"])
@@ -662,3 +671,109 @@ def test_v2_refresh_projects_split_and_inline_calls_once(v2_source, tmp_path, co
         core["agent_analytics_output"](lambda: replay.func(replay))
     assert not capsys.readouterr().out
     assert native_reads == []
+
+
+def test_v2_detail_pagination_uses_ready_sidecar_without_native_body_reads(v2_source, tmp_path, core, monkeypatch, capsys):
+    clock = 1784073600000
+    with closing(sqlite3.connect(v2_source)) as source, source:
+        source.executescript("""
+            CREATE TABLE session_part(
+                message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT,
+                call_id TEXT, time_created INTEGER, data TEXT
+            );
+        """)
+        source.executemany("INSERT INTO session_v2 VALUES (?,NULL,NULL,'builder-openai',?)", [
+            ("ses_one", clock),
+            ("ses_two", clock + 1000),
+            ("ses_forgotten", clock + 2000),
+        ])
+        source.executemany("INSERT INTO session_message VALUES (?,?, 'assistant', 0, ?, ?)", [
+            ("msg_one", "ses_one", clock, '{"content":[{"type":"tool","id":"c1","name":"read","state":{"status":"completed"}}]}'),
+            ("msg_two", "ses_two", clock + 1000, '{"content":[{"type":"tool","id":"c2","name":"bash","state":{"status":"completed"}}]}'),
+            ("msg_fg", "ses_forgotten", clock + 2000, '{"content":[{"type":"text","text":"PRIVATE_BODY_SENTINEL"}]}'),
+        ])
+    state = tmp_path / "state"
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(
+        [sys.executable, str(HELPER), "review-forget", "--session-id", "ses_forgotten",
+         "--database", str(v2_source), "--state-root", str(state)],
+        cwd=tmp_path, check=True, capture_output=True, text=True, timeout=30,
+    )
+    core["command_history_source_index_refresh"](SimpleNamespace(database=str(v2_source), state_root=str(state)))
+    assert json.loads(capsys.readouterr().out)["state"] == "ready"
+
+    connect = sqlite3.connect
+    native_reads = []
+
+    def protected_connect(database, *args, **kwargs):
+        connection = connect(database, *args, **kwargs)
+        if database == v2_source.as_uri() + "?mode=ro":
+            def authorize(action, table, column, schema, trigger):
+                if action == sqlite3.SQLITE_READ and table in ("session_message", "session_part") and column == "data":
+                    native_reads.append(table)
+                    return sqlite3.SQLITE_DENY
+                return sqlite3.SQLITE_OK
+            connection.set_authorizer(authorize)
+        return connection
+
+    monkeypatch.setattr(sqlite3, "connect", protected_connect)
+    monkeypatch.chdir(tmp_path)
+    common = ["--database", str(v2_source), "--state-root", str(state)]
+    page1_args = core["parser"]().parse_args(["review-history", "--limit", "1", *common])
+    core["agent_analytics_output"](lambda: page1_args.func(page1_args))
+    page1 = json.loads(capsys.readouterr().out)
+    assert page1["session_ids"] == ["ses_two"]
+    assert page1["continuation"] == 1
+    assert "PRIVATE_BODY_SENTINEL" not in json.dumps(page1)
+
+    page2_args = core["parser"]().parse_args([
+        "review-history", "--limit", "1", "--cursor", "1",
+        "--snapshot", str(page1["snapshot"]),
+        "--session-ceiling", str(page1["session_ceiling"]),
+        "--part-ceiling", str(page1["part_ceiling"]),
+        "--database-digest", page1["database_digest"],
+        *common,
+    ])
+    core["agent_analytics_output"](lambda: page2_args.func(page2_args))
+    page2 = json.loads(capsys.readouterr().out)
+    assert page2["session_ids"] == ["ses_one"]
+    assert page2["continuation"] is None
+    assert native_reads == []
+
+
+def test_v2_incident_summary_reports_clean_groups_and_explicit_opaque_count(core, v2_source, tmp_path, capsys):
+    clock = 1784073600000
+    with closing(sqlite3.connect(v2_source)) as source, source:
+        source.executescript("""
+            CREATE TABLE session_part(
+                message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT,
+                call_id TEXT, time_created INTEGER, data TEXT
+            );
+        """)
+        source.executemany("INSERT INTO session_v2 VALUES (?,NULL,NULL,'builder-openai',?)", [
+            ("ses_clean", clock),
+            ("ses_opaque", clock + 1000),
+        ])
+        source.executemany("INSERT INTO session_message VALUES (?,?,'assistant',0,?,?)", [
+            ("msg_clean", "ses_clean", clock,
+             '{"content":[{"type":"tool","id":"c1","name":"bash","state":{"status":"error","error":{"code":"timeout","message":"PRIVATE_BODY_SENTINEL"}}}]}'),
+            ("msg_opaque", "ses_opaque", clock + 1000,
+             json.dumps({"content": [{"type": "file", "url": "PRIVATE_BODY_SENTINEL" * 900_000}]})),
+        ])
+    state = tmp_path / "state"
+    core["command_history_source_index_refresh"](SimpleNamespace(database=str(v2_source), state_root=str(state)))
+    assert json.loads(capsys.readouterr().out)["state"] == "ready"
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, capture_output=True)
+    result = subprocess.run(
+        [sys.executable, str(HELPER), "incident-scan", "--summary-only",
+         "--database", str(v2_source), "--state-root", str(state)],
+        cwd=tmp_path, capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "PRIVATE_BODY_SENTINEL" not in result.stdout
+    summary = json.loads(result.stdout)
+    assert summary["coverage"] == "partial"
+    assert summary["verified_session_count"] == 1
+    assert summary["opaque_session_count"] == 1
+    assert summary["signal_count"] == 1
+    assert summary["groups"] == [{"tool": "bash", "failure_class": "timed_out", "recovered": False, "count": 1}]

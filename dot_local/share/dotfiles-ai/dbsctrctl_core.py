@@ -18688,13 +18688,17 @@ def incident_projection_summary(args, source_index):
         index.execute("CREATE TEMP TABLE disposed_signal (id TEXT PRIMARY KEY) WITHOUT ROWID")
         index.executemany("INSERT INTO disposed_signal VALUES (?)", ((key,) for key in dispositions))
         generation_slots = ",".join("?" for _ in chain_ids)
-        if index.execute(f"""
-            SELECT 1 FROM index_sessions AS s JOIN incident_scope AS scope ON scope.id=s.session_id
-            WHERE s.generation_id IN ({generation_slots}) AND s.tool_error_count<0 LIMIT 1
-        """, chain_ids).fetchone():
-            # A body-free projection cannot establish the absence of signals
-            # hidden in an opaque tool or assistant envelope.
-            raise SourceIndexUnavailable("source_index_unavailable")
+        opaque_sessions = {row[0] for row in index.execute(f"""
+            SELECT DISTINCT s.session_id FROM index_sessions AS s
+            JOIN incident_scope AS scope ON scope.id=s.session_id
+            WHERE s.generation_id IN ({generation_slots}) AND s.tool_error_count<0
+        """, chain_ids)}
+        if opaque_sessions:
+            index.execute("CREATE TEMP TABLE opaque_scope (id TEXT PRIMARY KEY) WITHOUT ROWID")
+            index.executemany("INSERT INTO opaque_scope VALUES (?)", ((key,) for key in opaque_sessions))
+            opaque_filter = " AND NOT EXISTS (SELECT 1 FROM opaque_scope WHERE id=failure.session_id)"
+        else:
+            opaque_filter = ""
         projected = index.execute(f"""
             SELECT EXISTS(
                 SELECT 1 FROM index_rows AS success
@@ -18704,6 +18708,7 @@ def incident_projection_summary(args, source_index):
             ) AS recovered, failure.tool_name, failure.failure_class
             FROM index_rows AS failure JOIN incident_scope AS scope ON scope.id=failure.session_id
             WHERE failure.generation_id IN ({generation_slots}) AND failure.tool_state='failed'
+              {opaque_filter}
               AND NOT EXISTS (SELECT 1 FROM disposed_signal WHERE id=failure.disposition_digest)
             ORDER BY recovered, failure.part_time DESC, failure.part_rowid, failure.tool_name, failure.failure_class
             LIMIT 101
@@ -18720,12 +18725,16 @@ def incident_projection_summary(args, source_index):
     for recovered, tool, failure in visible:
         key = (incident_summary_tool(tool or "unknown"), failure or "unknown", bool(recovered))
         groups[key] = groups.get(key, 0) + 1
+    opaque_count = len(opaque_sessions)
     return {
         "schema_version": 1, "mode": "summary", "snapshot": scan["snapshot"],
         "session_ceiling": scan["session_ceiling"], "part_ceiling": scan["part_ceiling"],
         "database_digest": scan["database_digest"], "incident_count": incident_count,
         "incident_overflow": incident_overflow, "signal_count": len(visible),
         "signal_overflow": len(projected) > 100,
+        "coverage": "partial" if opaque_count else "complete",
+        "verified_session_count": len(scope) - opaque_count,
+        "opaque_session_count": opaque_count,
         "groups": [{"tool": key[0], "failure_class": key[1], "recovered": key[2], "count": count}
                    for key, count in sorted(groups.items(), key=lambda item: (-item[1], *item[0]))],
     }
@@ -19803,6 +19812,23 @@ def review_history_page(args, lock_held=False):
             excluded_family = set(source_index["forgotten_sessions"]) | set(source_index["privacy_excluded_sessions"])
         else:
             if source_index is None and not args.archive_only and not args.replay:
+                index_file = history_source_index_path(root)
+                if index_file.is_file() and not index_file.is_symlink():
+                    try:
+                        ready = require_history_source_index(
+                            args, part_ceiling=args.part_ceiling,
+                            session_ceiling=args.session_ceiling,
+                            exclusion_digest=args.exclusion_digest,
+                        )
+                    except SourceIndexUnavailable:
+                        ready = None
+                    if ready is not None and ready.get("dialect") == "v2":
+                        return review_history_page(argparse.Namespace(**{
+                            **vars(args),
+                            "source_index": ready,
+                            "session_ceiling": ready["validated_session_ceiling"],
+                            "part_ceiling": ready["validated_part_ceiling"],
+                        }), lock_held=True)
                 database = opencode_database(args.database)
                 if database.is_file() and not database.is_symlink():
                     stamp = history_v2_snapshot_stamp(database)
@@ -26931,6 +26957,23 @@ def reconciliation_gate_evidence(root, record, *, target=None, predicting=False,
             review = point
             if predicting or point != reconciliation:
                 decisions[name] = {"disposition": "rerun_required", "reason_code": "reconciliation_review_required"}
+        elif policy is None and gate["result"] == "passed" and name in PRECOMMIT_RETAINABLE_GATES:
+            if predicting and target is not None:
+                ancestor = git(root, "merge-base", "HEAD", target).stdout.strip()
+                incoming = set(filter(None, git(root, "diff", "--no-renames", "--name-only", "-z",
+                                               ancestor, target).stdout.split("\0")))
+                bound_paths = item.get("paths") if isinstance(item.get("paths"), dict) else {}
+                if (bound_paths and precommit_gate_inputs_unchanged(root, record, name, item, git(root, "rev-parse", "HEAD").stdout.strip())
+                        and not any(PurePosixPath(path).name in {".gitignore", ".gitattributes"} or any(
+                            path == entry or path.startswith(entry + "/") or entry.startswith(path + "/")
+                            for entry in bound_paths) for path in incoming)):
+                    decisions[name] = {"disposition": "retained", "reason_code": "precommit_inputs_unchanged"}
+                else:
+                    decisions[name] = {"disposition": "rerun_required", "reason_code": "post_merge_evidence_required"}
+            elif precommit_gate_inputs_unchanged(root, record, name, item, git(root, "rev-parse", "HEAD").stdout.strip()):
+                decisions[name] = {"disposition": "retained", "reason_code": "precommit_inputs_unchanged"}
+            else:
+                decisions[name] = {"disposition": "rerun_required", "reason_code": "post_merge_evidence_required"}
         elif (policy is None or name not in policy["gates"] or gate["result"] != "passed"):
             decisions[name] = {"disposition": "rerun_required", "reason_code": "post_merge_evidence_required"}
         elif decisions.get(name, {}).get("disposition") == "retained":
@@ -32278,6 +32321,31 @@ def command_integration_source(args) -> None:
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))
 
 
+PRECOMMIT_RETAINABLE_GATES = frozenset({"domain", "behavior", "spec", "contract"})
+
+
+def precommit_gate_inputs_unchanged(root, record, name, item, target_head):
+    """Retain read-only pre-commit gate evidence only when explicit bound input blobs are unchanged."""
+    if name not in PRECOMMIT_RETAINABLE_GATES or item.get("result") != "passed":
+        return False
+    paths = item.get("paths")
+    if not isinstance(paths, dict) or not paths:
+        return False
+    recorded_head = item.get("head")
+    if not recorded_head or git(root, "merge-base", "--is-ancestor", recorded_head, target_head, check=False).returncode:
+        return False
+    for entry in reversed(record.get("initiative_amendments", [])):
+        if external_timestamp(item.get("started_at")) and (
+                datetime.fromisoformat(item["started_at"]) >= datetime.fromisoformat(entry["approved_at"])):
+            break
+        return False
+    try:
+        verify_evidence_absences(root, item)
+        return evidence_path_blobs(root, list(paths), commit=target_head) == paths
+    except (RuntimeError, OSError, ValueError):
+        return False
+
+
 def require_completion_source(root, record, *, recapturing_runtime=False):
     """Validate local source authority without invoking any delivery operation."""
     verify_discovery_import(root, record)
@@ -32300,7 +32368,8 @@ def require_completion_source(root, record, *, recapturing_runtime=False):
                     fail(f"evidence commit is not bound to its gate: {name}")
                 if (not item.get("commit") and item.get("head") != final_head
                         and not (policy is not None and name in policy["gates"]
-                                 and decisions.get(name, {}).get("disposition") == "retained")):
+                                 and decisions.get(name, {}).get("disposition") == "retained")
+                        and not precommit_gate_inputs_unchanged(root, record, name, item, final_head)):
                     fail(f"uncommitted gate evidence HEAD is stale: {name}")
     if any(gate["applicability"] == "required" and gate["result"] != "passed"
            and not (gate["result"] in {"failed", "unavailable"} and valid_gate_exception(gate)
