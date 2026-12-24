@@ -5087,7 +5087,17 @@ def _forgejo_systemd_password(identity, account, *, broker=False):
         raise RuntimeError("Forgejo systemd credential unavailable") from None
 
 
-def forgejo_credential_helper(operation, identity, account, credential_source="osxkeychain", *, broker=False):
+def _write_credential_fd(fd: int, data: bytes) -> None:
+    """Write Git credential-helper protocol bytes directly to the caller's pipe descriptor."""
+    view = memoryview(data)
+    while view:
+        written = os.write(fd, view)
+        if written <= 0:
+            fail("Forgejo credential reply write failed")
+        view = view[written:]
+
+
+def forgejo_credential_helper(operation, identity, account, credential_source="osxkeychain", *, broker=False, reply_fd=1):
     """Implement the get-only Git helper protocol; native storage is never changed."""
     if operation != "get":
         return
@@ -5140,8 +5150,8 @@ def forgejo_credential_helper(operation, identity, account, credential_source="o
     else:
         fail("Forgejo credential selection unavailable")
     encoded = base64.b64encode((account + ":" + password).encode("utf-8")).decode("ascii")
-    sys.stdout.write(f"capability[]=authtype\nauthtype=basic\ncredential={encoded}\nephemeral=true\n\n")
-    sys.stdout.flush()
+    frame = f"capability[]=authtype\nauthtype=basic\ncredential={encoded}\nephemeral=true\n\n".encode("ascii")
+    _write_credential_fd(reply_fd, frame)
 
 
 def forgejo_internal_main(argv):

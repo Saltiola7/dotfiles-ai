@@ -30,9 +30,9 @@ CORE_SCRIPT = Path(__file__).parents[1] / "dot_local/share/dotfiles-ai/dbsctrctl
 @functools.lru_cache(maxsize=1)
 def _base_repo_template():
     """Build one clean disposable Git repository per process; each test copies it."""
-    temp = tempfile.TemporaryDirectory(prefix="dbsctr-base-repo-")
-    atexit.register(temp.cleanup)
-    repo = Path(temp.name) / "repo"
+    root = Path(tempfile.mkdtemp(prefix="dbsctr-base-repo-"))
+    atexit.register(shutil.rmtree, root, ignore_errors=True)
+    repo = root / "repo"
     repo.mkdir()
     artifacts = repo / "docs/specs/test"
     artifacts.mkdir(parents=True)

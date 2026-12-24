@@ -400,12 +400,13 @@ def test_disposable_install_exposes_batch_and_both_skill_entries(tmp_path):
     from test_opencode_control_plane import DATA, ROOT
 
     cli = tmp_path / '.local/bin/dbsctrctl'
+    core = tmp_path / '.local/share/dotfiles-ai/dbsctrctl_core.py'
     modules = [tmp_path / '.config/dotfiles-ai/integration_coordinator' / name for name in
                ('draft_worker_batch.py', 'draft_slice_projection.py', 'tree_proof.py')]
     skills = [tmp_path / '.agents/skills' / name / 'SKILL.md' for name in ('discovery', 'dbsctr')]
     subprocess.run(['chezmoi', '-S', ROOT, '-D', tmp_path, '--config', '/dev/null', '--config-format', 'toml',
                     '--override-data', json.dumps(DATA), '--cache', tmp_path / 'cache', '--persistent-state',
-                    tmp_path / 'state', 'apply', '--parent-dirs', '--exclude', 'scripts', cli, *modules, *skills],
+                    tmp_path / 'state', 'apply', '--parent-dirs', '--exclude', 'scripts', cli, core, *modules, *skills],
                    check=True, timeout=30)
     help_text = subprocess.check_output([cli, 'draft-worker-batch', 'accept', '--help'], text=True)
     assert 'agent-confirmed' in help_text and '--approval-digest' in help_text
