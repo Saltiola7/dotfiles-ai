@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from test_continuous_validation import ADAPTER, configured, private_json, request, worktree
+from test_continuous_validation import ADAPTER, configured, git, private_json, request, worktree
 from continuous_validation import runner
 
 
@@ -83,6 +83,83 @@ def test_watcher_drains_checkpoint_before_edit_request(configured, monkeypatch):
     monkeypatch.setattr(checkpoints, "drain_one", lambda *args: {"status": "passed", "checkpoint_event": "first"})
     monkeypatch.setattr(runner, "run_request", lambda *args: pytest.fail("checkpoint must take precedence"))
     assert runner.watch(path, once=True)["checkpoint_event"] == "first"
+
+
+def test_watcher_requests_the_affected_set_when_a_local_commit_moves_head(configured, monkeypatch):
+    path, value = configured
+    calls = []
+    original_git = runner.git
+    heads = iter([b"a" * 40, b"b" * 40])
+
+    def moved_head(root, *arguments, **kwargs):
+        if arguments == ("rev-parse", "HEAD"):
+            return next(heads)
+        return original_git(root, *arguments, **kwargs)
+
+    monkeypatch.setattr(runner, "git", moved_head)
+    monkeypatch.setattr(runner, "run_request", lambda payload, **kwargs: calls.append(payload) or {"status": "passed"})
+    assert runner.watch(path, once=True) == {"status": "passed"}
+    assert len(calls) == 1
+    assert calls[0]["trigger"] == "commit" and calls[0]["enrollment"] == str(path)
+    assert calls[0]["request_id"] == "commit-" + runner.digest({
+        "base": value["base"], "head": "b" * 40, "repository": value["repository_id"]})
+
+
+@pytest.mark.parametrize("move", ["base", "head"])
+def test_commit_snapshot_watcher_binds_observed_pair_before_dispatch(configured, monkeypatch, move):
+    path, value = configured
+    private_json(path, {**value, "base": "main", "debounce_seconds": 0})
+    root = Path(value["worktree"])
+    original = runner.run_request
+    expected = {}
+
+    def advance(_, binding=None):
+        if not expected:
+            if move == "base":
+                git(root, "update-ref", "refs/heads/main", "HEAD")
+            else:
+                git(root, "commit", "--allow-empty", "-m", "observed")
+            expected.update(head=git(root, "rev-parse", "HEAD"), base=git(root, "rev-parse", "main"))
+        return True
+
+    def dispatch(payload, **kwargs):
+        assert payload["trigger"] == "commit"
+        assert payload["request_id"] == "commit-" + runner.digest({**expected, "repository": value["repository_id"]})
+        (root / "source.py").write_text("# fail: later commit\n")
+        git(root, "commit", "-am", "after observation")
+        git(root, "update-ref", "refs/heads/main", "HEAD")
+        return original(payload, **kwargs)
+
+    monkeypatch.setattr(runner, "cycle_open", advance)
+    monkeypatch.setattr(runner, "run_request", dispatch)
+    result = runner.watch(path, once=True)
+    assert result["status"] == "passed"
+    assert {k: result["receipt_context"][k] for k in expected} == expected
+
+
+def test_commit_snapshot_watcher_keeps_movement_during_checkpoint_drain(configured, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from continuous_validation import checkpoints
+    path, value = configured
+    private_json(path, {**value, "checkpoints_enabled": True, "debounce_seconds": 0})
+    calls = []
+
+    def drain(*args):
+        if not calls:
+            git(value["worktree"], "commit", "--allow-empty", "-m", "during checkpoint")
+            return {"status": "passed", "checkpoint_event": "first"}
+
+    monkeypatch.setattr(checkpoints, "drain_one", drain)
+    monkeypatch.setattr(runner, "run_request",
+                        lambda payload, **kw: calls.append(payload["trigger"]) or {"status": "passed"})
+    monkeypatch.setattr(runner, "cycle_open", lambda _, binding=None: not calls)
+    # Only the watch loop must dispatch immediately. Git's subprocess wait may sleep.
+    monkeypatch.setattr(runner, "time", SimpleNamespace(
+        monotonic=runner.time.monotonic, sleep=lambda _: pytest.fail("commit dispatch was deferred")))
+    assert runner.watch(path) == {"schema_version": 1, "status": "stopped"}
+    assert calls == ["commit"]
+    assert json.loads(capsys.readouterr().out.splitlines()[0])["checkpoint_event"] == "first"
 
 
 @pytest.mark.parametrize("change", ["missing_receipt", "malformed_receipt", "wrong_manifest"])

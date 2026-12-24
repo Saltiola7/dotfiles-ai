@@ -104,12 +104,19 @@ def test_workspace_lock_is_exactly_the_pinned_tags(toolchain):
     lines = raw.decode().splitlines()
     assert lines[0] == '[["version","1"]]', "The header is a one-element array holding the version pair"
     rows = [json.loads(line) for line in lines[1:]]
-    assert [row[0] for row in rows] == ["", ""]
+    assert [row[0] for row in rows] == ["", "", "", ""]
     assert {row[2][0] for row in rows} == {toolchain.UBI_IMAGE, toolchain.UV_IMAGE}
-    assert {row[2][1] for row in rows} == {toolchain.QUALIFIED_PLATFORM}
+    assert {row[2][1] for row in rows} == set(toolchain.QUALIFIED_PLATFORMS)
     assert all(row[1] == "container.from" and row[4] == "pin" for row in rows)
-    digests = {row[2][0]: row[3] for row in rows}
-    assert digests == {toolchain.UBI_IMAGE: toolchain.UBI_INDEX_DIGEST, toolchain.UV_IMAGE: toolchain.UV_INDEX_DIGEST}
+    digests = {(row[2][0], row[2][1]): row[3] for row in rows}
+    assert digests == {
+        (toolchain.UBI_IMAGE, platform): toolchain.UBI_INDEX_DIGEST
+        for platform in toolchain.QUALIFIED_PLATFORMS
+    } | {
+        (toolchain.UV_IMAGE, platform): toolchain.UV_INDEX_DIGEST
+        for platform in toolchain.QUALIFIED_PLATFORMS
+    }
+    assert "linux/arm64" in runbook and "linux/amd64" in runbook
     # A lock entry records the tag's index digest, never one platform's manifest.
     for digest in digests.values():
         assert re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
@@ -157,11 +164,12 @@ def lookup(entries: dict, image: str, platform: str):
 def test_workspace_lock_answers_the_lookups_the_runtime_makes(toolchain):
     """The two tag lookups a module load performs must resolve; nothing else may."""
     entries = read_lock((MODULE / ".dagger/lock").read_bytes())
-    assert lookup(entries, toolchain.UV_IMAGE, "linux/arm64") == (toolchain.UV_INDEX_DIGEST, "pin")
-    assert lookup(entries, toolchain.UBI_IMAGE, "linux/arm64") == (toolchain.UBI_INDEX_DIGEST, "pin")
-    assert lookup(entries, toolchain.UBI_IMAGE, "linux/amd64") is None, "another platform has no entry"
+    for platform in toolchain.QUALIFIED_PLATFORMS:
+        assert lookup(entries, toolchain.UV_IMAGE, platform) == (toolchain.UV_INDEX_DIGEST, "pin")
+        assert lookup(entries, toolchain.UBI_IMAGE, platform) == (toolchain.UBI_INDEX_DIGEST, "pin")
+    assert lookup(entries, toolchain.UBI_IMAGE, "linux/riscv64") is None, "an unqualified platform has no entry"
     assert lookup(entries, toolchain.UV_IMAGE.rsplit(":", 1)[0], "linux/arm64") is None, "a tagless ref is a miss"
-    assert len(entries) == 2
+    assert len(entries) == 4
 
 
 HEADER = '[["version","1"]]'
@@ -187,7 +195,7 @@ def test_the_lock_reader_rejects_malformed_lines(toolchain, data, message):
         return
     with pytest.raises(AssertionError, match=message):
         read_lock(data.encode())
-    assert len(read_lock(toolchain.lock_lines().encode())) == 2, "the lock we ship is read without complaint"
+    assert len(read_lock(toolchain.lock_lines().encode())) == 4, "the lock we ship is read without complaint"
 
 
 def test_module_manifest_pins_the_sdk_and_the_runtime_uv(toolchain):
@@ -221,15 +229,16 @@ def test_every_check_is_registered_argument_free_and_documented(toolchain, objec
     assert list(inspect.signature(methods["partition"]).parameters) == ["self", "shard"]
     contract = (ROOT / "docs/specs/continuous_validation/features/dagger-ci-cutover.md").read_text()
     documented = set(re.findall(r"`([a-z0-9-]+)`", contract))
-    assert set(checks) - documented <= {"shard-1", "shard-2"}, "The contract lists every check by name"
-    assert {"shard-0", "shard-3"} <= documented, "The contract names the partition range"
+    assert set(checks) <= documented, f"The contract must list every check by name: {sorted(set(checks) - documented)}"
+    assert {"shard-0", "shard-7"} <= documented, "The contract names the partition range"
 
 
 def test_only_the_recorded_checks_run_with_root_capabilities(toolchain):
-    """Owner decisions of 2026-12-16: partition 0 for one qualification run, then partitions 1 to 3
-    and the contracts check, each on evidence that its tests need the evidence sandbox."""
-    assert toolchain.QUALIFIED_PLATFORM == "linux/arm64"
-    assert toolchain.PRIVILEGED_PARTITIONS == frozenset({0, 1, 2, 3})
+    """Owner decisions of 2026-12-16 and 2026-12-24: partitions 0 to 7 and the contracts check,
+    each on evidence that its tests need the evidence sandbox."""
+    assert tuple(toolchain.QUALIFIED_PLATFORMS) == ("linux/arm64", "linux/amd64")
+    assert toolchain.PARTITIONS == 8
+    assert toolchain.PRIVILEGED_PARTITIONS == frozenset(range(8))
     assert toolchain.PRIVILEGED_CHECKS == frozenset({"contracts"})
     contract = (ROOT / "docs/specs/continuous_validation/features/dagger-ci-cutover.md").read_text()
     records = contract.split("#### Escalation records\n", 1)[1].split("\n#### ", 1)[0]
@@ -290,17 +299,19 @@ def test_artifact_names_are_the_ones_the_verifier_requires(toolchain):
     naming = "{expected['python_version']}-{expected['worktrunk_version']}"
     assert source.count(f'f"pytest-{naming}-') == 2, "The verifier derives and requires this exact name"
     assert [toolchain.artifact_name(shard) for shard in range(core.PARTITIONS)] == [
-        f"pytest-{toolchain.LANE_PYTHON}-{toolchain.WORKTRUNK}-{shard}" for shard in range(4)]
-    assert core.PARTITIONS == toolchain.PARTITIONS
+        f"pytest-{toolchain.LANE_PYTHON}-{toolchain.WORKTRUNK}-{shard}" for shard in range(8)]
+    assert core.PARTITIONS == toolchain.PARTITIONS == 8
 
 
 def test_toolchain_versions_and_digests_match_the_hosted_workflow(toolchain):
     """test.yml is the external anchor for every version and for the digests it also pins."""
     assert toolchain.DOWNLOADS["chezmoi"]["sha256"]["amd64"] in WORKFLOW
+    assert toolchain.DOWNLOADS["chezmoi"]["sha256"]["arm64"] in WORKFLOW
     assert toolchain.DOWNLOADS["worktrunk"]["sha256"]["arm64"] in WORKFLOW
     assert toolchain.DOWNLOADS["worktrunk"]["sha256"]["amd64"] in WORKFLOW
     worktrunk = re.search(r'worktrunk-version: \["([0-9.]+)"\]', WORKFLOW)
-    chezmoi = re.search(r"\n\s+version=([0-9.]+)\n\s+sha256=", WORKFLOW)
+    chezmoi_step = WORKFLOW.split("      - name: Install pinned chezmoi\n", 1)[1].split("\n      - ", 1)[0]
+    chezmoi = re.search(r"\n\s+version=([0-9.]+)\n", chezmoi_step)
     assert worktrunk and chezmoi, "The hosted workflow pins Worktrunk and chezmoi by version"
     assert toolchain.WORKTRUNK == worktrunk[1]
     assert toolchain.CHEZMOI == chezmoi[1]
@@ -321,7 +332,7 @@ UBI_10_AARCH64_PACKAGES = frozenset({
     "meson", "ninja-build", "libcap-devel",
     # Git's build dependencies, resolved by dnf inside the pinned image on 2026-12-16.
     "zlib-devel", "curl-devel", "openssl-devel", "expat-devel", "pcre2-devel",
-    "catatonit", "perl", "patch", "jq", "podman",
+    "catatonit", "perl", "patch", "jq", "podman", "python3-pyyaml",
 })
 
 
@@ -410,8 +421,22 @@ def test_the_lane_runs_its_tests_as_an_ordinary_user(staged, toolchain):
     prepare_at = next(i for i, (method, args, _) in enumerate(calls)
                       if method == "with_exec" and toolchain.PREPARE[2] in args[0])
     assert ("with_workdir", (toolchain.SOURCE,), {}) in calls[prepare_at + 1:lane_at], "the lane runs in the copy"
-    assert f"cp -a {toolchain.STAGED} {toolchain.SOURCE} && chown -R {toolchain.LANE_USER}:{toolchain.LANE_USER} {toolchain.SOURCE}" in toolchain.PREPARE[2]
-    assert toolchain.PREPARE[2].startswith("set -e;"), "a failed preparation must fail the lane"
+    prep_cmd = toolchain.PREPARE[2]
+    assert prep_cmd.startswith("set -e;"), "a failed preparation must fail the lane"
+    compile_targets = (
+        f"{toolchain.PROJECT_ENVIRONMENT}/bin/python -m compileall -q"
+        f" {toolchain.SOURCE}/dot_local/share/dotfiles-ai/dbsctrctl_core.py"
+        f" {toolchain.SOURCE}/tests {toolchain.SOURCE}/.github"
+    )
+    prep_order = [prep_cmd.index(token) for token in (
+        f"cp -a {toolchain.STAGED} {toolchain.SOURCE}",
+        compile_targets,
+        f"chown -R {toolchain.LANE_USER}:{toolchain.LANE_USER} {toolchain.SOURCE}",
+    )]
+    assert prep_order == sorted(prep_order), "copy staged tree, precompile targeted bytecode, then chown to runner"
+    assert f"compileall -q {toolchain.SOURCE} " not in prep_cmd and not prep_cmd.endswith(f"compileall -q {toolchain.SOURCE}")
+    assert "private_dot_config" not in prep_cmd and "dot_agents" not in prep_cmd, (
+        "never precompile chezmoi-managed private_dot_config or dot_agents trees")
     script = toolchain.toolchain_script("arm64")
     order = [script.index(token) for token in (
         "systemd-machine-id-setup", "useradd --create-home --uid 1001 --user-group --shell /bin/bash runner",
@@ -423,21 +448,23 @@ def test_the_lane_runs_its_tests_as_an_ordinary_user(staged, toolchain):
     assert "test -x /usr/lib/podman/quadlet" in script, "one test of partition 1 dry-runs the Quadlet generator"
 
 
-def test_toolchain_script_verifies_every_download_before_using_it(toolchain):
-    script = toolchain.toolchain_script("arm64")
+@pytest.mark.parametrize("arch", ["arm64", "amd64"])
+def test_toolchain_script_verifies_every_download_before_using_it(toolchain, arch):
+    script = toolchain.toolchain_script(arch)
+    other = "amd64" if arch == "arm64" else "arm64"
     assert script.startswith("set -euo pipefail\n")
     assert " ".join(toolchain.DNF_PACKAGES) in script
     for name, spec in toolchain.DOWNLOADS.items():
         url = spec["url"].format(version={"node": toolchain.NODE, "bun": toolchain.BUN,
                                           "chezmoi": toolchain.CHEZMOI, "worktrunk": toolchain.WORKTRUNK}[name],
-                                 asset=toolchain.ASSET_ARCH["arm64"][name])
+                                 asset=toolchain.ASSET_ARCH[arch][name])
         archive = url.rsplit("/", 1)[1]
         fetch = script.index(url)
-        check = script.index(f'"{spec["sha256"]["arm64"]}" "{archive}" | sha256sum --check --strict -')
+        check = script.index(f'"{spec["sha256"][arch]}" "{archive}" | sha256sum --check --strict -')
         use = min(script.index(token, check) for token in (f'-xzf "{archive}"', f'-xJf "{archive}"', f'-q "{archive}"')
                   if token in script)
         assert fetch < check < use, f"{name} must be verified before extraction"
-        assert spec["sha256"]["amd64"] not in script, "Another architecture's digest cannot be used here"
+        assert spec["sha256"][other] not in script, "Another architecture's digest cannot be used here"
     for version, probe in ((toolchain.NODE, "node/bin/node --version"), (toolchain.BUN, "bun/bin/bun --version"),
                            (toolchain.CHEZMOI, 'chezmoi/chezmoi" --version'), (toolchain.WORKTRUNK, "worktrunk/wt --version"),
                            (toolchain.OPENCODE, "bin/opencode --version"), (toolchain.PYTHON, "uv python find")):
@@ -523,6 +550,7 @@ def staged(monkeypatch):
             calls, node = [], self
             while node is not None and node.made_by is not None:
                 calls.append(node.made_by)
+                assert node.parent is not None, "a chained call must retain the container it received"
                 node = node.parent
             return calls[::-1]
 
@@ -558,6 +586,26 @@ def test_dependencies_come_from_the_committed_tree_not_the_module(staged):
     installed = {args[0]: args[1].path for method, args, _ in container.calls
                  if method == "with_file" and args[0].startswith("/deps/")}
     assert installed == {"/deps/pyproject.toml": "source/pyproject.toml", "/deps/uv.lock": "source/uv.lock"}
+
+
+def test_qualified_platforms_include_amd64_and_refuse_others(staged, monkeypatch, toolchain):
+    main, container, _, _ = staged
+
+    async def amd64():
+        return "linux/amd64"
+
+    monkeypatch.setattr(main.dag, "default_platform", amd64)
+    stage = asyncio.run(main._stage())
+    assert stage["platform"] == "linux/amd64"
+    execs = [args[0] for method, args, _ in container.calls if method == "with_exec"]
+    assert ["bash", "-c", toolchain.toolchain_script("amd64")] in execs
+
+    async def riscv64():
+        return "linux/riscv64"
+
+    monkeypatch.setattr(main.dag, "default_platform", riscv64)
+    with pytest.raises(ValueError):
+        asyncio.run(main._stage())
 
 
 def test_root_capabilities_are_requested_for_exactly_the_recorded_partitions(staged, toolchain):
@@ -717,3 +765,99 @@ def test_the_executor_names_the_artifact_directory_of_each_partition(toolchain):
             Path("/run/export/ci-results") / toolchain.artifact_name(shard)), "one pin, one name, both sides"
     with pytest.raises(executor.Refused):
         executor.evidence_directory(Path("/run/export"), "contracts")
+
+
+def test_dependency_audit_rhel_smoke_and_x86_nightly_mirror_hosted_ci(staged, monkeypatch, toolchain):
+    main, container, _, _ = staged
+    spec = importlib.util.spec_from_file_location("ci_executor_for_checks", ROOT / RUNTIME_PARENT / "ci_executor_run.py")
+    assert spec is not None and spec.loader is not None
+    executor = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(executor)
+    assert set(toolchain.check_names()) == set(executor.CHECKS)
+    assert {"dependency-audit", "rhel-smoke"} <= set(toolchain.check_names())
+
+    env = toolchain.lane_environment("a" * 64)
+    assert env["TMPDIR"] == toolchain.SCRATCH
+    assert "PYTHONPYCACHEPREFIX" not in env
+    assert "python3-pyyaml" in toolchain.DNF_PACKAGES
+
+    asyncio.run(main.DotfilesCi().dependency_audit())
+    with pytest.raises(ValueError, match="linux/amd64"):
+        asyncio.run(main.DotfilesCi().rhel_smoke())
+
+    async def amd64():
+        return "linux/amd64"
+
+    monkeypatch.setattr(main.dag, "default_platform", amd64)
+    asyncio.run(main.DotfilesCi().rhel_smoke())
+    rhel_workflow = (ROOT / ".github/workflows/rhel-remote-user.yml").read_text()
+    rhel_cmd = " ".join(toolchain.rhel_smoke_command())
+    for module_name in (
+        "tests/test_codex_runtime_state.py",
+        "tests/rhel_target_smoke.sh",
+        "tests/test_rhel_target.py",
+        "tests/test_remote_user_environment.py",
+        "tests/test_remote_agent_hold.py",
+        "tests/test_remote_agent_watchdog.py",
+    ):
+        assert module_name in rhel_workflow and module_name in rhel_cmd
+
+    nightly = (ROOT / ".github/workflows/dagger-x86-nightly.yml").read_text()
+    assert "cancel-in-progress: false" in nightly
+    assert "contents: read" in nightly and "secrets." not in nightly
+    assert not re.search(r"\bwrite\b\s*(?:#.*)?$", nightly, re.MULTILINE)
+    assert 'cron: "23 4 * * *"' in nightly
+    assert "f9ee083767dd12cdac583f9db3fedbebbbb3064f69152998be1f121d1a6cc103" in nightly
+    assert "registry.dagger.io/engine@sha256:2a7c054e0864e297671c24a0726ebf1c9747d70291b8843b1726daaff200a334" in nightly
+    assert "--lock=frozen" in nightly
+    actions = re.findall(r"^\s*(?:-\s+)?uses:\s+(\S+)", nightly, re.MULTILINE)
+    assert actions and all(re.fullmatch(r"[\w-]+/[\w-]+@[0-9a-f]{40}", action) for action in actions)
+
+
+def test_full_and_aggregate_run_lanes_concurrently_on_disjoint_scratches_and_cancel_on_failure(
+        staged, monkeypatch, toolchain):
+    main, container, _, volumes = staged
+    in_flight = 0
+    peak_shards = 0
+    all_started = asyncio.Event()
+    real_partition = main._partition
+
+    async def tracked_partition(shard, stage):
+        nonlocal in_flight, peak_shards
+        in_flight += 1
+        peak_shards = max(peak_shards, in_flight)
+        if in_flight == toolchain.PARTITIONS:
+            all_started.set()
+        await asyncio.wait_for(all_started.wait(), timeout=2.0)
+        try:
+            return await real_partition(shard, stage)
+        finally:
+            in_flight -= 1
+
+    monkeypatch.setattr(main, "_partition", tracked_partition)
+    asyncio.run(main.DotfilesCi().full())
+    assert peak_shards == toolchain.PARTITIONS == 8, "all eight partitions must run concurrently"
+    scratch_keys = [key for key in volumes if "-scratch-" in key]
+    assert len(scratch_keys) == len(set(scratch_keys)) == toolchain.PARTITIONS + 3
+    mounts = [args[0] for method, args, _ in container.calls
+              if method == "with_mounted_directory" and args[0].startswith(f"{toolchain.RESULTS}/")]
+    assert mounts == [f"{toolchain.RESULTS}/{toolchain.artifact_name(s)}" for s in range(toolchain.PARTITIONS)]
+
+    # A failing shard cancels pending sibling tasks cleanly and surfaces CheckFailed.
+    cancelled_shards = []
+
+    async def failing_partition(shard, stage):
+        if shard == 1:
+            await asyncio.sleep(0)
+            raise main.CheckFailed("shard-1 exited 1")
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            cancelled_shards.append(shard)
+            raise
+        return await real_partition(shard, stage)
+
+    monkeypatch.setattr(main, "_partition", failing_partition)
+    with pytest.raises(main.CheckFailed, match="shard-1 exited 1"):
+        asyncio.run(main.DotfilesCi().aggregate())
+    assert sorted(cancelled_shards) == [0, 2, 3, 4, 5, 6, 7]

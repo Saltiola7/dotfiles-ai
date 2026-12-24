@@ -37,9 +37,9 @@ BUBBLEWRAP = "0.9.0"
 # builds the same release into /usr/local, the first trusted path the transport reads.
 GIT = "2.56.1"
 
-# Only the platform this slice qualifies. Another platform fails closed until
-# its own lock entries and qualification are added.
-QUALIFIED_PLATFORM = "linux/arm64"
+# Platforms the module qualifies. Any other platform fails closed until its own
+# lock entries and real qualification are added.
+QUALIFIED_PLATFORMS = ("linux/arm64", "linux/amd64")
 
 # Each release names its architectures its own way.
 ASSET_ARCH = {
@@ -102,7 +102,7 @@ DNF_PACKAGES = (
     "gcc", "make", "openssh-clients", "shadow-utils", "sudo", "hostname",
     "meson", "ninja-build", "libcap-devel",
     "zlib-devel", "curl-devel", "openssl-devel", "expat-devel", "pcre2-devel",
-    "catatonit", "perl", "patch", "jq", "podman",
+    "catatonit", "perl", "patch", "jq", "podman", "python3-pyyaml",
 )
 
 class Source(TypedDict):
@@ -190,11 +190,17 @@ SANDBOX_GATE = f"""if ! /usr/bin/{SANDBOX_PROBE}; then
 fi
 echo 'lane gate: the evidence sandbox opens for the lane user'"""
 # Before a lane, as root: an empty, world-writable scratch, a results directory the lane user
-# owns, and the lane user's copy of the verified tree. Any failure fails the lane.
+# owns, and the lane user's copy of the verified tree with precompiled bytecode for the lifecycle
+# helper, test suite and CI adapter (never private_dot_config or dot_agents, where chezmoi managed
+# would surface nested __pycache__ directories). Any failure fails the lane.
 PREPARE = ["bash", "-c", "set -e; " + SWEEP[2] + f"; chmod 1777 {SCRATCH}; mkdir -p {RESULTS};"
            f" chown {LANE_USER}:{LANE_USER} {RESULTS};"
-           f" cp -a {STAGED} {SOURCE} && chown -R {LANE_USER}:{LANE_USER} {SOURCE}"]
-PARTITIONS = 4
+           f" cp -a {STAGED} {SOURCE}"
+           f" && {PROJECT_ENVIRONMENT}/bin/python -m compileall -q"
+           f" {SOURCE}/dot_local/share/dotfiles-ai/dbsctrctl_core.py"
+           f" {SOURCE}/tests {SOURCE}/.github"
+           f" && chown -R {LANE_USER}:{LANE_USER} {SOURCE}"]
+PARTITIONS = 8
 
 # A check runs with root capabilities on its exec only after the capability census showed
 # a need and the owner approved it. Each addition is a reviewed data change with an
@@ -203,8 +209,9 @@ PARTITIONS = 4
 # capability set to whichever id the engine starts, so the lane enters as root, drops to its
 # user inside the exec, and its gate refuses to start until the user holds no capability.
 # Partition 0: 2026-12-16, for one qualification run; partitions 1 to 3 and the contracts
-# check: 2026-12-16, on the census of the replica.
-PRIVILEGED_PARTITIONS: frozenset[int] = frozenset({0, 1, 2, 3})
+# check: 2026-12-16, on the census of the replica; partitions 4 to 7: 2026-12-24, on the
+# 8-shard method-split LPT rebalance.
+PRIVILEGED_PARTITIONS: frozenset[int] = frozenset(range(8))
 PRIVILEGED_CHECKS: frozenset[str] = frozenset({"contracts"})
 
 CONTRACT_TESTS = (
@@ -227,23 +234,27 @@ def artifact_name(shard: int, python: str = LANE_PYTHON, worktrunk: str = WORKTR
     return f"pytest-{python}-{worktrunk}-{shard}"
 
 
-def lock_entries(platform: str = QUALIFIED_PLATFORM) -> list[tuple]:
-    """The workspace lock as data: one ``container.from`` entry per pinned tag."""
+def lock_entries(platforms: str | tuple[str, ...] = QUALIFIED_PLATFORMS) -> list[tuple]:
+    """The workspace lock as data: one ``container.from`` entry per pinned tag and qualified platform."""
+    selected = (platforms,) if isinstance(platforms, str) else tuple(platforms)
+    if not selected or any(platform not in QUALIFIED_PLATFORMS for platform in selected):
+        raise ValueError(f"unsupported platform: {platforms}")
     return sorted(
         (("", "container.from", [image, platform], digest, "pin")
+         for platform in selected
          for image, digest in ((UBI_IMAGE, UBI_INDEX_DIGEST), (UV_IMAGE, UV_INDEX_DIGEST))),
         key=lambda entry: entry[2],
     )
 
 
-def lock_lines(platform: str = QUALIFIED_PLATFORM) -> str:
+def lock_lines(platforms: str | tuple[str, ...] = QUALIFIED_PLATFORMS) -> str:
     """Exactly the bytes the Dagger CLI writes for ``lock_entries``.
 
     The first line is a one-element array holding the version pair. The reader
     decodes that line as an array, requires exactly one element, and only then
     reads that element as the ``["version", "1"]`` pair.
     """
-    rows = [[["version", "1"]], *[list(entry) for entry in lock_entries(platform)]]
+    rows = [[["version", "1"]], *[list(entry) for entry in lock_entries(platforms)]]
     return "\n".join(json.dumps(row, separators=(",", ":")) for row in rows)
 
 
@@ -411,11 +422,15 @@ def as_lane_user(command: list[str], *, sandbox: bool) -> list[str]:
 
 
 def lane_environment(snapshot_sha256: str, shard: int | None = None) -> dict[str, str]:
+    # Leave PYTHONPYCACHEPREFIX unset: continuous_validation.generation forbids
+    # Python import/cache environment variables, and /tmp/source already lives on
+    # the engine-backed SCRATCH volume while /opt/venv is read-only to runner.
     environment = {
         "CI_SNAPSHOT_MANIFEST": f"{SNAPSHOT}/snapshot.json",
         "CI_SNAPSHOT_SHA256": snapshot_sha256,
         "PYTEST_ADDOPTS": "",
         "PYTEST_PLUGINS": "",
+        "TMPDIR": SCRATCH,
     }
     if shard is not None:
         environment.update({
@@ -434,6 +449,40 @@ def uv_run(*arguments: str) -> list[str]:
 def contract_command() -> list[str]:
     """The publication and instruction contracts, as the hosted workflow runs them."""
     return uv_run("pytest", *CONTRACT_TESTS, "-q")
+
+
+def dependency_audit_command() -> list[str]:
+    """The dependency-lane audit unit tests and duplicate-pin check, offline."""
+    return [
+        "bash", "-ec",
+        "/usr/bin/python3 -I -B -m unittest discover -s .github/ci -v"
+        " && /usr/bin/python3 -I -B .github/ci/audit-dependency-lanes.py",
+    ]
+
+
+def rhel_smoke_command() -> list[str]:
+    """The UBI 10 RHEL remote-user install, render and update smoke on linux/amd64."""
+    script = (
+        "set -euo pipefail; "
+        + " ".join(uv_run("pytest", "tests/test_codex_runtime_state.py", "-q"))
+        + "; public=/tmp/dotfiles-ai-public; rm -rf \"$public\"; install -d -m 0755 \"$public\"; "
+        "tar -cf - . | tar --no-same-owner -xf - -C \"$public\"; "
+        "env -i PATH=\"$PATH\" git init -q --initial-branch=main \"$public\"; "
+        "git -C \"$public\" -c user.name=CI -c user.email=ci@example.invalid add -A; "
+        "git -C \"$public\" -c user.name=CI -c user.email=ci@example.invalid commit -q -m baseline; "
+        "env -i PATH=\"$PATH\" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' "
+        "\"$public/tests/rhel_target_smoke.sh\" \"$public\"; "
+        "PATH=\"/home/you/.local/bin:$PATH\" "
+        + " ".join(uv_run(
+            "pytest",
+            "tests/test_rhel_target.py",
+            "tests/test_remote_user_environment.py",
+            "tests/test_remote_agent_hold.py",
+            "tests/test_remote_agent_watchdog.py",
+            "-q",
+        ))
+    )
+    return ["bash", "-c", script]
 
 
 def _shard_arguments(kind: str, repository: str, commit: str, run_id: str, attempt: str,
@@ -462,4 +511,11 @@ def aggregate_command(repository: str, commit: str, run_id: str, attempt: str,
 
 def check_names() -> list[str]:
     """The module's check names in execution order."""
-    return ["contracts", *[f"shard-{shard}" for shard in range(PARTITIONS)], "aggregate", "full"]
+    return [
+        "contracts",
+        "dependency-audit",
+        "rhel-smoke",
+        *[f"shard-{shard}" for shard in range(PARTITIONS)],
+        "aggregate",
+        "full",
+    ]

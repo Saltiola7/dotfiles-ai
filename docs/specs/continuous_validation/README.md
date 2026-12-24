@@ -22,22 +22,60 @@ feedback; an advisory observation cannot satisfy CI.
 ### Native checks
 
 [`.github/ci/dagger`](../../../.github/ci/dagger/dagger.json) is the
-repository's Dagger module: `contracts`, `shard-0` to `shard-3`, `aggregate`
-and `full`, each argument-free and defined once. Its workspace lock pins the
-UBI 10 and uv image tags by digest; `dagger --lock=frozen` refuses anything
-else. A check never reads a working copy. It runs against a staged snapshot
-of one commit, produced by `tests/ci_shard.py snapshot`, whose manifest the
-shard runner and the publication check verify before and after the tests.
-A test that needs to know what is committed asks `committed_paths` there:
-Git in a checkout, the manifest in a staged tree. One test that needs
-repository history skips in the staged lane and is a named gap.
+repository's Dagger module: `contracts`, `dependency-audit`, `rhel-smoke`,
+`shard-0` to `shard-7`, `aggregate` and `full`, each argument-free and defined
+once. Its workspace lock pins the UBI 10 and uv image tags by digest for
+`linux/arm64` and `linux/amd64`; `dagger --lock=frozen` refuses anything else.
+`TMPDIR` and the staged `/tmp/source` workspace sit on the engine-backed `/tmp`
+scratch volume (`PREPARE` copies `/src` to `/tmp/source`, precompiles Python
+bytecode with `compileall -q`, and sets `runner:runner` ownership while leaving
+`PYTHONPYCACHEPREFIX` unset because `continuous_validation.generation` forbids
+Python import-path variables). `tests/ci_shard_allocation.json` packs the
+collected suite across 8 method-split LPT partitions (`shard-0..7`, splitting
+`HOSTED_SPLIT_MODULES` at the method level and enforcing non-function fixture
+guards in both baseline and hosted lanes), and `aggregate` / `full` execute
+`contracts`, `dependency-audit` and `shard-0..7` concurrently across disjoint
+per-check scratch volumes with fail-fast sibling cancellation. A check never
+reads a working copy. It runs against a staged snapshot of one commit, produced
+by `tests/ci_shard.py snapshot`, whose manifest the shard runner and the
+publication check verify before and after the tests (tolerating generated
+`__pycache__/*.pyc`, `.pytest_cache` and `.hypothesis` caches). A test that
+needs to know what is committed asks `committed_paths` there: Git in a
+checkout, the manifest in a staged tree. One test that needs repository history
+skips in the staged lane and is a named gap.
+
+`remote-opencode-service.yml` remains on hosted x86 Actions under the evidenced
+rootless-vs-privileged systemd PID-1 and `systemd-creds` boundary (rootless
+Podman BuildKit `with_exec` cannot host a rebootable `/sbin/init` container
+with writable cgroup delegation, and hosted `test.yml` independently skips the
+same two `test_forgejo_consumer_service.py` credential-encryption tests).
 
 `continuous_validation/ci_executor_run.py` stages that workspace and runs
 one check on the managed executor as the CI user. It proves the checkout,
 admits one run at a time, requires the pinned CLI, SDK and engine, and
 returns the result with the partition's evidence. It installs nothing.
-The repository adapter and runner are unchanged: the shadow still serves
-edit feedback, and its handoff to the executor is the Parity slice's work.
+
+The repository adapter and runner carry the Parity scheduling boundary. The
+ownership table maps `validation-adapter`, `lifecycle-helper`,
+`continuous-validation-runtime`, `dagger-ci-module`, `docs-governance`,
+`portable-skills`, `opencode-control-plane`, `codex-control-plane`,
+`integration-coordinator` and `workstation-distribution` (>95% of tracked
+repository paths map to targeted checks, while `ALWAYS_BROAD` paths such as
+workflows, lockfiles, manifests, `tests/ci_shard.py` and unowned files fall
+back to broad validation); `commit` is a closed trigger beside `edit`,
+`affected`, `checkpoint` and `manual`; a moving `HEAD` in `watch` requests the
+affected set immediately with a deterministic request id, so equivalent commit
+demand joins one owner. Committed requests are not superseded by newer source
+or `HEAD` movement. The executor-run owner and the runner share one host-wide
+admission Budget before staging or execution, with a two-tier storage check (8
+GiB persistent free floor and 25 GiB allocated-byte budget alongside a 512 MiB
+`XDG_RUNTIME_DIR` and RAM-backed `/tmp` tmpfs floor) and user-namespace
+overflow-uid handling in `runner.trusted_parent`. `test.yml` keeps running work
+queued instead of cancelling it on newer demand (`validation-shadow.yml` was
+retired in #521), sets `persist-credentials: false` on checkout and verifies
+both `x86_64` and `aarch64` `chezmoi` checksums, and
+[`.github/workflows/dagger-x86-nightly.yml`](../../../.github/workflows/dagger-x86-nightly.yml)
+runs the pinned module nightly and on manual dispatch on hosted `linux/amd64`.
 
 **Status:** implemented default-off local advisory shadow with explicit checkpoint
 hooks, complete test-identity receipts, typed Codex/OpenCode CLI feedback and
@@ -47,9 +85,13 @@ owner module answers lifecycle `validate` and `applicability` requests for one
 explicitly enrolled task
 ([affected validation](features/shift-left-affected-validation.md)).
 Native transports and local ARM execution have bounded synthetic qualification;
-exact runtime evidence remains private. Qualification does not cover closed
-noninteractive sessions, arbitrary versions, production tasks, native amd64,
-GCP or measured performance improvements.
+exact runtime evidence remains private. The module now admits `linux/amd64`,
+runs 8 method-split LPT partitions (`shard-0..7`) concurrently with precompiled
+bytecode, and maps >95% of tracked repository paths through targeted ownership
+checks; live 8-shard executor qualification, hosted amd64 qualification and
+nightly measurements remain pending. Qualification does not cover closed
+noninteractive sessions, arbitrary versions, production tasks, GCP or measured
+performance improvements.
 
 The [native remote-engine Discovery contract](features/remote-ci-bridge.md)
 selects a default-off extension for trusted jobs on an existing consumer-owned

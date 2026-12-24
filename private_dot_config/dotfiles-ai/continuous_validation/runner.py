@@ -27,7 +27,7 @@ from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, NamedTuple
 
 VERSION = "1"
 MAX_JSON = 1024 * 1024
@@ -38,7 +38,7 @@ MAX_RECORDS = 200
 MAX_PRIVATE_RECORD = 8 * 1024 * 1024
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
 DIGEST = re.compile(r"[a-f0-9]{64}\Z")
-TRIGGERS = ("edit", "affected", "checkpoint", "manual")
+TRIGGERS = ("edit", "affected", "checkpoint", "manual", "commit")
 BASES = ("affected", "broad", "full")
 ENROLLMENT_FIELDS = {
     "schema_version", "enabled", "mode", "worktree", "adapter", "adapter_digest",
@@ -166,6 +166,39 @@ def outside_git(path):
         raise ValidationError("private_state_inside_repository")
 
 
+def _unprivileged_userns(uid: int, *, uid_map: Path = Path("/proc/self/uid_map")) -> bool:
+    try:
+        rows = [line.split() for line in uid_map.read_text().splitlines() if line.strip()]
+    except OSError:
+        return False
+    return bool(rows) and all(int(row[0]) != 0 for row in rows) and any(
+        int(row[0]) <= uid < int(row[0]) + int(row[2]) for row in rows
+    )
+
+
+def _overflow_uid(*, path: Path = Path("/proc/sys/kernel/overflowuid")) -> int:
+    try:
+        return int(path.read_text().strip())
+    except (OSError, ValueError):
+        return 65534
+
+
+def trusted_parent(parent: Path, item, *, uid: int | None = None,
+                   uid_map: Path = Path("/proc/self/uid_map"),
+                   overflow_path: Path = Path("/proc/sys/kernel/overflowuid")) -> bool:
+    caller = os.getuid() if uid is None else uid
+    sticky = bool(item.st_mode & stat.S_ISVTX)
+    if not stat.S_ISDIR(item.st_mode) or (item.st_mode & 0o022 and not sticky):
+        return False
+    if item.st_uid in {0, caller}:
+        return True
+    return (
+        _unprivileged_userns(caller, uid_map=uid_map)
+        and item.st_uid == _overflow_uid(path=overflow_path)
+        and (sticky or not os.access(parent, os.W_OK))
+    )
+
+
 def private_dir(path):
     path = no_alias(path)
     outside_git(path)
@@ -173,8 +206,7 @@ def private_dir(path):
     while not existing.exists():
         existing = existing.parent
     for parent in (existing, *existing.parents):
-        item = parent.stat()
-        if item.st_uid not in {0, os.getuid()} or item.st_mode & 0o022 and not item.st_mode & stat.S_ISVTX:
+        if not trusted_parent(parent, parent.stat()):
             raise ValidationError("unsafe_private_parent")
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
     item = path.stat()
@@ -492,7 +524,7 @@ def inventory(worktree, patterns, *, content=True, omit_unsupported=False):
     return entries
 
 
-def historical_inputs(worktree, revisions, patterns, live_size):
+def historical_inputs(worktree, revisions, patterns, live_size, *, omit_unsupported=False):
     """Resolve only selected historical blobs; never transfer original Git trees."""
     trees = {}
     objects = set()
@@ -514,6 +546,8 @@ def historical_inputs(worktree, revisions, patterns, live_size):
                 continue
             mode, kind, object_id = header.decode().split()
             if mode not in {"100644", "100755"} or kind != "blob":
+                if omit_unsupported:
+                    continue
                 raise ValidationError("source_kind_unsupported")
             entries.append((mode, object_id, name))
             objects.add(object_id)
@@ -545,6 +579,26 @@ def historical_inputs(worktree, revisions, patterns, live_size):
     return trees, blobs
 
 
+def committed_inventory(entries, blobs, patterns):
+    """Count every materialized path, including repeated references to one blob."""
+    if sum(len(blobs[oid]) for _, oid, _ in entries) > MAX_SOURCE:
+        raise ValidationError("source_limit")
+    files = {name: {"executable": mode == "100755", "size": len(blobs[oid]),
+                    "sha256": hashlib.sha256(blobs[oid]).hexdigest()}
+             for mode, oid, name in entries}
+    if not declared_templates(patterns) <= files.keys():
+        raise ValidationError("template_not_tracked")
+    return files
+
+
+def write_committed_files(root, entries, blobs):
+    for mode, oid, name in entries:
+        target = root / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(blobs[oid])
+        target.chmod(0o555 if mode == "100755" else 0o444)
+
+
 def deterministic_commit(path, tree, parents, label):
     environment = {**os.environ, "GIT_AUTHOR_NAME": "Validation Snapshot",
                    "GIT_AUTHOR_EMAIL": "snapshot@invalid", "GIT_COMMITTER_NAME": "Validation Snapshot",
@@ -556,7 +610,7 @@ def deterministic_commit(path, tree, parents, label):
     return git(path, *arguments, input_data=(label + "\n").encode(), environment=environment).decode().strip()
 
 
-def filtered_git(path, trees, blobs, ancestor, head, base):
+def filtered_git(path, trees, blobs, ancestor, head, base, *, committed=False):
     """Retain selector topology with bounded selected trees and fixed metadata."""
     git(path, "init", "-q")
     git(path, "config", "user.name", "Validation Snapshot")
@@ -582,7 +636,8 @@ def filtered_git(path, trees, blobs, ancestor, head, base):
         parents = [] if original == ancestor else [mapped[ancestor]]
         mapped[original] = deterministic_commit(path, tree, parents, "Filtered source " + original)
     git(path, "read-tree", mapped[head])
-    git(path, "add", "--all")
+    if not committed:
+        git(path, "add", "--all")
     tree = git(path, "write-tree").decode().strip()
     commit = deterministic_commit(path, tree, [mapped[head]], "Advisory immutable snapshot")
     git(path, "update-ref", "refs/heads/snapshot", commit)
@@ -601,39 +656,81 @@ def filtered_git(path, trees, blobs, ancestor, head, base):
     return commit, mapped[base]
 
 
-def capture_snapshot(worktree, patterns, state_dir, base):
+class CommitCandidate(NamedTuple):
+    head: str
+    base: str
+    enrollment_digest: str
+
+    def watcher_id(self, enrollment):
+        return "commit-" + digest({"base": self.base, "head": self.head, "repository": enrollment["repository_id"]})
+
+
+def observe_commit(enrollment):
+    root = Path(enrollment["worktree"])
+    head = git(root, "rev-parse", "HEAD").decode().strip()
+    base = git(root, "rev-parse", "--verify", enrollment["base"] + "^{commit}").decode().strip()
+    return CommitCandidate(head, base, digest(enrollment))
+
+
+def snapshot_identity(repository, head, base, files):
+    return digest({"repository": repository, "head": head, "base": base, "files": files})
+
+
+def snapshot_matches(snapshot, patterns, *, committed):
+    root = Path(snapshot["path"])
+    if committed:
+        revisions = git(root, "rev-parse", "HEAD", "refs/heads/base").decode().splitlines()
+        if revisions != [snapshot["commit"], snapshot["base"]]:
+            return False
+        if git(root, "diff", "--cached", "--name-only", "-z", snapshot["commit"]):
+            return False
+    return inventory(root, patterns) == snapshot["files"]
+
+
+def capture_snapshot(worktree, patterns, state_dir, base, *, candidate=None):
     worktree = no_alias(Path(worktree)).resolve()
     validate_input_patterns(patterns)
     state = private_dir(Path(state_dir))
     snapshots = private_dir(state / "snapshots")
     if len(list(snapshots.iterdir())) >= MAX_RECORDS:
         raise ValidationError("snapshot_retention_limit")
-    head = git(worktree, "rev-parse", "HEAD").decode().strip()
-    base = git(worktree, "rev-parse", "--verify", str(base) + "^{commit}").decode().strip()
+    if candidate is None:
+        head = git(worktree, "rev-parse", "HEAD").decode().strip()
+        base = git(worktree, "rev-parse", "--verify", str(base) + "^{commit}").decode().strip()
+        changes = git(worktree, "diff", "--name-only", "-z", base + "...HEAD")
+        changes += git(worktree, "diff", "--name-only", "-z", "HEAD")
+    else:
+        head, base = candidate.head, candidate.base
+        changes = git(worktree, "diff", "--no-renames", "--name-only", "-z", base + "..." + head)
     ancestor = git(worktree, "merge-base", base, head).decode().strip()
-    original_changes = git(worktree, "diff", "--name-only", "-z", base + "...HEAD").split(b"\0")
-    dirty_changes = git(worktree, "diff", "--name-only", "-z", "HEAD").split(b"\0")
-    if any(not selected_name(raw.decode(), patterns) for raw in original_changes + dirty_changes if raw):
+    if any(not selected_name(raw.decode(), patterns) for raw in changes.split(b"\0") if raw):
         raise ValidationError("excluded_changed_input")
     for attempt in range(3):
-        before = inventory(worktree, patterns)
+        before = inventory(worktree, patterns) if candidate is None else {}
         trees, blobs = historical_inputs(worktree, (ancestor, head, base), patterns,
-                                         sum(entry["size"] for entry in before.values()))
+                                        sum(entry["size"] for entry in before.values()))
+        if candidate is not None:
+            before = committed_inventory(trees[head], blobs, patterns)
+            if sum(item["size"] for item in before.values()) + sum(map(len, blobs.values())) > MAX_SOURCE:
+                raise ValidationError("source_history_limit")
         path = Path(tempfile.mkdtemp(prefix="source-", dir=snapshots))
         try:
-            for name, metadata in before.items():
-                target = path / name
-                target.parent.mkdir(parents=True, exist_ok=True)
-                data = (worktree / name).read_bytes()
-                if hashlib.sha256(data).hexdigest() != metadata["sha256"]:
+            if candidate is not None:
+                write_committed_files(path, trees[head], blobs)
+            else:
+                for name, metadata in before.items():
+                    target = path / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    data = (worktree / name).read_bytes()
+                    if hashlib.sha256(data).hexdigest() != metadata["sha256"]:
+                        raise Interrupted("source_changed")
+                    target.write_bytes(data)
+                    target.chmod(0o555 if metadata["executable"] else 0o444)
+                if inventory(worktree, patterns) != before or git(worktree, "rev-parse", "HEAD").decode().strip() != head:
                     raise Interrupted("source_changed")
-                target.write_bytes(data)
-                target.chmod(0o555 if metadata["executable"] else 0o444)
-            if inventory(worktree, patterns) != before or git(worktree, "rev-parse", "HEAD").decode().strip() != head:
-                raise Interrupted("source_changed")
-            commit, mapped_base = filtered_git(path, trees, blobs, ancestor, head, base)
+            commit, mapped_base = filtered_git(path, trees, blobs, ancestor, head, base, committed=candidate is not None)
             changed = git(path, "diff", "--name-only", "-z", mapped_base + "...HEAD").split(b"\0")
-            result = {"id": digest({"repository": repository_id(worktree), "head": head, "base": base, "files": before}),
+            result = {"id": snapshot_identity(repository_id(worktree), head, base, before),
                       "path": str(path), "head": head, "base": mapped_base, "original_base": base,
                       "commit": commit, "files": before, "changed_paths": [raw.decode() for raw in changed if raw]}
             write_private(state / ("snapshot-" + path.name + ".json"), result)
@@ -699,6 +796,14 @@ def retained_observations(state):
     return result
 
 
+CHECK_INPUTS = ("snapshot_id", "manifest_digest", "selection_digest", "check_id", "cache_key")
+
+
+def reservation_matches(entry, observation):
+    return (all(observation[k] == entry[k] for k in CHECK_INPUTS + ("id", "request_id", "generation"))
+            and digest(observation["lane"]) == entry["lane_digest"])
+
+
 def reservation_entries(state, retained):
     path = state / "retention.json"
     value = read_private(path) if os.path.lexists(path) else {"schema_version": 1, "entries": []}
@@ -707,9 +812,9 @@ def reservation_entries(state, retained):
         raise ValidationError("observation_reservation_invalid")
     fields = {"id", "request_id", "snapshot_id", "generation", "check_id", "manifest_digest",
               "selection_digest", "lane_digest", "cache_key", "state"}
-    seen, remaining = set(), []
+    seen, owners, remaining = set(), set(), []
     for entry in value["entries"]:
-        closed(entry, fields, fields)
+        closed(entry, fields, fields | {"commit_owner"})
         for name in ("id", "request_id", "check_id"):
             identifier(entry[name])
         if entry["id"] in seen or not isinstance(entry["state"], str) or entry["state"] not in {"reserved", "started"}:
@@ -720,10 +825,13 @@ def reservation_entries(state, retained):
         for name in ("snapshot_id", "manifest_digest", "selection_digest", "lane_digest", "cache_key"):
             if not isinstance(entry[name], str) or not DIGEST.fullmatch(entry[name]):
                 raise ValidationError("observation_reservation_invalid")
+        if "commit_owner" in entry:
+            if entry["commit_owner"] is not True or entry["cache_key"] in owners:
+                raise ValidationError("commit_owner_invalid")
+            owners.add(entry["cache_key"])
         if entry["id"] in retained:
             observation = validate_observation(read_private(retained[entry["id"]]))
-            if (any(observation[name] != entry[name] for name in fields - {"state", "lane_digest"})
-                    or digest(observation["lane"]) != entry["lane_digest"]):
+            if not reservation_matches(entry, observation):
                 raise ValidationError("observation_reservation_identity_changed")
         else:
             remaining.append(dict(entry))
@@ -734,19 +842,37 @@ def save_reservations(state, entries):
     write_private(state / "retention.json", {"schema_version": 1, "entries": entries}, directory_checked=True)
 
 
-def reserve_observations(state, current, expected, identities, request_id, snapshot_id):
+def reserve_observations(state, current, expected, identities, request_id, snapshot_id, *, committed=False):
     with locked(state / "retention.lock"):
         with locked(current.with_suffix(".lock"), directory_checked=True):
             retained = retained_observations(state)
             entries = reservation_entries(state, retained)
             if len(retained) + len(entries) >= MAX_RECORDS or len(retained) + len(entries) + len(identities) > MAX_RECORDS:
                 raise ValidationError("observation_retention_limit")
-            if generation_token(current) != expected:
+            latest = generation_token(current)
+            if not committed and latest != expected:
                 raise Interrupted("superseded")
+            # Concurrent committed requests retain their own observations. Allocate
+            # consecutive generations under the same lock as the reservation.
+            generation = 1 if latest is None else latest["generation"] + 1
+            # Elect once for the entire selection, including checks still queued
+            # behind earlier work. A follower never becomes another owner.
+            owners = {entry["cache_key"]: entry for entry in entries if entry.get("commit_owner")}
+            joins = {}
+            for identity in identities:
+                identity["generation"] = generation
+                owner = owners.get(identity["cache_key"])
+                if identity.get("commit_owner") and owner is not None:
+                    # Generations are local to each worktree, even in a shared store.
+                    if (owner["request_id"] == request_id
+                            or any(owner[k] != identity[k] for k in CHECK_INPUTS + ("lane_digest",))):
+                        raise ValidationError("commit_owner_invalid")
+                    joins[identity["check_id"]] = owner
+                    del identity["commit_owner"]
             save_reservations(state, entries + identities)
-            generation = 1 if expected is None else expected["generation"] + 1
             write_private(current, {"request_id": request_id, "snapshot_id": snapshot_id,
                                     "generation": generation}, directory_checked=True)
+            return generation, joins
 
 
 def start_observation(state, identity):
@@ -764,9 +890,7 @@ def publish_observation(state, observation):
     with locked(state / "retention.lock"):
         entries = reservation_entries(state, retained_observations(state))
         matches = [entry for entry in entries if entry["id"] == observation["id"]]
-        if (len(matches) != 1 or matches[0]["state"] != "started"
-                or any(matches[0][name] != observation[name] for name in matches[0] if name not in {"state", "lane_digest"})
-                or matches[0]["lane_digest"] != digest(observation["lane"])):
+        if len(matches) != 1 or matches[0]["state"] != "started" or not reservation_matches(matches[0], observation):
             raise ValidationError("observation_reservation_changed")
         write_private(state / "observations" / (observation["id"] + ".json"), observation, directory_checked=True)
         save_reservations(state, [entry for entry in entries if entry["id"] != observation["id"]])
@@ -798,11 +922,17 @@ class Budget:
     entry), but always stays in the inventory and is charged against the limits.
     """
 
-    def __init__(self, root, max_running=2, max_expensive=1, target=LOCAL_TARGET):
+    # Keep the closed schema-2 inventory. Only the controller mints lease tokens;
+    # old UUIDs and the standalone CI executor have ordinary queue priority.
+    INTERACTIVE = "interactive-"
+    MAX_ENTRIES = 256
+
+    def __init__(self, root, max_running=2, max_expensive=1, target=LOCAL_TARGET, *, interactive=False):
         self.root = private_dir(Path(root))
         self.max_running = max_running
-        self.max_expensive = max_expensive
+        self.max_expensive = min(max_expensive, 1)  # Parity has one expensive slot, even on an older index.
         self.target = identifier(target)
+        self.interactive = interactive
         self.index = self.root / "index.json"
 
     @staticmethod
@@ -818,15 +948,19 @@ class Budget:
                 or any(type(item) is not int or item < 1 for item in limits.values())
                 or limits["max_expensive"] > limits["max_running"]):
             raise ValidationError("admission_limits_invalid")
-        if not isinstance(value["entries"], list) or len(value["entries"]) > 256:
+        if not isinstance(value["entries"], list) or len(value["entries"]) > Budget.MAX_ENTRIES:
             raise ValidationError("admission_inventory_invalid")
+        tokens = set()
         for entry in value["entries"]:
             if not isinstance(entry, dict) or set(entry) - {"token", "class", "state", "created", "target"} \
                     or not {"token", "class", "state", "created"} <= set(entry):
                 raise ValidationError("admission_inventory_invalid")
-            identifier(entry["token"])
-            if entry["class"] not in {"cheap", "expensive"} or entry["state"] not in {"queued", "running", "unknown"} or type(entry["created"]) not in {int, float}:
+            token = identifier(entry["token"])
+            if (token in tokens or entry["class"] not in ("cheap", "expensive")
+                    or entry["state"] not in ("queued", "running", "unknown")
+                    or type(entry["created"]) not in {int, float}):
                 raise ValidationError("admission_inventory_invalid")
+            tokens.add(token)
             if "target" in entry:
                 identifier(entry["target"])
             elif entry["state"] == "unknown":
@@ -876,22 +1010,37 @@ class Budget:
         value["entries"] = retained
         return value
 
+    def _next_waiter(self, value, now):
+        """Choose among queued leases only. Unknown executions still consume both limits."""
+        charged = [item for item in value["entries"] if item["state"] in {"running", "unknown"}]
+        if len(charged) >= min(self.max_running, value["limits"]["max_running"]):
+            return None
+        expensive_limit = min(self.max_expensive, value["limits"]["max_expensive"])
+        expensive_free = sum(item["class"] == "expensive" for item in charged) < expensive_limit
+
+        def order(item):
+            # Within each priority, prefer cheap checks until a checkpoint has waited five seconds.
+            background = not item["token"].startswith(self.INTERACTIVE)
+            recent_expensive = item["class"] == "expensive" and item["created"] >= now - 5
+            return background, recent_expensive, item["created"]
+
+        eligible = (item for item in value["entries"] if item["state"] == "queued"
+                    and (expensive_free or item["class"] == "cheap"))
+        return min(eligible, key=order, default=None)
+
     @contextmanager
     def slot(self, kind, cancel=lambda: False, timeout=30, pressure=lambda: False):
         if kind not in {"cheap", "expensive"}:
             raise ValidationError("invalid_check_class")
-        token = uuid.uuid4().hex
+        token = (self.INTERACTIVE if self.interactive else "") + uuid.uuid4().hex
         lease = self.root / (token + ".lease")
         descriptor = os.open(lease, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         started = time.monotonic()
+        entry = {"token": token, "class": kind, "state": "queued", "created": started, "target": self.target}
+        registered = False
         retain_unknown = False
         try:
-            with locked(self.root / "index.lock"):
-                value = self._read()
-                value["entries"].append({"token": token, "class": kind, "state": "queued", "created": started,
-                                         "target": self.target})
-                write_private(self.index, value)
             while True:
                 if cancel():
                     raise Interrupted("superseded")
@@ -899,46 +1048,60 @@ class Budget:
                     raise Deferred("admission_deferred")
                 with locked(self.root / "index.lock"):
                     value = self._read()
-                    # Unknown completions stay charged against both limits.
-                    running = [entry for entry in value["entries"] if entry["state"] in {"running", "unknown"}]
-                    queued = [entry for entry in value["entries"] if entry["state"] == "queued"]
-                    # Cheap work normally wins; aging retains progress for checkpoints.
-                    queued.sort(key=lambda entry: (0 if entry["class"] == "cheap" or time.monotonic() - entry["created"] > 5 else 1, entry["created"]))
-                    total_limit = min(self.max_running, value["limits"]["max_running"])
-                    expensive_limit = min(self.max_expensive, value["limits"]["max_expensive"])
-                    eligible = [entry for entry in queued if entry["class"] != "expensive" or sum(item["class"] == "expensive" for item in running) < expensive_limit]
-                    if (len(running) < total_limit and eligible and eligible[0]["token"] == token
-                            and not (kind == "expensive" and pressure())):
-                        for entry in value["entries"]:
-                            if entry["token"] == token:
-                                entry["state"] = "running"
-                        write_private(self.index, value)
-                        break
-                    write_private(self.index, value)
+                    entries = value["entries"]
+                    current = next((item for item in entries if item["token"] == token), None)
+                    if current != (entry if registered else None):
+                        raise ValidationError("admission_inventory_invalid")
+                    # A pressure-blocked waiter must not prevent cheap work. Preserve
+                    # its original age and deadline if it can compete again.
+                    if kind == "expensive" and pressure():
+                        if registered:
+                            entries.remove(entry)
+                        if registered or not self.index.exists():
+                            write_private(self.index, value)
+                        registered = False
+                    else:
+                        if not registered:
+                            if len(entries) >= self.MAX_ENTRIES:
+                                raise Deferred("admission_deferred")
+                            entries.append(entry.copy())
+                        now = time.monotonic()
+                        if now - started > timeout:
+                            raise Deferred("admission_deferred")
+                        winner = self._next_waiter(value, now)
+                        admitted = winner == entry
+                        if admitted:
+                            winner["state"] = entry["state"] = "running"
+                        if admitted or not registered:
+                            # A failed directory sync can follow a successful rename.
+                            registered = True
+                            write_private(self.index, value)
+                        if admitted:
+                            break
                 time.sleep(0.05)
             try:
                 yield time.monotonic() - started
             except UncertainTermination:
-                with locked(self.root / "index.lock"):
-                    value = self._read(cleanup=True)
-                    for entry in value["entries"]:
-                        if entry["token"] == token:
-                            entry["state"] = "unknown"
-                    write_private(self.index, value)
-                    retain_unknown = True
+                retain_unknown = True
                 raise
         finally:
             try:
-                if not retain_unknown:
+                if registered:
                     with locked(self.root / "index.lock"):
-                        # Cleanup removes only this slot and must not refuse on another entry's uncertainty.
+                        # Settle only our exact entry. Never retry failed settlement as ordinary release.
                         value = self._read(cleanup=True)
-                        value["entries"] = [entry for entry in value["entries"] if entry["token"] != token]
+                        owned = next((item for item in value["entries"] if item == entry), None)
+                        if owned is None:
+                            raise ValidationError("admission_inventory_invalid")
+                        if retain_unknown:
+                            owned["state"] = "unknown"
+                        else:
+                            value["entries"].remove(owned)
                         write_private(self.index, value)
             finally:
                 os.close(descriptor)
-                if not retain_unknown:
-                    lease.unlink(missing_ok=True)
+            if not retain_unknown:
+                lease.unlink(missing_ok=True)
 
 
 APPROVAL = "ANNOTATE {token} {target}"
@@ -1099,6 +1262,8 @@ def process(argv, payload, cwd, log_path, timeout, cancel=lambda: False):
                 pass
             pending_input = canonical(payload)
             input_offset = 0
+            if child.stdin is None or child.stdout is None or child.stderr is None:
+                raise ValidationError("adapter_unavailable")
             os.set_blocking(child.stdin.fileno(), False)
             selector.register(child.stdin, selectors.EVENT_WRITE, "input")
             selector.register(child.stdout, selectors.EVENT_READ, "output")
@@ -1114,14 +1279,14 @@ def process(argv, payload, cwd, log_path, timeout, cancel=lambda: False):
                 for key, _ in selector.select(0.1):
                     if key.data == "input":
                         try:
-                            input_offset += os.write(key.fileobj.fileno(), pending_input[input_offset:input_offset + 65536])
+                            input_offset += os.write(key.fd, pending_input[input_offset:input_offset + 65536])
                         except BrokenPipeError:
                             input_offset = len(pending_input)
                         if input_offset == len(pending_input):
                             selector.unregister(key.fileobj)
-                            key.fileobj.close()
+                            child.stdin.close()
                     else:
-                        data = os.read(key.fileobj.fileno(), 65536)
+                        data = os.read(key.fd, 65536)
                         if data:
                             if key.data == "stderr":
                                 remaining = max(0, MAX_LOG - log.tell())
@@ -1390,6 +1555,7 @@ def completed_request_record(state, request, enrollment_digest, patterns, snapsh
         actual = validate_observation(read_private(state / "observations" / (observation["id"] + ".json")))
         if actual != observation:
             raise ValidationError("observation_identity_changed")
+        verify_join_origin(state, actual, request["trigger"])
         references.append({**{name: actual[name] for name in
                               ("id", "request_id", "snapshot_id", "generation", "check_id")},
                            "sha256": digest(actual)})
@@ -1410,6 +1576,8 @@ def replay_request_record(state, request, enrollment, record):
     if "storage_version" not in record:
         if set(record) == base:
             return unavailable_request(request, "previous_execution_interrupted")
+        if request["trigger"] == "commit":
+            raise ValidationError("request_source_changed")
         allowed = base | {"patterns", "files", "head", "result"}
         if record.keys() - allowed or not (base | {"patterns", "files", "result"}) <= record.keys():
             raise ValidationError("request_journal_invalid")
@@ -1452,7 +1620,20 @@ def replay_request_record(state, request, enrollment, record):
             or not isinstance(record["head"], str) or re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", record["head"]) is None):
         raise ValidationError("request_journal_invalid")
     root = Path(enrollment["worktree"])
-    if digest(inventory(root, record["patterns"])) != record["files_digest"] or git(root, "rev-parse", "HEAD").decode().strip() != record["head"]:
+    if request["trigger"] == "commit":
+        candidate = observe_commit(enrollment)
+        context = record["result"].get("receipt_context")
+        if (not isinstance(context, dict) or candidate.head != record["head"]
+                or context.get("base") != candidate.base):
+            raise ValidationError("request_source_changed")
+        trees, blobs = historical_inputs(root, [candidate.head], record["patterns"], 0)
+        files = committed_inventory(trees[candidate.head], blobs, record["patterns"])
+        if (digest(files) != record["files_digest"]
+                or snapshot_identity(enrollment["repository_id"], candidate.head, candidate.base, files)
+                != record["result"].get("snapshot_id") or observe_commit(enrollment) != candidate):
+            raise ValidationError("request_source_changed")
+    elif (digest(inventory(root, record["patterns"])) != record["files_digest"]
+          or git(root, "rev-parse", "HEAD").decode().strip() != record["head"]):
         raise ValidationError("request_source_changed")
     refs = record["observation_refs"]
     if not isinstance(refs, list) or len(refs) > MAX_RECORDS:
@@ -1474,6 +1655,7 @@ def replay_request_record(state, request, enrollment, record):
                 or ref["snapshot_id"] != record["result"].get("snapshot_id")
                 or type(ref["generation"]) is not int or ref["generation"] != record["result"].get("generation")):
             raise ValidationError("request_journal_invalid")
+        verify_join_origin(state, observation, request["trigger"])
         observations.append(observation)
     if digest([item["id"] for item in refs]) != record["observation_order_digest"]:
         raise ValidationError("request_journal_invalid")
@@ -1495,17 +1677,81 @@ def _require_checkpoint_head(request, root, captured_head):
         raise Interrupted("checkpoint_head_changed")
 
 
-def observation_cache_key(enrollment, snapshot, manifest, selection, check):
-    return digest({"runner": VERSION, "snapshot": snapshot["id"], "selection": selection,
-                   "manifest": manifest, "adapter": enrollment["adapter_digest"], "config": enrollment["adapter_config"],
-                   "check": check, "runner_bytes": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-                   "python": enrollment["adapter_python"],
-                   "python_resolved": str(Path(enrollment["adapter_python"]).resolve()),
-                   "python_bytes": hashlib.sha256(Path(enrollment["adapter_python"]).read_bytes()).hexdigest()})
+def observation_cache_key(enrollment, snapshot, manifest, selection, check, *, committed=False):
+    inputs = {"runner": VERSION, "snapshot": snapshot["id"], "selection": selection,
+              "manifest": manifest, "adapter": enrollment["adapter_digest"], "config": enrollment["adapter_config"],
+              "check": check, "runner_bytes": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+              "python": enrollment["adapter_python"],
+              "python_resolved": str(Path(enrollment["adapter_python"]).resolve()),
+              "python_bytes": hashlib.sha256(Path(enrollment["adapter_python"]).read_bytes()).hexdigest()}
+    if committed:
+        # snapshot_id binds the original repository, head, base and inventory.
+        # Also bind the actual filtered Git topology and the resource being used.
+        inputs["committed"] = {"head": snapshot["commit"], "base": snapshot["base"],
+                               "target": admission_target(enrollment)}
+    return digest(inputs)
+
+
+def commit_origin(observation):
+    # Feedback can be appended after publication. It belongs only to the
+    # producer's session and is outside the immutable execution result.
+    return {"id": observation["id"], "request_id": observation["request_id"], "generation": observation["generation"],
+            "sha256": digest({k: v for k, v in observation.items() if k != "feedback"})}
+
+
+JOIN_RESULT = ("status", "exit_code", "runtime", "test_ids", "diagnostic_codes")
+
+
+def verify_join_origin(state, observation, trigger):
+    if "joined_from" not in observation:
+        return
+    origin = observation["joined_from"]
+    source = validate_observation(read_private(state / "observations" / (origin["id"] + ".json")))
+    fields = CHECK_INPUTS + JOIN_RESULT + ("lane",)
+    if (trigger != "commit" or not source["executed"] or commit_origin(source) != origin
+            or canonical([source[k] for k in fields]) != canonical([observation[k] for k in fields])):
+        raise ValidationError("commit_origin_changed")
+
+
+def wait_for_commit(state, owner, cancel, timeout):
+    """Wait without a compute slot or retention lock. Never take over an uncertain run."""
+    path = state / "observations" / (owner["id"] + ".json")
+    lease = no_alias(state / "requests" / (owner["request_id"] + ".lock"))
+    deadline = time.monotonic() + timeout
+    descriptor = os.open(lease, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        item = os.fstat(descriptor)
+        if not stat.S_ISREG(item.st_mode) or item.st_uid != os.getuid() or item.st_nlink != 1 or item.st_mode & 0o077:
+            raise ValidationError("unsafe_request_lock")
+        while not os.path.lexists(path):
+            if cancel():
+                raise Interrupted("superseded")
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise Deferred("admission_deferred")
+                time.sleep(0.05)
+            else:
+                # Publication can race the lock probe. A released lock alone
+                # proves neither completion nor termination of a subprocess.
+                if not os.path.lexists(path):
+                    raise ValidationError("commit_completion_unknown")
+                break
+    finally:
+        os.close(descriptor)
+    source = validate_observation(read_private(path))
+    if not reservation_matches(owner, source):
+        raise ValidationError("commit_origin_changed")
+    if source["status"] == "pending":
+        raise Deferred("admission_deferred")
+    if not source["executed"] or source["status"] not in {"passed", "failed"}:
+        raise ValidationError("joined_execution_unavailable")
+    return {**{k: source[k] for k in JOIN_RESULT}, "joined_from": commit_origin(source)}
 
 
 def minimal_observation(identity, check, state, *, executed=False):
-    return {**{name: value for name, value in identity.items() if name not in {"lane_digest", "state"}},
+    return {**{name: value for name, value in identity.items() if name not in {"lane_digest", "state", "commit_owner"}},
             "schema_version": 1, "lane": check["lane"], "status": "unavailable", "exit_code": None,
             "runtime": {}, "test_ids": [], "diagnostic_codes": ["observation_record_invalid"],
             "executed": executed, "cache_reused": False, "queue_seconds": 0.0,
@@ -1514,15 +1760,33 @@ def minimal_observation(identity, check, state, *, executed=False):
             "resource_metrics": "unavailable", "dagger_cache_metrics": "unavailable"}
 
 
-def generation_path(enrollment):
-    return Path(enrollment["state_dir"]) / ("current-" + digest({
-        "repository": enrollment["repository_id"], "worktree": enrollment["worktree"]}) + ".json")
+def generation_path(enrollment, *, committed=False):
+    identity = {"repository": enrollment["repository_id"], "worktree": enrollment["worktree"]}
+    if committed:
+        identity["trigger"] = "commit"
+    return Path(enrollment["state_dir"]) / ("current-" + digest(identity) + ".json")
 
 
-def prepare_selection(enrollment, state, *, detached_describe=False):
+def describe_commit(enrollment, state, head):
+    # Describe may inspect lockfiles before it declares the selection patterns.
+    # Give it bounded regular inputs from the same commit as select and execute.
+    root = Path(enrollment["worktree"])
+    trees, blobs = historical_inputs(root, [head], ["**"], 0, omit_unsupported=True)
+    files = committed_inventory(trees[head], blobs, ["**"])
+    if files.get(enrollment["adapter"], {}).get("sha256") != enrollment["adapter_digest"]:
+        raise ValidationError("adapter_identity_changed")
+    with tempfile.TemporaryDirectory(prefix="validation-describe-", dir=state) as folder:
+        write_committed_files(Path(folder), trees[head], blobs)
+        return validate_manifest(adapter_call(enrollment, "describe", {"schema_version": 1}, Path(folder), state),
+                                 enrollment=enrollment)
+
+
+def prepare_selection(enrollment, state, *, detached_describe=False, candidate=None):
     root = Path(enrollment["worktree"])
     description_files = None
-    if detached_describe:
+    if candidate is not None:
+        manifest = describe_commit(enrollment, state, candidate.head)
+    elif detached_describe:
         # Before the manifest declares the capture scope, describe may read
         # repository inputs (for example lockfiles for a lane descriptor).
         # Supply bounded regular source files in a disposable cwd, not live Git.
@@ -1545,7 +1809,7 @@ def prepare_selection(enrollment, state, *, detached_describe=False):
     else:
         manifest = validate_manifest(adapter_call(enrollment, "describe", {"schema_version": 1}, root, state), enrollment=enrollment)
     patterns = list(dict.fromkeys([*manifest["input_patterns"], enrollment["adapter"]]))
-    snapshot = capture_snapshot(root, patterns, state, enrollment["base"])
+    snapshot = capture_snapshot(root, patterns, state, enrollment["base"], candidate=candidate)
     adapter = snapshot["files"].get(enrollment["adapter"], {})
     if adapter.get("sha256") != enrollment["adapter_digest"]:
         raise ValidationError("adapter_identity_changed")
@@ -1612,8 +1876,9 @@ def preview_selection(enrollment_path, stored):
                 "selection_pin": selection_pin(enrollment_digest, snapshot, manifest, selection)}
 
 
-def _run_request(request):
+def _run_request(request, commit: CommitCandidate | None = None):
     _validate_request(request)
+    committed = request["trigger"] == "commit"
     request_id = identifier(request.get("request_id", uuid.uuid4().hex))
     enrollment_path = no_alias(Path(request["enrollment"]))
     enrollment_source_digest = digest(read_private(enrollment_path))
@@ -1623,6 +1888,8 @@ def _run_request(request):
     enrollment = load_enrollment(enrollment_path)
     if not enrollment["enabled"]:
         return {"schema_version": 1, "request_id": request_id, "status": "disabled", "observations": [], "pending_checks": []}
+    if committed and (commit is None or commit.enrollment_digest != digest(enrollment)):
+        raise Interrupted("superseded")
     if not cycle_open(enrollment, binding=binding):
         raise ValidationError("enrolled_task_closed")
     state = private_dir(Path(enrollment["state_dir"]))
@@ -1632,22 +1899,33 @@ def _run_request(request):
             raise ValidationError("observation_retention_limit")
     started = time.monotonic()
     root = Path(enrollment["worktree"])
-    current = generation_path(enrollment)
+    current = generation_path(enrollment, committed=committed)
     expected_generation = generation_token(current)
     generation = 1 if expected_generation is None else expected_generation["generation"] + 1
     admitted = False
-    budget = Budget(budget_root(), enrollment["max_running"], enrollment["max_expensive"], admission_target(enrollment))
+    budget = Budget(budget_root(), enrollment["max_running"], enrollment["max_expensive"], admission_target(enrollment),
+                    interactive=request["trigger"] in {"manual", "affected", "checkpoint"})
     event(state, {"type": "requested", "request_id": request_id, "trigger": request["trigger"]})
+
+    def commit_authorized():
+        # Queuing and snapshot verification can outlast the cancellation poll.
+        return (cycle_open(enrollment, binding=binding)
+                and digest(read_private(enrollment_path)) == enrollment_source_digest)
+
     def preparation_canceled():
         return (digest(read_private(enrollment_path)) != enrollment_source_digest
-                or generation_token(current) != expected_generation)
+                or (not committed and generation_token(current) != expected_generation))
+
     with budget.slot("cheap", preparation_canceled, enrollment["admission_timeout_seconds"]) as preparation_queue_seconds:
         preparation_started = time.monotonic()
-        manifest, patterns, snapshot = prepare_selection(enrollment, state, detached_describe="selection_pin" in request)
-        _require_checkpoint_head(request, root, snapshot["head"])
-        if inventory(root, patterns) != snapshot["files"]:
+        if committed and not commit_authorized():
             raise Interrupted("superseded")
-        source_signature = inventory(root, patterns, content=False)
+        manifest, patterns, snapshot = prepare_selection(enrollment, state, detached_describe="selection_pin" in request,
+                                                         candidate=commit)
+        _require_checkpoint_head(request, root, snapshot["head"])
+        if not committed and inventory(root, patterns) != snapshot["files"]:
+            raise Interrupted("superseded")
+        source_signature = None if committed else inventory(root, patterns, content=False)
     preparation_seconds = time.monotonic() - preparation_started
     cancel_state = {"checked": 0.0, "cycle_checked": time.monotonic(), "canceled": False}
     def cancel():
@@ -1661,9 +1939,10 @@ def _run_request(request):
             expected_current = ({"request_id": request_id, "snapshot_id": snapshot["id"], "generation": generation}
                                 if admitted else expected_generation)
             canceled = (digest(latest) != enrollment_source_digest
-                        or generation_token(current) != expected_current
-                        or inventory(root, patterns, content=False) != source_signature
-                        or git(root, "rev-parse", "HEAD").decode().strip() != snapshot["head"])
+                        or (not committed and (
+                            generation_token(current) != expected_current
+                            or inventory(root, patterns, content=False) != source_signature
+                            or git(root, "rev-parse", "HEAD").decode().strip() != snapshot["head"])))
             if time.monotonic() - cancel_state["cycle_checked"] >= 5:
                 open_now = cycle_open(enrollment, binding=binding)
                 # Measured from the END of the check: a slow status never makes the next poll immediate.
@@ -1675,7 +1954,7 @@ def _run_request(request):
             cancel_state["canceled"] = True
             return True
     _require_checkpoint_head(request, root, snapshot["head"])
-    selection = adapter_selection(enrollment, request["trigger"], manifest, snapshot, state, cancel)
+    selection: dict[str, Any] = adapter_selection(enrollment, request["trigger"], manifest, snapshot, state, cancel)
     repository_selection = selection
     checks = {check["id"]: check for check in manifest["checks"]}
     if "selection_pin" in request:
@@ -1698,15 +1977,21 @@ def _run_request(request):
                       "snapshot_id": snapshot["id"], "check_id": check["id"],
                       "reason": "explicit_checkpoint_or_manual_review_opt_in"})
     event(state, {"type": "selected", "request_id": request_id, "snapshot_id": snapshot["id"], "checks": selection["checks"], "complete": selection["complete"]})
-    identities = {}
+    identities: dict[str, dict[str, Any]] = {}
     for check_id in selection["checks"]:
         check = checks[check_id]
         if check["class"] == "expensive" and request["trigger"] == "edit":
             continue
         identity = {"id": uuid.uuid4().hex, "request_id": request_id, "snapshot_id": snapshot["id"],
                     "generation": generation, "check_id": check_id, "manifest_digest": digest(manifest),
-                    "selection_digest": digest(selection), "cache_key": observation_cache_key(enrollment, snapshot, manifest, selection, check),
+                    "selection_digest": digest(selection),
+                    "cache_key": observation_cache_key(enrollment, snapshot, manifest, selection, check, committed=committed),
                     "lane_digest": digest(check["lane"]), "state": "reserved"}
+        # Only local, non-cacheable committed work can share an in-flight
+        # execution in this private store. Remote grants bind one request ID.
+        if (committed and selection["complete"] and not unresolved_identity(check["lane"])
+                and not check["cacheable"] and "remote_engine" not in enrollment["adapter_config"]):
+            identity["commit_owner"] = True
         fallback = minimal_observation(identity, check, state)
         fallback.update(at="9999-12-31T23:59:59.999999+00:00", diagnostic_codes=["x" * 128],
                         queue_seconds=sys.float_info.max, elapsed_seconds=sys.float_info.max,
@@ -1715,15 +2000,35 @@ def _run_request(request):
         identities[check_id] = identity
     if preparation_canceled() or not cycle_open(enrollment, binding=binding):
         raise Interrupted("superseded")
-    if (inventory(root, patterns) != snapshot["files"]
+    if not committed and (inventory(root, patterns) != snapshot["files"]
             or git(root, "rev-parse", "HEAD").decode().strip() != snapshot["head"]):
         raise Interrupted("selection_changed" if "selection_pin" in request else "superseded")
-    if "selection_pin" in request and (
-            inventory(Path(snapshot["path"]), patterns) != snapshot["files"]
-            or git(root, "rev-parse", "--verify", enrollment["base"] + "^{commit}").decode().strip() != snapshot["original_base"]):
+    if (committed or "selection_pin" in request) and not snapshot_matches(snapshot, patterns, committed=committed):
         raise Interrupted("selection_changed")
-    reserve_observations(state, current, expected_generation, list(identities.values()), request_id, snapshot["id"])
+    if ("selection_pin" in request and git(root, "rev-parse", "--verify", enrollment["base"] + "^{commit}").decode().strip()
+            != snapshot["original_base"]):
+        raise Interrupted("selection_changed")
+    generation, joins = reserve_observations(state, current, expected_generation, list(identities.values()),
+                                             request_id, snapshot["id"], committed=committed)
     admitted = True
+
+    def feedback_eligible():
+        try:
+            return (not cancel() and cycle_open(enrollment, binding=binding)
+                    and digest(read_private(enrollment_path)) == enrollment_source_digest
+                    and read_private(current)["request_id"] == request_id
+                    and inventory(root, patterns) == snapshot["files"]
+                    and (observe_commit(enrollment) == commit if committed
+                         else git(root, "rev-parse", "HEAD").decode().strip() == snapshot["head"]))
+        except (OSError, ValidationError):
+            # A later edit can make live inventory unavailable. Keep the original
+            # observation private even when we can no longer prove freshness.
+            return False
+
+    def verify_commit_inputs(check, expected_key):
+        if observation_cache_key(enrollment, snapshot, manifest, selection, check, committed=True) != expected_key:
+            raise ValidationError("commit_execution_inputs_changed")
+
     observations = []
     pending = [] if selection["complete"] else ["selection_incomplete"]
     for check_id in selection["checks"]:
@@ -1749,7 +2054,14 @@ def _run_request(request):
         try:
             if cancel():
                 raise Interrupted("superseded")
-            if reuse and cache.exists():
+            if check_id in joins:
+                if not commit_authorized():
+                    raise Interrupted("superseded")
+                try:
+                    result = wait_for_commit(state, joins[check_id], cancel, enrollment["admission_timeout_seconds"])
+                finally:
+                    queued = time.monotonic() - check_started
+            elif reuse and cache.exists():
                 result = validate_observation(read_private(cache))
                 bindings = {"check_id": check_id, "snapshot_id": snapshot["id"],
                             "manifest_digest": digest(manifest), "selection_digest": digest(selection),
@@ -1762,6 +2074,12 @@ def _run_request(request):
                 result.pop("started_at", None)
             else:
                 with budget.slot(check["class"], cancel, enrollment["admission_timeout_seconds"], lambda: pressure(enrollment)) as queued:
+                    if committed:
+                        if not snapshot_matches(snapshot, patterns, committed=True):
+                            raise ValidationError("snapshot_modified_by_check")
+                        if not commit_authorized():
+                            raise Interrupted("superseded")
+                        verify_commit_inputs(check, key)
                     executed = True
                     if request["trigger"] == "affected":
                         started_at = now()
@@ -1793,10 +2111,15 @@ def _run_request(request):
             receipt = result["runtime"].get("test_identity")
             if receipt is not None or declaration is not None and result["status"] in {"passed", "failed"}:
                 validate_test_identity(receipt, result["test_ids"], declaration, result["status"])
-            if inventory(Path(snapshot["path"]), patterns) != snapshot["files"]:
+            if not snapshot_matches(snapshot, patterns, committed=committed):
                 raise ValidationError("snapshot_modified_by_check")
-            if (cancel() or not cycle_open(enrollment, binding=binding) or inventory(root, patterns) != snapshot["files"]
-                    or git(root, "rev-parse", "HEAD").decode().strip() != snapshot["head"]):
+            if committed:
+                verify_commit_inputs(check, key)
+            if (cancel() or not cycle_open(enrollment, binding=binding)
+                    or (committed and digest(read_private(enrollment_path)) != enrollment_source_digest)
+                    or (not committed and (
+                        inventory(root, patterns) != snapshot["files"]
+                        or git(root, "rev-parse", "HEAD").decode().strip() != snapshot["head"]))):
                 raise Interrupted("superseded")
         except Deferred as error:
             pending.append(check_id)
@@ -1823,20 +2146,12 @@ def _run_request(request):
         notify = (result["status"] in {"failed", "unavailable"}
                   or check_id == "pr-agent-review" and result["status"] == "passed"
                   and enrollment.get("review_feedback_enabled") is True)
-        if (notify and not cancel() and cycle_open(enrollment, binding=binding)
-                and digest(read_private(enrollment_path)) == enrollment_source_digest
-                and read_private(current)["request_id"] == request_id
-                and inventory(root, patterns) == snapshot["files"]
-                and git(root, "rev-parse", "HEAD").decode().strip() == snapshot["head"]):
+        if notify and feedback_eligible():
             try:
                 from . import feedback
                 candidate = json.loads(canonical(result))
                 candidate["feedback"] = feedback.deliver(enrollment, candidate, current_snapshot_id=snapshot["id"], state_dir=state,
-                    eligible=lambda: (not cancel() and cycle_open(enrollment, binding=binding)
-                        and digest(read_private(enrollment_path)) == enrollment_source_digest
-                        and read_private(current)["request_id"] == request_id
-                        and inventory(root, patterns) == snapshot["files"]
-                        and git(root, "rev-parse", "HEAD").decode().strip() == snapshot["head"]))
+                    eligible=feedback_eligible)
             except (ImportError, OSError, ValueError):
                 candidate = {**result, "feedback": {"status": "unavailable", "reason": "feedback_unavailable"}}
             try:
@@ -1852,8 +2167,9 @@ def _run_request(request):
               "status": summarize(observations, pending), "observations": observations, "pending_checks": pending,
               "selection_complete": selection["complete"], "preparation_seconds": preparation_seconds,
               "preparation_queue_seconds": preparation_queue_seconds,
-              "elapsed_seconds": time.monotonic() - started, "advisory": True, "new_execution": True}
-    if request["trigger"] == "affected":
+               "elapsed_seconds": time.monotonic() - started, "advisory": True,
+               "new_execution": any(item["executed"] for item in observations) if committed else True}
+    if request["trigger"] in {"affected", "commit"}:
         # The wire identity describes the repository obligation. The private
         # observation digest still records the actual requested subset.
         result["receipt_context"] = receipt_context(enrollment, snapshot, manifest, repository_selection)
@@ -1863,13 +2179,25 @@ def _run_request(request):
     return result
 
 
-def run_request(request):
+def run_request(request, *, observed_commit=None):
     """A repeated request ID is an idempotent query, never another execution."""
     _validate_request(request)
     request = {**request, "request_id": identifier(request.get("request_id", uuid.uuid4().hex))}
     enrollment = load_enrollment(Path(request["enrollment"]))
     if not enrollment["enabled"]:
         return _run_request(request)
+    candidate = None
+    if request["trigger"] == "commit":
+        # The watcher may have observed the pair before we reached this call.
+        # Direct requests pin it before the first potentially slow cycle check.
+        candidate = observed_commit if observed_commit is not None else observe_commit(enrollment)
+        if (not isinstance(candidate, CommitCandidate)
+                or any(not isinstance(rev, str) or not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", rev)
+                       for rev in (candidate.head, candidate.base))
+                or observed_commit is not None and candidate.watcher_id(enrollment) != request["request_id"]):
+            raise ValidationError("invalid_commit_candidate")
+        if candidate.enrollment_digest != digest(enrollment):
+            raise Interrupted("superseded")
     if not cycle_open(enrollment, binding={"enrollment_digest": digest(read_private(Path(request["enrollment"]))),
                                            "request_id": request["request_id"]}):
         raise ValidationError("enrolled_task_closed")
@@ -1908,7 +2236,7 @@ def run_request(request):
         enrollment_digest = digest(read_private(Path(request["enrollment"])))
         write_private(record, request_record_base(request, enrollment_digest, "intent"))
         try:
-            return _run_request(request)
+            return _run_request(request, candidate)
         except (ValidationError, OSError) as error:
             code = str(error) if isinstance(error, ValidationError) else "execution_io_unavailable"
             result = unavailable_request(request, code,
@@ -2015,6 +2343,7 @@ def watch(enrollment_path, once=False):
     patterns = [*manifest["input_patterns"], enrollment["adapter"]]
     previous = None
     first_change = last_change = None
+    observed = observe_commit(enrollment)
     while True:
         current = load_enrollment(enrollment_path)
         if not current["enabled"] or not cycle_open(current):
@@ -2026,12 +2355,26 @@ def watch(enrollment_path, once=False):
                 if once:
                     return checkpoint
                 print(json.dumps(checkpoint), flush=True)
+        candidate = observe_commit(current)
+        if (candidate.head, candidate.base) != (observed.head, observed.base):
+            observed = candidate
+            previous = None
+            first_change = last_change = None
+            request_id = candidate.watcher_id(current)
+            result = run_request({"schema_version": 1, "enrollment": str(enrollment_path),
+                                  "trigger": "commit", "request_id": request_id}, observed_commit=candidate)
+            if once:
+                return result
+            print(json.dumps(result), flush=True)
+            continue
         value = digest(inventory(Path(enrollment["worktree"]), patterns, content=False))
         if value != previous:
             previous = value
             last_change = time.monotonic()
             first_change = first_change or last_change
-        if first_change is not None and (time.monotonic() - last_change >= enrollment["debounce_seconds"] or time.monotonic() - first_change >= enrollment["max_debounce_seconds"]):
+        if first_change is not None and last_change is not None and (
+                time.monotonic() - last_change >= enrollment["debounce_seconds"]
+                or time.monotonic() - first_change >= enrollment["max_debounce_seconds"]):
             result = run_request({"schema_version": 1, "enrollment": str(enrollment_path), "trigger": "edit"})
             first_change = last_change = None
             if once:
@@ -2061,7 +2404,7 @@ def validate_observation(value, *, legacy=False):
                 "diagnostic_codes", "executed", "cache_reused", "queue_seconds", "elapsed_seconds",
                 "execution_seconds", "at", "log_path", "advisory", "resource_metrics", "dagger_cache_metrics"}
     reuse_fields = {"reused_from", "original_elapsed_seconds", "original_at"}
-    closed(value, required, required | reuse_fields | {"feedback", "started_at"})
+    closed(value, required, required | reuse_fields | {"feedback", "started_at", "joined_from"})
     for name in ("id", "request_id", "check_id"):
         identifier(value[name])
     for name in ("snapshot_id", "manifest_digest", "selection_digest", "cache_key"):
@@ -2100,7 +2443,17 @@ def validate_observation(value, *, legacy=False):
         raise ValidationError("invalid_observation_flag")
     if value["executed"] and value["cache_reused"]:
         raise ValidationError("invalid_observation_reuse")
-    if value["status"] in {"passed", "failed"} and not (value["executed"] or value["cache_reused"]):
+    if "joined_from" in value:
+        origin = value["joined_from"]
+        fields = {"id", "request_id", "generation", "sha256"}
+        closed(origin, fields, fields)
+        if (legacy or value["executed"] or value["cache_reused"] or value["execution_seconds"] != 0
+                or value["status"] not in {"passed", "failed"}
+                or identifier(origin["id"]) == value["id"] or identifier(origin["request_id"]) == value["request_id"]
+                or type(origin["generation"]) is not int or origin["generation"] < 1
+                or not isinstance(origin["sha256"], str) or not DIGEST.fullmatch(origin["sha256"])):
+            raise ValidationError("invalid_observation_join")
+    elif value["status"] in {"passed", "failed"} and not (value["executed"] or value["cache_reused"]):
         raise ValidationError("invalid_observation_execution")
     if value["cache_reused"]:
         if not reuse_fields <= value.keys() or value["status"] != "passed":
@@ -2138,19 +2491,25 @@ RUNTIME_MEASUREMENTS = {"cache", "cache_metrics", "cache_counters", "metrics", "
                         "dagger_cache_metrics", "artifacts", "termination_signal", "test_identity", "advisory_review", "remote_execution"}
 
 
+def unresolved_identity(value):
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if item is None:
+            return True
+        if isinstance(item, str) and (not item or re.search(
+                r"(?:^|[ _-])(unknown|unresolved|unavailable|unconfigured|not_probed)(?:$|[ _-])", item, re.I)):
+            return True
+        if isinstance(item, dict):
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+    return False
+
+
 def comparison_runtime(observation):
     """Project measured runtime identity without treating cache hits as inputs."""
     identity = {key: value for key, value in observation["runtime"].items() if key not in RUNTIME_MEASUREMENTS}
-    def unresolved(value):
-        if value is None:
-            return True
-        if isinstance(value, str):
-            return not value or bool(re.search(r"(?:^|[ _-])(unknown|unresolved|unavailable|unconfigured|not_probed)(?:$|[ _-])", value, re.I))
-        if isinstance(value, dict):
-            return any(unresolved(item) for item in value.values())
-        if isinstance(value, list):
-            return any(unresolved(item) for item in value)
-        return False
     architectures = {"arm64": "arm64", "aarch64": "arm64", "amd64": "amd64", "x86_64": "amd64"}
     if isinstance(identity.get("platform"), str) and identity["platform"] in {"linux/arm64", "linux/amd64"}:
         os_name, architecture = identity["platform"].split("/")
@@ -2164,7 +2523,7 @@ def comparison_runtime(observation):
     lane = observation["lane"]
     agrees_with_lane = (os_name == lane["os"] and architecture == architectures.get(lane["architecture"])
                         and isinstance(python, str) and (python == lane["python"] or python.startswith(lane["python"] + ".")))
-    qualified = complete and agrees_with_lane and not unresolved(identity) and not unresolved(lane)
+    qualified = complete and agrees_with_lane and not unresolved_identity(identity) and not unresolved_identity(lane)
     return identity, bool(qualified)
 
 
@@ -2183,7 +2542,8 @@ def compare(value):
     observations = [validate_observation(read_private(Path(text(path)))) for path in value["observations"]]
     left, right = observations
     runtimes = [comparison_runtime(item) for item in observations]
-    duplicate_sample = left["id"] == right["id"] or left["request_id"] == right["request_id"]
+    duplicate_sample = (left["id"] == right["id"] or left["request_id"] == right["request_id"]
+                        or any("joined_from" in item for item in observations))
     identities_qualified = ["test_identity" in item["runtime"] for item in observations]
     qualified = all(item[1] for item in runtimes) and all(identities_qualified) and not duplicate_sample
     qualification_reasons = [([] if item[1] else ["runtime_identity_unresolved"])

@@ -1,5 +1,57 @@
 # Continuous Validation Changelog
 
+## 2026-12-24 — DAGGER-CI-CUTOVER-003: parity 8-shard LPT concurrency, full ownership, storage preflight and amd64 CI mirror
+
+Initiative `dagger-ci-cutover`, slice `dagger-ci-parity`. Reconciled with
+`main` through #521 (`validation-shadow.yml` retired) and #524–#527 (single
+CPython `3.14` policy, 16-shard hosted method-split LPT and single required
+`test (3.14)` check):
+
+- **Dagger 8-shard method-split LPT & bytecode precompile:** scales baseline
+  sharding to `PARTITIONS = 8` (`shard-0..7`, `PRIVILEGED_PARTITIONS = range(8)`)
+  with method-level splitting of `HOSTED_SPLIT_MODULES` and non-function fixture
+  enforcement in both baseline and hosted lanes, rebalanced from hosted JUnit
+  receipts (`~493.4s` hosted-equivalent per bin, preserving `"hosted"` intact).
+  `PREPARE` precompiles Python bytecode (`compileall -q` scoped to
+  `dot_local/share/dotfiles-ai/dbsctrctl_core.py`, `tests`, and `.github`,
+  avoiding `__pycache__` inside chezmoi-managed `private_dot_config/` or
+  `dot_agents/`) before `chown -R runner:runner` while keeping
+  `PYTHONPYCACHEPREFIX` unset for `continuous_validation.generation` import
+  isolation. `aggregate` and `full`
+  execute `contracts`, `dependency-audit` and `shard-0..7` concurrently across
+  disjoint scratch cache volumes with fail-fast sibling cancellation; `ci_executor_run.py`
+  and `dagger-x86-nightly.yml` admit `shard-0..7`. Records the evidenced
+  rootless-vs-privileged systemd PID-1 and `systemd-creds` boundary retaining
+  `remote-opencode-service.yml` on hosted Actions, and hardens `test.yml` with
+  `persist-credentials: false` and dual-arch (`x86_64`/`aarch64`) `chezmoi`
+  checksum verification.
+- **Full-repository affected ownership (>95%) & commit scheduling:** expands
+  `.github/validation-ownership.json` and `.github/continuous_validation.py`
+  across 10 components (`validation-adapter`, `lifecycle-helper`,
+  `continuous-validation-runtime`, `dagger-ci-module`, `docs-governance`,
+  `portable-skills`, `opencode-control-plane`, `codex-control-plane`,
+  `integration-coordinator`, `workstation-distribution`) with targeted checks
+  (`dotfiles.docs`, `dotfiles.skills`, `dotfiles.dagger_ci`, `dotfiles.opencode`,
+  `dotfiles.codex`, `dotfiles.coordinator`, `dotfiles.distribution`) covering
+  >95% of tracked paths (mapping `harness-history-source.schemas.json` to
+  `lifecycle-helper`) while preserving `ALWAYS_BROAD` and unowned broad fallback.
+  The runner and adapter keep the closed `commit` trigger, deterministic request
+  joining, interactive admission priority and `cancel-in-progress: false`.
+- **Shared admission, storage & sandbox boundaries:** `ci_executor_run.py`
+  acquires one expensive slot from the runner's host-wide `Budget` before
+  staging, enforces complete allocated-byte accounting within the 25 GiB CI
+  budget and 8 GiB persistent free floor alongside a separate 512 MiB
+  `XDG_RUNTIME_DIR` and RAM-backed `/tmp` tmpfs floor with growth sampling,
+  accepts bare-metal ARM64 LUKS volumes and 16 KiB page headroom, and
+  `runner.trusted_parent` / `checkpoints._safe_parents` admit kernel
+  overflow-uid (`65534`) sticky or read-only mount ancestors inside
+  unprivileged user namespaces without uid-0 mapping.
+- Validation: `test_ci_shard.py`, `test_dagger_ci_module.py`,
+  `test_ci_executor_run.py`, `test_ci_executor_bootstrap.py`,
+  `test_continuous_validation*.py`, `test_dotfiles_validation_adapter.py`,
+  `test_dbsctr_lifecycle.py`, `test_portable_distribution.py` and `ty check`
+  passed. Target: draft PR to `main`.
+
 ## 2026-12-17 — CV-ROUTING-001: portable validation target routing and cross-architecture guard
 
 - Added `continuous_validation/target_routing.py` and `continuous-validation resolve-target` supporting `[data.dotfiles_ai.validation]` (`schema_version = 1`, `default_target = "auto" | "local-podman" | "vm-podman" | "remote-gke"`, rootless `podman.sock` discovery, and per-repository `target` / `required_arch` / `adapter_command` overrides).

@@ -1,0 +1,25 @@
+{
+  "profile": "docs/specs/continuous_validation/PROFILE.md",
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {
+      "applicability": "not_applicable",
+      "reason": "Delivers an internal pure-stdlib record schema and verifier module without a separately versioned package or image."
+    },
+    "deploy": {
+      "applicability": "not_applicable",
+      "reason": "Source-only library preparation for Wave 2 publication; starts no timer, publisher or engine service."
+    },
+    "operate": {
+      "applicability": "not_applicable",
+      "reason": "Pure deterministic validation over in-memory and fixture JSON records with no resident runtime."
+    },
+    "maintain_retire": {"applicability": "required"}
+  }
+}
