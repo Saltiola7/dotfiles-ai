@@ -113,12 +113,12 @@ consumer enrollment remain independent approval boundaries.
 |---|---|---|---|
 | 1 | `GH-CI-FAST-001` | Distribution | Source delivery verified: [PR #521](https://github.com/Saltiola7/dotfiles-ai/pull/521) merged at `e86dc056fbecbd1feb85cd42ca887998b414be1b`. Cycle Record completion requires separate receipt approval. |
 | 2 | `HISTORY-V2-REFRESH-001` | Lifecycle, with Distribution owning the refresh wrapper | Source delivery verified: [PR #522](https://github.com/Saltiola7/dotfiles-ai/pull/522) merged at `ee481e31611686b4aa569b35cdd9d0e43657d236`. Completion receipt recorded. Incremental continuation remains deferred (`INT-134`). |
-| 3 | `HISTORY-V2-OPAQUE-FALLBACK-001` | Lifecycle | Elevated draft, ready for preflight. Accept structurally valid but uninterpretable message and part bodies as opaque; preserve structural checks and atomic rebuilds. |
+| 3 | `HISTORY-V2-OPAQUE-FALLBACK-001` | Lifecycle | Source delivery verified: [PR #523](https://github.com/Saltiola7/dotfiles-ai/pull/523) merged at `3d93fc6b2a39593ab6739453cc7f0fcebad58dc7`. Completion receipt recorded. Host installation and live rebuild qualification remain separate. |
 | 4 | `TREE-PROOF-SIGNED-CATALOG-001` | Lifecycle, with independent trust and verifier owners | After the opaque fallback delivers. Critical. Captured until a deletion- and rollback-resistant independent freshness and recovery authority is selected. |
 
-**Text Equivalent.** One primary owns the serial source slices. CI and the
-first History refresh slice have merged. The opaque fallback is next, and
-the catalog remains captured. CI work
+**Text Equivalent.** One primary owns the serial source slices. CI and both
+History slices have merged. The catalog remains captured until independent
+freshness and recovery are selected. CI work
 does not authorize a Dagger migration, hosted protection edits,
 runtime activation, or changes to `INT-103` routing, agents, models, providers,
 or permissions. Adapter qualification remains a separately isolated operation.
@@ -134,6 +134,28 @@ reconciled 10,451 collected tests. Attempt 1 took 12m49s from run creation to
 last required job completion, versus 34m01s for the [PR #520 baseline](https://github.com/Saltiola7/dotfiles-ai/actions/runs/51244403701).
 The slowest worker fell from 33m45s to 11m13s. These are single hosted attempts;
 worker duration includes runner setup and excludes time waiting for the precheck.
+
+## Single Python 3.14 and fast CI streamline
+
+Following PR #523 (`3d93fc6b2a39593ab6739453cc7f0fcebad58dc7`), one Build primary
+executes the approved follow-up slices serially without child workers or routing
+changes (`INT-103`). Overlapping ownership of `dot_local/bin/executable_dbsctrctl`,
+`tests/benchmarks/fixtures/cli_workloads.json`, and `.github/workflows/test.yml`
+keeps this work with one writer rather than parallel workers.
+
+| Order | Build cycle | Slice ID and context | Readiness, dependencies, and write boundaries |
+|---|---|---|---|
+| 1 | `PY314-ONLY-CI-001` | `py314-only-ci` · `dotfiles_ai_distribution` | **Delivered** ([PR #524](https://github.com/Saltiola7/dotfiles-ai/pull/524) merged at `1ffc0a8190efc7fde85ad01a8f219168993ed381`; completion receipt `2f43419f...` recorded; hosted `test` run `51459347607` reconciled `10,500` tests in `8m 51s` vs `12m 29s`; `main` required check cut over to `test (3.14)` with zero duplicate `push: main` `test.yml` rerun). |
+| 2 | `DBSCTRCTL-FAST-IMPORT-001` | `dbsctrctl-fast-import` · `dbsctr_v3_lifecycle` | **Delivered** ([PR #525](https://github.com/Saltiola7/dotfiles-ai/pull/525) merged at `183bc33c3c4979f284e255301908aaeb6ac87b8f`; merge observation `45b7c519...` recorded; hosted `test` run `51473376861` reconciled `10,502` tests with total JUnit CPU cut `5,766.6s -> 3,778.4s` and workers `1..15` JUnit `195.6s / 238.1s / 341.6s`; live host `~/.local/bin/dbsctrctl --help` warm `.pyc` latency measured `127.1 ms` vs `544.7 ms`, `4.3x` faster). |
+| 3 | `OPENCODE-ADAPTER-PKG-001` | `opencode-adapter-package` · `opencode_control_plane` | **Delivered** ([PR #526](https://github.com/Saltiola7/dotfiles-ai/pull/526) merged at `fc65eae23452c4e3d9f49ce4b710f3b939ad532e`; completion receipt `8bc184c5...` recorded; clean hosted `test` run `51478695618` reconciled `10,503` tests in `6m 53s` vs `12m 29s` baseline; scoped host `~/.config/dotfiles-ai/opencode-runtime-adapter/package.json` applied with `INT-103` untouched). |
+| 4 | `HISTORY-V2-READER-PARITY-001` | `history-v2-reader-parity` · `dbsctr_v3_lifecycle` | **Ready now** (depends on delivered `opencode-adapter-package`). Route V2 `review-history` detail pages through a validated ready sidecar, report explicit `opaque_session_count` partial coverage in `incident-scan --summary-only`, and retain unchanged pre-commit gate evidence across `gate-commit` / disjoint base advances. |
+| 5 | `TREE-PROOF-SIGNED-CATALOG-001` | `tree-proof-signed-catalog` · `dbsctr_v3_lifecycle` | **Captured** (after `history-v2-reader-parity`). Critical; blocked until an independent freshness and recovery authority is selected. |
+
+**Text Equivalent.** `PY314-ONLY-CI-001` runs first so subsequent slices inherit
+single-Python `3.14` validation and 15-worker LPT CI without post-merge duplicate
+reruns. `DBSCTRCTL-FAST-IMPORT-001`, `OPENCODE-ADAPTER-PKG-001`,
+`HISTORY-V2-READER-PARITY-001`, and `TREE-PROOF-SIGNED-CATALOG-001` wait in
+strict serial order so shared CLI, benchmark, and CI files never collide.
 
 ## Retirement Scope Correction
 

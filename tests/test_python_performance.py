@@ -449,7 +449,9 @@ class TestRunner:
             )
         call("init", "--initial-branch=main", "--template=" + str(templates))
         for relative in (
-            "dot_local/bin/executable_dbsctrctl", "uv.lock",
+            "dot_local/bin/executable_dbsctrctl",
+            "dot_local/share/dotfiles-ai/dbsctrctl_core.py",
+            "uv.lock",
             "tests/benchmarks/python_performance.py",
             "tests/benchmarks/performance_evidence.py",
             "tests/benchmarks/fixtures/cli_workloads.json",
@@ -498,6 +500,12 @@ class TestRunner:
         with pytest.raises(runner.BenchmarkError):
             snapshot.verify(git, env, time.monotonic() + 10)
         lock.write_bytes(before_lock)
+        core_file = selected / "dot_local/share/dotfiles-ai/dbsctrctl_core.py"
+        before_core = core_file.read_bytes()
+        core_file.write_bytes(before_core + b"\n")
+        with pytest.raises(runner.BenchmarkError):
+            snapshot.verify(git, env, time.monotonic() + 10)
+        core_file.write_bytes(before_core)
         assert call("status", "--porcelain").stdout == b""
 
     def test_cancelled_or_uncertain_control_never_admits_another_child(self, tmp_path, monkeypatch):

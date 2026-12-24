@@ -32,7 +32,7 @@ LIFECYCLE_TESTS = [*UV, "pytest", "tests/test_dbsctrctl.py", "tests/test_evidenc
 TRIGGERS = ("edit", "affected", "checkpoint", "manual")
 BASES = ("affected", "broad", "full")
 OWNERSHIP = "validation-ownership.json"
-OWNERSHIP_DIGEST = "63c40ce2111c918b873dfde1f8edd2f8fcfa3cc92f440e310fa35e19268d8e07"
+OWNERSHIP_DIGEST = "8caed1ca91f47ecaf79241d79f6998d0e33a4c8100d919b2d23957ab7d1d6ea4"
 OWNERSHIP_FIELDS = {"schema_version", "components", "dependencies", "broad_check_ids"}
 # Changed paths that select the broad set even when a later table maps them.
 ALWAYS_BROAD = (".github/workflows/**", ".github/actions/**", "uv.lock", "pyproject.toml",

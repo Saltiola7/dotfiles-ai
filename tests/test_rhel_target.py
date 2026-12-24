@@ -363,6 +363,33 @@ def test_revision_pinned_install_converts_in_place(installer, home, public, tmp_
     assert "shell:" not in out
 
 
+def test_ensure_managed_python_installs_314_via_uv_when_missing(installer, home, monkeypatch):
+    bin_dir = home / ".local/bin"
+    bin_dir.mkdir(parents=True)
+    uv = bin_dir / "uv"
+    uv.write_text("#!/bin/sh\nexit 0\n")
+    uv.chmod(0o755)
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    monkeypatch.setattr(installer.shutil, "which", lambda name: None)
+    seen = []
+
+    def fake_run(args, **kwargs):
+        seen.append((args, kwargs.get("env", {})))
+        target = bin_dir / "python3.14"
+        target.write_text("#!/bin/sh\necho Python 3.14.10\n")
+        target.chmod(0o755)
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(installer, "run", fake_run)
+    assert installer.ensure_managed_python(home) == "python: 3.14 (uv-managed)"
+    assert seen[0][0] == [str(uv), "python", "install", "3.14"]
+    assert seen[0][1]["UV_PYTHON_DOWNLOADS"] == "manual"
+    assert seen[0][1]["XDG_BIN_HOME"] == str(bin_dir)
+    # Second call reuses the installed binary without invoking uv again.
+    assert installer.ensure_managed_python(home) == "python: 3.14 (uv-managed)"
+    assert len(seen) == 1
+
+
 def test_changed_source_checkout_is_refused_unchanged(installer, home, public, tmp_path, monkeypatch, capsys):
     source = home / ".local/share/chezmoi-dotfiles-ai"
     subprocess.run(["git", "clone", "-q", str(public), str(source)], check=True)

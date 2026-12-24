@@ -1,0 +1,17 @@
+{
+  "profile": "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
+  "completion": {"schema_version": 1, "contract": "verified_merge"},
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {"applicability": "not_applicable", "reason": "This draft delivers repository CLI reader and evidence-retention source without a separately versioned release."},
+    "deploy": {"applicability": "not_applicable", "reason": "Scoped host installation of dbsctrctl_core.py and live verification occur only after verified merge and separate host approval."},
+    "operate": {"applicability": "not_applicable", "reason": "No resident service is started or restarted during source delivery."},
+    "maintain_retire": {"applicability": "required"}
+  }
+}

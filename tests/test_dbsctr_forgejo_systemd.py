@@ -77,13 +77,13 @@ def assert_redacted_refusal(helper, capsys):
     assert captured.out == captured.err == ""
 
 
-def test_systemd_get_only_emits_exact_ephemeral_basic_match(helper, credential, monkeypatch, capsys):
+def test_systemd_get_only_emits_exact_ephemeral_basic_match(helper, credential, monkeypatch, capfd):
     path, envelope = credential
     write(path, envelope)
     monkeypatch.setattr(helper, "_forgejo_security_lookup", unexpected_lookup)
     write_get_request(helper, monkeypatch)
     helper.forgejo_credential_helper("get", IDENTITY, ACCOUNT, credential_source="systemd")
-    output = capsys.readouterr()
+    output = capfd.readouterr()
     encoded = base64.b64encode(f"{ACCOUNT}:{TOKEN}".encode()).decode("ascii")
     assert output.out == f"capability[]=authtype\nauthtype=basic\ncredential={encoded}\nephemeral=true\n\n"
     assert output.err == ""

@@ -222,7 +222,7 @@ def test_early_publication_and_editorial_remediation_contract():
     worker = workflow_job(workflow, "test-shard")
     early = workflow_job(workflow, "test-early")
     aggregate = workflow_job(workflow, "test")
-    assert "    needs: test-early" in worker and "    steps: &pytest-worker" in worker
+    assert "    needs: test-early" not in worker and "    steps: &pytest-worker" in worker
     assert "shard: [0]" in early and "    steps: *pytest-worker" in early
     shard_source = text("tests/ci_shard.py")
     selectors = shard_source.split("EARLY_SELECTION = (\n", 1)[1].split("\n)", 1)[0]
@@ -263,18 +263,15 @@ def test_full_suite_partitions_keep_native_required_checks_fail_closed():
     workflow = text(".github/workflows/test.yml")
     assert "test-shard:" in workflow
     assert "needs: [test-early, test-shard]" in workflow
-    assert "needs: test-early" in workflow
+    assert "needs: test-early" not in workflow
+    assert "\n  protected-partition:\n" not in workflow
     aggregate = workflow_job(workflow, "test")
     assert "if: ${{ always() }}" in aggregate
     assert "needs.test-shard.result" in aggregate
     assert "tests/ci_shard.py verify" in aggregate
     assert "name: test (${{ matrix.python-version }})" in aggregate
-    protected = workflow_job(workflow, "protected-partition")
-    assert "name: Full suite (3.14, partition ${{ matrix.partition }})" in protected
-    assert "partition: [0, 1, 2, 3]" in protected
-    assert "needs: test" in protected and "if: ${{ always() }}" in protected
-    assert "CI_SUITE_RESULT: ${{ needs.test.result }}" in protected
-    assert 'test "$CI_SUITE_RESULT" = success' in protected
+    assert "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" in workflow
+    assert "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333" in workflow
     assert "tests/ci_shard.py run" in workflow
     assert "PYTEST_ADDOPTS:" in workflow and "PYTEST_PLUGINS:" in workflow
     assert "--run-id" in workflow and "--attempt" in workflow
@@ -860,49 +857,34 @@ def test_qa_accepts_v3_capabilities_without_breaking_scoped_mode():
 
 def test_ci_and_specs_cover_lifecycle_sources():
     workflow = text(".github/workflows/test.yml")
-    ordinary_lanes = {("3.14", "0.83.0")}
-    compatibility_lanes = ordinary_lanes | {(version, "0.83.0") for version in ("3.12", "3.13", "3.15")}
+    lanes = {("3.14", "0.83.0")}
     for name in ("test-shard", "test-early", "test"):
         job = workflow_job(workflow, name)
-        selection = re.search(
-            r"(?m)^        python-version:\s*\$\{\{\s*fromJSON\(\((.*?)\)\s*"
-            r"&&\s*'([^']+)'\s*\|\|\s*'([^']+)'\)\s*\}\}\s*$", job)
-        assert selection, "both matrices must retain distinct compatibility and ordinary-event branches"
-        condition = re.fullmatch(
-            r"\s*github\.event_name\s*==\s*'([^']+)'\s*\|\|\s*"
-            r"github\.event_name\s*==\s*'([^']+)'\s*", selection.group(1))
-        assert condition
-        compatibility_events = set(condition.groups())
-        assert compatibility_events == {"schedule", "workflow_dispatch"}
-        compatibility = json.loads(selection.group(2))
-        ordinary = json.loads(selection.group(3))
+        python_axis = re.search(r"(?m)^        python-version:\s*(\[[^\n]+\])\s*$", job)
+        assert python_axis, f"{name} must pin a static single Python matrix"
+        versions = json.loads(python_axis.group(1))
         worktrunk = re.search(r"(?m)^        worktrunk-version:\s*(\[[^\n]+\])\s*$", job)
         assert worktrunk
         worktrunk_versions = json.loads(worktrunk.group(1))
         shard = re.search(r"(?m)^        shard:\s*(\[[^\n]+\])\s*$", job)
         if name in {"test-shard", "test-early"}:
-            numbers = list(range(1, 13)) if name == "test-shard" else [0]
+            numbers = list(range(1, 16)) if name == "test-shard" else [0]
             assert shard and json.loads(shard.group(1)) == numbers
             partitions = list(map(str, numbers))
         else:
             assert shard is None, "aggregate jobs must represent whole lanes"
             partitions = [""]
-        included = re.search(r"(?m)^        include:\n((?: {10,}[^\n]*\n)+)", job)
-        included_jobs = re.findall(
-            r'(?m)^          - python-version:[ \t]*"([^"]+)"\n'
-            r'            worktrunk-version:[ \t]*"([^"]+)"'
-            r'(?:\n            shard: ([0-3]))?', included.group(1)) if included else []
-        assert included_jobs == []
-        for event in ("push", "pull_request", "schedule", "workflow_dispatch"):
-            versions = compatibility if event in compatibility_events else ordinary
-            actual_jobs = [(version, tool, partition) for version in versions
-                           for tool in worktrunk_versions for partition in partitions] + included_jobs
-            lanes = compatibility_lanes if event in compatibility_events else ordinary_lanes
-            expected_jobs = [(version, tool, partition) for version, tool in lanes for partition in partitions]
-            assert Counter(actual_jobs) == Counter(expected_jobs), (name, event)
+        assert re.search(r"(?m)^        include:\n", job) is None
+        actual_jobs = [(version, tool, partition) for version in versions
+                       for tool in worktrunk_versions for partition in partitions]
+        expected_jobs = [(version, tool, partition) for version, tool in lanes for partition in partitions]
+        assert Counter(actual_jobs) == Counter(expected_jobs), name
         assert "fail-fast: false" in job
-    assert "push:\n    branches: [main]" in workflow
+    header = workflow.split("\njobs:\n", 1)[0]
+    assert "push:" not in header
     assert "pull_request:\n\n" in workflow
+    assert "workflow_dispatch:\n" in workflow
+    assert "schedule:\n" in workflow
     assert "fail-fast: false" in workflow
     assert "timeout-minutes: 150" in workflow
     assert "contents: read" in workflow
@@ -1025,8 +1007,10 @@ def test_v334_normative_specs_require_accessible_visual_evidence():
 
 def test_v31_helper_and_reviewer_surfaces_exist():
     helper = ROOT / "dot_local/bin/executable_dbsctrctl"
+    core = ROOT / "dot_local/share/dotfiles-ai/dbsctrctl_core.py"
     reviewer = ROOT / "private_dot_config/opencode/agents/reviewer-openai.md"
     assert helper.exists()
+    assert core.exists()
     assert reviewer.exists()
     assert "mode: subagent" in reviewer.read_text()
     assert "edit: deny" in reviewer.read_text()
@@ -1036,7 +1020,7 @@ def test_v32_requires_planned_ordered_monotonic_cycles():
     spec = text("docs/specs/dbsctr_v3_lifecycle/README.md")
     dbsctr = text(SKILLS / "dbsctr/SKILL.md")
     discovery = text(SKILLS / "discovery/SKILL.md")
-    helper = text("dot_local/bin/executable_dbsctrctl")
+    helper = text("dot_local/share/dotfiles-ai/dbsctrctl_core.py")
     roadmap = text("docs/specs/dbsctr_v3_lifecycle/ROADMAP.md")
 
     for term in ("Method Revision `3.30`", "applicability plan", "predecessor", "V3.1"):
@@ -1051,7 +1035,7 @@ def test_v32_requires_planned_ordered_monotonic_cycles():
 
 def test_v33_uses_common_worktree_registry_and_delivery_lock():
     spec = text("docs/specs/dbsctr_v3_lifecycle/README.md")
-    helper = text("dot_local/bin/executable_dbsctrctl")
+    helper = text("dot_local/share/dotfiles-ai/dbsctrctl_core.py")
     for term in ("<git-common-dir>/dbsctr/cycles/", "worktrees/<worktree-id>/active", "Delivery Target Lock"):
         assert term in spec
     assert "--git-common-dir" in helper
@@ -1060,7 +1044,7 @@ def test_v33_uses_common_worktree_registry_and_delivery_lock():
 
 def test_v34_automates_isolation_and_safe_cleanup():
     spec = text("docs/specs/dbsctr_v3_lifecycle/README.md")
-    helper = text("dot_local/bin/executable_dbsctrctl")
+    helper = text("dot_local/share/dotfiles-ai/dbsctrctl_core.py")
     dbsctr = text(SKILLS / "dbsctr/SKILL.md")
     for term in ("dbsctrctl begin", "24 hours", "unknown ahead commits"):
         assert term in spec
@@ -1089,7 +1073,7 @@ def test_v36_audit_is_fixed_commit_report_only_and_distinct_from_qa():
 def test_v362_uses_validated_build_begin_authorization_and_method_revision_compatibility():
     spec = text("docs/specs/dbsctr_v3_lifecycle/README.md")
     dbsctr = text(SKILLS / "dbsctr/SKILL.md")
-    helper = text("dot_local/bin/executable_dbsctrctl")
+    helper = text("dot_local/share/dotfiles-ai/dbsctrctl_core.py")
     assert "CURRENT_METHOD_REVISION = \"3.30\"" in helper
     assert '"method_revision": CURRENT_METHOD_REVISION' in helper
     assert not (ROOT / "private_dot_config/opencode/tools/dbsctr.ts").exists()
@@ -1101,7 +1085,7 @@ def test_v362_uses_validated_build_begin_authorization_and_method_revision_compa
 
 def test_v326_inventory_and_batch_cleanup_remain_explicit_and_dvc_efficient():
     spec = text("docs/specs/dbsctr_v3_lifecycle/README.md")
-    helper = text("dot_local/bin/executable_dbsctrctl")
+    helper = text("dot_local/share/dotfiles-ai/dbsctrctl_core.py")
     for term in ("Worktree Inventory", "Cleanup Candidate", "cleanup --completed", "reflink,copy"):
         assert term in spec
     assert 'commands.add_parser("worktree-list")' in helper
@@ -1109,7 +1093,7 @@ def test_v326_inventory_and_batch_cleanup_remain_explicit_and_dvc_efficient():
 
 
 def test_stale_cycle_retirement_is_explicit_and_preserves_dirty_work():
-    helper = (ROOT / "dot_local/bin/executable_dbsctrctl").read_text()
+    helper = (ROOT / "dot_local/share/dotfiles-ai/dbsctrctl_core.py").read_text()
     spec = (ROOT / "docs/specs/dbsctr_v3_lifecycle/STALE_CYCLE_RETIREMENT.md").read_text()
     assert 'commands.add_parser("cycle-retire")' in helper
     assert 'commands.add_parser("cycle-retire-worktree")' in helper
@@ -1120,7 +1104,7 @@ def test_stale_cycle_retirement_is_explicit_and_preserves_dirty_work():
 def test_v324_profiles_explicit_spans_and_keeps_dispatch_primary_mediated():
     spec = text("docs/specs/dbsctr_v3_lifecycle/README.md")
     dbsctr = text(SKILLS / "dbsctr/SKILL.md")
-    helper = text("dot_local/bin/executable_dbsctrctl")
+    helper = text("dot_local/share/dotfiles-ai/dbsctrctl_core.py")
     for term in ("Phase Span", "Execution DAG", "90 days", "partial", "10 percent"):
         assert term in spec
     for term in ("dbsctrctl phase-span", "dbsctrctl execution-dag", "primary", "serial"):
@@ -1170,7 +1154,7 @@ def test_v310_product_intent_and_web_ui_are_conditional_and_accessible():
 
 def test_v37_inspection_is_fixed_commit_bounded_and_read_only():
     spec = text("docs/specs/dbsctr_v3_lifecycle/README.md")
-    helper = text("dot_local/bin/executable_dbsctrctl")
+    helper = text("dot_local/share/dotfiles-ai/dbsctrctl_core.py")
     for term in ("Fixed-Commit Inspection Contract", "`read`, `tree`", "`search`, and", "`object` actions", "dirty overlay"):
         assert term in spec
     assert 'commands.add_parser("inspect")' in helper
@@ -1180,7 +1164,7 @@ def test_v37_inspection_is_fixed_commit_bounded_and_read_only():
 
 def test_v38_retains_secret_safe_evidence_and_conditional_python_reference():
     spec = text("docs/specs/dbsctr_v3_lifecycle/README.md")
-    helper = text("dot_local/bin/executable_dbsctrctl")
+    helper = text("dot_local/share/dotfiles-ai/dbsctrctl_core.py")
     dbsctr = text(SKILLS / "dbsctr/SKILL.md")
     python = text(SKILLS / "dbsctr/references/python.md")
     for term in ("schema version `3`", "record-evidence", "withheld", "no_content", "256 KiB"):

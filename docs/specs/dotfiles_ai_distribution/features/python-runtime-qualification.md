@@ -1,6 +1,8 @@
 # Python runtime ownership and root compatibility qualification
 
-Status: source prepared; exact hosted qualification belongs to the Cycle Record.
+Status: multi-version root CI matrix superseded by
+[`py314-only-fast-ci.md`](py314-only-fast-ci.md) (`PY314-ONLY-CI-001`); monthly
+owner review and isolated-runtime separation remain normative.
 Audit reference: PY-08. Owner: distribution maintainers. Profile:
 [../PROFILE.md](../PROFILE.md). Product Intent:
 [../PRODUCT.md](../PRODUCT.md), journey 12. Risk: elevated because hosted

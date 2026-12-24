@@ -150,7 +150,7 @@ def test_each_dispatch_command_consults_the_launch_decision_before_it_steps(help
     """Read the helper's own structure: a removed or relocated call fails here."""
     import ast
 
-    functions = {node.name: node for node in ast.parse(harness.SCRIPT.read_text()).body
+    functions = {node.name: node for node in ast.parse(harness.CORE_SCRIPT.read_text()).body
                  if isinstance(node, ast.FunctionDef)}
 
     def calls(name):

@@ -1,0 +1,17 @@
+{
+  "profile": "docs/specs/opencode_control_plane/PROFILE.md",
+  "completion": {"schema_version": 1, "contract": "verified_merge"},
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {"applicability": "not_applicable", "reason": "This draft delivers a single managed ESM package manifest in source without a separately versioned release."},
+    "deploy": {"applicability": "not_applicable", "reason": "Host chezmoi apply of the manifest and any live service reload occur only under separate explicit host approval."},
+    "operate": {"applicability": "not_applicable", "reason": "No running OpenCode service is restarted or modified during source delivery."},
+    "maintain_retire": {"applicability": "required"}
+  }
+}

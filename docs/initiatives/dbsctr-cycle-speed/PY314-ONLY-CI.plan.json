@@ -1,0 +1,17 @@
+{
+  "profile": "docs/specs/dotfiles_ai_distribution/PROFILE.md",
+  "completion": {"schema_version": 1, "contract": "verified_merge"},
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {"applicability": "not_applicable", "reason": "This draft delivers repository Python 3.14 and CI source without a separately versioned release."},
+    "deploy": {"applicability": "not_applicable", "reason": "Host rollout and the protected-check switch to test (3.14) occur at explicit operator cutover, not inside source preparation."},
+    "operate": {"applicability": "not_applicable", "reason": "Hosted PR validation runs during review and integration; no resident service is started or restarted."},
+    "maintain_retire": {"applicability": "required"}
+  }
+}

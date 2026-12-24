@@ -1,8 +1,6 @@
 name: test
 
 on:
-  push:
-    branches: [main]
   pull_request:
 
   workflow_dispatch:
@@ -19,7 +17,6 @@ concurrency:
 jobs:
   test-shard:
     name: Pytest (${{ matrix.python-version }}, worker ${{ matrix.shard }})
-    needs: test-early
     runs-on: ubuntu-24.04
     # ponytail: partitions measured 85-87 min on the retired macOS runners
     # (PR #321); Linux hosted runners complete the same collection
@@ -29,9 +26,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["3.12", "3.13", "3.14", "3.15"]' || '["3.14"]') }}
+        python-version: ["3.14"]
         worktrunk-version: ["0.83.0"]
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     steps: &pytest-worker
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -94,18 +91,30 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2.2.0
         with:
           bun-version: 1.4.4
+      - name: Cache verified CI tool archives and sandbox packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ~/.cache/dotfiles-ci-tools
+            ~/.cache/dotfiles-ci-debs
+            ~/.bun/install/global
+          key: ci-tools-ubuntu-24.04-${{ runner.arch }}-chezmoi-2.74.1-wt-${{ matrix.worktrunk-version }}-bun-1.4.4-opencode-1.19.4-v1
       - name: Install pinned chezmoi
         run: |
           set -euo pipefail
           version=2.74.1
           sha256=ae01c66b1a6dbf563667c63fbbd9986b3cfa3c98dd266ddee732f63e8af2e9d1
+          cache_dir="$HOME/.cache/dotfiles-ci-tools"
           install_dir="$RUNNER_TEMP/chezmoi-$version"
-          mkdir -p "$install_dir"
-          curl --fail --location --silent --show-error --retry 3 --proto '=https' --tlsv1.2 \
-            "https://github.com/twpayne/chezmoi/releases/download/v$version/chezmoi_${version}_linux_amd64.tar.gz" \
-            --output "$RUNNER_TEMP/chezmoi.tar.gz"
-          echo "$sha256  $RUNNER_TEMP/chezmoi.tar.gz" | sha256sum --check
-          tar -xzf "$RUNNER_TEMP/chezmoi.tar.gz" -C "$install_dir"
+          archive="$cache_dir/chezmoi_${version}_linux_amd64.tar.gz"
+          mkdir -p "$cache_dir" "$install_dir"
+          if ! { [ -f "$archive" ] && echo "$sha256  $archive" | sha256sum --check >/dev/null 2>&1; }; then
+            curl --fail --location --silent --show-error --retry 3 --proto '=https' --tlsv1.2 \
+              "https://github.com/twpayne/chezmoi/releases/download/v$version/chezmoi_${version}_linux_amd64.tar.gz" \
+              --output "$archive"
+          fi
+          echo "$sha256  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$install_dir"
           "$install_dir/chezmoi" --version | grep -q "chezmoi version v$version"
           echo "$install_dir" >> "$GITHUB_PATH"
       - name: Install qualified Worktrunk
@@ -125,21 +134,39 @@ jobs:
               ;;
             *) echo "Unsupported Worktrunk CI architecture" >&2; exit 1 ;;
           esac
+          cache_dir="$HOME/.cache/dotfiles-ci-tools"
           install_dir="$RUNNER_TEMP/worktrunk-$WORKTRUNK_VERSION"
-          mkdir -p "$install_dir"
-          archive="$install_dir/worktrunk.tar.xz"
-          curl --fail --location --silent --show-error --retry 3 --proto '=https' --tlsv1.2 \
-            "https://github.com/max-sixty/worktrunk/releases/download/v$WORKTRUNK_VERSION/worktrunk-$target.tar.xz" \
-            --output "$archive"
+          mkdir -p "$cache_dir" "$install_dir"
+          archive="$cache_dir/worktrunk-$WORKTRUNK_VERSION-$target.tar.xz"
+          if ! { [ -f "$archive" ] && echo "$sha256  $archive" | sha256sum --check >/dev/null 2>&1; }; then
+            curl --fail --location --silent --show-error --retry 3 --proto '=https' --tlsv1.2 \
+              "https://github.com/max-sixty/worktrunk/releases/download/v$WORKTRUNK_VERSION/worktrunk-$target.tar.xz" \
+              --output "$archive"
+          fi
           echo "$sha256  $archive" | sha256sum --check
           tar -xJf "$archive" -C "$install_dir" --strip-components=1
           test "$("$install_dir/wt" --version)" = "wt v$WORKTRUNK_VERSION"
           echo "$install_dir" >> "$GITHUB_PATH"
-      - run: bun install --global opencode-ai@1.19.4
+      - name: Install pinned OpenCode test fixture
+        run: |
+          set -euo pipefail
+          opencode_bin="$(bun pm bin -g)/opencode"
+          if ! { [ -x "$opencode_bin" ] && "$opencode_bin" --version 2>/dev/null | grep -Fq "1.19.4"; }; then
+            bun install --global opencode-ai@1.19.4
+          fi
       - name: Provision evidence isolation on the test runner
         run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y bubblewrap libseccomp2
+          set -euo pipefail
+          deb_cache="$HOME/.cache/dotfiles-ci-debs"
+          mkdir -p "$deb_cache"
+          if compgen -G "$deb_cache/*.deb" >/dev/null && sudo dpkg -i "$deb_cache"/*.deb; then
+            :
+          else
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y -o Dir::Cache::archives="$deb_cache" \
+              bubblewrap libseccomp2 apparmor-profiles apparmor-utils
+            sudo rm -rf "$deb_cache/lock" "$deb_cache/partial"
+          fi
           /usr/bin/bwrap --version
           probe() {
             /usr/bin/bwrap --unshare-user --disable-userns --unshare-pid \
@@ -148,12 +175,19 @@ jobs:
           }
           if ! probe; then
             # Use Ubuntu's confined profile on this ephemeral runner only.
-            sudo apt-get install --no-install-recommends -y apparmor-profiles apparmor-utils
             profile=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+            if [ ! -f "$profile" ]; then
+              sudo apt-get update
+              sudo apt-get install --no-install-recommends -y apparmor-profiles apparmor-utils
+            fi
             test -f "$profile"
             sudo apparmor_parser --add "$profile"
             probe
           fi
+      - name: Precompile bytecode-cached lifecycle helper
+        run: >-
+          uv run --frozen --python "${{ matrix.python-version }}" --group test
+          python -m py_compile dot_local/share/dotfiles-ai/dbsctrctl_core.py
       - name: Check full-suite partition
         env:
           CI_PYTHON_VERSION: ${{ matrix.python-version }}
@@ -174,7 +208,7 @@ jobs:
           --output ci-results
       - name: Retain partition evidence
         if: ${{ always() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: pytest-${{ matrix.python-version }}-${{ matrix.worktrunk-version }}-${{ matrix.shard }}
           path: ci-results/
@@ -188,7 +222,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["3.12", "3.13", "3.14", "3.15"]' || '["3.14"]') }}
+        python-version: ["3.14"]
         worktrunk-version: ["0.83.0"]
         shard: [0]
     steps: *pytest-worker
@@ -203,7 +237,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["3.12", "3.13", "3.14", "3.15"]' || '["3.14"]') }}
+        python-version: ["3.14"]
         worktrunk-version: ["0.83.0"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -228,7 +262,7 @@ jobs:
           done
       - name: Qualify portable artifact verifier
         run: uv run --frozen --python "${{ matrix.python-version }}" --group test pytest tests/test_ci_shard.py -q
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           pattern: pytest-${{ matrix.python-version }}-${{ matrix.worktrunk-version }}-*
           path: ci-results
@@ -245,21 +279,3 @@ jobs:
           --repository "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA"
           --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
           --workers-result "$CI_WORKERS_RESULT" --output ci-results
-
-  protected-partition:
-    # Preserve the four existing protection contexts during the source cutover.
-    # Each reports success only after all workers and exact coverage reconcile.
-    name: Full suite (3.14, partition ${{ matrix.partition }})
-    needs: test
-    if: ${{ always() }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    strategy:
-      fail-fast: false
-      matrix:
-        partition: [0, 1, 2, 3]
-    steps:
-      - name: Require reconciled suite coverage
-        env:
-          CI_SUITE_RESULT: ${{ needs.test.result }}
-        run: test "$CI_SUITE_RESULT" = success
