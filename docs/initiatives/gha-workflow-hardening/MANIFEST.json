@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "id": "gha-workflow-hardening",
+  "title": "GitHub Actions companion workflow security and concurrency hardening",
+  "state": "ready",
+  "coordinator_repository": "Saltiola7/dotfiles-ai",
+  "contexts": [
+    {
+      "id": "dotfiles_ai_distribution",
+      "repository": "Saltiola7/dotfiles-ai",
+      "status": "ready",
+      "depends_on": []
+    }
+  ],
+  "statements": [
+    {
+      "id": "INT-001",
+      "kind": "requirement",
+      "text": "Harden rhel-remote-user.yml with explicit read-only GITHUB_TOKEN permissions (contents: read), non-cancelling concurrency, a bounded job timeout, persist-credentials: false on checkout, and an immutable SHA-256 digest pin on the UBI 10 container image.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/gha-workflow-hardening/README.md",
+        "docs/specs/dotfiles_ai_distribution/features/gha-workflow-hardening.md"
+      ]
+    },
+    {
+      "id": "INT-002",
+      "kind": "requirement",
+      "text": "Add non-cancelling concurrency groups (cancel-in-progress: false) to remote-opencode-service.yml, dependency-lane-audit.yml and semgrep.yml, plus bounded timeout-minutes and persist-credentials: false on semgrep.yml.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/gha-workflow-hardening/README.md",
+        "docs/specs/dotfiles_ai_distribution/features/gha-workflow-hardening.md"
+      ]
+    },
+    {
+      "id": "INT-003",
+      "kind": "decision",
+      "text": "Keep test.yml and dagger-x86-nightly.yml out of this slice's write set so companion workflow hardening executes and merges independently alongside active Dagger CI parity.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/gha-workflow-hardening/README.md",
+        "docs/specs/dotfiles_ai_distribution/features/gha-workflow-hardening.md"
+      ]
+    }
+  ],
+  "slices": [
+    {
+      "id": "gha-workflow-hardening",
+      "context": "dotfiles_ai_distribution",
+      "state": "ready",
+      "execution_owner": "build",
+      "requirements": ["INT-001", "INT-002", "INT-003"],
+      "depends_on": [],
+      "release_group": "hardening",
+      "artifacts": [
+        "docs/initiatives/gha-workflow-hardening/README.md",
+        "docs/initiatives/gha-workflow-hardening/PLAN.json",
+        "docs/specs/dotfiles_ai_distribution/features/gha-workflow-hardening.md",
+        "docs/specs/dotfiles_ai_distribution/PROFILE.md"
+      ]
+    }
+  ],
+  "release_groups": [
+    {
+      "id": "hardening",
+      "state": "ready",
+      "members": ["gha-workflow-hardening"]
+    }
+  ]
+}
