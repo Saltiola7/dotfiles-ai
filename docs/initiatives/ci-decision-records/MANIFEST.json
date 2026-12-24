@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "id": "ci-decision-records",
+  "title": "Issue #453 three-record immutable execution, equivalence proof and fresh decision engine",
+  "state": "ready",
+  "coordinator_repository": "Saltiola7/dotfiles-ai",
+  "contexts": [
+    {
+      "id": "continuous_validation",
+      "repository": "Saltiola7/dotfiles-ai",
+      "status": "ready",
+      "depends_on": []
+    }
+  ],
+  "statements": [
+    {
+      "id": "INT-001",
+      "kind": "requirement",
+      "text": "Define a pure standard-library versioned wire contract keeping ImmutableExecution, EquivalenceProof and FreshDecision distinct and canonically SHA-256 digested for issue #453 validation reuse.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/ci-decision-records/README.md",
+        "docs/specs/continuous_validation/features/ci-decision-records.md"
+      ]
+    },
+    {
+      "id": "INT-002",
+      "kind": "requirement",
+      "text": "Permit per-check reuse across base movement only with positive equivalence proof of every required input closure, definition digest, platform, tool/image pin and executor trust; unknown equivalence, changed plans, stale attempts, untrusted producers or partial coverage fail closed.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/ci-decision-records/README.md",
+        "docs/specs/continuous_validation/features/ci-decision-records.md"
+      ]
+    },
+    {
+      "id": "INT-003",
+      "kind": "decision",
+      "text": "Deliver ci_decision_records.py and test_ci_decision_records.py as a self-contained pure-stdlib foundation with disjoint file ownership so Wave 1 executes in parallel with Dagger CI parity and prepares Wave 2 publication.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/ci-decision-records/README.md",
+        "docs/specs/continuous_validation/features/ci-decision-records.md"
+      ]
+    }
+  ],
+  "slices": [
+    {
+      "id": "ci-decision-records",
+      "context": "continuous_validation",
+      "state": "ready",
+      "execution_owner": "build",
+      "requirements": ["INT-001", "INT-002", "INT-003"],
+      "depends_on": [],
+      "release_group": "records",
+      "artifacts": [
+        "docs/initiatives/ci-decision-records/README.md",
+        "docs/initiatives/ci-decision-records/PLAN.json",
+        "docs/specs/continuous_validation/features/ci-decision-records.md",
+        "docs/specs/continuous_validation/PROFILE.md"
+      ]
+    }
+  ],
+  "release_groups": [
+    {
+      "id": "records",
+      "state": "ready",
+      "members": ["ci-decision-records"]
+    }
+  ]
+}
