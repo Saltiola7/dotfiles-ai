@@ -70,12 +70,22 @@ on:
       - ".chezmoitemplates/vertex-project.tmpl"
       - ".github/workflows/rhel-remote-user.yml"
 
+permissions:
+  contents: read
+
+concurrency:
+  group: rhel-remote-user-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
 jobs:
   smoke:
     runs-on: ubuntu-latest
-    container: registry.access.redhat.com/ubi10/ubi
+    timeout-minutes: 20
+    container: registry.access.redhat.com/ubi10/ubi:10.1-1779773234@sha256:15f0a6e2b448ac7aa24425c9ab541e6402dc32b782844a285ccaeffb1c938fe1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - run: dnf -y install ca-certificates curl git gzip python3 tar unzip diffutils findutils lsof xz util-linux procps-ng
       # bubblewrap is a host prerequisite; the smoke uses a root-owned stand-in when UBI lacks it.
       - run: dnf -y install bubblewrap || true

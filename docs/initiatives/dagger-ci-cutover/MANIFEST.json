@@ -35,14 +35,14 @@
     {
       "id": "INT-002",
       "kind": "decision",
-      "text": "The primary executor is the workstation VM: native ARM64 Linux, Podman, and UBI 10 pinned by digest through the Dagger lockfile.",
+      "text": "The primary executor is the native ARM64 Linux workstation (VM or bare-metal, including verified disk -> part -> crypt LUKS volumes with 512-byte lsblk START sector accounting), rootless Podman, and UBI 10 pinned by digest through the Dagger lockfile.",
       "disposition": "ready",
       "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/dotfiles_ai_distribution/features/ci-executor-bootstrap.md"]
     },
     {
       "id": "INT-003",
       "kind": "decision",
-      "text": "After cutover GitHub Actions keeps four roles: trigger or report bridge, Semgrep and CodeQL analyzers, hosted Dagger for non-blocking x86 nightly and qualified fallback, and the existing non-blocking reference workflows until owner retirement.",
+      "text": "GitHub Actions retains the required test (3.14) check as the independent verifier, trigger and report bridges, Semgrep and CodeQL, hosted fallback, non-blocking x86 nightly and cold comparison runs.",
       "disposition": "ready",
       "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/dbsctr_v3_lifecycle/features/dagger-ci-cutover.md"]
     },
@@ -119,7 +119,7 @@
     {
       "id": "INT-014",
       "kind": "decision",
-      "text": "Existing required hosted checks govern during the advisory pilot. After the owner cutover they remain a non-blocking reference and rollback path until explicit owner retirement. Record a like-for-like performance comparison before retirement.",
+      "text": "Keep the required GitHub Actions context test (3.14) and its producer throughout. After parity, matched comparison, whole-wave and selective reuse qualification, rollback rehearsal and approval, that thin-wrapper gate verifies immutable execution evidence and runs uncovered obligations or fails closed, with an instant cold-hosted rollback toggle.",
       "disposition": "ready",
       "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md"]
     },
@@ -140,7 +140,7 @@
     {
       "id": "INT-017",
       "kind": "decision",
-      "text": "This Initiative supersedes, at the cutover slice, \"GitHub Actions is authoritative; Dagger is an advisory default-off shadow\" for test execution and the hosted-runner requirement of linux-ci-cutover INT-001.",
+      "text": "The approved cutover changes where qualified tests execute under linux-ci-cutover INT-001. Preserve hosted enforcement, independently required hosted work and a cold execution path. No protection edit is in scope.",
       "disposition": "ready",
       "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/dbsctr_v3_lifecycle/features/dagger-ci-cutover.md"]
     },
@@ -175,7 +175,7 @@
     {
       "id": "INT-022",
       "kind": "risk",
-      "text": "Development and CI contend for the same VM. Mitigation: an admission budget with interactive work first, and INT-013.",
+      "text": "Development and CI contend for the same workstation. Prioritize interactive work at admission and apply systemd user-slice cgroup fairness (CPUWeight, IOWeight, MemoryHigh, MemoryMax) to the dedicated CI user so concurrent Dagger lanes utilize multi-core capacity without OOM or interactive lag. Require complete allocated-byte accounting, bounded peak growth, a 16 GiB engine GC target, 25 GiB total managed budget and 8 GiB free floor on persistent storage (/var/tmp and CI home with TMPDIR=/var/tmp), a separate 512 MiB free floor on XDG_RUNTIME_DIR tmpfs (with growth sampling) and on /tmp when RAM-backed tmpfs, and one expensive execution at a time.",
       "disposition": "ready",
       "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md"]
     },
@@ -189,7 +189,7 @@
     {
       "id": "INT-024",
       "kind": "constraint",
-      "text": "Before cutover the owner reconfirms the live required contexts, producer bindings and strict native protections. The observed five GitHub Actions contexts are the rollback baseline, subject to that review.",
+      "text": "Verify unchanged required contexts, producer bindings, strict base, administrator enforcement and native guards before, during and after cutover and rollback. Drift blocks the transition.",
       "disposition": "ready",
       "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/dbsctr_v3_lifecycle/features/dagger-ci-cutover.md"]
     },
@@ -217,14 +217,14 @@
     {
       "id": "INT-028",
       "kind": "decision",
-      "text": "Expand affected coverage in the existing repository ownership map using dependency evidence and same-snapshot full-suite comparisons. Unknown inputs, missing dependency coverage or selection misses require broad validation.",
+      "text": "Expand affected coverage in the repository ownership map across documentation governance, portable skills, Dagger/CI tooling, OpenCode, Codex, integration coordinator and workstation distribution using reverse-dependency evidence and same-snapshot full-suite comparisons so docs-only and focused domain commits run targeted checks in seconds while ALWAYS_BROAD paths, unknown inputs or selection misses fall back to broad validation.",
       "disposition": "ready",
       "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md"]
     },
     {
       "id": "INT-029",
       "kind": "requirement",
-      "text": "Optimize toward publication-only PRs when all obligations qualify. Measure commit feedback, PR latency, execution, reuse, invalidation reasons, fallback, selection misses, cache and resource pressure. Keep raw measurements private and report sanitized aggregates with denominators and unavailable inputs.",
+      "text": "Optimize toward publication-only PRs when all obligations qualify. Retire hosted shadow-workflow telemetry and measure Dagger execution, reuse, invalidation reasons, fallback, selection misses, cache, resource pressure and cycle-performance baselines. Keep raw measurements private and report sanitized aggregates with denominators and unavailable inputs.",
       "disposition": "ready",
       "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md"]
     },
@@ -245,7 +245,7 @@
     {
       "id": "INT-032",
       "kind": "requirement",
-      "text": "Reconcile the full workflow inventory, including runtime matrices, isolation and publication checks, affected comparison, RHEL and real systemd smokes and advisory dependency audit. Preserve each trigger, coverage and authority or record its explicit supersession before cutover.",
+      "text": "Mirror the latest hosted CI inventory in Dagger on single CPython 3.14 (#524/#525): 8 method-split LPT partitions (shard-0..7) running concurrently across disjoint scratch cache volumes with fail-fast sibling cancellation and precompiled workspace bytecode (leaving PYTHONPYCACHEPREFIX unset for generation import-environment isolation), contracts, dependency-audit and rhel-smoke (linux/amd64 UBI 10). Record the evidenced rootless-vs-privileged systemd PID-1 and systemd-creds boundary retaining remote-opencode-service.yml on hosted x86 Actions alongside Semgrep, CodeQL, dagger-x86-nightly.yml and coordinator triggers, and harden hosted workflow permissions, concurrency, timeouts and image digests.",
       "disposition": "ready",
       "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md"]
     },
@@ -261,6 +261,13 @@
       "kind": "decision",
       "text": "A staged source carries no Git metadata, and the snapshot manifest is the record of what is committed. Tests ask it through one shared inventory, pass an explicit root where the production caller does, and a test that needs repository history skips in the staged lane as a named census gap until the owner decides otherwise.",
       "disposition": "ready",
+      "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md"]
+    },
+    {
+      "id": "INT-035",
+      "kind": "decision",
+      "text": "Keep Parity and initial Cutover on the local ARM64 workstation executor plus hosted x86 Actions workflows; defer scale-to-zero remote GKE Dagger engine offload (target_routing.py remote-gke) to a separate post-cutover follow-on.",
+      "disposition": "deferred",
       "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md"]
     }
   ],
@@ -282,7 +289,7 @@
     {
       "id": "dagger-ci-foundation",
       "context": "continuous_validation",
-      "state": "ready",
+      "state": "delivered",
       "execution_owner": "build",
       "requirements": ["INT-001", "INT-008", "INT-019", "INT-020", "INT-022", "INT-025", "INT-032", "INT-033", "INT-034"],
       "depends_on": ["ci-executor-bootstrap"],
@@ -307,15 +314,26 @@
     {
       "id": "dagger-ci-parity",
       "context": "continuous_validation",
-      "state": "discovering",
+      "state": "ready",
       "execution_owner": "build",
       "requirements": ["INT-004", "INT-006", "INT-007", "INT-013", "INT-014", "INT-022", "INT-028", "INT-029", "INT-031", "INT-032", "INT-033"],
       "depends_on": ["dagger-ci-foundation"],
       "release_group": "cutover",
       "artifacts": [
         "docs/initiatives/dagger-ci-cutover/README.md",
-        "docs/specs/continuous_validation/features/dagger-ci-cutover.md"
-      ]
+        "docs/initiatives/dagger-ci-cutover/PARITY.plan.json",
+        "docs/specs/continuous_validation/features/dagger-ci-cutover.md",
+        "docs/specs/continuous_validation/PROFILE.md"
+      ],
+      "deferred_documents": {
+        "schema_version": 1,
+        "documents": [
+          {"path": "docs/initiatives/continuous-validation-shadow/README.md", "owner": "dagger-ci-cutover"},
+          {"path": "docs/initiatives/dbsctr-delivery-lifecycle/INTEGRATION-COORDINATOR.md", "owner": "dagger-ci-status-consumption"},
+          {"path": "docs/initiatives/linux-ci-cutover/README.md", "owner": "dagger-ci-cutover"},
+          {"path": "docs/specs/dbsctr_v3_lifecycle/features/dagger-ci-cutover.md", "owner": "dagger-ci-status-consumption"}
+        ]
+      }
     },
     {
       "id": "dagger-ci-publication",

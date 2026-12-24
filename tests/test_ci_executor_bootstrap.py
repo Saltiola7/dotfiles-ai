@@ -1461,3 +1461,51 @@ def test_clean_isolated_chezmoi_render_runs_installed_command_without_checkout(t
     assert report["pins"]["sdk_pyproject_sha256"] == hashlib.sha256(installed_pyproject.read_bytes()).hexdigest()
     assert report["pins"]["sdk_lock_sha256"] == hashlib.sha256(installed_lock.read_bytes()).hexdigest()
     assert sorted(p.relative_to(dest).as_posix() for p in dest.rglob("*")) == before
+
+
+def test_disk_step_accepts_verified_luks_crypt_volume_with_4k_sectors(tmp_path, monkeypatch, capsys):
+    module = load()
+    host = ready_host(module, monkeypatch, tmp_path, free=90 * GIB, disk=465 * GIB)
+
+    def luks_tree(vol_size: int, fs_size: int) -> str:
+        # Apple Silicon 4K-sector NVMe: lsblk START is in 512-byte sectors and an APFS stub follows p6.
+        return json.dumps({"blockdevices": [{
+            "name": "nvme0n1", "path": "/dev/nvme0n1", "type": "disk",
+            "size": 500277792768, "start": None, "log-sec": 4096, "pttype": "gpt",
+            "partn": None, "pkname": None, "fstype": None, "uuid": None, "partuuid": None, "fssize": None,
+            "children": [
+                {
+                    "name": "nvme0n1p6", "path": "/dev/nvme0n1p6", "type": "part",
+                    "size": vol_size + (16 << 20), "start": 441931992, "log-sec": 4096,
+                    "pttype": "gpt", "partn": 6, "pkname": "nvme0n1", "fstype": "crypto_LUKS",
+                    "uuid": "afeaff5b-15d6-4364-be96-29d8598250e1", "partuuid": PART_UUID, "fssize": None,
+                    "children": [{
+                        "name": "root", "path": "/dev/mapper/root", "type": "crypt",
+                        "size": vol_size, "start": None, "log-sec": 4096,
+                        "pttype": None, "partn": None, "pkname": "nvme0n1p6", "fstype": "btrfs",
+                        "uuid": FS_UUID, "partuuid": None, "fssize": fs_size,
+                    }],
+                },
+                {
+                    "name": "nvme0n1p7", "path": "/dev/nvme0n1p7", "type": "part",
+                    "size": 5368664064, "start": 966619352, "log-sec": 4096,
+                    "pttype": "gpt", "partn": 7, "pkname": "nvme0n1", "fstype": "apfs",
+                    "uuid": "40567da7-3b61-416b-a25a-d28667a62b3a",
+                    "partuuid": "47627403-fbdf-4861-a5e6-d83680412588", "fssize": None,
+                },
+            ],
+        }]})
+
+    # Sized >= 190 GiB, filesystem fills LUKS volume, >= 40 GiB free -> done without raw parted commands.
+    host.fs_total = 250 * GIB
+    host.answer_layout("/dev/mapper/root[/@home]", luks_tree(250 * GIB, 250 * GIB))
+    assert module.main([]) == 0
+    step = outcome(capsys)["root_steps"][2]
+    assert step["done"] is True and step["commands"] == []
+
+    # Undersized encrypted volume fails closed without unsafe parted commands.
+    host.fs_total = 150 * GIB
+    host.answer_layout("/dev/mapper/root[/@home]", luks_tree(150 * GIB, 150 * GIB))
+    assert module.main([]) == 0
+    step = outcome(capsys)["root_steps"][2]
+    assert step["done"] is False and step["commands"] == [] and step["note"] == "grow_encrypted_volume_first"

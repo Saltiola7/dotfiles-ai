@@ -29,22 +29,181 @@ INSTRUCTIONS = [
 PORTABLE = ["uv", "run", "--frozen", "--no-sync", "pytest", "tests/test_continuous_validation.py", "tests/test_continuous_validation_feedback.py", "tests/test_continuous_validation_dagger.py", "tests/test_continuous_validation_identity.py", "tests/test_continuous_validation_activation.py", "tests/test_dotfiles_validation_adapter.py", "-q"]
 ADAPTER_TESTS = [*UV, "pytest", "tests/test_continuous_validation_dotfiles_adapter.py", "tests/test_dotfiles_validation_adapter.py", "-q"]
 LIFECYCLE_TESTS = [*UV, "pytest", "tests/test_dbsctrctl.py", "tests/test_evidence_reuse.py", "-q"]
-TRIGGERS = ("edit", "affected", "checkpoint", "manual")
+DOCS_TESTS = [
+    *UV, "pytest",
+    "tests/test_ci_executor_bootstrap.py",
+    "tests/test_dagger_ci_module.py",
+    "tests/test_dbsctr_knowledge_store.py",
+    "tests/test_dbsctr_lifecycle.py",
+    "tests/test_dependency_maintenance.py",
+    "tests/test_forgejo_consumer_initiative.py",
+    "tests/test_handoff_relay.py",
+    "tests/test_herdr_launchagent.py",
+    "tests/test_initiative_github_credentials.py",
+    "tests/test_native_helper_delegation.py",
+    "tests/test_opencode_control_plane.py",
+    "tests/test_portable_distribution.py",
+    "tests/test_remote_agent_hold.py",
+    "tests/test_remote_opencode_service.py",
+    "tests/test_remote_profile_spec.py",
+    "tests/test_remote_workflow_policy.py",
+    "-q",
+]
+SKILLS_TESTS = [
+    *UV, "pytest",
+    "tests/test_skill_discovery.py",
+    "tests/test_skill_router_eval.py",
+    "tests/test_asvs_review.py",
+    "tests/test_security_skills.py",
+    "tests/test_writing_skills.py",
+    "tests/test_platform_specialists.py",
+    "tests/test_jfrog_specialists.py",
+    "tests/test_python_specialists.py",
+    "tests/test_python_stack_specialists.py",
+    "tests/test_python_data_specialists.py",
+    "tests/test_python_architecture.py",
+    "tests/test_python_audit.py",
+    "tests/test_python_advanced_methods.py",
+    "tests/test_python_performance.py",
+    "tests/test_global_agent_instructions.py",
+    "tests/test_dbsctr_lifecycle.py",
+    "tests/test_opencode_control_plane.py",
+    "tests/test_opencode_v2_control_plane.py",
+    "tests/test_native_helper_delegation.py",
+    "tests/test_handoff_relay.py",
+    "tests/test_integration_guidance.py",
+    "tests/test_portable_distribution.py::test_public_tree_has_no_maintainer_identifiers",
+    "-q",
+]
+DAGGER_CI_TESTS = [
+    *UV, "pytest",
+    "tests/test_dagger_ci_module.py",
+    "tests/test_ci_shard.py",
+    "tests/test_ci_executor_bootstrap.py",
+    "tests/test_ci_executor_run.py",
+    "tests/test_dependency_maintenance.py",
+    "-q",
+]
+OPENCODE_TESTS = [
+    *UV, "pytest",
+    "tests/test_opencode_control_plane.py",
+    "tests/test_opencode_distribution.py",
+    "tests/test_opencode_history_migrate.py",
+    "tests/test_opencode_maintenance.py",
+    "tests/test_opencode_maintenance_observer.py",
+    "tests/test_opencode_review_proof.py",
+    "tests/test_opencode_runtime_adapter.py",
+    "tests/test_opencode_service_qualification.py",
+    "tests/test_opencode_tab_bar.py",
+    "tests/test_opencode_upgrade.py",
+    "tests/test_opencode_v2_authority.py",
+    "tests/test_opencode_v2_control_plane.py",
+    "tests/test_opencode_v2_distribution.py",
+    "tests/test_opencode_v2_probe.py",
+    "tests/test_opencode_vertex.py",
+    "tests/test_opencode_vertex_native.py",
+    "tests/test_remote_opencode_service.py",
+    "tests/test_remote_idle_hold_plugin.py",
+    "tests/test_handoff_relay.py",
+    "tests/test_session_relay.py",
+    "tests/test_relay_view.py",
+    "-q",
+]
+CODEX_TESTS = [
+    *UV, "pytest",
+    "tests/test_codex_control_plane.py",
+    "tests/test_codex_distribution.py",
+    "tests/test_codex_runtime_state.py",
+    "tests/test_headless_codex.py",
+    "tests/test_native_codex_sandbox.py",
+    "-q",
+]
+COORDINATOR_TESTS = [
+    *UV, "pytest",
+    "tests/test_integration_alignment.py",
+    "tests/test_integration_cli.py",
+    "tests/test_integration_client.py",
+    "tests/test_integration_controller.py",
+    "tests/test_integration_coordinator.py",
+    "tests/test_integration_forgejo.py",
+    "tests/test_integration_forgejo_ci.py",
+    "tests/test_integration_forgejo_merge.py",
+    "tests/test_integration_github.py",
+    "tests/test_integration_gitproof.py",
+    "tests/test_integration_guidance.py",
+    "tests/test_integration_initiative_authority.py",
+    "tests/test_integration_initiative_controller.py",
+    "tests/test_integration_initiative_opencode.py",
+    "tests/test_integration_lifecycle.py",
+    "tests/test_integration_operator.py",
+    "tests/test_integration_policy.py",
+    "tests/test_integration_revocation.py",
+    "tests/test_integration_runtime.py",
+    "tests/test_integration_workflow.py",
+    "tests/test_forgejo_broker_protocol.py",
+    "tests/test_forgejo_ci_producer.py",
+    "tests/test_forgejo_consumer_initiative.py",
+    "tests/test_forgejo_consumer_service.py",
+    "tests/test_forgejo_controller_consumer.py",
+    "tests/test_forgejo_discovery_approval_reuse.py",
+    "tests/test_forgejo_installation_profile.py",
+    "tests/test_forgejo_provider.py",
+    "-q",
+]
+DISTRIBUTION_TESTS = [
+    *UV, "pytest",
+    "tests/test_portable_distribution.py",
+    "tests/test_rhel_target.py",
+    "tests/test_remote_agent_hold.py",
+    "tests/test_remote_agent_watchdog.py",
+    "tests/test_remote_mise.py",
+    "tests/test_remote_personalisation.py",
+    "tests/test_remote_profile_spec.py",
+    "tests/test_remote_user_environment.py",
+    "tests/test_remote_workflow_policy.py",
+    "tests/test_remote_worktree_activation.py",
+    "tests/test_linux_workstation.py",
+    "tests/test_omarchy_try_distribution.py",
+    "tests/test_herdr_launchagent.py",
+    "tests/test_managed_dvc.py",
+    "tests/test_pm_kernel.py",
+    "tests/test_pm_kernel_policies.py",
+    "tests/test_dbsctr_knowledge_store.py",
+    "tests/test_tracker_distribution.py",
+    "tests/test_cline_distribution.py",
+    "tests/test_prefect_mcp_clients.py",
+    "tests/test_prefect_mcp_distribution.py",
+    "tests/test_prefect_mcp_runtime.py",
+    "tests/test_prefect_mcp_server.py",
+    "tests/test_jfrog_cli.py",
+    "tests/test_jfrog_project_cache.py",
+    "tests/test_blackarch_toolchain.py",
+    "tests/test_atlassian_mcp.py",
+    "tests/test_agent_worktree.py",
+    "tests/test_swarm_home.py",
+    "tests/test_inference_cost_report.py",
+    "tests/test_synthetic_jira_reported_shape.py",
+    "-q",
+]
+TRIGGERS = ("edit", "affected", "checkpoint", "manual", "commit")
 BASES = ("affected", "broad", "full")
 OWNERSHIP = "validation-ownership.json"
-OWNERSHIP_DIGEST = "8caed1ca91f47ecaf79241d79f6998d0e33a4c8100d919b2d23957ab7d1d6ea4"
+OWNERSHIP_DIGEST = "3f827ec2f0f5a8b7fb5b4132b4ad4bf4a05e5a0ae9bdb64069b4ed1c4523efa7"
 OWNERSHIP_FIELDS = {"schema_version", "components", "dependencies", "broad_check_ids"}
 # Changed paths that select the broad set even when a later table maps them.
 ALWAYS_BROAD = (".github/workflows/**", ".github/actions/**", "uv.lock", "pyproject.toml",
+                ".chezmoidata.toml", ".chezmoiignore", ".chezmoiremove",
                 "private_dot_config/dotfiles-ai/continuous_validation/dagger_runtime/pyproject.toml",
                 "private_dot_config/dotfiles-ai/continuous_validation/dagger_runtime/uv.lock",
-                "tests/ci_shard.py", "tests/fixtures/**", "tests/benchmarks/**")
+                "tests/ci_shard.py", "tests/conftest.py", "tests/fixtures/**", "tests/benchmarks/**")
 MAX_PATHS = 16384
 
 
 def _identity_module():
     source = Path(__file__).resolve().parents[1] / "private_dot_config/dotfiles-ai/continuous_validation/test_identity.py"
     spec = importlib.util.spec_from_file_location("dotfiles_test_identity", source)
+    if spec is None or spec.loader is None:
+        raise ValueError("test identity module unavailable")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -136,6 +295,13 @@ def describe(config=None):
         ("dotfiles.instructions", "cheap", "native", native, 180, {"argv": INSTRUCTIONS}),
         ("dotfiles.adapter", "cheap", "native", native, 600, {"argv": ADAPTER_TESTS}),
         ("dotfiles.lifecycle", "cheap", "native", native, 600, {"argv": LIFECYCLE_TESTS}),
+        ("dotfiles.docs", "cheap", "native", native, 180, {"argv": DOCS_TESTS}),
+        ("dotfiles.skills", "cheap", "native", native, 300, {"argv": SKILLS_TESTS}),
+        ("dotfiles.dagger_ci", "cheap", "native", native, 300, {"argv": DAGGER_CI_TESTS}),
+        ("dotfiles.opencode", "cheap", "native", native, 600, {"argv": OPENCODE_TESTS}),
+        ("dotfiles.codex", "cheap", "native", native, 300, {"argv": CODEX_TESTS}),
+        ("dotfiles.coordinator", "cheap", "native", native, 600, {"argv": COORDINATOR_TESTS}),
+        ("dotfiles.distribution", "cheap", "native", native, 600, {"argv": DISTRIBUTION_TESTS}),
         ("dotfiles.full", "expensive", "native", native, 2700, {"argv": [*UV, "pytest", "--maxfail=1"]}),
         ("dotfiles.portable", "expensive", "dagger", _lane(pins.get("python_version", "3.14"), config), 600, {"argv": PORTABLE}),
     ]
@@ -310,9 +476,11 @@ def _run(argv, root, log_path, timeout):
         process = subprocess.Popen(argv, cwd=root, env=_environment(), stdin=subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         selector = selectors.DefaultSelector()
-        selector.register(process.stdout, selectors.EVENT_READ)
         deadline, size, ended = time.monotonic() + timeout, 0, None
         try:
+            if process.stdout is None:
+                raise ValueError("check output unavailable")
+            selector.register(process.stdout, selectors.EVENT_READ)
             while selector.get_map():
                 if time.monotonic() >= deadline:
                     process.kill()
@@ -322,7 +490,7 @@ def _run(argv, root, log_path, timeout):
                     if time.monotonic() - ended > 1:
                         return None, "descendant_output_unclosed"
                 for key, _ in selector.select(0.1):
-                    block = os.read(key.fileobj.fileno(), 8192)
+                    block = os.read(key.fd, 8192)
                     if not block:
                         selector.unregister(key.fileobj)
                         continue
@@ -338,7 +506,8 @@ def _run(argv, root, log_path, timeout):
             if process.poll() is None:
                 process.kill()
             process.wait(timeout=5)
-            process.stdout.close()
+            if process.stdout is not None:
+                process.stdout.close()
 
 
 def _syntax(root):
@@ -494,8 +663,10 @@ def _budgeted_native(check, root, log_path, deadline):
         except ProcessLookupError:
             pass
         finally:
-            process.stdin.close()
-            process.stdout.close()
+            if process.stdin is not None:
+                process.stdin.close()
+            if process.stdout is not None:
+                process.stdout.close()
             process.wait(timeout=5)
     if process.returncode:
         raise subprocess.CalledProcessError(process.returncode, process.args)
@@ -625,21 +796,29 @@ def main(argv=None):
     if argv and argv[0] in {"plan", "run"}:
         return _command(argv)
     try:
-        if len(argv) != 2 or argv[1] not in {"describe", "select", "execute"}:
+        if len(argv) != 1 or argv[0] not in {"describe", "select", "execute"}:
             raise ValueError("action required")
         raw = sys.stdin.buffer.read(LIMIT + 1)
         if len(raw) > LIMIT:
             raise ValueError("input limit")
         request = json.loads(raw)
-        if argv[1] == "describe":
-            if not isinstance(request, dict) or set(request) - {"schema_version", "config"} or request.get("schema_version") != 1:
+        if (not isinstance(request, dict) or type(request.get("schema_version")) is not int
+                or request["schema_version"] != 1 or not isinstance(request.get("config", {}), dict)):
+            raise ValueError("invalid request")
+        if argv[0] == "describe":
+            if set(request) - {"schema_version", "config"}:
                 raise ValueError("invalid describe request")
             value = describe(request.get("config", {}))
+        elif argv[0] == "select":
+            value = select(request)
         else:
-            value = globals()[argv[1]](request)
+            check = request.get("check")
+            if not isinstance(check, dict) or not isinstance(check.get("id"), str):
+                raise ValueError("invalid execute request")
+            value = execute(request)
         print(json.dumps(value, sort_keys=True))
         return 0
-    except (ValueError, OSError, TypeError):
+    except (ValueError, OSError, TypeError, RecursionError):
         print(json.dumps({"schema_version": 1, "error": "adapter_protocol_invalid"}))
         return 2
 

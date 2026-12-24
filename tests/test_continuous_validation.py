@@ -337,6 +337,439 @@ def test_budget_serializes_expensive_checks_across_processes(tmp_path):
     assert [event[0] for event in sorted(events, key=lambda item: item[2])] == ['start', 'end', 'start', 'end']
 
 
+@pytest.mark.parametrize("trigger,interactive", [
+    ("manual", True), ("affected", True), ("checkpoint", True), ("edit", False), ("commit", False),
+])
+def test_admission_priority_comes_from_request_kind(configured, monkeypatch, trigger, interactive):
+    from contextlib import contextmanager
+
+    path, value = configured
+    private_json(path, {**value, "adapter_config": {"interactive": not interactive}})
+    payload = {**request(path, trigger), "request_id": "interactive-" + uuid.uuid4().hex}
+    with pytest.raises(runner.ValidationError, match="invalid_schema"):
+        runner.run_request({**payload, "interactive": True})
+    original = runner.Budget.slot
+    admitted = []
+
+    @contextmanager
+    def observe(budget, kind, *args, **kwargs):
+        with original(budget, kind, *args, **kwargs) as waited:
+            entry, = runner.read_private(budget.index)["entries"]
+            assert set(entry) == {"token", "class", "target", "state", "created"}
+            assert entry["state"] == "running" and entry["target"] == "local"
+            admitted.append((kind, entry["token"].startswith("interactive-")))
+            yield waited
+
+    monkeypatch.setattr(runner.Budget, "slot", observe)
+    result = runner.run_request(payload)
+    assert result["status"] == ("pending" if trigger == "edit" else "passed")
+    kinds = ["cheap", "cheap"] + ([] if trigger == "edit" else ["expensive"])
+    assert admitted == [(kind, interactive) for kind in kinds]  # preparation and every selected check
+
+
+@pytest.mark.parametrize("background", ["cheap", "expensive"])
+def test_admission_priority_only_reorders_waiters(tmp_path, background):
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    root = tmp_path / "shared"
+    owner = runner.Budget(root, 1, 1)
+    order = []
+
+    def work(label, kind, interactive):
+        budget = runner.Budget(root, 2, 1, target=label, interactive=interactive)
+        with budget.slot(kind, timeout=10):
+            entries = runner.read_private(budget.index)["entries"]
+            assert [row["target"] for row in entries if row["state"] == "running"] == [label]
+            order.append(label)
+
+    # Register in a known order while the sole running lease remains charged.
+    with ThreadPoolExecutor(3) as pool:
+        with owner.slot("expensive"):
+            holder, = runner.read_private(owner.index)["entries"]
+            futures = []
+            for label, kind in [("ci", background), ("first", "expensive"), ("second", "expensive")]:
+                future = pool.submit(work, label, kind, label != "ci")
+                futures.append(future)
+                deadline = time.monotonic() + 5
+                while not any(item["target"] == label and item["state"] == "queued"
+                              for item in runner.read_private(owner.index)["entries"]):
+                    if future.done():
+                        future.result()
+                        pytest.fail("waiter displaced an admitted owner")
+                    assert time.monotonic() < deadline
+                    time.sleep(0.01)
+                assert runner.read_private(owner.index)["entries"][0] == holder and order == []
+        for future in futures:
+            future.result(timeout=12)
+    assert order == ["first", "second", "ci"]
+    assert runner.read_private(owner.index)["entries"] == [] and not list(root.glob("*.lease"))
+
+
+def test_admission_priority_respects_charged_slots_and_pressure(tmp_path):
+    root = tmp_path / "shared"
+    owner = runner.Budget(root, 2, 2)
+    foreground = runner.Budget(root, 2, 2, interactive=True)
+    limits = {"max_running": 2, "max_expensive": 2}
+    private_json(owner.index, {"schema_version": 2, "entries": [], "limits": limits})
+    with owner.slot("expensive"):
+        with pytest.raises(runner.Deferred, match="admission_deferred"):
+            with foreground.slot("expensive", timeout=0.2):
+                pytest.fail("priority cannot open a second expensive slot")
+        with foreground.slot("cheap"):
+            assert len(runner.read_private(owner.index)["entries"]) == 2
+    with pytest.raises(runner.Deferred, match="admission_deferred"):
+        with foreground.slot("expensive", timeout=0.2, pressure=lambda: True):
+            pytest.fail("interactive work must respect pressure")
+    with pytest.raises(runner.Interrupted, match="superseded"):
+        with foreground.slot("cheap", cancel=lambda: True):
+            pytest.fail("canceled waiter admitted")
+    assert runner.read_private(owner.index) == {"schema_version": 2, "entries": [], "limits": limits}
+    assert not list(root.glob("*.lease"))
+
+
+def test_admission_priority_preserves_cheap_preference_and_aging(tmp_path):
+    budget = runner.Budget(tmp_path / "shared")
+    queued = {"state": "queued", "class": "expensive", "target": "local"}
+    old = dict(queued, token=uuid.uuid4().hex, created=0)
+    checkpoint = dict(queued, token="interactive-" + uuid.uuid4().hex, created=10)
+    quick = {**checkpoint, "class": "cheap", "token": "interactive-" + uuid.uuid4().hex, "created": 11}
+    value = {"schema_version": 2, "entries": [old, checkpoint, quick],
+             "limits": {"max_running": 2, "max_expensive": 1}}
+    assert budget._next_waiter(value, 12) == quick
+    assert budget._next_waiter(value, 16) == checkpoint
+    old["state"] = "running"
+    assert budget._next_waiter(value, 16) == quick
+
+
+def test_admission_priority_pressure_does_not_block_cheap_work(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    root = tmp_path / "shared"
+    owner = runner.Budget(root, 2, 1)
+    interactive = runner.Budget(root, 2, 1, interactive=True)
+    elapsed = 0
+
+    def advance(_):
+        nonlocal elapsed
+        elapsed += 1
+        entries = runner.read_private(owner.index)["entries"]
+        if elapsed == 1:
+            assert [item["state"] for item in entries] == ["running", "queued"]
+        elif elapsed == 2:
+            assert [item["state"] for item in entries] == ["running"]
+            with owner.slot("cheap", timeout=1):
+                assert len(runner.read_private(owner.index)["entries"]) == 2
+
+    monkeypatch.setattr(runner, "time", SimpleNamespace(monotonic=lambda: elapsed, sleep=advance))
+    with owner.slot("expensive"):
+        with pytest.raises(runner.Deferred, match="admission_deferred"):
+            with interactive.slot("expensive", timeout=2, pressure=lambda: elapsed == 1):
+                pytest.fail("another expensive lease is still charged")
+        assert elapsed == 3 and len(runner.read_private(owner.index)["entries"]) == 1
+    assert runner.read_private(owner.index)["entries"] == [] and not list(root.glob("*.lease"))
+
+
+def test_admission_priority_cannot_discard_uncertain_work(tmp_path):
+    root = tmp_path / "shared"
+    foreground = runner.Budget(root, interactive=True)
+    with pytest.raises(runner.UncertainTermination):
+        with foreground.slot("expensive"):
+            raise runner.UncertainTermination("unsettled")
+    unknown, = runner.read_private(foreground.index)["entries"]
+    assert unknown["state"] == "unknown" and (root / (unknown["token"] + ".lease")).exists()
+    with pytest.raises(runner.ValidationError, match="admission_completion_unknown"):
+        with foreground.slot("cheap"):
+            pytest.fail("unresolved local execution")
+    other = runner.Budget(root, target="other", interactive=True)
+    with pytest.raises(runner.Deferred, match="admission_deferred"):
+        with other.slot("expensive", timeout=0.2):
+            pytest.fail("other target must still charge the unknown execution")
+    with other.slot("cheap"):
+        assert runner.read_private(other.index)["entries"][0] == unknown
+    assert runner.read_private(other.index)["entries"] == [unknown]
+
+
+def test_admission_priority_at_inventory_bound_preserves_index(tmp_path):
+    budget = runner.Budget(tmp_path / "shared", interactive=True)
+    entries = [{"token": f"retained-{i}", "class": "cheap", "state": "unknown",
+                "target": "other", "created": i} for i in range(256)]
+    private_json(budget.index, {"schema_version": 2, "entries": entries,
+                                "limits": {"max_running": 2, "max_expensive": 1}})
+    before = budget.index.read_bytes()
+    with pytest.raises(runner.Deferred, match="admission_deferred"):
+        with budget.slot("cheap", timeout=0.2):
+            pytest.fail("full inventory admitted a waiter")
+    assert budget.index.read_bytes() == before and not list(budget.root.glob("*.lease"))
+
+
+def test_admission_priority_rejects_duplicate_lease_without_cleanup(tmp_path):
+    budget = runner.Budget(tmp_path / "shared", interactive=True)
+    item = {"token": "interactive-" + uuid.uuid4().hex, "class": "cheap", "target": "other",
+            "state": "unknown", "created": 1}
+    private_json(budget.index, {"schema_version": 2, "entries": [item, item],
+                                "limits": {"max_running": 3, "max_expensive": 1}})
+    before = budget.index.read_bytes()
+    with pytest.raises(runner.ValidationError, match="admission_inventory_invalid"):
+        with budget.slot("cheap"):
+            pytest.fail("ambiguous token admitted")
+    assert budget.index.read_bytes() == before and not list(budget.root.glob("*.lease"))
+
+
+def test_admission_priority_uncertain_write_failure_keeps_charge(tmp_path, monkeypatch):
+    budget = runner.Budget(tmp_path / "shared", interactive=True)
+    original = budget._read
+    failed = False
+
+    def fail_once(**kwargs):
+        nonlocal failed
+        if kwargs.get("cleanup") and not failed:
+            failed = True
+            raise OSError("settlement unavailable")
+        return original(**kwargs)
+
+    monkeypatch.setattr(budget, "_read", fail_once)
+    with pytest.raises(OSError, match="settlement unavailable"):
+        with budget.slot("expensive"):
+            raise runner.UncertainTermination("unsettled")
+    retained, = runner.read_private(budget.index)["entries"]
+    assert retained["state"] == "running" and (budget.root / (retained["token"] + ".lease")).exists()
+    with pytest.raises(runner.ValidationError, match="admission_completion_unknown"):
+        with budget.slot("cheap"):
+            pytest.fail("unconfirmed execution lost its charge")
+
+
+@pytest.mark.parametrize("outcome", ["passed", "failed", "revoked", "uncertain", "late", "timeout", "linked"])
+def test_commit_join_overlapping_requests_keep_independent_evidence(configured, monkeypatch, outcome):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    path, value = configured
+    state = Path(value["state_dir"])
+    if outcome == "failed":
+        (Path(value["worktree"]) / "source.py").write_text("# fail\n")
+        git(value["worktree"], "commit", "-am", "failing fixture")
+    observer = dict(value, session_id=str(uuid.uuid4()), admission_timeout_seconds=1 if outcome == "timeout" else 10)
+    if outcome == "linked":
+        observer["worktree"] = str(path.parent / "other-task")
+        git(value["worktree"], "worktree", "add", "-b", "other-task", observer["worktree"], "HEAD")
+    other = private_json(path.with_name("observer.json"), observer)
+    first = dict(request(path, "commit"), request_id="producer")
+    second = dict(request(other, "commit"), request_id="observer")
+    execute, reserve = runner.execute_adapter, runner.reserve_observations
+    started, reserved, release = Event(), Event(), Event()
+    calls = []
+
+    def run(enrollment, check, payload, root, directory, cancel, execution):
+        who = execution["request_id"]
+        calls.append((who, check["id"]))
+        if who == "producer" and check["id"] == ("slow" if outcome == "late" else "quick"):
+            started.set()
+            assert release.wait(15)
+            if outcome == "uncertain":
+                raise runner.UncertainTermination("termination_unconfirmed")
+        return execute(enrollment, check, payload, root, directory, cancel, execution)
+
+    def admit(*args, **kwargs):
+        result = reserve(*args, **kwargs)
+        if args[4] == "observer":
+            if outcome == "revoked":
+                private_json(other, {"schema_version": 1, "enabled": False})
+            reserved.set()
+        return result
+
+    monkeypatch.setattr(runner, "execute_adapter", run)
+    monkeypatch.setattr(runner, "reserve_observations", admit)
+    with ThreadPoolExecutor(2) as pool:
+        owner = pool.submit(runner.run_request, first)
+        try:
+            assert started.wait(8)
+            follower = pool.submit(runner.run_request, second)
+            assert reserved.wait(8)
+            if outcome in {"revoked", "timeout"}:
+                waiting = follower.result(timeout=6)
+                assert not owner.done() and not waiting["new_execution"]
+                assert not any(item["executed"] for item in waiting["observations"])
+                if outcome == "timeout":
+                    assert waiting["status"] == "pending" and waiting["pending_checks"] == ["quick", "slow"]
+                else:
+                    assert all(item["status"] == "interrupted" for item in waiting["observations"])
+        finally:
+            release.set()
+        a, b = owner.result(timeout=10), follower.result(timeout=10)
+    assert b["generation"] == (1 if outcome == "linked" else a["generation"] + 1)
+    assert a["receipt_context"] == b["receipt_context"]
+    assert len(a["observations"]) == len(b["observations"]) == 2
+    assert runner.read_private(state / "retention.json")["entries"] == []
+    assert len(list((state / "observations").iterdir())) == 4
+    if outcome == "uncertain":
+        assert calls == [("producer", "quick")]
+        assert a["status"] == b["status"] == "unavailable"
+        unknown, = runner.read_private(runner.budget_root() / "index.json")["entries"]
+        assert unknown["state"] == "unknown" and not b["new_execution"]
+        return
+    assert a["status"] == ("failed" if outcome == "failed" else "passed")
+    assert calls == [("producer", "quick"), ("producer", "slow")] + (
+        [("observer", "quick")] if outcome == "late" else [])
+    assert not runner.read_private(runner.budget_root() / "index.json")["entries"]
+    if outcome in {"revoked", "timeout"}:
+        return
+    assert b["status"] == a["status"] and b["new_execution"] is (outcome == "late")
+    for original, joined in zip(a["observations"], b["observations"], strict=True):
+        assert original["id"] != joined["id"] and original["executed"]
+        assert joined["request_id"] == "observer" and joined["generation"] == b["generation"]
+        if outcome == "late" and joined["check_id"] == "quick":
+            assert joined["executed"] and "joined_from" not in joined
+            continue
+        assert not joined["executed"] and not joined["cache_reused"] and joined["execution_seconds"] == 0
+        assert joined["joined_from"]["id"] == original["id"]
+        assert joined["joined_from"]["request_id"] == "producer"
+        assert joined["log_path"] != original["log_path"] and Path(joined["log_path"]).read_bytes() == b""
+        assert all(joined[k] == original[k] for k in ("status", "test_ids", "runtime", "lane", "cache_key"))
+    for req, saved in ((first, a), (second, b)):
+        replay = runner.run_request(req)
+        assert not replay["new_execution"] and replay["observations"] == saved["observations"]
+    # A later request cannot claim an already finished, non-cacheable check.
+    fresh = runner.run_request(dict(second, request_id="independent"))
+    assert all(item["executed"] for item in fresh["observations"])
+    assert calls[-2:] == [("independent", "quick"), ("independent", "slow")]
+    original = a["observations"][-1]
+    private_json(state / "observations" / (original["id"] + ".json"), dict(original, test_ids=["changed"]))
+    before = list(calls)
+    refused = runner.run_request(second)
+    assert refused["status"] == "unavailable" and not refused["new_execution"] and calls == before
+
+
+@pytest.mark.parametrize("change", ["target", "config", "base", "manual", "incomplete", "unresolved"])
+def test_commit_join_requires_equivalent_validated_inputs(configured, monkeypatch, change):
+    path, value = configured
+    other = dict(value)
+    if change == "target":
+        other["admission_target"] = "another-target"
+    elif change == "config":
+        other["adapter_config"] = {"delay": 0}
+    elif change == "base":
+        other["base"] = "main"
+    elif change == "incomplete":
+        private_json(path, dict(value, adapter_config={"incomplete": True}))
+        other["adapter_config"] = {"incomplete": True}
+    elif change == "unresolved":
+        prepare = runner.prepare_selection
+
+        def describe(*args, **kwargs):
+            manifest, patterns, snapshot = prepare(*args, **kwargs)
+            for check in manifest["checks"]:
+                check["lane"]["tools"] = {"uv": "identity unresolved"}
+            return manifest, patterns, snapshot
+
+        monkeypatch.setattr(runner, "prepare_selection", describe)
+    second = private_json(path.with_name("different.json"), {**other, "admission_timeout_seconds": 1})
+    reserve = runner.reserve_observations
+    nested = []
+
+    def overlap(*args, **kwargs):
+        result = reserve(*args, **kwargs)
+        monkeypatch.setattr(runner, "reserve_observations", reserve)
+        nested.append(runner.run_request(request(second, "manual" if change == "manual" else "commit")))
+        return result
+
+    monkeypatch.setattr(runner, "reserve_observations", overlap)
+    first = runner.run_request(request(path, "commit"))
+    for result in (first, nested[0]):
+        assert len(result["observations"]) == 2
+        assert all(item["executed"] and "joined_from" not in item for item in result["observations"])
+
+
+def test_commit_join_dead_owner_keeps_its_reservation(configured, monkeypatch):
+    path, value = configured
+    begin = runner.start_observation
+    state = Path(value["state_dir"])
+
+    def crash(directory, identity):
+        begin(directory, identity)
+        raise SystemExit(1)
+
+    monkeypatch.setattr(runner, "start_observation", crash)
+    with pytest.raises(SystemExit):
+        runner.run_request(dict(request(path, "commit"), request_id="abandoned"))
+    monkeypatch.setattr(runner, "start_observation", begin)
+    before = runner.read_private(state / "retention.json")
+    assert [item["state"] for item in before["entries"]] == ["started", "reserved"]
+    private_json(path, dict(value, admission_timeout_seconds=1))
+    monkeypatch.setattr(runner, "execute_adapter", lambda *args: pytest.fail("unsettled owner replaced"))
+    result = runner.run_request(request(path, "commit"))
+    assert result["status"] == "unavailable" and not result["new_execution"]
+    assert [item["diagnostic_codes"] for item in result["observations"]] == [["commit_completion_unknown"]] * 2
+    assert runner.read_private(state / "retention.json") == before
+
+
+def test_commit_join_rechecks_execution_inputs_before_start(configured, monkeypatch):
+    from contextlib import contextmanager
+
+    path, _ = configured
+    slot = runner.Budget.slot
+    identity = runner.observation_cache_key
+    changed = False
+
+    @contextmanager
+    def drift(self, kind, *args, **kwargs):
+        nonlocal changed
+        with slot(self, kind, *args, **kwargs) as queued:
+            if kind == "expensive":
+                changed = True
+            yield queued
+
+    def key(*args, **kwargs):
+        return "a" * 64 if changed else identity(*args, **kwargs)
+
+    monkeypatch.setattr(runner.Budget, "slot", drift)
+    monkeypatch.setattr(runner, "observation_cache_key", key)
+    result = runner.run_request(request(path, "commit"))
+    quick, slow = result["observations"]
+    assert quick["executed"] and quick["status"] == "passed"
+    assert slow["status"] == "unavailable" and slow["diagnostic_codes"] == ["commit_execution_inputs_changed"]
+    assert not slow["executed"] and Path(slow["log_path"]).read_bytes() == b""
+
+
+def test_commit_join_ambiguous_owner_refuses_without_reclaim(configured, monkeypatch):
+    path, value = configured
+    state = Path(value["state_dir"])
+    ledger = state / "retention.json"
+    reserve = runner.reserve_observations
+
+    def duplicate(*args, **kwargs):
+        result = reserve(*args, **kwargs)
+        current = runner.read_private(ledger)
+        entry = current["entries"][0]
+        assert entry["commit_owner"] is True
+        current["entries"].append(dict(entry, id=uuid.uuid4().hex, request_id="another"))
+        runner.write_private(ledger, current)
+        return result
+
+    monkeypatch.setattr(runner, "reserve_observations", duplicate)
+    monkeypatch.setattr(runner, "execute_adapter", lambda *args: pytest.fail("ambiguous ownership"))
+    result = runner.run_request(request(path, "commit"))
+    assert result["status"] == "unavailable" and result["error_code"] == "commit_owner_invalid"
+    assert len(runner.read_private(ledger)["entries"]) == 3
+    assert not list((state / "observations").iterdir())
+
+
+def test_commit_join_comparison_cannot_count_a_second_execution(tmp_path):
+    left = comparison_observation(tmp_path)
+    joined = {**left, "id": "second", "request_id": "observer", "generation": 2,
+              "executed": False, "execution_seconds": 0,
+              "joined_from": {"id": left["id"], "generation": 1,
+                              "request_id": left["request_id"], "sha256": runner.digest(left)}}
+    comparison = compare_pair(tmp_path, left, joined)
+    assert not comparison["qualified"] and not comparison["matched"]
+    assert "duplicate_sample" in comparison["qualification_reasons"][1]
+    for change in ({"executed": True}, {"cache_reused": True}, {"execution_seconds": 3},
+                   {"joined_from": {}}, {"joined_from": {**joined["joined_from"], "generation": 0}}, {"id": left["id"]},
+                   {"joined_from": {**joined["joined_from"], "sha256": "wrong"}}):
+        with pytest.raises(runner.ValidationError):
+            runner.validate_observation({**joined, **change})
+
+
 def comparison_observation(tmp_path, **changes):
     identities = changes.get('test_ids', ['fixture::case'])
     receipt = {'schema_version': 1, 'kind': 'pytest-junit-v1',
@@ -503,6 +936,330 @@ def test_unknown_termination_keeps_admission_blocked(tmp_path):
     with pytest.raises(runner.ValidationError, match='admission_completion_unknown'):
         with budget.slot('cheap'):
             raise AssertionError('must not admit')
+
+
+def test_commit_request_is_not_interrupted_by_a_newer_head(configured, monkeypatch):
+    import threading
+    import time
+    path, value = configured
+    private_json(path, {**value, "adapter_config": {"delay": 0.8}})
+    moved = threading.Event()
+
+    def newer_demand():
+        deadline = time.monotonic() + 10
+        logs = Path(value["state_dir"]) / "logs"
+        while time.monotonic() < deadline:
+            if logs.exists() and any("started" in item.read_text() for item in logs.glob("*.log")):
+                git(value["worktree"], "commit", "--allow-empty", "-m", "newer demand")
+                moved.set()
+                return
+            time.sleep(0.02)
+        raise AssertionError("fixture check never started")
+
+    timer = threading.Thread(target=newer_demand)
+    timer.start()
+    try:
+        result = runner.run_request({"schema_version": 1, "enrollment": str(path), "trigger": "commit",
+                                     "request_id": "commit-late-result"})
+    finally:
+        timer.join(12)
+    assert moved.is_set()
+    assert result["request_id"] == "commit-late-result" and result["status"] == "passed"
+    assert [(item["check_id"], item["status"], item["executed"]) for item in result["observations"]] == [
+        ("quick", "passed", True), ("slow", "passed", True)]
+
+
+def test_commit_snapshot_uses_committed_blobs_modes_and_selection(configured, monkeypatch):
+    path, value = configured
+    root = Path(value["worktree"])
+    source = root / "source.py"
+    source.write_text("value = 2\n")
+    source.chmod(0o755)
+    git(root, "commit", "-am", "selected change")
+    head = git(root, "rev-parse", "HEAD")
+    source.write_text("# fail: staged\n")
+    source.chmod(0o644)
+    git(root, "add", "source.py")
+    source.write_text("# fail: unstaged\n")
+    (root / "removed.py").unlink()
+    (root / "local.py").write_text("editing\n")
+    before = git(root, "status", "--porcelain")
+    seen = []
+    original = runner.adapter_call
+
+    def observe(enrollment, action, payload, cwd, *args, **kwargs):
+        if action in {"describe", "select"}:
+            seen.append((action, cwd != root, (cwd / "source.py").read_bytes(),
+                         os.access(cwd / "source.py", os.X_OK), (cwd / "removed.py").exists(),
+                         (cwd / "local.py").exists(), payload.get("changed_paths")))
+        return original(enrollment, action, payload, cwd, *args, **kwargs)
+
+    monkeypatch.setattr(runner, "adapter_call", observe)
+    payload = {**request(path, "commit"), "request_id": "committed-only"}
+    result = runner.run_request(payload)
+    assert seen == [("describe", True, b"value = 2\n", True, True, False, None),
+                    ("select", True, b"value = 2\n", True, True, False, ["source.py"])]
+    assert result["status"] == "passed" and len(result["observations"]) == 2
+    assert result["receipt_context"]["head"] == head
+    assert result["receipt_context"]["base"] == value["base"]
+    assert git(root, "status", "--porcelain") == before
+    source.write_text("# fail: another edit\n")
+    replay = runner.run_request(payload)
+    assert not replay["new_execution"] and replay["observations"] == result["observations"]
+    assert len(seen) == 2
+    assert runner.run_request(request(path, "edit"))["observations"][0]["status"] == "failed"
+
+
+@pytest.mark.parametrize("boundary", ["authorization", "describe", "select"])
+def test_commit_snapshot_pins_both_revisions_before_waiting(configured, monkeypatch, boundary):
+    path, value = configured
+    root = Path(value["worktree"])
+    private_json(path, {**value, "base": "main"})
+    head, base = (git(root, "rev-parse", ref) for ref in ("HEAD", "main"))
+    moved = []
+    original = runner.adapter_call
+
+    def advance(step):
+        if not moved and step == boundary:
+            (root / "source.py").write_text("# fail: next commit\n")
+            git(root, "commit", "-am", "advance")
+            git(root, "update-ref", "refs/heads/main", head, base)
+            moved.append(step)
+
+    def adapter(enrollment, action, *args, **kwargs):
+        advance(action)
+        return original(enrollment, action, *args, **kwargs)
+
+    monkeypatch.setattr(runner, "cycle_open", lambda _, binding=None: advance("authorization") or True)
+    monkeypatch.setattr(runner, "adapter_call", adapter)
+    result = runner.run_request(request(path, "commit"))
+    assert moved == [boundary] and result["status"] == "passed"
+    snapshot, = Path(value["state_dir"]).glob("snapshot-*.json")
+    saved = runner.read_private(snapshot)
+    assert (saved["head"], saved["original_base"]) == (head, base)
+    assert all(item["snapshot_id"] == saved["id"] for item in result["observations"])
+
+
+@pytest.mark.parametrize("change", ["head", "base", "missing_context", "swapped_base", "snapshot"])
+def test_commit_snapshot_replay_requires_original_candidate(configured, change):
+    path, value = configured
+    root = Path(value["worktree"])
+    private_json(path, {**value, "base": "main"})
+    payload = {**request(path, "commit"), "request_id": "bound"}
+    result = runner.run_request(payload)
+    assert result["status"] == "passed"
+    record = Path(value["state_dir"]) / "requests/bound.json"
+    if change == "head":
+        git(root, "commit", "--allow-empty", "-m", "new tip")
+    elif change == "base":
+        git(root, "update-ref", "refs/heads/main", "HEAD")
+    else:
+        journal = runner.read_private(record)
+        summary = journal["result"]
+        if change == "missing_context":
+            summary.pop("receipt_context", None)
+        elif change == "swapped_base":
+            summary.setdefault("receipt_context", {})["base"] = git(root, "rev-parse", "HEAD")
+        else:
+            journal["files_digest"] = "0" * 64
+            if "receipt_context" in summary:
+                summary["receipt_context"]["content_digest"] = journal["files_digest"]
+        private_json(record, journal)
+    before = record.read_bytes()
+    with pytest.raises(runner.ValidationError, match="request_source_changed"):
+        runner.run_request(payload)
+    assert record.read_bytes() == before
+
+
+@pytest.mark.parametrize("outer,inner", [("commit", "edit"), ("edit", "commit"), ("commit", "commit")])
+def test_commit_snapshot_separate_from_edit_supersession(configured, monkeypatch, outer, inner):
+    path, value = configured
+    original = runner.adapter_selection
+    inner_results = []
+
+    def select(*args, **kwargs):
+        selection = original(*args, **kwargs)
+        monkeypatch.setattr(runner, "adapter_selection", original)
+        if inner == outer:
+            git(value["worktree"], "commit", "--allow-empty", "-m", "different demand")
+        inner_results.append(runner.run_request({**request(path, inner), "request_id": "inner"}))
+        return selection
+
+    monkeypatch.setattr(runner, "adapter_selection", select)
+    result = runner.run_request({**request(path, outer), "request_id": "outer"})
+    nested, = inner_results
+    for trigger, attempt in ((inner, nested), (outer, result)):
+        assert attempt["status"] == ("passed" if trigger == "commit" else "pending")
+        assert len(attempt["observations"]) == (2 if trigger == "commit" else 1)
+        assert all(item["generation"] == attempt["generation"] and item["request_id"] == attempt["request_id"]
+                   for item in attempt["observations"])
+    if inner == outer:
+        assert result["snapshot_id"] != nested["snapshot_id"]
+        assert result["generation"] == nested["generation"] + 1
+    else:
+        current = runner.read_private(runner.generation_path(value))
+        assert current["request_id"] == ("outer" if outer == "edit" else "inner")
+    assert runner.read_private(Path(value["state_dir"]) / "retention.json")["entries"] == []
+
+
+@pytest.mark.parametrize("change", ["disable", "modify_snapshot", "move_snapshot_head", "move_snapshot_base"])
+def test_commit_snapshot_refuses_changed_authority_or_selector_writes(configured, monkeypatch, change):
+    path, value = configured
+    private_json(path, {**value, "base": "main"})
+    original = runner.adapter_selection
+
+    def select(enrollment, trigger, manifest, snapshot, *args):
+        result = original(enrollment, trigger, manifest, snapshot, *args)
+        if change == "disable":
+            private_json(path, {"schema_version": 1, "enabled": False})
+        elif change == "move_snapshot_head":
+            git(snapshot["path"], "update-ref", "HEAD", "HEAD^")
+        elif change == "move_snapshot_base":
+            git(snapshot["path"], "update-ref", "refs/heads/base", "HEAD")
+        else:
+            source = Path(snapshot["path"]) / "source.py"
+            source.chmod(0o600)
+            source.write_text("value = 5\n")
+        return result
+
+    monkeypatch.setattr(runner, "adapter_selection", select)
+    monkeypatch.setattr(runner, "execute_adapter", lambda *args: pytest.fail("invalid commit executed"))
+    result = runner.run_request(request(path, "commit"))
+    assert result["status"] == "interrupted" and result["observations"] == []
+    assert result["error_code"] == ("superseded" if change == "disable" else "selection_changed")
+
+
+def test_commit_snapshot_never_runs_uncommitted_adapter(configured, monkeypatch):
+    path, value = configured
+    adapter = Path(value["worktree"]) / value["adapter"]
+    adapter.write_text(ADAPTER + "\n# local changes\n")
+    private_json(path, {**value, "adapter_digest": hashlib.sha256(adapter.read_bytes()).hexdigest()})
+    monkeypatch.setattr(runner, "adapter_call", lambda *args, **kwargs: pytest.fail("uncommitted adapter ran"))
+    result = runner.run_request(request(path, "commit"))
+    assert result["status"] == "unavailable" and result["error_code"] == "adapter_identity_changed"
+
+
+@pytest.mark.parametrize("change", ["moved_base", "untracked_symlink"])
+def test_commit_snapshot_keeps_stale_failures_private(configured, monkeypatch, change):
+    from continuous_validation import feedback
+    path, value = configured
+    root = Path(value["worktree"])
+    (root / "source.py").write_text("# fail: committed error\n")
+    git(root, "commit", "-am", "failing candidate")
+    private_json(path, {**value, "base": "main"})
+    original = runner.execute_adapter
+
+    def execute(*args):
+        result = original(*args)
+        if result["check_id"] == "quick":
+            if change == "moved_base":
+                git(root, "update-ref", "refs/heads/main", "HEAD")
+            else:
+                (root / "editing.py").symlink_to(root / "source.py")
+        return result
+
+    monkeypatch.setattr(runner, "execute_adapter", execute)
+    monkeypatch.setattr(feedback, "deliver", lambda *a, **kw: pytest.fail("stale feedback"))
+    result = runner.run_request(request(path, "commit"))
+    assert result["status"] == "failed"
+    assert [obs["status"] for obs in result["observations"]] == ["failed", "failed"]
+    assert all("feedback" not in obs for obs in result["observations"])
+
+
+def test_commit_snapshot_refuses_changed_input_before_next_check(configured, monkeypatch):
+    path, _ = configured
+    original = runner.execute_adapter
+    calls = []
+
+    def execute(enrollment, check, payload, *args):
+        calls.append(check["id"])
+        result = original(enrollment, check, payload, *args)
+        source = Path(payload["snapshot"]) / "source.py"
+        source.chmod(0o600)
+        source.write_text("edited by check\n")
+        return result
+
+    monkeypatch.setattr(runner, "execute_adapter", execute)
+    result = runner.run_request(request(path, "commit"))
+    assert calls == ["quick"]
+    assert result["status"] == "unavailable"
+    assert [obs["executed"] for obs in result["observations"]] == [True, False]
+    assert all(obs["diagnostic_codes"] == ["snapshot_modified_by_check"] for obs in result["observations"])
+
+
+def test_commit_snapshot_rejects_repeated_blob_expansion(configured, monkeypatch):
+    path, value = configured
+    root = Path(value["worktree"])
+    for name in ("one", "two", "three"):
+        (root / name).write_bytes(b"x" * 8192)
+    git(root, "add", "one", "two", "three")
+    git(root, "commit", "-m", "identical paths")
+    monkeypatch.setattr(runner, "MAX_SOURCE", 16384)
+    monkeypatch.setattr(runner, "adapter_call", lambda *a, **kw: pytest.fail("expanded source admitted"))
+    result = runner.run_request(request(path, "commit"))
+    assert result["status"] == "unavailable" and result["error_code"] == "source_limit"
+
+
+@pytest.mark.parametrize("change", ["disable", "close"])
+def test_commit_snapshot_rechecks_authority_after_admission(configured, monkeypatch, change):
+    from contextlib import contextmanager
+    path, _ = configured
+    original = runner.Budget.slot
+
+    @contextmanager
+    def admit(self, kind, *args, **kwargs):
+        with original(self, kind, *args, **kwargs) as waited:
+            if kind == "expensive":
+                if change == "disable":
+                    private_json(path, {"schema_version": 1, "enabled": False})
+                else:
+                    monkeypatch.setattr(runner, "cycle_open", lambda _, binding=None: False)
+            yield waited
+
+    monkeypatch.setattr(runner.Budget, "slot", admit)
+    result = runner.run_request(request(path, "commit"))
+    assert [(obs["status"], obs["executed"]) for obs in result["observations"]] == [
+        ("passed", True), ("interrupted", False)]
+    assert runner.read_private(runner.budget_root() / "index.json")["entries"] == []
+
+
+def test_commit_snapshot_watcher_binding_stays_internal(configured):
+    path, value = configured
+    candidate = runner.observe_commit(runner.load_enrollment(path))
+    payload = {**request(path, "commit"), "request_id": "unrelated"}
+    with pytest.raises(runner.ValidationError, match="invalid_commit_candidate"):
+        runner.run_request(payload, observed_commit=candidate)
+    with pytest.raises(runner.ValidationError):
+        runner.run_request({**payload, "observed_commit": list(candidate)})
+    private_json(path, {**value, "adapter_config": {"delay": 0.01}})
+    with pytest.raises(runner.Interrupted, match="superseded"):
+        runner.run_request({**payload, "request_id": candidate.watcher_id(value)}, observed_commit=candidate)
+    assert not Path(value["state_dir"]).exists()
+
+
+@pytest.mark.parametrize("change", ["excluded", "unsupported", "missing_template"])
+def test_commit_snapshot_preserves_source_policy(configured, change):
+    path, value = configured
+    root = Path(value["worktree"])
+    if change == "missing_template":
+        adapter = root / value["adapter"]
+        adapter.write_text(ADAPTER.replace("['**']", "['**','.env.template']"))
+        private_json(path, {**value, "adapter_digest": hashlib.sha256(adapter.read_bytes()).hexdigest()})
+        git(root, "commit", "-am", "declare template")
+        (root / ".env.template").write_text("FIXTURE=\n")
+        git(root, "add", ".env.template")
+    else:
+        if change == "excluded":
+            (root / ".env").write_text("FIXTURE=\n")
+            git(root, "add", "-f", ".env")
+        else:
+            (root / "link").symlink_to("source.py")
+            git(root, "add", "link")
+        git(root, "commit", "-m", "unsupported input")
+    result = runner.run_request(request(path, "commit"))
+    assert result["status"] == "unavailable"
+    assert result["error_code"] == {"excluded": "excluded_changed_input", "unsupported": "source_kind_unsupported",
+                                    "missing_template": "template_not_tracked"}[change]
 
 
 def test_interrupted_request_id_is_not_automatically_reexecuted(configured):
@@ -818,3 +1575,25 @@ def test_plain_env_is_never_selected_even_when_named_exactly():
     assert not runner.selected_name('sub/.env', ['**', 'sub/.env'])
     assert runner.selected_name('sub/.env.example', ['**', 'sub/.env.example'])
     assert not runner.selected_name('sub/.env.example', ['**', '.env.example'])
+
+
+def test_private_dir_accepts_overflow_uid_ancestors_only_in_unprivileged_userns(tmp_path, monkeypatch):
+    import stat as stat_mod
+    from types import SimpleNamespace
+    uid_map = tmp_path / 'uid_map'
+    overflow = tmp_path / 'overflowuid'
+    overflow.write_text('65534\n')
+    sticky_tmp = SimpleNamespace(st_mode=stat_mod.S_IFDIR | stat_mod.S_ISVTX | 0o777, st_uid=65534)
+    ro_root = SimpleNamespace(st_mode=stat_mod.S_IFDIR | 0o755, st_uid=65534)
+    foreign = SimpleNamespace(st_mode=stat_mod.S_IFDIR | stat_mod.S_ISVTX | 0o777, st_uid=1002)
+
+    uid_map.write_text('0 0 4294967295\n')
+    assert not runner.trusted_parent(Path('/tmp'), sticky_tmp, uid=1000, uid_map=uid_map, overflow_path=overflow)
+
+    uid_map.write_text('1000 1000 1\n')
+    assert runner.trusted_parent(Path('/tmp'), sticky_tmp, uid=1000, uid_map=uid_map, overflow_path=overflow)
+    monkeypatch.setattr(runner.os, 'access', lambda p, mode: False)
+    assert runner.trusted_parent(Path('/'), ro_root, uid=1000, uid_map=uid_map, overflow_path=overflow)
+    monkeypatch.setattr(runner.os, 'access', lambda p, mode: True)
+    assert not runner.trusted_parent(Path('/writable'), ro_root, uid=1000, uid_map=uid_map, overflow_path=overflow)
+    assert not runner.trusted_parent(Path('/tmp'), foreign, uid=1000, uid_map=uid_map, overflow_path=overflow)
