@@ -10,10 +10,12 @@ Initiative `dagger-ci-cutover`, slice `dagger-ci-parity`. Reconciled with
   in `.dagger/lock` and `toolchain.py`, adds native checks `dependency-audit`
   (`python3-pyyaml` offline unit tests and duplicate-pin audit, included in
   `full`) and `rhel-smoke` (`linux/amd64` UBI 10 installer, drop-in and update
-  smoke), routes `TMPDIR` and the staged `/tmp/source` workspace onto the `/tmp`
-  scratch volume (leaving `PYTHONPYCACHEPREFIX` unset to preserve
-  `continuous_validation.generation`'s import-environment boundary), and adds
-  `.github/workflows/dagger-x86-nightly.yml` (`04:23 UTC`
+  smoke), runs `contracts`, `dependency-audit` and `shard-0..3` concurrently
+  across disjoint scratch cache volumes with fail-fast sibling cancellation in
+  `aggregate`/`full`, routes `TMPDIR` and the staged `/tmp/source` workspace
+  onto the `/tmp` scratch volume (leaving `PYTHONPYCACHEPREFIX` unset to
+  preserve `continuous_validation.generation`'s import-environment boundary),
+  and adds `.github/workflows/dagger-x86-nightly.yml` (`04:23 UTC`
   advisory nightly and manual dispatch with pinned CLI/engine `0.21.10`).
 - **Selection & commit scheduling:** `.github/validation-ownership.json` adds
   `continuous-validation-runtime` and `dagger-ci-module` with a dependency edge

@@ -795,3 +795,52 @@ def test_dependency_audit_rhel_smoke_and_x86_nightly_mirror_hosted_ci(staged, mo
     assert "--lock=frozen" in nightly
     actions = re.findall(r"^\s*(?:-\s+)?uses:\s+(\S+)", nightly, re.MULTILINE)
     assert actions and all(re.fullmatch(r"[\w-]+/[\w-]+@[0-9a-f]{40}", action) for action in actions)
+
+
+def test_full_and_aggregate_run_lanes_concurrently_on_disjoint_scratches_and_cancel_on_failure(
+        staged, monkeypatch, toolchain):
+    main, container, _, volumes = staged
+    in_flight = 0
+    peak_shards = 0
+    all_started = asyncio.Event()
+    real_partition = main._partition
+
+    async def tracked_partition(shard, stage):
+        nonlocal in_flight, peak_shards
+        in_flight += 1
+        peak_shards = max(peak_shards, in_flight)
+        if in_flight == toolchain.PARTITIONS:
+            all_started.set()
+        await asyncio.wait_for(all_started.wait(), timeout=2.0)
+        try:
+            return await real_partition(shard, stage)
+        finally:
+            in_flight -= 1
+
+    monkeypatch.setattr(main, "_partition", tracked_partition)
+    asyncio.run(main.DotfilesCi().full())
+    assert peak_shards == toolchain.PARTITIONS, "all four partitions must run concurrently"
+    scratch_keys = [key for key in volumes if "-scratch-" in key]
+    assert len(scratch_keys) == len(set(scratch_keys)) == toolchain.PARTITIONS + 3
+    mounts = [args[0] for method, args, _ in container.calls
+              if method == "with_mounted_directory" and args[0].startswith(f"{toolchain.RESULTS}/")]
+    assert mounts == [f"{toolchain.RESULTS}/{toolchain.artifact_name(s)}" for s in range(toolchain.PARTITIONS)]
+
+    # A failing shard cancels pending sibling tasks cleanly and surfaces CheckFailed.
+    cancelled_shards = []
+
+    async def failing_partition(shard, stage):
+        if shard == 1:
+            await asyncio.sleep(0)
+            raise main.CheckFailed("shard-1 exited 1")
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            cancelled_shards.append(shard)
+            raise
+        return await real_partition(shard, stage)
+
+    monkeypatch.setattr(main, "_partition", failing_partition)
+    with pytest.raises(main.CheckFailed, match="shard-1 exited 1"):
+        asyncio.run(main.DotfilesCi().aggregate())
+    assert sorted(cancelled_shards) == [0, 2, 3]

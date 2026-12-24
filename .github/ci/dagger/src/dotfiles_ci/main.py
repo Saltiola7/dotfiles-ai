@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Coroutine
 import hashlib
 import json
+from typing import Any, TypeVar
 
 from dagger import Container, Directory, ReturnType, check, dag, function, object_type
+
+_T = TypeVar("_T")
 
 from .toolchain import (
     INIT_ARGS,
@@ -231,13 +236,40 @@ async def _rhel_smoke(stage: dict) -> None:
     await _require("rhel-smoke", exit_code, stdout, stderr)
 
 
+async def _gather_checked(*coroutines: Coroutine[Any, Any, _T]) -> list[_T]:
+    """Run independent lanes concurrently; cancel pending siblings cleanly on first failure."""
+    tasks = [asyncio.create_task(coro) for coro in coroutines]
+    try:
+        done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+        first_error = next(
+            (task.exception() for task in tasks
+             if task in done and not task.cancelled() and task.exception() is not None),
+            None,
+        )
+        if first_error is not None:
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            raise first_error
+        return [task.result() for task in tasks]
+    except BaseException:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+
+
 async def _aggregate(stage: dict) -> None:
-    receipts = []
-    for shard in range(PARTITIONS):
-        receipts.append((await _partition(shard, stage)).directory(f"{RESULTS}/{artifact_name(shard)}"))
+    # Each partition has its own scratch CacheVolume (dotfiles-ci-scratch-<platform>-shard-<n>),
+    # so running all four partitions concurrently shares no mutable scratch state.
+    containers = await _gather_checked(*(_partition(shard, stage) for shard in range(PARTITIONS)))
     container = stage["container"]
-    for shard, receipt in enumerate(receipts):
-        container = container.with_mounted_directory(f"{RESULTS}/{artifact_name(shard)}", receipt)
+    for shard, part in enumerate(containers):
+        container = container.with_mounted_directory(
+            f"{RESULTS}/{artifact_name(shard)}", part.directory(f"{RESULTS}/{artifact_name(shard)}"),
+        )
     identity = stage["identity"]
     _, exit_code, stdout, stderr = await _lane(
         container,
@@ -315,6 +347,9 @@ class DotfilesCi:
     async def full(self) -> None:
         """Every check, for the nightly run."""
         stage = await _stage()
-        await _contracts(stage)
-        await _dependency_audit(stage)
-        await _aggregate(stage)
+        # contracts, dependency-audit and shard-0..3 each use a disjoint scratch CacheVolume.
+        await _gather_checked(
+            _contracts(stage),
+            _dependency_audit(stage),
+            _aggregate(stage),
+        )

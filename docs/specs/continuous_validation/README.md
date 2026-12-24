@@ -28,8 +28,10 @@ once. Its workspace lock pins the UBI 10 and uv image tags by digest for
 `linux/arm64` and `linux/amd64`; `dagger --lock=frozen` refuses anything else.
 `TMPDIR` and the staged `/tmp/source` workspace sit on the engine-backed `/tmp`
 scratch volume (`PYTHONPYCACHEPREFIX` stays unset because
-`continuous_validation.generation` forbids Python import-path variables). A
-check never reads a working copy. It runs against a staged snapshot
+`continuous_validation.generation` forbids Python import-path variables), and
+`aggregate` / `full` execute `contracts`, `dependency-audit` and `shard-0..3`
+concurrently across disjoint per-check scratch volumes with fail-fast sibling
+cancellation. A check never reads a working copy. It runs against a staged snapshot
 of one commit, produced by `tests/ci_shard.py snapshot`, whose manifest the
 shard runner and the publication check verify before and after the tests.
 A test that needs to know what is committed asks `committed_paths` there:
