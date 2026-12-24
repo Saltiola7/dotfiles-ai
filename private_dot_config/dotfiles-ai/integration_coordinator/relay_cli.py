@@ -262,6 +262,7 @@ def forget_dispatch_allows(reader: view.Reader | None = None, project: str | Non
     """Remove every saved allow that matches a dispatch command. Each outcome is reported."""
     client = _connected(reader)
     selected = _selected_project(client, project)
+    _bind_project(client, selected)
     removed, failed = [], []
     for row in _saved_allows(client, selected, DISPATCH_COMMANDS)["matched"]:
         client.transport.qualification()

@@ -135,7 +135,8 @@ class LoopbackTransport:
                           and re.fullmatch(_INBOX_ROUTE + "/" + _MESSAGE_ID, path) is not None,
                           "opencode_writer_route")
         elif method == "DELETE":
-            core._require(payload is None and re.fullmatch(_SAVED_MEMBER_ROUTE, path) is not None,
+            core._require(self._project is not None and payload is None
+                          and re.fullmatch(_SAVED_MEMBER_ROUTE, path) is not None,
                           "opencode_writer_route")
         else:
             core._require(method == "POST" and isinstance(payload, dict) and (path == "/api/session"

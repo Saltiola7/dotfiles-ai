@@ -864,6 +864,92 @@ def test_scoped_rollback_refuses_changed_pin(scoped):
     assert home_snapshot(scoped["home"]) == before
 
 
+def test_scoped_preview_refuses_local_unpushed_commit_uses_origin_main(scoped):
+    source = scoped["source"]
+    origin_main = scoped["pin"]
+    source_file = source / "dot_config/dotfiles-ai/scoped/file.txt"
+    source_file.write_text("local-unpushed\n")
+    git(source, "add", "-A")
+    git(source, "commit", "-q", "-m", "local unpushed commit")
+    local_pin = git(source, "rev-parse", "HEAD")
+    assert local_pin != origin_main
+    before = home_snapshot(scoped["home"])
+    refused = scoped["update"]("--scoped", "preview", "--pin", local_pin,
+                               "--target", ".config/dotfiles-ai/scoped/file.txt")
+    assert refused.returncode == 1, (refused.returncode, refused.stderr)
+    assert "--pin" in refused.stderr
+    assert home_snapshot(scoped["home"]) == before
+    assert not scoped["calls"].exists()
+    accepted = scoped["update"]("--scoped", "preview", "--pin", origin_main,
+                                "--target", ".config/dotfiles-ai/scoped/file.txt")
+    assert accepted.returncode == 0, accepted.stderr
+    assert "new-file" in accepted.stdout or "diff --git" in accepted.stdout
+    assert home_snapshot(scoped["home"]) == before
+    assert git(source, "rev-parse", "HEAD") == local_pin
+
+
+def _apply_for_tamper(scoped):
+    preimage = scoped["tmp_path"] / "tamper-preimage"
+    result = scoped["update"](
+        "--scoped", "apply", "--pin", scoped["pin"],
+        "--target", ".config/dotfiles-ai/scoped/file.txt",
+        "--target", ".config/dotfiles-ai/scoped_dir",
+        "--target", ".local/bin/scoped-helper",
+        "--preimage", str(preimage))
+    assert result.returncode == 0, result.stderr
+    return preimage
+
+
+@pytest.mark.parametrize("mutation", [
+    "escape-key", "unlisted-key", "abs-key", "after-escape-key",
+    "sha-traversal", "sha-hash-mismatch", "state-sha-traversal",
+])
+def test_scoped_rollback_refuses_tampered_preimage_manifest(scoped, mutation):
+    preimage = _apply_for_tamper(scoped)
+    manifest_path = preimage / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    target_rel = ".config/dotfiles-ai/scoped/file.txt"
+    original_entry = manifest["before"][target_rel]
+    file_sha = original_entry["sha256"]
+    if mutation == "escape-key":
+        manifest["before"]["../outside"] = {"kind": "dir", "mode": 0o755}
+    elif mutation == "unlisted-key":
+        manifest["before"][".config/dotfiles-ai/outside.txt"] = {
+            "kind": "file", "mode": 0o644, "size": original_entry["size"], "sha256": file_sha}
+    elif mutation == "abs-key":
+        manifest["before"]["/etc/passwd"] = {
+            "kind": "file", "mode": 0o644, "size": original_entry["size"], "sha256": file_sha}
+    elif mutation == "after-escape-key":
+        manifest["after"]["../outside"] = {"kind": "absent"}
+    elif mutation == "sha-traversal":
+        manifest["before"][target_rel]["sha256"] = "../manifest.json"
+    elif mutation == "sha-hash-mismatch":
+        bad_digest = "0" * 64
+        bad_blob = preimage / "blobs" / bad_digest
+        bad_blob.write_bytes(b"tampered blob\n")
+        bad_blob.chmod(0o600)
+        manifest["before"][target_rel]["sha256"] = bad_digest
+        manifest["before"][target_rel]["size"] = len(b"tampered blob\n")
+    elif mutation == "state-sha-traversal":
+        manifest["state_precondition"] = {
+            "path": str(scoped["state"]), "exists": True, "kind": "file",
+            "mode": 0o600, "size": 12, "sha256": "../manifest.json"}
+    manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n")
+    manifest_path.chmod(0o600)
+    before_home = home_snapshot(scoped["home"])
+    before_preimage = home_snapshot(preimage)
+    rollback = scoped["update"](
+        "--scoped", "rollback", "--pin", scoped["pin"],
+        "--target", ".config/dotfiles-ai/scoped/file.txt",
+        "--target", ".config/dotfiles-ai/scoped_dir",
+        "--target", ".local/bin/scoped-helper",
+        "--preimage", str(preimage))
+    assert rollback.returncode == 1, (mutation, rollback.returncode, rollback.stderr)
+    assert "unsafe preimage" in rollback.stderr.lower()
+    assert home_snapshot(scoped["home"]) == before_home
+    assert home_snapshot(preimage) == before_preimage
+
+
 # --- Herdr service script and cutover ------------------------------------------------------
 
 def herdr_fixture(tmp_path, running=False):

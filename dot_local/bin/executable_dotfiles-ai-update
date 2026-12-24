@@ -24,6 +24,7 @@ import tempfile
 import tomllib
 
 COMMIT = re.compile(r"[0-9a-f]{40}")
+SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 def git(source, *args):
@@ -94,18 +95,26 @@ def snapshot_state(path):
     }
 
 
+def canonical_relative(raw):
+    if (not isinstance(raw, str) or not raw or raw.startswith("/") or raw.endswith("/")
+            or "//" in raw or "\\" in raw or "\0" in raw):
+        return False
+    return all(part not in ("", ".", "..") for part in raw.split("/"))
+
+
+def valid_mode(value):
+    return type(value) is int and 0 <= value <= 0o777
+
+
 def normalize_targets(home, targets):
     if not targets:
         fail("--scoped needs at least one --target")
     seen = set()
     normalized = []
     for raw in targets:
-        if (not isinstance(raw, str) or not raw or raw.startswith("/") or raw.endswith("/")
-                or "//" in raw or "\\" in raw or "\0" in raw):
+        if not canonical_relative(raw):
             fail(f"unsafe target path: {raw!r}")
         parts = raw.split("/")
-        if any(part in ("", ".", "..") for part in parts):
-            fail(f"unsafe target path: {raw!r}")
         if raw in seen:
             fail(f"duplicate --target: {raw}")
         current = home
@@ -130,15 +139,22 @@ def prepare_pinned_source(source, pin, scratch):
         fail("source checkout is unavailable")
     if status.stdout.strip():
         fail(f"{source} has local changes; nothing was changed")
+    remote = git_scoped(source, "remote", "get-url", "origin")
+    if remote.returncode != 0 or not remote.stdout.strip():
+        fail("source checkout has no origin remote")
+    upstream = remote.stdout.strip()
     repo = scratch / "repo"
-    clone = subprocess.run(
-        ["git", "clone", "--quiet", "--no-checkout", str(source), str(repo)],
+    initialized = subprocess.run(
+        ["git", "init", "--quiet", str(repo)],
         text=True, capture_output=True, check=False,
         env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"},
     )
-    if clone.returncode != 0:
+    if initialized.returncode != 0:
         fail("could not prepare a clean pinned source")
-    fetched = git_scoped(repo, "fetch", "--quiet", "origin", "main")
+    added = git_scoped(repo, "remote", "add", "origin", upstream)
+    if added.returncode != 0:
+        fail("could not prepare a clean pinned source")
+    fetched = git_scoped(repo, "fetch", "--quiet", "origin", "refs/heads/main")
     if fetched.returncode != 0:
         fail("fetching origin/main failed; nothing was changed")
     tip = git_scoped(repo, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
@@ -260,7 +276,53 @@ def ensure_preimage_for_apply(raw):
     return path
 
 
-def load_preimage_for_rollback(raw):
+def validate_manifest_entry(rel, entry, targets, preimage, *, verify_blob):
+    if not canonical_relative(rel) or not any(rel == target or rel.startswith(target + "/") for target in targets):
+        fail("unsafe preimage path: invalid manifest target path")
+    if not isinstance(entry, dict):
+        fail("unsafe preimage path: invalid manifest entry")
+    kind = entry.get("kind")
+    if kind == "absent":
+        if set(entry) != {"kind"}:
+            fail("unsafe preimage path: invalid absent entry")
+        return
+    if kind == "dir":
+        if set(entry) != {"kind", "mode"} or not valid_mode(entry.get("mode")):
+            fail("unsafe preimage path: invalid directory entry")
+        return
+    if kind != "file":
+        fail("unsafe preimage path: invalid manifest entry kind")
+    if (set(entry) != {"kind", "mode", "size", "sha256"} or not valid_mode(entry.get("mode"))
+            or type(entry.get("size")) is not int or entry["size"] < 0
+            or not isinstance(entry.get("sha256"), str) or not SHA256.fullmatch(entry["sha256"])):
+        fail("unsafe preimage path: invalid file entry")
+    if verify_blob:
+        content = read_blob(preimage, entry["sha256"])
+        if len(content) != entry["size"]:
+            fail("unsafe preimage path: blob size mismatch")
+
+
+def validate_state_entry(entry, state_path, preimage, *, verify_blob, label):
+    if not isinstance(entry, dict) or entry.get("path") != str(state_path):
+        fail(f"unsafe preimage path: invalid {label} entry")
+    if type(entry.get("exists")) is not bool:
+        fail(f"unsafe preimage path: invalid {label} entry")
+    if entry["exists"] is False:
+        if set(entry) != {"path", "exists"}:
+            fail(f"unsafe preimage path: invalid {label} entry")
+        return
+    if (set(entry) != {"path", "exists", "kind", "mode", "size", "sha256"}
+            or entry.get("kind") != "file" or not valid_mode(entry.get("mode"))
+            or type(entry.get("size")) is not int or entry["size"] < 0
+            or not isinstance(entry.get("sha256"), str) or not SHA256.fullmatch(entry["sha256"])):
+        fail(f"unsafe preimage path: invalid {label} entry")
+    if verify_blob:
+        content = read_blob(preimage, entry["sha256"])
+        if len(content) != entry["size"]:
+            fail(f"unsafe preimage path: {label} blob size mismatch")
+
+
+def load_preimage_for_rollback(raw, targets, state_path):
     path = Path(raw).expanduser()
     if not path.is_absolute() or ".." in path.parts:
         fail("unsafe preimage path")
@@ -281,6 +343,23 @@ def load_preimage_for_rollback(raw):
         manifest = json.loads(manifest_path.read_text())
     except (OSError, json.JSONDecodeError):
         fail("unsafe preimage path: invalid manifest")
+    if not isinstance(manifest, dict) or manifest.get("schema_version") != 1:
+        fail("unsafe preimage path: invalid manifest")
+    before = manifest.get("before")
+    after = manifest.get("after")
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        fail("unsafe preimage path: invalid manifest entries")
+    for rel, entry in before.items():
+        validate_manifest_entry(rel, entry, targets, path, verify_blob=True)
+    for rel, entry in after.items():
+        validate_manifest_entry(rel, entry, targets, path, verify_blob=False)
+    for target in targets:
+        if target not in before or target not in after:
+            fail("unsafe preimage path: incomplete manifest target")
+    validate_state_entry(manifest.get("state_precondition"), state_path, path,
+                         verify_blob=True, label="state precondition")
+    validate_state_entry(manifest.get("state_after"), state_path, path,
+                         verify_blob=False, label="state after")
     return path, manifest
 
 
@@ -315,6 +394,8 @@ def write_manifest(preimage, manifest):
 
 
 def read_blob(preimage, digest):
+    if not isinstance(digest, str) or not SHA256.fullmatch(digest):
+        fail("unsafe preimage path: invalid blob digest")
     path = preimage / "blobs" / digest
     try:
         info = os.lstat(path)
@@ -323,7 +404,10 @@ def read_blob(preimage, digest):
     if (stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode)
             or info.st_uid != os.getuid() or info.st_mode & 0o077):
         fail("unsafe preimage path: unsafe blob")
-    return path.read_bytes()
+    content = path.read_bytes()
+    if hashlib.sha256(content).hexdigest() != digest:
+        fail("unsafe preimage path: blob hash mismatch")
+    return content
 
 
 def capture_blobs(preimage, home, snapshot, state_path, state_snapshot):
@@ -409,7 +493,7 @@ def restore_state(state_path, precondition, preimage):
 def rollback_scoped(args, config, source, data, home, targets, state_path, preimage_path):
     if not isinstance(args.pin, str) or not COMMIT.fullmatch(args.pin):
         fail("--pin needs a full lowercase 40-character commit")
-    preimage, manifest = load_preimage_for_rollback(preimage_path)
+    preimage, manifest = load_preimage_for_rollback(preimage_path, targets, state_path)
     if manifest.get("schema_version") != 1 or manifest.get("pin") != args.pin:
         fail("preimage pin does not match --pin")
     if manifest.get("targets") != targets:

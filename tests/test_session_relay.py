@@ -1767,6 +1767,33 @@ def test_saved_permission_routes_are_list_and_remove_only(monkeypatch):
         wire.LoopbackTransport(witness, "fixture").request("GET", exact)
 
 
+def test_saved_permission_delete_requires_a_bound_project(monkeypatch):
+    attempted = []
+
+    class Offline:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def request(self, method, path, body=None, headers=None):
+            attempted.append((method, path))
+            raise OSError("offline")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(wire.http.client, "HTTPConnection", Offline)
+    witness = wire.Qualification("http://127.0.0.1:8400", 4321, "2.3.2", "a" * 64)
+    path = wire.SAVED_ROUTE + "/perm_1"
+    transport = wire.LoopbackTransport(witness, "fixture", project=None)
+    with pytest.raises(core.Invalid, match="opencode_writer_route"):
+        transport.request("DELETE", path)
+    assert attempted == []
+    transport.bind_project("fixture")
+    with pytest.raises(core.Unavailable):
+        transport.request("DELETE", path)
+    assert attempted == [("DELETE", path)]
+
+
 @pytest.mark.parametrize("change, reason", [
     ({"record": {"project": "other", "session": COORDINATOR, "directory": "/private/checkout"}},
      "relay_project_mismatch"),
