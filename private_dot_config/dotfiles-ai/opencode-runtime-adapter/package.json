@@ -1,0 +1,5 @@
+{
+  "name": "dotfiles-ai-opencode-runtime-adapter",
+  "type": "module",
+  "exports": "./index.ts"
+}
