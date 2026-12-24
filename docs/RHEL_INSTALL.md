@@ -86,6 +86,30 @@ dotfiles-ai-update --rollback <full-sha> # apply an earlier commit of main
 Both refuse, changing nothing, while your source checkout has local changes. After
 a rollback, the next plain update returns to `main`.
 
+Scoped operations are explicit and never change the plain update or rollback
+behavior:
+
+```bash
+dotfiles-ai-update --scoped preview  --pin <40hex> --target <home-rel>...
+dotfiles-ai-update --scoped apply    --pin <40hex> --target <home-rel>... --preimage <dir>
+dotfiles-ai-update --scoped rollback --pin <40hex> --target <home-rel>... --preimage <dir>
+```
+
+`--pin` must be a full lowercase 40-hex commit matching clean fetched `origin main`.
+Each `--target` must be a canonical relative non-symlink path present in the pinned
+`managed` output with the expected file or directory kind. Local edits, wrong
+target types, symlinks, traversal, drift, abbreviated or unknown pins, unlisted
+mutations, `--force`, `--parent-dirs`, flag conflicts and unsafe preimages or
+state paths are refused. Preview and preimage checks use isolated
+`--persistent-state <scratch>/state.boltdb` and `--cache <scratch>/cache`; they
+create or change no configured state database or unlisted path. Apply captures
+the exact target tree and configured state precondition in a private
+`0700`/`0600` `<preimage>/manifest.json` before writing only selected targets;
+a second apply is empty, and a partial failure retains the preimage without
+replay. Rollback requires the same pin, target list and preimage; it refuses and
+preserves intervening target, unmanaged or state edits, otherwise restores the
+captured targets, modes and state precondition.
+
 To change features later, edit the `enabled` keys in
 `~/.config/dotfiles-ai/chezmoi.toml`, then run `dotfiles-ai-update`.
 For Atlassian, add `[data.dotfiles_ai.atlassian_mcp]` with `enabled = true`
@@ -136,7 +160,9 @@ writing. A conditional Vertex agent is included only if the host's rendered
 `managed` output contains it. Do not use `--parent-dirs` or `--force`.
 
 ```bash
-MANAGED="$(chezmoi --config "$CONFIG" --source "$PINNED" managed)"
+MANAGED="$(chezmoi --config "$CONFIG" --source "$PINNED" \
+  --persistent-state "$scratch/preview-state.boltdb" \
+  --cache "$scratch/cache" managed)"
 targets=(
   "$HOME/.agents/skills/dbsctr/references/delegation-handoff.md"
   "$HOME/.agents/skills/handoff-relay"
@@ -167,6 +193,7 @@ for t in "${targets[@]}"; do
 done
 (umask 022; chezmoi --config "$CONFIG" --source "$PINNED" \
   --persistent-state "$scratch/preview-state.boltdb" \
+  --cache "$scratch/cache" \
   diff --exclude scripts --recursive --no-pager "${targets[@]}")
 ```
 

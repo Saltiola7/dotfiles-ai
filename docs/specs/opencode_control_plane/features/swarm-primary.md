@@ -42,8 +42,8 @@ configuration, one shell-backed helper and their tests.
 | A `swarm` session | It asks for any other shell command | Asked, as Plan is. |
 | A `swarm` session | It edits a file under `docs/**` | Allowed. Any other edit is refused. |
 | Any Build-family agent | It runs `opencode run`, with any spacing between the two words | Asked. |
-| A host with Herdr and no Swarm home | The operator runs `/swarm` with explicit `--project PROJECT` | The home is created without taking focus, with one Coordinator tab and pane. One `swarm` session starts in the selected project. The binding is read back: service identity, operator, role, project ID, pane and directory. |
-| The service default project differs from the selected owner | `/swarm` omits, mismatches or cannot verify `--project` | Refuse or hold before reporting success; never infer the selected project from the service default. |
+| A host with Herdr and no Swarm home | The operator runs `/swarm` with explicit `--project PROJECT` | The home is created without taking focus, with one Coordinator tab and pane. One `swarm` session starts in the selected project. The explicit project token matches `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`. The binding is read back before success: service identity, operator role `swarm`, session `projectID`, pane and coordinator directory. |
+| The service default project differs from the selected owner, or the project selection is omitted, malformed, mismatched or ambiguous | The operator runs `/swarm` | Missing `--project` is a usage refusal. A malformed selection holds as `project_invalid`; a mismatch or ambiguous binding holds as `project_mismatch`, with no host write, launch, permission mutation or replay. Never infer the selected project from the service default, working directory or environment. |
 | A host with a live coordinator | The operator runs `/swarm` | Nothing is created or started. The live coordinator is reused only when the explicit project binding and directory verify. The binding is read again. |
 | A host whose coordinator session has ended | The operator runs `/swarm` | The helper holds with `coordinator_missing`; it neither starts a replacement nor calls a recovery owner. If that exact session is live again, reuse and binding verification succeed normally. |
 | A launch whose acknowledgement is lost | The operator runs `/swarm` | The launch is found by the name it was given before anything started. No second session starts. |
@@ -80,19 +80,27 @@ configuration, one shell-backed helper and their tests.
 - **Legacy profile.** The managed agent file is removed from source and the
   installed path is ignored, so an apply leaves an existing copy in place
   and a fresh host never receives one.
-- **`/swarm` command.** It runs `swarm-home open --project <projectID>`
-  once, with the operator's directory argument if there is one, and reports
-  the JSON result. It grants nothing.
+- **`/swarm` command.** It forwards the operator's explicit `PROJECT` and
+  optional directory to `swarm-home open --project PROJECT [DIRECTORY]` once
+  and reports the JSON result. It never substitutes the service default, the
+  working directory or an environment value for a missing project. It grants
+  nothing.
 - **Home helper.** `swarm-home open --project PROJECT [DIRECTORY]`; the
-  project is explicit and the directory defaults to the invoking session's.
-  It talks to Herdr through `HERDR_BIN`. It holds one lock per host, so two
-  opens cannot both start. Its record is written before each step that cannot
-  be taken back and names the host, the home, the selected project, the tab,
-  the pane, the directory, the launch name, the session and the service
-  identity. Legacy records carrying `state_root` remain readable and that field
-  is ignored. The read-back uses the relay's own service-local reader and must
-  match the selected project ID; a service default project never substitutes.
-  A launch is started under Herdr's native controls with a name no other launch
+  project is explicit, must match `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`, and the
+  directory defaults to the invoking session's only when omitted. A missing
+  `--project` is a usage refusal; a malformed project is held as
+  `project_invalid`, and a mismatched or ambiguous binding is held as
+  `project_mismatch`, with no host write, launch, permission mutation or
+  replay. It talks to Herdr through `HERDR_BIN`. It holds one lock per host, so
+  two opens cannot both start. Its record is written before each step that
+  cannot be taken back and names the host, the home, the selected project, the
+  tab, the pane, the directory, the launch name, the session and the service
+  identity. Legacy records without `project` remain readable; a legacy
+  `state_root` field is preserved and ignored. Before reporting success or a
+  permission decision, the read-back uses the relay's own service-local reader
+  and must match service identity, operator role `swarm`, session `projectID`
+  and coordinator directory; a service default project never substitutes. A
+  launch is started under Herdr's native controls with a name no other launch
   has, and that name is on record first. When a recorded home has no live
   coordinator, the helper returns a held `coordinator_missing` report (exit 3)
   without creating, starting, sending input or loading a recovery owner. The
@@ -106,9 +114,11 @@ configuration, one shell-backed helper and their tests.
   record names one that is live; if the recorded coordinator is no longer
   live, the home holds with `coordinator_missing`. Only a launch carrying this
   home's own name is adopted after a lost acknowledgement.
-- **Binding is verified before success.** Service identity, operator, role,
-  explicit project ID, pane and directory are read back. A mismatch is a gap
-  with its reason, not a success. A missing or unverified project holds; the
+- **Binding is verified before success.** Service identity, operator identity
+  and role `swarm`, session `projectID`, pane and coordinator directory are
+  read back. A missing or malformed project holds as `project_invalid`; a
+  mismatch or ambiguous binding holds as `project_mismatch`, with no write,
+  launch or permission replay. A missing or unverified project holds; the
   service default is never accepted as the selected owner.
 - **No side effects without explicit use.** Installation, apply, Herdr
   starting and other commands never open a home.
@@ -141,8 +151,12 @@ configuration, one shell-backed helper and their tests.
   home, live reuse, a lost acknowledgement, a missing coordinator held with
   `coordinator_missing` and unchanged record, manual exact-session reuse, a
   slow Herdr call, a concurrent open, and that a second run creates nothing.
-  The focused suite also proves the helper never imports, loads or invokes a
-  restore owner.
+  The focused suite also proves explicit `--project` selection, the token rule,
+  missing-project usage refusal, `project_invalid`/`project_mismatch` holds
+  with no write or replay, readback of service identity, role `swarm`, session
+  `projectID` and directory, legacy records without `project` keeping
+  `state_root`, and that the helper never imports, loads or invokes a restore
+  owner.
 - **Retirement:** a fixture root with an installed legacy copy keeps it across
   an apply of the new source; a fresh root receives none.
 - **Not exercised here:** opening a real home, and removing an installed
@@ -168,10 +182,13 @@ configuration, one shell-backed helper and their tests.
   does not start a replacement or call a recovery owner. The operator or
   stock Herdr recovery owns any later restart.
 - **Project selection is explicit.** Both services may resolve a different
-  default project from the selected owner; `--project` must be supplied and
-  verified against the live session before a home is reported opened or
-  reused. Saved permissions remain project-scoped and are not inferred from
-  the service default.
+  default project from the selected owner; `--project` must be supplied as one
+  token matching `[A-Za-z0-9][A-Za-z0-9._-]{0,127}` and verified against the
+  live session's `projectID`, role `swarm` and directory before a home is
+  reported opened or reused. Legacy records without `project` remain readable
+  with `state_root` preserved. Saved permissions remain project-scoped and are
+  not inferred from the service default; malformed or mismatched selections
+  never mutate or replay permissions.
 - **The read-back needs the relay package.** Without it the helper holds
   with `service_reader_unavailable`.
 - **The `opencode run` refusals over-match.** `git commit -m 'opencode run'`

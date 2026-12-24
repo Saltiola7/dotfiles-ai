@@ -101,16 +101,27 @@ An operator answer of `always` is saved by the runtime for the whole
 repository project, across its worktrees, as a command prefix: `dbsctrctl *`
 for any `dbsctrctl` command. The helper treats a saved pattern as matching
 when it covers the command. It lists saved permissions and removes one by ID
-through two admitted routes, and does nothing else with them. The selected
-project is bound explicitly: the helper's `--project` selection and exact
-project-scoped service-local lookup identify the selected owner's project
-instead of a service default that may differ. An unresolvable or mismatched
-project fails closed without reading or deleting another project's entries.
-A dispatch command in supervised mode refuses while a saved allow covers it.
-The end of a grant, seen by a dispatch, resume or status command, removes
-every matching one and reports each outcome; a failure is reported and never
-described as removed. Existing saved entries are preserved by previews and
-verification.
+only through the two admitted routes,
+`GET /api/permission/saved?projectID=<exact selected project>` and
+`DELETE /api/permission/saved/{id}`, and does nothing else with them. The
+selected project is bound explicitly: `--project` must be one token matching
+`[A-Za-z0-9][A-Za-z0-9._-]{0,127}`. Missing `--project` is a usage refusal; a
+malformed selection is held as `project_invalid`, and a mismatched or
+ambiguous binding is held as `project_mismatch`, with zero permission writes,
+deletes or replay. Before a permission decision, verify service identity,
+operator role `swarm`, session `projectID` and coordinator directory. Legacy
+records without `project` remain readable with `state_root` preserved. The
+exact project-scoped service-local lookup identifies the selected owner's
+project instead of a service default that may differ. Bare, extra-query,
+duplicate-query, malformed-project and wrong-project `GET` requests, and every
+other method or path, are refused as `Invalid` before any request. `Route`
+fields remain unchanged for journal compatibility. An unresolvable or
+mismatched project fails closed without reading or deleting another project's
+entries. A dispatch command in supervised mode refuses while a saved allow
+covers it. The end of a grant, seen by a dispatch, resume or status command,
+removes every matching one and reports each outcome; a failure is reported
+and never described as removed. Existing saved entries are preserved by
+previews and verification.
 
 ## Visual Evidence
 
