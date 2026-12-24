@@ -423,12 +423,20 @@ def test_the_lane_runs_its_tests_as_an_ordinary_user(staged, toolchain):
     assert ("with_workdir", (toolchain.SOURCE,), {}) in calls[prepare_at + 1:lane_at], "the lane runs in the copy"
     prep_cmd = toolchain.PREPARE[2]
     assert prep_cmd.startswith("set -e;"), "a failed preparation must fail the lane"
+    compile_targets = (
+        f"{toolchain.PROJECT_ENVIRONMENT}/bin/python -m compileall -q"
+        f" {toolchain.SOURCE}/dot_local/share/dotfiles-ai/dbsctrctl_core.py"
+        f" {toolchain.SOURCE}/tests {toolchain.SOURCE}/.github"
+    )
     prep_order = [prep_cmd.index(token) for token in (
         f"cp -a {toolchain.STAGED} {toolchain.SOURCE}",
-        f"{toolchain.PROJECT_ENVIRONMENT}/bin/python -m compileall -q {toolchain.SOURCE}",
+        compile_targets,
         f"chown -R {toolchain.LANE_USER}:{toolchain.LANE_USER} {toolchain.SOURCE}",
     )]
-    assert prep_order == sorted(prep_order), "copy staged tree, precompile bytecode, then chown to runner"
+    assert prep_order == sorted(prep_order), "copy staged tree, precompile targeted bytecode, then chown to runner"
+    assert f"compileall -q {toolchain.SOURCE} " not in prep_cmd and not prep_cmd.endswith(f"compileall -q {toolchain.SOURCE}")
+    assert "private_dot_config" not in prep_cmd and "dot_agents" not in prep_cmd, (
+        "never precompile chezmoi-managed private_dot_config or dot_agents trees")
     script = toolchain.toolchain_script("arm64")
     order = [script.index(token) for token in (
         "systemd-machine-id-setup", "useradd --create-home --uid 1001 --user-group --shell /bin/bash runner",

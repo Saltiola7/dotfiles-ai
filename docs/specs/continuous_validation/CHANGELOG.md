@@ -12,9 +12,12 @@ CPython `3.14` policy, 16-shard hosted method-split LPT and single required
   with method-level splitting of `HOSTED_SPLIT_MODULES` and non-function fixture
   enforcement in both baseline and hosted lanes, rebalanced from hosted JUnit
   receipts (`~493.4s` hosted-equivalent per bin, preserving `"hosted"` intact).
-  `PREPARE` precompiles Python bytecode (`compileall -q /tmp/source`) before
-  `chown -R runner:runner` while keeping `PYTHONPYCACHEPREFIX` unset for
-  `continuous_validation.generation` import isolation. `aggregate` and `full`
+  `PREPARE` precompiles Python bytecode (`compileall -q` scoped to
+  `dot_local/share/dotfiles-ai/dbsctrctl_core.py`, `tests`, and `.github`,
+  avoiding `__pycache__` inside chezmoi-managed `private_dot_config/` or
+  `dot_agents/`) before `chown -R runner:runner` while keeping
+  `PYTHONPYCACHEPREFIX` unset for `continuous_validation.generation` import
+  isolation. `aggregate` and `full`
   execute `contracts`, `dependency-audit` and `shard-0..7` concurrently across
   disjoint scratch cache volumes with fail-fast sibling cancellation; `ci_executor_run.py`
   and `dagger-x86-nightly.yml` admit `shard-0..7`. Records the evidenced

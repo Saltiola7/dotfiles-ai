@@ -190,11 +190,15 @@ SANDBOX_GATE = f"""if ! /usr/bin/{SANDBOX_PROBE}; then
 fi
 echo 'lane gate: the evidence sandbox opens for the lane user'"""
 # Before a lane, as root: an empty, world-writable scratch, a results directory the lane user
-# owns, and the lane user's copy of the verified tree with precompiled bytecode. Any failure fails the lane.
+# owns, and the lane user's copy of the verified tree with precompiled bytecode for the lifecycle
+# helper, test suite and CI adapter (never private_dot_config or dot_agents, where chezmoi managed
+# would surface nested __pycache__ directories). Any failure fails the lane.
 PREPARE = ["bash", "-c", "set -e; " + SWEEP[2] + f"; chmod 1777 {SCRATCH}; mkdir -p {RESULTS};"
            f" chown {LANE_USER}:{LANE_USER} {RESULTS};"
            f" cp -a {STAGED} {SOURCE}"
-           f" && {PROJECT_ENVIRONMENT}/bin/python -m compileall -q {SOURCE}"
+           f" && {PROJECT_ENVIRONMENT}/bin/python -m compileall -q"
+           f" {SOURCE}/dot_local/share/dotfiles-ai/dbsctrctl_core.py"
+           f" {SOURCE}/tests {SOURCE}/.github"
            f" && chown -R {LANE_USER}:{LANE_USER} {SOURCE}"]
 PARTITIONS = 8
 
