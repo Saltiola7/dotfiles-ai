@@ -7,6 +7,10 @@ single-flight execution, resource policy, logs, disablement, and rollback. The
 lifecycle context owns `history-source-index-refresh`, snapshot correctness,
 privacy, sidecar schema, activation, and status semantics.
 
+The [Linux systemd user follow-up](history-projection-refresh-systemd.md)
+defines a separate default-off source slice. The launchd behavior and host
+enablement described below remain authoritative for macOS.
+
 ## Behavior
 
 **Scenario: Refresh without operator prompting**
@@ -125,8 +129,12 @@ latest-summary object and exits zero:
 
 Every field is required. `state` is one of `never_run`, `running`, `succeeded`,
 `failed`, or `timed_out`. `failure_class` is null except for failed terminal
-states and is then one of `timeout`, `source_unavailable`, `refresh_failed`, or
-`status_invalid`. Timestamps are nonnegative Unix milliseconds; duration, age,
+states and is then one of `timeout`, `source_unavailable`,
+`unsupported_history_source`, `storage_limit`, `source_changed`,
+`refresh_failed`, or `status_invalid`. The wrapper maps the helper's reserved
+exit codes to these classes and treats unknown exit codes as `refresh_failed`.
+It does not capture the helper's stdout or stderr. Existing schema-1 summaries
+remain readable. Timestamps are nonnegative Unix milliseconds; duration, age,
 and size are nonnegative integers or null. The wrapper persists only this latest
 summary, atomically and owner-private, at
 `$DOTFILES_AI_STATE_ROOT/dotfiles-ai/history-projection-refresh/status.json` when

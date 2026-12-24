@@ -1,5 +1,192 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## HISTORY-V2-OPAQUE-FALLBACK-001 — Keep V2 History rebuilds available
+
+Treat unsupported and over-budget V2 payloads as opaque after structural
+admission. Hash admitted bytes in order, keep verified evidence, and report
+affected counts as unavailable. Ambiguous calls contribute no tool evidence.
+Live History uses the same payload decisions as full rebuilds.
+
+Qualify with disposable SQLite snapshots and History, Incident, scheduler, and
+publication checks. Deliver via a draft PR to `main`; scoped installation and
+live rebuild qualification follow separately.
+
+## HISTORY-V2-REFRESH-001 — Rebuild V2 History from a pinned snapshot
+
+Accept current V2 part and tool states, pruned lineage, and opaque oversized
+bodies without retaining raw payloads. Keep the last qualified generation on a
+failed rebuild, accept concurrent WAL appends, and expose typed scheduler
+failures. Defer incremental continuation until durable change detection is
+qualified.
+
+Validate with disposable SQLite snapshots, History and Incident reader
+contracts, scheduler fixtures, and committed-source privacy checks. Deliver
+via a draft PR to `main`; installation and live refresh require separate
+approval.
+
+## TREE-PROOF-ENROLLMENT-001 — Admit signed tree-proof policies
+
+Add an opt-in Linux route for a consumer to install an independently signed
+policy without local sudo. Bind each launch and proof to the literal profile
+bytes and the current policy serial; execute approved verifier bytes from a
+sealed file descriptor. The root-owned route and offline receipt readers remain
+compatible. Trust provisioning and consumer activation are separate.
+
+## REMOTE-VALIDATE-ONCE-001 — Reuse settled remote validation
+
+Document exact-input reuse in `dbsctr` and `qa`: keep focused local gates,
+accept only a complete authenticated result for the settled tree, and
+leave runs with their producer. Failures retain evidence and use the
+existing supervised repair procedure with one exact approval per attempt
+and a durable cap of three. Source guidance does not enroll consumers or
+activate a repair route.
+
+## MERGE-QUEUE-RECEIPTS-REPAIR-001 — Refresh the CLI benchmark pin
+
+Refresh the pinned helper digest for PR #517 so the benchmark can verify
+the queue-squash helper on committed source. The existing CLI help oracles
+and benchmark admission checks remain in place.
+
+## MERGE-QUEUE-RECEIPTS-001 — Verify GitHub queue squash delivery
+
+An exact published PR can use `complete-external --proof merge_queue_squash`
+to preview its delivery. The proof binds the tested native queue candidate
+and its single landed contribution, and requires isolated Git replay to
+reproduce the landed tree. An approved receipt feeds existing merge-latency
+readback. Ambiguous or unsupported queue observations are unavailable;
+the receipt does not qualify source for retirement.
+
+## CYCLE-TELEMETRY-001 — Report cycle timing and OpenCode V2 History
+
+Added explicit cycle activity and pause boundaries, reconciliation against
+private operation evidence, and aggregate gate-reason reporting. Schema 1
+remains the default. Opt in to schema 2 to select public comparison cohorts
+by pull request and exact publication head. Incomplete evidence earns no
+new timing credit, and existing samples are not backfilled.
+
+V2 History supports bounded live detail, while aggregate History and Incident
+read the existing asynchronous projection without reading native message or
+part payload columns. Independent review found gaps in retained History
+privacy, source drift handling and timing reconciliation. Regression fixtures
+cover late forks of forgotten sessions, rollback on lineage drift, malformed
+off-page parts, lock contention, exact evidence matching and optional timing
+failures. Live qualification remains separate from this source change.
+
+To roll back, stop new capture, retain a compatible reader, and revert the
+helper, instruction changes and benchmark fingerprint together. Preserve the
+private ledger, tombstones, failed evidence and existing receipts. Older
+readers continue to read their original relations; unsupported V2 projections
+remain unavailable. Do not replay completed accounting.
+
+## CYCLE-SPEED-001 — Keep imports clean and finish evidence once
+
+`bc59e8de` imported the evidence contract. `ffd996a1` documents interpreter
+selection, exact Gate Commit outputs and one pass over remaining gates at
+the final HEAD. A report-only timeout alone earns no credit for unfinished
+checks and triggers no rerun. `88939f63` defaults `PYTHONDONTWRITEBYTECODE`
+to `1` for source validators only when unset and undeclared. Explicit
+values, declared absence, runtime capture and freshness checks are unchanged.
+
+Linux fixtures verified isolation, drift detection, reuse and recovery.
+Two adjacent gates shared one execution, and repeated reads after the
+final check caused no executions or reopenings. Python 3.12–3.15 compiled
+the changes and matched CLI fingerprints. Typing matched the base. Local
+Git lacked native Forgejo support, so offline completion used the broker
+fixture. An unrelated provenance test lacked `patch`; a separate Git
+round trip verified the original blobs. Keep native CI required.
+
+Revert the helper and benchmark pin together. No gate exceptions, routing
+changes, installation or deployment. Target: draft PR to `main`, with
+separate protected merge approval and verified landing for completion.
+
+## SWARM-VALIDATION-003 — Check the plan error and registration state
+
+CI on `fcc65c45` reached a stale assertion after the earlier repairs passed.
+`f3c2fd75` expects the optional `tree_proof` field in the error and checks
+that an unknown key leaves no cycle record. The CLI is unchanged.
+
+The focused rejection and proof checks passed locally. The first review
+run included fixtures that need nested sandboxes. The sandbox blocks nesting;
+all six tests passed on the host. Keep the failed attempt and use isolated
+plan and repair checks for gate evidence. Python 3.12–3.15 compiled the test
+and typing diagnostics matched the base. No exceptions or deployment. Update
+draft #513, require fresh CI and verify all three publications at merge.
+
+## SWARM-VALIDATION-002 — Preserve changelog credit after a fast-forward
+
+CI on `c2fb73f3` exposed two failures. `56d5545a` checks ownership on the
+final PR source and verifies that the accepted checkout retains the same
+entry and mode. The amendment fixture reviews its pending entry before
+committing and checks the precise refusal for a missing or stale checkpoint.
+
+Local tests covered preview, completion, retry, replacement, incoming-only
+changes and multi-PR delivery. The offline broker covered the three amendment
+cases; native Forgejo verification remains with CI. Python 3.12–3.15 compilation
+and CLI fingerprints passed. No gate exceptions or deployment. Update the
+existing draft to `main` and verify both cycles at merge. On failure, retain
+the checkout and evidence for retry. No receipt migration is needed.
+
+## SWARM-VALIDATION-001 — Verify the final tree and isolate worker files
+
+`bf838929` imported Discovery, `af735c5a` defined the contracts and `69a6c3cc`
+implemented them. Workers can review their own `changelog.d/<cycle_id>.md`
+entry and supply one committed `claims/<slice_id>.json` per slice. Gate Commit
+and completion check that the selected changelog change belongs to the cycle.
+The shared changelog, single claims map and stdin remain supported.
+
+For enrolled GitHub drafts, `record-tree-proof --json` verifies an existing
+producer result. Final Push rechecks the exact tree, policy, tests, coverage,
+typing and additional required checks before each write. Preserve the frozen
+receipt for offline accounting. During rollback, stop new enrollment, keep
+compatible readers and resolve outstanding effects before retiring access.
+Local gate obligations and protected merge checks remain in force.
+
+Disposable Git and verifier fixtures covered 50 disjoint claims and fragments,
+collisions, invalidation, recovery after lost replies and one producer run
+across repeated reads. Python 3.12–3.15 compilation and CLI fingerprints
+passed. Affected typing diagnostics matched the base. Local Forgejo checks
+used the broker fixture because host Git lacks the required native capability.
+No gate exceptions, deployment, live enrollment or cluster operations.
+Intended delivery: draft PR to `main`; verified merge required for completion.
+Distribution and consumer owners must qualify the installed verifier and
+real GKE Dagger producer before enabling a profile.
+
+## ORDINARY-LAUNCH-002 — Recover interrupted claims and check selected prerequisites
+
+`ca90b258` defines the recovery rules, `30f385a9` implements them and `1a01c50a`
+documents retries. A reviewed member can launch while unrelated work waits.
+Every direct and transitive prerequisite must be delivered and included at
+the target. Section selections, deferrals and conflicting imports retain
+their checks.
+
+New claim journals publish the database, identity file and schema together.
+Only a verified claimant can finish an interrupted setup. If identity or
+history is uncertain, preserve the journal and reconcile before retrying.
+Keep the existing readers and registration proofs when retiring the route.
+No migration, new dependency or live activation is required.
+
+The first isolated run retained a failure: the benchmark refused an unmapped
+output-directory owner. The full benchmark suite passed on the host. The
+isolated retry verified the CLI fingerprint and ran the other 119 tests.
+Neither directory ownership nor checkout isolation was relaxed.
+
+## ORDINARY-LAUNCH-001 — Keep reviewed launches valid across base advances
+
+`ff4e81d1` imported Discovery, `bf4f6c39` defined the private Begin contract
+and `d4e5c9e2` implemented it. One verified decision covers a fixed set of
+members without a time limit. Each member can advance a clean, unregistered
+checkout once per turn, then must pass fresh exact checks. A second move
+waits. Uncertain writes require readback before retry. Keep prior approval
+readers and registration evidence when retiring the route.
+
+`167085d1` reconciled `main` at `9fe72df8` without conflicts. Validation
+included disposable Git and Forgejo fixtures, five peer-review fixes and
+67 paired checks with the controlled resolver. The Final Push fixture ran
+separately because it creates its own evidence sandbox. No exceptions or
+deployment. Intended delivery: draft PR to `main`, with verified merge
+required for completion. Live admission stays disabled pending native
+operator provenance and paired installation qualification.
+
 ## PROTECTED-CI-001 — Shared exclusion, guarded refresh and refresh-only completion
 
 The `protected-ci` slice extends the integration coordinator with shared

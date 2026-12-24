@@ -97,7 +97,8 @@ def project_artifacts(repository: Path, *, base_head: str, source_commit: str,
         if name in seen:
             continue
         seen.add(name)
-        if len(seen) > 512 or not _PATH.fullmatch(name) or name in denied:
+        if (len(seen) > 512 or not _PATH.fullmatch(name) or name in denied
+                or name not in roots and re.match(r"docs/initiatives/[^/]+/claims/", name, re.I)):
             raise ValueError(f"unavailable slice document: {name}")
         desired = entry(source_commit, name)
         if not desired or desired[:2] != ("100644", "blob"):

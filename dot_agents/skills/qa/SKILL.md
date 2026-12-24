@@ -73,6 +73,26 @@ need rationale, scope and a review condition; suppressed concerns are not passes
 Classify conflicts before proposing bounded repairs, preserving runtime contracts
 and intentional negative tests. Keep detailed checker comparisons project-owned.
 
+## Enrolled remote validation
+
+Use the consumer's configured focused checks during edits, such as Ruff, Tach,
+and an owned unit check where applicable. Under three seconds per focused check
+is a target, measured separately from correctness. Preserve the configured
+scope, isolation, predecessors, and required gates.
+
+After the final Gate Commit, reconcile one current authenticated producer
+result against the exact settled tree, profile, pinned check plan, runtime, and
+toolchain. Accept only a complete successful result with all required checks.
+Reuse a matching result while it is valid; do not restart an in-flight run or
+substitute a local fallback for unavailable proof. An unenrolled consumer
+continues to use its configured authorities.
+
+Retain any failed or incomplete result under its tested identity. If the tree or
+material validation inputs change, recheck affected gates and require fresh
+proof and current native CI. Do not reserve a repair from QA: the producer
+retains run ownership and `dbsctr-pr-review` owns the supervised `ci-repair`
+procedure, including exact per-attempt approval and the durable cap.
+
 ## Capability Coverage
 
 For PR evidence, select affected mappings and workflow definitions from the trusted

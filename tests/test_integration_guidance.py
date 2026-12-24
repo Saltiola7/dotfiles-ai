@@ -31,3 +31,16 @@ def test_current_method_is_qualified_as_one_generation() -> None:
     assert 'CURRENT_METHOD_REVISION = "3.30"' in (ROOT / "dot_local/bin/executable_dbsctrctl").read_text()
     for path in ("dot_agents/skills/dbsctr/SKILL.md", "docs/specs/dbsctr_v3_lifecycle/PROFILE.md"):
         assert "Method Revision `3.30`" in (ROOT / path).read_text()
+
+
+def test_remote_validation_guidance_preserves_producer_and_repair_authority() -> None:
+    dbsctr = " ".join((ROOT / "dot_agents/skills/dbsctr/SKILL.md").read_text().split())
+    qa = " ".join((ROOT / "dot_agents/skills/qa/SKILL.md").read_text().split())
+    assert "### Validate the settled tree once" in dbsctr
+    assert "dbsctrctl record-tree-proof --json" in dbsctr
+    assert "receipt check does not rerun the suite" in dbsctr
+    assert "## Enrolled remote validation" in qa
+    assert "three seconds per focused check is a target" in qa
+    assert "exact `repair_digest` approval for each attempt" in dbsctr
+    assert "three attempts per problem across heads and restarts" in dbsctr
+    assert "Do not reserve a repair from QA" in qa

@@ -72,6 +72,17 @@ still match. A changed scope, unsupported launch or unavailable approval
 returns to explicit review. Record the resulting derived approval and run the
 existing lifecycle and delivery checks.
 
+For a separately qualified `reviewed_launch` handoff, use the native owner
+to present the complete selected graph once. On continue, resolve the exact
+task-linked selection and generation; ask which selection only if ambiguous.
+Use the private ordinary Begin consumer for eligible members. It can advance
+a clean unregistered checkout once and obtain fresh exact proof. Respect
+`waiting_base` until a later authorized turn and reconcile `uncertain` before
+any retry. Approval has no time limit; recheck withdrawal, permission, policy,
+dependencies and impact before effects. Until paired qualification, report
+`review_unavailable` and offer exact review separately. Never translate a
+message, form response or terminal digest into a verified decision.
+
 Resume an already registered matching cycle without renewed registration consent.
 Local same-repository Discovery does not need its own published upstream or
 separate documentation PR for draft delivery.
@@ -275,6 +286,13 @@ operator authorization and its blocking managed user pre-remove hook:
 process evidence block removal. Never bypass hooks, force removal, delete branches
 automatically or garbage-collect shared caches. DBSCTR cleanup is retired.
 
+For `review-artifact CHANGELOG --result changed --reason REASON --path PATH`,
+select `docs/specs/<context>/CHANGELOG.md` or the cycle's own
+`docs/specs/<context>/changelog.d/<cycle_id>.md`. Keep the selected regular
+file in the Gate Commit and final diff. A sibling's entry or an incoming
+change alone cannot satisfy review. Parallel workers should claim separate
+fragments. Leave existing shared history in place.
+
 Keep operational evidence private in the existing common-Git-directory store or
 verified ignored/external scratch storage. Keep credentials, transcripts, private
 URLs, environment values and machine paths out of shared Git evidence; publish
@@ -373,6 +391,16 @@ migration impact, direct downstreams, configured CI, and final orchestrator
 integration. Provider overlays or explicit Project Policy may add bounded review;
 the core does not require repeated self-review or a human reviewer.
 
+For report-only shadow CI, verify the run, revision and artifact first.
+`budget_exhausted` alone means incomplete coverage (exit 2). Keep finished
+results and give unfinished checks zero credit for execution or reuse. Do
+not rerun the suite, request repair or reopen gates on that signal alone.
+A completed failure takes precedence (exit 1): hold affected work for its
+owner. Missing or mismatched provenance makes the comparison unavailable
+even if the report job succeeded. Check required CI independently on the
+current base; missing, stale or failed checks block integration. Shadow
+results confer no merge authority.
+
 ### Release
 
 Apply when producing or publishing a releasable artifact. Record version,
@@ -452,6 +480,19 @@ Git are durable authority. File access never overrides lifecycle authorization.
 
 ## Critical-Path Profiling And Safe Concurrency
 
+On a supporting helper with activated cycle telemetry, the primary marks its
+activity before work or a pause with
+`dbsctrctl phase-span --cycle-id ID --sequence N --from STATE --to STATE --json`.
+Use `implementation` for local work, `remote_proof` for enrolled proof, and
+`delivery` for publication and accounting. Mark `operator_wait` before seeking
+approval and `external_wait` only for a separate required decision. Resume into
+the actual work state; ordinary tool and CI waits remain work. Confirm continuous
+registration handoff with sequence 1 from `implementation` to `implementation`;
+when continuity is uncertain, use `unknown`. Replay only the last identical
+marker. Seal from `delivery` to `completed` after the authoritative completion
+or separately approved receipt. Missing timing cannot block accounting; never
+repeat a lifecycle action to recover a timing sample.
+
 When diagnosing cycle wall time, a validated Build primary may bracket material
 lifecycle work with `dbsctrctl phase-span` start and finish events. Declare only opaque span
 identity, phase/operation class, dependencies, repository-relative ownership,
@@ -496,11 +537,12 @@ settled edits in an active cycle with an enabled validation enrollment. It
 records execution receipts without changing gates. A receipt, a plan, or a
 successful exploratory run is not a gate pass.
 
-1. Inspect status, diff, and recent log. Use `dbsctrctl evidence-plan --gate GATE`
+1. Inspect status, diff, and recent log. Plan the exact outputs, including
+   documentation. Use `dbsctrctl evidence-plan --gate GATE`
    at the checkpoint to identify reusable executions and missing, stale, or
    unavailable work. The plan is read-only and does not check predecessor order.
-2. For each required gate, reference only a passing execution that the helper
-   admits for the current scope and authority and that covers the gate's actual
+2. Work in predecessor order. Reference only a passing execution that the
+   helper admits for the current scope and authority and that covers the gate's actual
    obligation: `dbsctrctl reference-evidence GATE --of ID [--path FILE ...]`.
    Supply `--path` when referencing a receipt. Each gate keeps its own evidence
    decision; do not pass another gate's evidence ID to `set-gate`. Reconcile
@@ -513,12 +555,22 @@ successful exploratory run is not a gate pass.
 3. Stage only intended files; never stage secrets, unrelated drift, or known
    failing required work. Stage for a Gate Commit only after its gate or small
    adjacent gate group passes.
-4. Create one atomic Gate Commit with `dbsctrctl gate-commit --gates ...`; the
-   helper rejects incomplete associated gates. Use `caveman-commit` for message
-   formatting, preserving required repository metadata and trailers. Combine tiny
-   adjacent gates when separate commits would add noise; skip gates with no file
-   changes.
-5. Verify the commit and remaining worktree state before continuing.
+4. Use `dbsctrctl gate-commit --gates ... --paths ...` for each coherent
+   change. Group adjacent gates only if each decision covers the same exact
+   output set at this HEAD. Split different sets. Verify staged and committed
+   paths, modes, blobs, commit ID and remaining edits. Never create an empty
+   commit or attach evidence retroactively. Use `caveman-commit` for message
+   formatting, preserving required repository metadata and trailers.
+5. After the last Gate Commit, including changelog and reconciliation, read
+   `dbsctrctl status --json` once. In predecessor order, follow each gate's
+   current evidence ID to its commit or capture HEAD. Keep valid commit
+   bindings and policy-retained evidence. Finish outstanding no-file gates
+   here. Refresh an earlier unbound prerequisite only if stale. Prefer an
+   admissible reference, then run only missing authorities. Check final-source
+   requirements before Final Push.
+   If inputs change or a failure supersedes evidence, stop, preserve attempts
+   and reassess affected gates and dependents. Reconciliation still needs
+   fresh review and union checks. Never loop on Final Push.
 
 For schema-3 cycles, execute a project-selected authority through
 `dbsctrctl record-evidence GATE --authority NAME [--path FILE ...] -- PROGRAM ...`.
@@ -528,17 +580,67 @@ allowlisted output, withholds everything outside its retain list and records
 which rule withheld it, and binds passing evidence
 to the exact validated path/blob set and its Gate Commit. Do not place secrets in command arguments merely because the
 record sanitizes them; use the project-owned secret wrapper and inherited process
-environment. Gates with no file changes retain evidence only when its HEAD still
-matches Final Push HEAD.
+environment. `--path` names outputs. Equal trees alone cannot establish
+equivalent inputs. Across HEADs a direct execution needs a retained binding
+under the applicable declaration; a snapshot receipt needs the owner's
+current scope check. Respect `evidence_head_advanced` and
+`uncommitted gate evidence HEAD is stale`.
 
 On Linux the authority runs in the sandbox of the evidence checkout isolation
 contract (`docs/specs/dbsctr_v3_lifecycle/features/evidence-checkout-isolation.md`):
 a read-only host view, no network and writable scratch only under `TMPDIR`, and
-ignored files such as `.venv` are not in the candidate. Name an installed
-program by absolute path, pass no-cache options such as
-`pytest -p no:cacheprovider` and `ruff --no-cache`, and keep `uv run`,
-`pre-commit` and other managers that download packages or write a home cache
-out of evidence; they fail there.
+ignored files such as `.venv` are not in the candidate. Select the approved
+installed program by absolute path. For Python verify the supported version,
+`sys.prefix` and installed test dependencies against the project lock. Keep
+the virtual environment's own `bin/python` launcher even if it links to a
+base interpreter. Never search neighboring checkouts, activate, copy, sync
+or install an environment, add live import paths or grant writable host
+access. Report missing capabilities, including `program_unavailable` and
+isolation refusals, without substituting another interpreter.
+
+Source validators and inheriting children default to `PYTHONDONTWRITEBYTECODE=1`
+only when unset and undeclared. Preserve explicit values (including empty),
+declared absence and runtime environments. For `-I` or `-E`, include `-B`
+when defining the command; never rewrite approved argv. Use
+`-m pytest -p no:cacheprovider` or `ruff --no-cache` and direct disposable
+output to private `TMPDIR`. Keep `uv run`, `pre-commit` and other managers
+that download packages or write a home cache out of evidence. A zero exit
+cannot excuse candidate changes or source drift.
+
+### Validate the settled tree once
+
+When the approved plan declares `tree_proof`, keep focused TDD and all
+declared local checks in that sandbox with the 600-second maximum. After the
+last Gate Commit, including reconciliation and documentation, have the
+consumer owner reuse or run one remote GKE Dagger validation for the settled
+tree and `check_plan_digest`. Leave in-flight work with its owner. Run
+`dbsctrctl record-tree-proof --json` before Final Push. Require verified
+`tested_tree_sha` equal to `HEAD^{tree}`, `overall_ok` true, and successful
+tests, coverage, typing and every additional check. This command only reads
+the verifier. A missing, stale or failed result holds publication. Retain
+attempts and recheck changed inputs. Keep credentials out of local checks.
+Proof confers no gate, protected merge, deployment or activation authority.
+
+Reuse only a current, complete result bound to the same repository, settled
+tree, approved profile and plan, producer, runtime, and toolchain. A receipt
+check does not rerun the suite.
+If matching proof is missing, leave any in-flight run with its owner. The producer
+owns any new run. A changed tree or material binding requires fresh proof and
+fresh affected checks; do not substitute a heavy local run for unavailable
+remote evidence. Unenrolled cycles keep their configured validation route.
+
+For failed remote, PR, or Merge Queue checks, retain the failure and authenticate
+the exact tested candidate and producer before diagnosing it. For a qualified
+mechanical remedy, follow `dbsctr-pr-review`'s supervised `ci-repair` procedure:
+require exact `repair_digest` approval for each attempt before reserving or
+editing. The durable limit is three attempts per problem across heads and
+restarts.
+Recheck affected gates, eligible proof, and required native CI after the repair.
+Stop on green, uncertain diagnosis or unsafe remedy, material scope change,
+expired approval, missing authority, lost custody, or exhausted budget.
+Unattended repair remains deferred.
+
+### Publish the validated source
 
 The primary alone stages, commits, and pushes. If hooks reject a commit, fix the
 issue and create a new commit; never bypass hooks or rewrite published history.

@@ -1,0 +1,17 @@
+{
+  "profile": "docs/specs/dotfiles_ai_distribution/PROFILE.md",
+  "completion": {"schema_version": 1, "contract": "verified_merge"},
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {"applicability": "not_applicable", "reason": "This draft delivers repository CI source, not a separately versioned release."},
+    "deploy": {"applicability": "not_applicable", "reason": "No host rollout or live branch-protection edit is part of this source slice."},
+    "operate": {"applicability": "not_applicable", "reason": "Hosted PR qualification is part of review and integration; no resident service is changed."},
+    "maintain_retire": {"applicability": "required"}
+  }
+}

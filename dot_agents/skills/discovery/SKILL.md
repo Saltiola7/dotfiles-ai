@@ -53,6 +53,19 @@ resources, with the expiry and exact batch approval digest. Apply the
 individual registration procedure below only to work outside this batch.
 A Plan session must stay within its native permissions.
 
+Choose `CLAIMS.json` or committed `docs/initiatives/<slug>/claims/<slice_id>.json`
+files containing one claim value each. Keep one owner per file and shared
+resource. A worker may import only its own declared claim. Prefer disjoint
+`docs/specs/<context>/changelog.d/<cycle_id>.md` entries for concurrent work;
+each has the same contents and review requirements as the shared changelog.
+
+For an independently enrolled remote validation profile, bind `tree_proof`
+with `schema_version: 1`, `authority_id` and `check_plan_digest` in the
+applicability plan. Assign focused local evidence and the remote tests,
+coverage and typing scopes explicitly. Verify the consumer owns the producer,
+verifier and policy before enrollment. Retain all existing local obligations
+unless a reviewed policy change replaces them.
+
 Within an Initiative, each slice's `execution_owner` is `discovery` or `build`;
 only Build-owned slices issue launch receipts. Discovery owns approved normative
 contracts, acceptance criteria, dependencies and scope. A material implementation
@@ -107,6 +120,16 @@ approval digest. Each covered slice uses that digest with `begin
 --discovery-approval` and a freshly validated launch. If authority is missing
 or the material scope changes, use the current explicit approval procedure.
 Existing gates and separate hosted delivery permissions apply.
+
+For the separately qualified `reviewed_launch` route hand Build one closed
+selection of named launches, with dependencies, targets, checkout identities,
+risks, plans, claims, limits and stop rules. Show all members and the permission
+to advance only clean unregistered checkouts in one native review. Keep the
+verified choice linked to the originating task; continue by that selection,
+never by searching for any usable approval. No terminal accounting or elapsed
+approval deadline. Until native proof and the installed consumer qualify
+together, report `review_unavailable`; offer exact review separately.
+
 The custom child-session launcher is retired. Continue the registered cycle with
 its explicit checkout as the operation target; do not infer that changing shell
 cwd retargets a session. If native tools cannot access it, retain work and report

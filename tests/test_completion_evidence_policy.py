@@ -46,6 +46,16 @@ def gates(core):
     return {name: {"applicability": "required"} for name in core.GATES}
 
 
+def test_tree_proof_selection_is_closed_and_cannot_override_local_gates(core):
+    selection = {"schema_version": 1, "authority_id": "remote-dagger", "check_plan_digest": "1" * 64}
+    assert core.tree_proof_selection(selection) == selection
+    for override in ({"schema_version": True}, {"schema_version": 2}, {"authority_id": "../local"},
+                     {"check_plan_digest": "x" * 64}, {"command": ["true"]}, {"overall_ok": True},
+                     {"gates": {}}, {"verifier": "/tmp/fixture"}):
+        with pytest.raises(RuntimeError, match="tree proof"):
+            core.tree_proof_selection({**selection, **override})
+
+
 def test_exact_approved_policy_is_deterministic_without_mutation(core):
     selected = policy()
     before = copy.deepcopy(selected)

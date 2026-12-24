@@ -1,5 +1,107 @@
 # dotfiles-ai Distribution Changelog
 
+## PY314-ONLY-CI-001 — Single Python 3.14 policy and 15-worker LPT CI
+
+Converge root `pyproject.toml` (`>=3.14,<3.15`), `uv.lock`, hosted workflows
+(`.github/workflows/test.yml`, `.github/workflows/rhel-remote-user.yml`),
+sharding/benchmark fixtures (`tests/ci_shard.py`,
+`tests/benchmarks/fixtures/cli_workloads.json`), normative Engineering Profiles,
+and RHEL 10 managed root CLI helpers (`install/rhel.py`,
+`run_after_install-02-remote-tools.sh.tmpl`, root `dot_local/bin/executable_*`)
+onto single supported CPython `3.14`, while keeping isolated optional tool locks
+(`prefect-mcp`, `hermes`, `dagger_runtime`, retired `DKS`) with their existing
+owners.
+
+Run `test-early` (`shard 0`) in parallel with 15 method- and module-level
+LPT-allocated pytest workers (`shards 1..15`, `HOSTED_PARTITIONS = 16`) within
+the 20-runner public-repository concurrency ceiling, upgrade artifact actions to
+Node 24 (`upload-artifact` v7.0.2, `download-artifact` v8.0.2), remove duplicate
+`push: main` `test.yml` reruns and disabled `dbsctr-integration.yml`
+`workflow_run` triggers, and retire the four compatibility `protected-partition`
+jobs for operator-approved branch-protection cutover to `test (3.14)`.
+
+Validate root `uv lock --check`, `ty check --python-version 3.14`, affected
+pytest suites (`test_ci_shard.py`, `test_dbsctr_lifecycle.py`,
+`test_dependency_lanes.py`, `test_integration_workflow.py`,
+`test_python_performance.py`, `test_rhel_target.py`,
+`test_remote_personalisation.py`, `test_remote_user_environment.py`,
+`test_opencode_control_plane.py`, `test_portable_distribution.py`,
+`test_dependency_maintenance.py`), and hosted PR execution on `main`. Roll back
+by restoring the five branch-protection contexts together with the prior
+workflow and allocation revisions.
+
+## GH-CI-FAST-001 — Rebalance required GitHub validation
+
+Run publication checks once per runtime, then distribute remaining pytest
+identities across twelve hosted workers. Reconcile all execution evidence before
+passing the five existing protected contexts. Retire the hosted shadow workflow,
+move Semgrep to main pushes plus scheduled and manual runs, and remove disabled
+integration polling. GitHub Default Setup retains CodeQL coverage of `main`.
+
+Verify exact coverage, preserved failure behavior and workflow triggers with
+the pytest contract suite and scoped typing; measure latency on hosted CI for
+the draft PR to `main`. Restore the prior workflow and allocation together to
+roll back. No host activation or GitHub settings change is required.
+
+## LINUX-HISTORY-REFRESH-001 — Schedule History refresh on Linux
+
+Add a default-off systemd user timer for the existing single-flight History
+refresh. The Linux unit stays low priority and limits the entire run and
+termination to the configured budget. Missing source authority fails closed;
+failed preparation preserves the last valid projection.
+
+Validate calendar rendering, disposable refresh and process fixtures, source
+selection, and enablement and disablement against a fake user manager. For
+rollback, disable only the managed timer, let any active run finish, and
+restore the previous deployment without deleting index or review data.
+Delivery is a draft PR to `main`; host enablement and live qualification
+remain separate.
+
+## OPENCODE-UPGRADE-001-CI1 — Repair reduced chezmoi fixtures
+
+Include the desktop service selector in the privacy and tracker fixtures
+that render `.chezmoiignore`. The repair leaves the runtime unchanged.
+Validation: 136 affected tests passed and both fixture files passed `ty`.
+Intended delivery: update draft PR #512 for fresh hosted checks.
+
+## OPENCODE-UPGRADE-001 — Managed OpenCode upgrades with open terminals
+
+`opencode-upgrade` checks user-systemd ownership, the stable loopback endpoint,
+the attached terminals and service-wide activity before installing or
+activating a native update. A healthy current version keeps its running
+process. Managed Omarchy and Arch Linux ARM desktops use the native configured
+or default port; RHEL retains its per-user port, timer and watchdog.
+
+Validation: 642 affected tests passed; 9 platform-specific cases skipped.
+Affected Python passed `ty`. Disposable ARM64 desktop and x86-64 RHEL systemd
+fixtures retained both original conversation views through a restart and a
+native 2.6.5-to-2.6.6 upgrade. Intended delivery is a draft PR to `main` with
+verified merge; fleet activation and legacy migration have separate gates.
+
+## OCIDLE-PROMPT-001 — Prompt-blocked OpenCode session idle classification
+
+Sessions waiting solely on unanswered `permission` or `form` (`question`)
+prompts stay listed in `/api/session/active` as `running`, previously renewing
+enrolled `agent` keep-awake holds every minute indefinitely.
+
+- Extend `dot_local/share/dotfiles-ai/remote-agent-hold.py` (`allowed_activity_route`,
+  `session_activity`, `global_activity`) with bounded `^ses_[A-Za-z0-9]+$` routes
+  (`/inbox`, `/permission`, `/form`, `/message?limit=1`), a 64-session active cap,
+  `O(1)` busy short-circuits on non-empty inbox or empty blocker sets, and strict
+  fail-safe `unknown` (`exit 75`) handling on HTTP/schema/size/deadline errors.
+- Subscribe `private_dot_config/dotfiles-ai/opencode-idle-hold/index.ts` to
+  `permission.asked`, `permission.replied`, `form.created`, `form.replied`, and
+  `form.cancelled` so answering or cancelling a prompt re-samples immediately.
+- Pin `remote-agent-hold.py` SHA-256 `c6d26df04ff08b89c370ce7f1c519a1e8d87a2a124903ddf2bdef6b1d4b62f39`
+  in `tests/test_remote_agent_hold.py` and add native `opencode serve` parallel
+  shell + permission and form proofs in `tests/remote_opencode_systemd/verify-user.py`.
+- Validation: `pytest` (61 passed across `tests/test_remote_agent_hold.py` and
+  publication hygiene), `ty` (zero diagnostics), isolated native `opencode v2.5.1`
+  `verify_prompt_wait_idle` proof, plus hosted `test` (Bun plugin tests) and
+  `remote-opencode-service` systemd CI. Deployment deferred until enrolled hosts
+  qualify the new presenter digest alongside predecessors; intended Final Push
+  target is draft PR to `Saltiola7/dotfiles-ai` `main`.
+
 ## RECOVERY-HELPER-RETIREMENT-001 — Native Herdr agent resume
 
 Remove the legacy recovery helper, its owner script, and their dedicated tests

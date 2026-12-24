@@ -4,7 +4,7 @@
 |---|---|
 | Deliverable | Managed Codex CLI instructions, skills, agents, models, sandbox, approvals, hooks, sessions, and thin shared-contract adapters |
 | Owner | Dotfiles owner |
-| Languages/frameworks | TOML and Go templates; Markdown instructions and skills; Python `>=3.12` adapters and tests; supported Codex CLI and app-server stdio interfaces |
+| Languages/frameworks | TOML and Go templates; Markdown instructions and skills; CPython `3.14` (`>=3.14,<3.15`) adapters and tests; supported Codex CLI and app-server stdio interfaces |
 | Modules | Python, Security, Cloud, ML/AI, Data, Analytics |
 | Runtime/platform support | Managed Codex CLI peer on Apple Silicon macOS and Fedora 44 aarch64 Lima guests; intended RHEL 10 x86_64 remote-workspace successor (release qualification pending); Codex Desktop may consume the shared lifecycle CLI through native tools against explicit task checkouts without managing Desktop itself; stable native installer ownership after qualified transition and body-free semantic compatibility validation |
 | Compatibility | Preserve OpenCode behavior and explicit invocation; capability-probe version-dependent Codex interfaces; never depend on private storage schemas |

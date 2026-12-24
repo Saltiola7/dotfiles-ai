@@ -6,6 +6,7 @@ on:
     paths:
       - ".chezmoidata.toml"
       - ".chezmoiignore"
+      - ".chezmoitemplates/opencode-desktop-service.tmpl"
       - "config.remote-user.example.toml"
       - "private_dot_config/herdr/config.toml.tmpl"
       - "dot_bashrc.d/**"
@@ -20,6 +21,7 @@ on:
       - "private_dot_config/worktrunk/**"
       - "dot_local/bin/executable_opencode*"
       - "dot_local/share/dotfiles-ai/opencode-shared-client.py"
+      - "dot_local/share/dotfiles-ai/opencode-upgrade.py"
       - "dot_local/bin/executable_remote-mise"
       - "dot_local/bin/executable_prefect-mcp"
       - "private_dot_config/dotfiles-ai/runtime/prefect-mcp/**"
@@ -32,6 +34,7 @@ on:
       - "tests/test_codex_runtime_state.py"
       - "tests/test_remote_mise.py"
       - "tests/test_remote_opencode_service.py"
+      - "tests/test_opencode_upgrade.py"
       - "tests/test_remote_agent_hold.py"
       - "tests/test_remote_agent_watchdog.py"
       - "private_dot_config/systemd/user/opencode-shared.service"
@@ -77,7 +80,7 @@ jobs:
       - run: dnf -y install bubblewrap || true
       - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e  # v10.3.2
         with:
-          python-version: "3.12"
+          python-version: "3.14"
       - name: Check legacy Codex projection upgrades
         run: >-
           uv run --frozen --group test pytest

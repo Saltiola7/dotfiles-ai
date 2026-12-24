@@ -10,6 +10,18 @@ original scope and evidence; prior CentOS results are not relabelled as RHEL
 results. This platform transition does not change native installer ownership,
 activate services, or authorize a rollout of existing hosts or Lima guests.
 
+## Explicit managed Linux upgrade
+
+For qualified desktop and RHEL user services, the
+[managed upgrade contract](opencode-managed-upgrades.md) defines one explicit
+`opencode-upgrade` invocation. Native installation and activation by the
+systemd user manager remain separate steps. The command verifies ownership
+and checks for active work again before requesting a restart. Existing native
+commands and bootstrap retain their behavior. The
+[rollout contract](../../../initiatives/opencode-managed-upgrades/ROLLOUT.md)
+governs supervised Linux handback and the legacy transition independently of
+the historical platform limits below.
+
 ## Explicit guarded preparation
 
 [Guarded OpenCode maintenance](opencode-safe-maintenance.md) provides source for a

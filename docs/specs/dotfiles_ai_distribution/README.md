@@ -153,9 +153,13 @@ separator handling without automatic `--auto` after `--`. Fork A owns setup and 
 The [remote OpenCode boot service](features/remote-opencode-service.md) starts the
 native shared service through the lingering user's default target without
 restarting healthy sessions during foundation reapply.
-On managed [Omarchy desktops](features/remote-opencode-service.md#omarchy-desktop-startup),
-distribution provides bounded shared-service readiness. Personal host
-configuration owns when graphical login requests the unit.
+On managed [Omarchy and Arch Linux ARM desktops](features/remote-opencode-service.md#omarchy-desktop-startup),
+distribution owns bounded shared-service readiness. Personal host configuration
+owns when graphical login requests the unit. The
+[managed upgrade contract](features/opencode-managed-upgrades.md) defines
+`opencode-upgrade` for these desktops and RHEL remote users: keep the address
+stable, refuse busy or uncertain transitions and verify reconnection in the
+original terminals. See the [delivery and rollout gates](../../initiatives/opencode-managed-upgrades/README.md).
 The [remote agent idle contract](features/remote-agent-idle.md) covers stable
 attachment, report-only orphan detection, and bounded holds for active work.
 On an enrolled host, a separate opt-in distinguishes a fresh idle observation
@@ -165,7 +169,10 @@ connected peer, so observation time does not grow with loaded locations. A faile
 or slow sample reports a bounded reason class. A user systemd timer bound to
 `opencode-shared.service` sustains the one-minute enrolled observation when zero
 project locations are loaded at startup or after idle location eviction, while the
-plugin supplies immediate event-driven holds.
+The plugin supplies immediate event-driven holds. Sessions blocked solely on
+unanswered `permission` or `form` prompts stop renewing the agent hold while
+unstreamed turns, non-empty inboxes, sibling running tools, jobs and shells
+stay protected.
 
 The [remote Worktrunk policy](features/remote-worktrunk-policy.md) supplies the
 shared remote storage guard's policy. Explicit remote apply initializes absent
@@ -204,22 +211,14 @@ defines opt-in analysis of existing job metadata/logs through the shared evidenc
 contract. It starts no CI jobs and changes no workflow, runtime or required-check
 authority. Its source tooling and evidence collection remain pending Build.
 
-**[Hosted validation shadow](features/hosted-validation-shadow.md):** This is
-report-only. The `affected` job runs the repository's affected selection for a
-pull request on hosted Linux for early feedback. After the required `test`
-workflow completes, `compare` reports hypothetical reuse, timing and repeated
-executions in the `validation-shadow` artifact and job summary. Missing inputs
-are reported as unavailable, not estimated. Required CI and branch protections
-are unchanged: the shadow never skips required work or writes to the pull request.
-
-Automatic comparison via `workflow_run` starts only once the shadow workflow
-is on the default branch; a draft PR adding it cannot demonstrate that trigger.
-Publishing a validation manifest is optional and owner-only. To supply one,
-the repository owner exports it for the exact PR head and explicitly publishes
-it as a Git note under `refs/notes/dbsctr-validation`, following the
-[note transport instructions](features/hosted-validation-shadow.md#transport).
-The workflow treats the note as untrusted input, never as authority to reuse
-results. This source change does not establish live qualification or hosted savings.
+**[Hosted GitHub validation](features/ci-fast-rebalance-and-main-security.md):**
+Publication and instruction checks run first, once per runtime lane. The
+remaining workers run after that check passes. The aggregate reconciles exact
+test identities before reporting success through the existing protected check
+names. The [hosted shadow workflow](features/hosted-validation-shadow.md) is
+retired; the continuous-validation code and historical comparator remain
+available for their owners. Semgrep scans `main` pushes, scheduled runs, and
+manual runs; GitHub owns CodeQL Default Setup.
 
 The [complete official JFrog skill collection](features/jfrog-skills.md) adds seven
 portable, narrowly routed workflows and an independent optional missing-only CLI
@@ -242,6 +241,12 @@ Consumers retire their overrides after verifying the shared registration;
 tracker automation retains its own destination and write authority.
 
 ## History Projection Refresh Duration
+
+The [Linux user timer](features/history-projection-refresh-systemd.md) is
+default off and schedules an opted-in refresh at 04:30 local time. Its time
+budget includes termination and cleanup. Disabling it stops future scheduled
+starts without interrupting an active refresh or changing the shared OpenCode
+service. Host enablement and live index qualification are separate.
 
 The distribution-owned scheduler reports completed refresh duration as whole
 elapsed seconds, measured independently of wall-clock changes. Run timestamps

@@ -52,7 +52,7 @@ An approved planning document alone cannot register cycles.
 ### Draft-only batch
 
 A draft-only batch needs no Auto enrollment and owns no protected delivery.
-Discovery declares one claims document: per slice the prepared `cycle_id`,
+Discovery declares one claims document or directory: per slice the prepared `cycle_id`,
 `risk`, `write_set`, `shared_resources`, and the worker `agent`, `model`
 and `variant`. Commit it beside the manifest. Build prepares one clean
 Worktrunk checkout per slice on `dbsctr/<context>/<cycle_id>` at the base,
@@ -63,7 +63,13 @@ then runs
       --base-branch main --github-account <account> --writer-agent <agent>
 
 A relative claims path resolves inside the source checkout; `--claims -`
-reads stdin where Plan cannot write files. Preview derives each slice's
+reads stdin where Plan cannot write files. Use `CLAIMS.json` for the map or
+`--claims docs/initiatives/<slug>/claims` for committed `claims/<slice_id>.json`
+files. Each file contains just the slice value. Keep the directory clean and
+flat, with 1–64 entries and at most 256 KiB in total. Preview and accept read
+the same selection in slice order. Claims grant no document imports. Assign
+each worker its own changelog fragment or give one writer the shared file.
+Preview derives each slice's
 committed plan, checks that the running OpenCode service serves every worker
 route, and returns one `approval_digest` with the expiry. Only after the
 operator approves that exact digest, Build repeats the arguments with the

@@ -1,5 +1,81 @@
 # DBSCTR V3 Lifecycle
 
+## Local evidence and advisory CI
+
+[Finish evidence on a settled candidate](features/evidence-cycle-speed.md)
+describes how to use a read-only Python environment, bind each changed
+gate to its outputs and finish outstanding checks after the last commit.
+Source validators default to `PYTHONDONTWRITEBYTECODE=1` only when the key
+is unset and undeclared. A partial shadow report gives no credit for
+unfinished checks. Required CI and publication proof remain independent.
+
+## Worker files and publication proof
+
+The lifecycle owner checks [worker files](../../initiatives/dbsctr-swarm-validation/WORKER-FILES.md)
+and [remote proof](../../initiatives/dbsctr-swarm-validation/TREE-PROOF.md).
+Discovery owns the selection. The Build primary owns the final tree. The
+consumer authenticates producer identity and native results. Distribution
+qualifies each installed pair before enrollment. No live policy ships here.
+
+Use `--claims docs/initiatives/<slug>/claims` for direct committed
+`claims/<slice_id>.json` values. The sorted map has the same approval as
+`CLAIMS.json` or stdin for identical inputs. The 64-member and 256 KiB limits
+apply to the whole selection. Each worker reviews its own
+`docs/specs/<context>/changelog.d/<cycle_id>.md` or the shared `CHANGELOG.md`.
+Keep the exact regular file in a Gate Commit and in the final diff against
+both the cycle baseline and any reconciled upstream.
+
+**Review question: when can an enrolled GitHub draft issue a write?**
+
+| State and owner | Required observation and transition |
+|---|---|
+| Discovery and Begin | Match the optional `tree_proof` declaration (`schema_version: 1`, `authority_id`, `check_plan_digest`) to independent policy. Pin the policy digest in the launch and native execution version 2 in schema 5. Older writers reject that execution version. Unenrolled records retain their original versions. |
+| Active worker | Satisfy local obligations. The consumer reuses or runs one GKE Dagger validation on the settled tree. `dbsctrctl record-tree-proof --json` requests read-only verification, retains the observation privately and leaves gates unchanged. |
+| Final Push | Under the publication locks recheck the accepted result before finalizing and before each new effect. Require `tested_tree_sha` equal to `HEAD^{tree}`, `overall_ok` exactly true and all pinned checks passed. Bind the receipt to the outgoing commit and frozen publication. |
+| Changed or unavailable proof | Hold the write. Preserve attempts, resolve changed policy through reviewed enrollment, and record fresh proof for changed inputs. A rejected observation supersedes credit. |
+| Uncertain publication | Observe issued effects before retry. Keep the frozen receipt for offline accounting. A later expiry does not rewrite a delivered result. Protected CI and merge still have their own owners. |
+
+**Text Equivalent.** Only current authenticated proof for the selected
+profile, policy and tree permits a new write. The verifier never starts a
+suite. A changed fragment changes the tree. Retain old evidence and resolve
+uncertain effects before rollback. Keep a compatible reader for open cycles.
+The lifecycle maintainer updates this table with admission or recovery changes.
+
+The independent host policy at `/etc/dotfiles-ai/tree-proof.json` has
+`schema_version: 1` and `profiles` with one entry per repository and profile.
+Each entry binds `repository`, `profile`, `profile_blob`, `authority_id`,
+`check_plan_digest`, `verifier` (absolute installed executable),
+`verifier_sha256`, `verifier_version`, `producer`, `environment_digest`,
+`toolchain_digest` and `checks` (unique IDs including `tests`, `coverage`
+and `typing`). Keep policy and verifier under administrator ownership outside
+the checkout. Provision permissions and verify the producer separately.
+
+The installed verifier accepts only `verify` with the linked version-1
+request on stdin. Its reply binds `schema_version`, `request_digest`
+(SHA-256 of the canonical request), `repository`, `tested_tree_sha`,
+`check_plan_digest`, `producer`, `verifier_version`, `environment_digest`,
+`toolchain_digest`, `run_id`, positive integer `attempt`, `object_generation`,
+`object_digest`, UTC `valid_from` and `valid_until`, boolean `tree_reuse`,
+`overall_ok` and `checks` mapping every pinned ID to `passed`. The check plan
+defines required populations, partitions, thresholds, environments and
+diagnostics. The verifier authenticates them before returning success. Its
+service owns access, revocation, security updates and retirement. Hold on
+unsupported replies or incomplete provenance. Offline status describes the
+last observation only. Retain existing local evidence isolation and limits.
+
+The [reviewed ordinary launch](features/reviewed-ordinary-launch.md) consumer
+binds a verified selection to one fresh registration per member, including a
+bounded checkout catch-up. Unrelated slices may wait. Each prerequisite of
+the selected member must be delivered and present at the observed target.
+The committed section and document deferral rules still apply.
+
+After an `uncertain` result, preserve the checkout and claim journal. On the
+next authorized turn, use the original request to check Git and the cycle
+record before attempting another write. Ordinary Begin, draft workers and
+Initiative Auto must all stop if the journal cannot be verified. Never delete
+the database or reconstruct its missing identity file to release a claim.
+The controlled source tests grant no live authority.
+
 The [ordinary Begin restart contract](../../initiatives/dbsctr-auto-forge-parity/ORDINARY-BEGIN-RESTART.md)
 binds a protected retained-approval checkpoint to native Begin. No live startup
 trigger or fresh approval issuer is provided.
@@ -57,6 +133,10 @@ binds the contract; v1 receipts remain the route for historical records.
 
 After two to 32 clean target updates on an original published GitHub draft,
 preview the actual merged PR head and merge with `complete-external --cycle-id`.
+For the qualified single-PR GitHub queue squash shape, select
+[`--proof merge_queue_squash`](features/merge-queue-delivery-correspondence.md)
+to bind the native tested candidate and landed result. Queue evidence may
+account for merge latency; it does not authorize retirement.
 The [refresh history table](features/draft-merge-completion.md#consecutive-clean-base-updates)
 shows how `base_refresh_chain` verifies each step against protected history
 and preserves the original Gate Commits. Qualify readers before recording
@@ -211,6 +291,9 @@ Supervised mechanical CI repair accounting is specified in
 [`features/supervised-ci-repairs.md`](features/supervised-ci-repairs.md).
 It is independent of automatic integration policy, grants no merge or gate
 authority and requires separate reviewed managed activation before consumer use.
+The [settled remote validation guidance](features/remote-validate-once-repair-loop.md)
+defines when to reuse a complete result and when an exact, supervised repair
+may be proposed. Local gates and native protected-branch checks still apply.
 
 [Evidence rerun invalidation](features/gate-evidence-invalidation.md) specifies
 the PY-02 repair: replacing a disposed gate with failed or unavailable evidence
@@ -1650,6 +1733,14 @@ ledger.
 
 ### Feature: V3.40 Source-Local Cycle Performance
 
+The [cycle and swarm telemetry contract](features/cycle-swarm-telemetry.md)
+specifies explicit primary timing, reconciliation with automatic operations,
+quality reasons and opt-in `cycle-performance --json --schema-version 2`.
+The [V2 History contract](features/history-v2-projection.md) covers live
+pages and prepared Incident and History summaries. These extensions await
+implementation and installed qualification. Existing schema-1 consumers
+keep their interface. A helper interval alone cannot establish coverage.
+
 **Scenario: Separate autonomous and calendar time**
 - Given retained completed Cycle Records and complete helper-timestamped Phase Spans
 - When `cycle-performance` reads the source-local records and private phase ledger
@@ -3039,6 +3130,18 @@ only the feature branch, and create a draft pull request. If the target is alrea
 integrated, reconciliation makes no change.
 
 ## Visual Evidence
+
+The [timing](features/cycle-swarm-telemetry.md#visual-evidence) and
+[V2 History](features/history-v2-projection.md#visual-evidence) tables extend
+the boundary, interaction, state, data/trust, schema and dependency evidence.
+The linked contracts own their Text Equivalents and update triggers.
+
+The [worker and proof table](#worker-files-and-publication-proof) and linked
+contracts extend boundary, interaction, state, schema, data/trust and
+dependency evidence. Counts describe limits; no performance claim is made.
+
+The [ordinary launch record and transition tables](features/reviewed-ordinary-launch.md#visual-evidence)
+extend the boundary, interaction, state, data/trust and schema evidence below.
 
 | Concern | Decision | Review question | Canonical source | Owner/change trigger |
 |---|---|---|---|---|

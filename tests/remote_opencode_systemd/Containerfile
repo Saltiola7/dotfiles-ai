@@ -13,15 +13,18 @@ RUN dnf -y --setopt=install_weak_deps=False install \
 
 # Minimal real chezmoi source; no fake systemctl, native binary, or registration.
 COPY .chezmoidata.toml /opt/f01/source/.chezmoidata.toml
+COPY .chezmoitemplates/opencode-desktop-service.tmpl /opt/f01/source/.chezmoitemplates/
 COPY config.remote-user.example.toml /opt/f01/source/config.remote-user.example.toml
-COPY dot_local/bin/executable_opencode.tmpl dot_local/bin/executable_opencode-install.tmpl /opt/f01/source/dot_local/bin/
+COPY dot_local/bin/executable_opencode.tmpl dot_local/bin/executable_opencode-install.tmpl dot_local/bin/executable_opencode-upgrade /opt/f01/source/dot_local/bin/
 COPY dot_local/share/dotfiles-ai/opencode-shared-client.py /opt/f01/source/dot_local/share/dotfiles-ai/
 COPY dot_local/share/dotfiles-ai/opencode-shared-server.py /opt/f01/source/dot_local/share/dotfiles-ai/
+COPY dot_local/share/dotfiles-ai/opencode-upgrade.py /opt/f01/source/dot_local/share/dotfiles-ai/
 COPY dot_local/share/dotfiles-ai/opencode-idle-hold-tick.py /opt/f01/source/dot_local/share/dotfiles-ai/
 COPY dot_local/share/dotfiles-ai/remote-agent-hold.py /opt/f01/source/dot_local/share/dotfiles-ai/
 COPY dot_local/share/dotfiles-ai/remote-agent-watchdog.py /opt/f01/source/dot_local/share/dotfiles-ai/
 COPY private_dot_config/dotfiles-ai/opencode-idle-hold/ /opt/f01/source/private_dot_config/dotfiles-ai/opencode-idle-hold/
 COPY private_dot_config/systemd/user/opencode-shared.service /opt/f01/source/private_dot_config/systemd/user/opencode-shared.service
+COPY private_dot_config/systemd/user/opencode-shared.service.d/desktop.conf /opt/f01/desktop.conf
 COPY private_dot_config/systemd/user/opencode-client-watchdog.service /opt/f01/source/private_dot_config/systemd/user/opencode-client-watchdog.service
 COPY private_dot_config/systemd/user/opencode-idle-hold.service /opt/f01/source/private_dot_config/systemd/user/opencode-idle-hold.service
 COPY private_dot_config/systemd/user/opencode-idle-hold.timer /opt/f01/source/private_dot_config/systemd/user/opencode-idle-hold.timer

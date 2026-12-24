@@ -1,0 +1,17 @@
+{
+  "profile": "docs/specs/opencode_control_plane/PROFILE.md",
+  "completion": {"schema_version": 1, "contract": "verified_merge"},
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {"applicability": "not_applicable", "reason": "No separately versioned OpenCode package is published."},
+    "deploy": {"applicability": "not_applicable", "reason": "Native adapter installation and activation require separate qualified authority."},
+    "operate": {"applicability": "not_applicable", "reason": "Source verification uses disposable native-event fixtures and does not observe or restart a live service."},
+    "maintain_retire": {"applicability": "required"}
+  }
+}

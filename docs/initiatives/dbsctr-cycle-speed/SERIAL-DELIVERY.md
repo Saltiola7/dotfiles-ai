@@ -79,6 +79,84 @@ the PR closed with its branch and Cycle Record preserved. The operator chose ful
 production retirement instead of remediation. DKS optimization, privacy,
 recovery, and value-gate slices remain blocked until controlled re-enable.
 
+## Cycle and CI audit follow-up
+
+This follow-up starts from verified source deliveries #513–#515 and the
+delivered scheduler. It neither changes the original twelve-unit order nor
+advances destructive DKS work. It has one writer, no parallel implementation,
+and no worker or child session. The operator's `INT-066` routing freeze is
+manifest `INT-103`; the historical `INT-066` paired-measurement entry stays
+unchanged.
+
+| Order | Slice | Promotion constraint |
+|---|---|---|
+| 1 | `linux-history-refresh` | Source delivery verified: [PR #516](https://github.com/Saltiola7/dotfiles-ai/pull/516) merged at `2cb379bfc243237fc9492e984fcfa33916d6df80`. Cycle Record completion requires separate receipt approval. |
+| 2 | `merge-queue-delivery-receipts` | Source delivery verified: [PR #517](https://github.com/Saltiola7/dotfiles-ai/pull/517) merged at `a8949f169cb8719eaa8d6258faebc1dcddd328dc`. Moving-base and target-turn retain active coordination. |
+| 3 | `remote-validate-once` | Source delivery verified: [PR #518](https://github.com/Saltiola7/dotfiles-ai/pull/518) merged at `d9934ba9a6b7cfa52818f1645a7f5a551bf6f168`. Consumer enrollment, per-attempt repair approval and required native checks remain separate. |
+| 4 | `opencode-runtime-adapter` | Source delivery verified: [PR #519](https://github.com/Saltiola7/dotfiles-ai/pull/519) merged at `cf91aed8f5d0c95ea22e39bcd7b2cb083dd6593f`. Runtime qualification and activation remain separate. |
+| 5 | `tree-proof-enrollment-evolution` | Source delivery verified: [PR #520](https://github.com/Saltiola7/dotfiles-ai/pull/520) merged at `759debcaa8fd74c29517c478b49d1553ec900c00`. Cycle Record completion requires separate receipt approval. Qualify independent trust and byte custody before new admission. |
+
+**Text Equivalent.** Source delivery is verified for Linux scheduling, queue
+correspondence, remote validation guidance, the adapter, and non-sudo enrollment.
+Live enrollment and adapter activation retain their separate qualification and
+approval requirements.
+The later Markdown features were explicitly deferred in the Linux import receipt;
+later applicability plans may travel as Initiative metadata but grant no
+authority. Every subsequent receipt needs fresh source, prerequisites, and
+approval. Preserve neighboring checkouts, required failure evidence and all
+existing owners. Host installation, enabling the timer, live refresh and
+consumer enrollment remain independent approval boundaries.
+
+## CI and lifecycle audit
+
+| Order | Build cycle | Accountable context | Promotion and dependency |
+|---|---|---|---|
+| 1 | `GH-CI-FAST-001` | Distribution | Source delivery verified: [PR #521](https://github.com/Saltiola7/dotfiles-ai/pull/521) merged at `e86dc056fbecbd1feb85cd42ca887998b414be1b`. Cycle Record completion requires separate receipt approval. |
+| 2 | `HISTORY-V2-REFRESH-001` | Lifecycle, with Distribution owning the refresh wrapper | Source delivery verified: [PR #522](https://github.com/Saltiola7/dotfiles-ai/pull/522) merged at `ee481e31611686b4aa569b35cdd9d0e43657d236`. Completion receipt recorded. Incremental continuation remains deferred (`INT-134`). |
+| 3 | `HISTORY-V2-OPAQUE-FALLBACK-001` | Lifecycle | Source delivery verified: [PR #523](https://github.com/Saltiola7/dotfiles-ai/pull/523) merged at `3d93fc6b2a39593ab6739453cc7f0fcebad58dc7`. Completion receipt recorded. Host installation and live rebuild qualification remain separate. |
+| 4 | `TREE-PROOF-SIGNED-CATALOG-001` | Lifecycle, with independent trust and verifier owners | After the opaque fallback delivers. Critical. Captured until a deletion- and rollback-resistant independent freshness and recovery authority is selected. |
+
+**Text Equivalent.** One primary owns the serial source slices. CI and both
+History slices have merged. The catalog remains captured until independent
+freshness and recovery are selected. CI work
+does not authorize a Dagger migration, hosted protection edits,
+runtime activation, or changes to `INT-103` routing, agents, models, providers,
+or permissions. Adapter qualification remains a separately isolated operation.
+
+For the next Discovery review, track the adapter's managed `package.json`
+under OpenCode control-plane ownership. It uses name
+`dotfiles-ai-opencode-runtime-adapter`, module type, and export `./index.ts`,
+matching the idle-hold package pattern. Package loading needs separate host
+verification; this is neither History nor signed-catalog implementation.
+
+The [new hosted test attempt](https://github.com/Saltiola7/dotfiles-ai/actions/runs/51261457456)
+reconciled 10,451 collected tests. Attempt 1 took 12m49s from run creation to
+last required job completion, versus 34m01s for the [PR #520 baseline](https://github.com/Saltiola7/dotfiles-ai/actions/runs/51244403701).
+The slowest worker fell from 33m45s to 11m13s. These are single hosted attempts;
+worker duration includes runner setup and excludes time waiting for the precheck.
+
+## Single Python 3.14 and fast CI streamline
+
+Following PR #523 (`3d93fc6b2a39593ab6739453cc7f0fcebad58dc7`), one Build primary
+executes the approved follow-up slices serially without child workers or routing
+changes (`INT-103`). Overlapping ownership of `dot_local/bin/executable_dbsctrctl`,
+`tests/benchmarks/fixtures/cli_workloads.json`, and `.github/workflows/test.yml`
+keeps this work with one writer rather than parallel workers.
+
+| Order | Build cycle | Slice ID and context | Readiness, dependencies, and write boundaries |
+|---|---|---|---|
+| 1 | `PY314-ONLY-CI-001` | `py314-only-ci` · `dotfiles_ai_distribution` | **Ready now** (depends on `history-v2-opaque-fallback`). Converge root `pyproject.toml`/`uv.lock`, CI workflows, `tests/ci_shard.py` + `tests/ci_shard_allocation.json` (15 workers + parallel `shard 0` + method/module LPT allocation within 20 concurrent jobs), `cli_workloads.json` `runtime_help`, normative `PROFILE.md`s, and RHEL 10 `install/rhel.py` + root managed `dot_local/bin/executable_*` entrypoints onto CPython `3.14`. Remove duplicate `push: main` `test.yml` reruns, disabled `dbsctr-integration.yml` `workflow_run` triggers, and the four compatibility `protected-partition` jobs. Do not mutate GitHub branch protection during preflight; switch `main` required status checks to `["test (3.14)"]` at operator-approved merge cutover. Preserve isolated tool locks (`prefect-mcp`, `hermes`, `dagger_runtime`, retired `DKS`). |
+| 2 | `DBSCTRCTL-FAST-IMPORT-001` | `dbsctrctl-fast-import` · `dbsctr_v3_lifecycle` | **Captured** (waits for `py314-only-ci` merge). Split `dot_local/bin/executable_dbsctrctl` into a thin launcher + `.pyc`-cached library module with dual-file `cli_workloads.json` digest pins, add template Git repo copying in `DbsctrctlTest`, and cache/prebake CI runner binaries. |
+| 3 | `OPENCODE-ADAPTER-PKG-001` | `opencode-adapter-package` · `opencode_control_plane` | **Captured** (waits for `dbsctrctl-fast-import` merge). Add `private_dot_config/dotfiles-ai/opencode-runtime-adapter/package.json` matching the idle-hold ESM manifest without altering `INT-103` routing or restarting running sessions. |
+| 4 | `HISTORY-V2-READER-PARITY-001` | `history-v2-reader-parity` · `dbsctr_v3_lifecycle` | **Captured** (waits for `opencode-adapter-package` merge). Route V2 `review-history` detail pages through a validated ready sidecar, report explicit `opaque_session_count` partial coverage in `incident-scan --summary-only`, and retain unchanged pre-commit gate evidence across `gate-commit` / disjoint base advances. |
+| 5 | `TREE-PROOF-SIGNED-CATALOG-001` | `tree-proof-signed-catalog` · `dbsctr_v3_lifecycle` | **Captured** (after `history-v2-reader-parity`). Critical; blocked until an independent freshness and recovery authority is selected. |
+
+**Text Equivalent.** `PY314-ONLY-CI-001` runs first so subsequent slices inherit
+single-Python `3.14` validation and 15-worker LPT CI without post-merge duplicate
+reruns. `DBSCTRCTL-FAST-IMPORT-001`, `OPENCODE-ADAPTER-PKG-001`,
+`HISTORY-V2-READER-PARITY-001`, and `TREE-PROOF-SIGNED-CATALOG-001` wait in
+strict serial order so shared CLI, benchmark, and CI files never collide.
+
 ## Retirement Scope Correction
 
 State-retirement readiness was reopened after the PM baseline helper was found

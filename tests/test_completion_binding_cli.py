@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -14,13 +15,13 @@ from test_dbsctr_forgejo_completion import cycle, ready as local_ready
 
 
 def register_policy(initiative, capsys, *, program=None, runtime=False, inputs=("tracked.txt",),
-                    evidence_policy=None, authority="fixture"):
+                    evidence_policy=None, authority="fixture", environment=("PROJECT_MODE",)):
     core, target, path, argv, _, plan_path = initiative
     program = program or [sys.executable, "-c", "print('passed')"]
     receipt = core.initiative_receipt(target / "docs/initiatives/test/MANIFEST.json", "slice-a", target)
     plan = json.loads(plan_path.read_text())
     declaration = {"authority": authority, "argv": program, "inputs": list(inputs),
-                   "environment": ["PROJECT_MODE"], "toolchain_paths": [], "scope_complete": True}
+                   "environment": list(environment), "toolchain_paths": [], "scope_complete": True}
     if runtime:
         declaration["runtime"] = {"probe_argv": program, "probe_timeout_seconds": 5, "max_age_seconds": 3600}
     plan["evidence_policy"] = evidence_policy or {"schema_version": 1,
@@ -40,6 +41,42 @@ def register_policy(initiative, capsys, *, program=None, runtime=False, inputs=(
 def capture(core, program, authority="fixture"):
     args = core.parser().parse_args(["record-evidence", "domain", "--authority", authority, "--", *program])
     return core.command_record_evidence(args)
+
+
+@pytest.mark.parametrize("declared", [False, True])
+@pytest.mark.parametrize("inherited", [None, "", "synthetic-setting"])
+def test_bytecode_default_preserves_selected_inputs_and_parent(
+        initiative, capsys, monkeypatch, declared, inherited):
+    key = "PYTHONDONTWRITEBYTECODE"
+    if inherited is None:
+        monkeypatch.delenv(key, raising=False)
+    else:
+        monkeypatch.setenv(key, inherited)
+    expected = "1" if inherited is None and not declared else inherited
+    program = [sys.executable, "-c",
+               "import os, sys; assert sys.dont_write_bytecode == bool(os.getenv('PYTHONDONTWRITEBYTECODE'))"]
+    core, root, path, _ = register_policy(initiative, capsys, program=program,
+                                          environment=(key,) if declared else ("PROJECT_MODE",))
+    popen = subprocess.Popen
+    observed = []
+
+    def observe(args, *positional, **kwargs):
+        if "--seccomp" in args:
+            observed.append((args[-len(program):] == program, kwargs["env"].get(key)))
+        return popen(args, *positional, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", observe)
+    capture(core, program)
+    assert observed == [(False, expected), (True, expected)]
+    assert os.environ.get(key) == inherited
+    record = core.read_cycle_record(root, path)
+    payload = core.load_evidence_binding(root, record, record["gates"]["domain"]["evidence"])
+    output = capsys.readouterr()
+    assert "synthetic-setting" not in json.dumps([record, payload]) + output.out + output.err
+    assert core.evidence_binding_applicability(root, record, "domain")["disposition"] == "retained"
+    if declared:
+        monkeypatch.setenv(key, "" if inherited is None else "different")
+        assert core.evidence_binding_applicability(root, record, "domain")["reason_code"] == "validation_inputs_changed"
 
 
 @pytest.mark.parametrize("label", [
@@ -356,7 +393,9 @@ def test_binding_write_failure_preserves_successful_original_execution(initiativ
 def test_runtime_identity_comes_from_fresh_child_output(initiative, capsys, monkeypatch):
     identity = {"schema_version": 1, "artifact_digest": "a" * 64, "configuration_digest": "b" * 64,
                 "target_digest": "c" * 64, "environment_digest": "d" * 64}
-    code = "import json, os; from pathlib import Path; Path(os.environ['DBSCTR_EVIDENCE_OUTPUT']).write_text(" + repr(json.dumps(identity)) + "); print('passed')"
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+    code = ("import os; from pathlib import Path; assert 'PYTHONDONTWRITEBYTECODE' not in os.environ; "
+            "Path(os.environ['DBSCTR_EVIDENCE_OUTPUT']).write_text(" + repr(json.dumps(identity)) + "); print('passed')")
     program = [sys.executable, "-c", code]
     core, target, path, program = register_policy(initiative, capsys, program=program, runtime=True)
     monkeypatch.setenv("DBSCTR_EVIDENCE_OUTPUT", "DO_NOT_USE_CALLER_PATH")

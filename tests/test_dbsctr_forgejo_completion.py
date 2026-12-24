@@ -168,6 +168,29 @@ def ready(cycle, capsys):
     return cycle
 
 
+@pytest.mark.parametrize("cycle", ["systemd-broker"], indirect=True)
+def test_local_fragment_completes_offline_without_tree_proof(cycle, capsys):
+    core, root = cycle.core, cycle.root
+    fragment = "docs/specs/test/changelog.d/cycle-1.md"
+    (root / fragment).parent.mkdir()
+    (root / fragment).write_text("Local cycle evidence.\n")
+    for gate in core.GATES:
+        if gate != "release":
+            evidence(cycle, gate, paths=[fragment])
+    core.command_gate_commit(core.parser().parse_args([
+        "gate-commit", "--message", "local entry", "--gates",
+        *[gate for gate in core.GATES if gate != "release"], "--paths", fragment]))
+    for artifact in ("README", "BACKLOG"):
+        assert cycle.invoke("review-artifact", artifact, "--result", "unchanged", "--reason", "fixture") == 0
+    assert cycle.invoke("review-artifact", "CHANGELOG", "--result", "changed", "--reason", "entry",
+                        "--path", fragment) == 0
+    capsys.readouterr()
+    assert cycle.invoke("complete-local") == 0, capsys.readouterr().err
+    record = core.read_cycle_record(root, cycle.path)
+    assert record["state"] == "completed" and "tree_proof" not in record
+    assert record["artifact_reviews"]["CHANGELOG"]["path"] == fragment
+
+
 def test_complete_local_cli_records_exact_source_without_delivery(ready, capsys):
     core, root = ready.core, ready.root
     before = json.loads(ready.path.read_text())

@@ -3,7 +3,7 @@
 [[full_suite]]
 workflow = ".github/workflows/test.yml"
 job = "test-shard"
-events = ["pull_request", "push", "schedule", "workflow_dispatch"]
+events = ["pull_request", "schedule", "workflow_dispatch"]
 dependency_axes = ["worktrunk-version"]
 shard_axes = ["shard"]
 profile_axes = ["python-version"]

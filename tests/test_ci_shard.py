@@ -115,6 +115,84 @@ def test_module_assignment_preserves_affinity_and_measured_allocation(core):
         assert core.partition(module + "::test_one") == core.partition(module + "::TestCase::test_two[雪]")
 
 
+def test_hosted_selection_keeps_exact_early_order_and_disjoint_coverage(core):
+    early = [
+        "tests/test_portable_distribution.py::test_public_tree_has_no_maintainer_identifiers",
+        "tests/test_opencode_control_plane.py::test_instruction",
+        "tests/test_dbsctr_lifecycle.py::test_lifecycle",
+        "tests/test_dbsctrctl.py::DbsctrctlTest::test_evidence_descendants_cannot_write_original_paths",
+        "tests/test_dbsctrctl.py::DbsctrctlTest::test_formatter_cannot_pass_by_rewriting_the_validation_candidate",
+    ]
+    remaining = [
+        "tests/test_portable_distribution.py::test_other",
+        "tests/test_dbsctrctl.py::DbsctrctlTest::test_fixture[one::two]",
+        "tests/test_dbsctrctl.py::DbsctrctlTest::test_fixture[three]",
+        *[f"tests/test_sample_{index}.py::test_example" for index in range(150)],
+    ]
+    collected = list(reversed(early + remaining))
+    selections = [core.select_partition(collected, shard, hosted=True)
+                  for shard in range(core.HOSTED_PARTITIONS)]
+    assert selections[0] == early
+    assert sorted(node for group in selections for node in group) == sorted(collected)
+    assert core.partition(remaining[1], hosted=True) == core.partition(remaining[2], hosted=True)
+    with pytest.raises(ValueError, match="missing early publication"):
+        core.select_partition(collected[0:-1], 0, hosted=True)
+
+
+def test_hosted_method_pins_keep_parameters_together_and_reject_invalid_selectors(core):
+    pinned_method = next(key for key in core.HOSTED_MODULE_SHARDS if "::" in key)
+    pinned_shard = core.HOSTED_MODULE_SHARDS[pinned_method]
+    assert 1 <= pinned_shard < core.HOSTED_PARTITIONS
+    assert core.partition(pinned_method, hosted=True) == pinned_shard
+    assert core.partition(f"{pinned_method}[alpha]", hosted=True) == pinned_shard
+    assert core.partition(f"{pinned_method}[beta::gamma]", hosted=True) == pinned_shard
+    assert core.HOSTED_PARTITIONS == 16
+    assert set(core.HOSTED_MODULE_SHARDS.values()) == set(range(1, core.HOSTED_PARTITIONS))
+
+    base_hosted = {f"tests/test_worker_{index}.py": index for index in range(1, core.HOSTED_PARTITIONS)}
+    for bad in (
+        {**base_hosted, "tests/test_unsplit.py::test_method": 1},
+        {**base_hosted, "tests/test_dbsctrctl.py::DbsctrctlTest::test_param[a]": 1},
+        {**base_hosted, "tests/test_dbsctrctl.py::": 1},
+        {**base_hosted, "tests/test_dbsctrctl.py": 1},
+        {**base_hosted, "tests/test_dbsctr_lifecycle.py": 1},
+        {**base_hosted, "tests/test_out_of_range.py": 0},
+        {**base_hosted, "tests/test_out_of_range.py": core.HOSTED_PARTITIONS},
+    ):
+        with pytest.raises(ValueError):
+            core.validate_allocation(bad, range(1, core.HOSTED_PARTITIONS), allow_methods=True)
+    with pytest.raises(ValueError):
+        core.validate_allocation(
+            {"tests/test_dbsctrctl.py::test_only_hosted": 0, "tests/test_b.py": 1,
+             "tests/test_c.py": 2, "tests/test_d.py": 3},
+            range(core.PARTITIONS),
+        )
+
+
+def test_hosted_verifier_reconciles_early_execution_once(core, receipts):
+    root, expected, manifests, nodes = receipts
+    for entry in root.iterdir():
+        shutil.rmtree(entry)
+    nodes = [*core.EARLY_SELECTION, *nodes,
+             *[f"tests/test_hosted_{index}.py::test_example" for index in range(150)]]
+    nodes = [node if "::" in node else node + "::test_example" for node in nodes]
+    for shard in range(core.HOSTED_PARTITIONS):
+        selected = core.select_partition(nodes, shard, hosted=True)
+        manifest = dict(manifests[0], shard=shard, collected=nodes, selected=selected,
+                        reports=[{"nodeid": nodeid, "when": phase, "outcome": "passed"}
+                                 for nodeid in selected for phase in ("setup", "call", "teardown")])
+        artifact(root, expected, shard).mkdir()
+        write_manifest(root, expected, manifest)
+        write_junit(root, expected, manifest)
+    assert core.verify(root, expected, "success", hosted=True)["selected"] == len(nodes)
+    early = artifact(root, expected, 0) / "manifest.json"
+    manifest = json.loads(early.read_text())
+    manifest["reports"].reverse()
+    write_manifest(root, expected, manifest)
+    with pytest.raises(ValueError, match="early publication execution order"):
+        core.verify(root, expected, "success", hosted=True)
+
+
 @pytest.mark.parametrize("nodeid", ["", "/tmp/tests/test_x.py::test_x", "../tests/test_x.py::test_x", "tests/../test_x.py::test_x"])
 def test_partition_refuses_unsafe_or_empty_node_ids(core, nodeid):
     with pytest.raises(ValueError):
@@ -129,7 +207,7 @@ def test_complete_union_preserves_existing_setup_and_call_skips(core, receipts):
     assert result["skipped"] == 2
 
 
-@pytest.mark.parametrize("python_version", ["3.12", "3.13", "3.14", "3.15"])
+@pytest.mark.parametrize("python_version", ["3.14"])
 def test_complete_union_accepts_each_selected_python_runtime(core, receipts, python_version):
     root, expected, manifests, nodes = receipts
     expected["python_version"] = python_version
@@ -147,7 +225,7 @@ def test_complete_union_accepts_each_selected_python_runtime(core, receipts, pyt
     assert result["skipped"] == 2
 
 
-@pytest.mark.parametrize("python_version", ["3.11", "3.16", "3.15t", "3.15.0"])
+@pytest.mark.parametrize("python_version", ["3.11", "3.12", "3.13", "3.15", "3.16", "3.14t", "3.14.10"])
 def test_complete_union_rejects_unselected_python_runtime(core, receipts, python_version):
     root, expected, _, _ = receipts
     expected["python_version"] = python_version
@@ -847,12 +925,13 @@ def test_summary_qualifies_portable_verifier_with_linux_native_workers():
     assert "    timeout-minutes: 150\n" in workers
     assert "macos-" not in workflow
     assert "    runs-on: ubuntu-24.04\n" in summary
-    assert "    needs: test-shard\n" in summary
+    assert "    needs: [test-early, test-shard]\n" in summary
     assert "    if: ${{ always() }}\n" in summary
     assert "      - name: Qualify portable artifact verifier\n" in summary
     qualification, verification = summary.split("      - name: Verify complete lane coverage\n", 1)
-    assert "uv run --frozen --group test pytest tests/test_ci_shard.py -q" in qualification
-    assert "CI_WORKERS_RESULT: ${{ needs.test-shard.result }}" in verification
+    assert 'uv run --frozen --python "${{ matrix.python-version }}" --group test pytest tests/test_ci_shard.py -q' in qualification
+    assert "needs.test-early.result == 'success' && needs.test-shard.result" in verification
+    assert "--hosted" in verification
     assert '--workers-result "$CI_WORKERS_RESULT"' in verification
     assert "test (" in summary
 
@@ -882,7 +961,7 @@ def test_workflow_installs_the_pinned_worktrunk_lane_for_each_architecture(tmp_p
     assert pinned is not None, "the workstation installer pins one Worktrunk version"
     version = pinned.group(1)
     axes = re.findall(r"(?m)^        worktrunk-version: (\[[^\n]*\])\s*$", workflow)
-    assert len(axes) == 2 and all(json.loads(axis) == [version] for axis in axes)
+    assert len(axes) == 3 and all(json.loads(axis) == [version] for axis in axes)
     pins = dict(re.findall(
         r"asset=worktrunk-([a-z0-9_]+)-unknown-linux-musl\n\s+sha256=([0-9a-f]{64})", installer))
     assert set(pins) == {"x86_64", "aarch64"}

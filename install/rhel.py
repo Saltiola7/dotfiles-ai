@@ -82,7 +82,7 @@ def missing_prerequisites(features: set[str]) -> list[str]:
         if shutil.which(tool) is None:
             missing.append(f"{tool}: install the {tool} package")
     if not ((3, 12) <= sys.version_info[:2] <= (3, 14)):
-        missing.append("python3: system Python 3.12 to 3.14 is required")
+        missing.append("python3: system Python 3.12 to 3.14 is required to run the installer")
     if run(["systemctl", "--user", "show-environment"]).returncode != 0:
         missing.append("systemd user manager: log in through a session that starts your user manager")
     linger = run(["loginctl", "show-user", str(os.getuid()), "--property=Linger", "--value"])
@@ -176,6 +176,24 @@ def prepare_config(config: Path, base: Path, source: Path, features: set[str], r
     report.append("config: written from the chosen features")
 
 
+def ensure_managed_python(base: Path) -> str | None:
+    """Ensure uv-managed CPython 3.14 is present for root managed CLI helpers."""
+    bin_dir = base / ".local/bin"
+    python314 = bin_dir / "python3.14"
+    uv = bin_dir / "uv"
+    if python314.is_file() and os.access(python314, os.X_OK):
+        return "python: 3.14 (uv-managed)"
+    if shutil.which("python3.14") is not None:
+        return "python: 3.14 (on PATH)"
+    if not (uv.is_file() and os.access(uv, os.X_OK)):
+        return None
+    env = {**os.environ, "UV_PYTHON_DOWNLOADS": "manual", "XDG_BIN_HOME": str(bin_dir)}
+    installed = run([str(uv), "python", "install", "3.14"], env=env)
+    if installed.returncode != 0 or not (python314.is_file() and os.access(python314, os.X_OK)):
+        raise InstallError("installing uv-managed Python 3.14 failed")
+    return "python: 3.14 (uv-managed)"
+
+
 def bashrc_note(base: Path) -> str | None:
     bashrc = base / ".bashrc"
     try:
@@ -224,6 +242,9 @@ def main(argv=None) -> int:
         if applied.returncode != 0:
             raise InstallError("chezmoi apply failed; rerun the installer after fixing the reported error")
         report.append("apply: done")
+        python_note = ensure_managed_python(base)
+        if python_note:
+            report.append(python_note)
         note = bashrc_note(base)
         if note:
             report.append(note)

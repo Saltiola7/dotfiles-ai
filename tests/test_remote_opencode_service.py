@@ -133,23 +133,30 @@ def test_nonremote_service_hook_has_no_effects(tmp_path):
     assert not list(tmp_path.iterdir())
 
 
-@pytest.mark.parametrize(('remote', 'workstation', 'os_id', 'arch', 'desktop'), [
-    (False, False, 'omarchy', 'amd64', False),
-    (True, False, 'rhel', 'amd64', False),
-    (False, True, 'omarchy', 'amd64', True),
-    (False, True, 'omarchy', 'arm64', True),
-    (False, True, 'arch', 'amd64', False),
+@pytest.mark.parametrize(('remote', 'workstation', 'headless', 'os_id', 'arch', 'desktop'), [
+    (False, False, False, 'omarchy', 'amd64', False),
+    (True, False, False, 'rhel', 'amd64', False),
+    (False, True, False, 'omarchy', 'amd64', True),
+    (False, True, False, 'omarchy', 'arm64', True),
+    (False, True, False, 'archarm', 'arm64', True),
+    (False, True, False, 'arch', 'arm64', True),
+    (False, True, False, 'archarm', 'amd64', False),
+    (False, True, False, 'arch', 'amd64', False),
+    (False, True, False, 'fedora', 'arm64', False),
+    (False, False, True, 'archarm', 'arm64', False),
 ])
-def test_remote_unit_and_hook_target_selection(remote, workstation, os_id, arch, desktop):
+def test_remote_unit_and_hook_target_selection(remote, workstation, headless, os_id, arch, desktop):
     data = tomllib.loads((ROOT / '.chezmoidata.toml').read_text())
-    data['chezmoi'] = {'os': 'linux', 'arch': arch, 'osRelease': {'id': os_id}}
+    data['chezmoi'] = {'os': 'linux', 'arch': arch, 'osRelease': {'id': os_id, 'idLike': 'arch'}}
     data['dotfiles_ai']['remote_user_environment']['enabled'] = remote
     data['dotfiles_ai']['linux_workstation']['enabled'] = workstation
+    data['dotfiles_ai']['headless_server']['enabled'] = headless
     result = subprocess.run(['chezmoi', '-S', str(ROOT), '--config', '/dev/null',
         '--config-format', 'toml', '--override-data', json.dumps(data), 'managed'],
         text=True, capture_output=True, check=True)
     targets = set(result.stdout.splitlines())
     assert ('.config/systemd/user/opencode-shared.service' in targets) is (remote or desktop)
+    assert ('.local/bin/opencode-upgrade' in targets) is (remote or desktop)
     assert ('.config/systemd/user/opencode-shared.service.d/desktop.conf' in targets) is desktop
     assert ('.config/systemd/user/opencode-client-watchdog.service' in targets) is remote
     assert ('.config/systemd/user/opencode-idle-hold.service' in targets) is remote
@@ -160,14 +167,20 @@ def test_remote_unit_and_hook_target_selection(remote, workstation, os_id, arch,
     assert ('install-04-remote-opencode-service.sh' in targets) is remote
 
 
+def test_desktop_service_uses_the_native_stable_port():
+    dropin = ROOT / 'private_dot_config/systemd/user/opencode-shared.service.d/desktop.conf'
+    assert 'ExecStart=%h/.local/bin/opencode serve --service --hostname 127.0.0.1\n' in dropin.read_text()
+
+
 def test_desktop_shared_service_checks_existing_and_delayed_start(monkeypatch, capsys):
     path = ROOT / 'dot_local/share/dotfiles-ai/opencode-shared-client.py'
     spec = importlib.util.spec_from_file_location('shared_client', path)
+    assert spec and spec.loader
     client = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(client)
     endpoint = 'http://127.0.0.1:43210'
     statuses = iter(['stopped', endpoint, endpoint, 'stopped', endpoint, endpoint])
-    monkeypatch.setattr(client, 'read', lambda *_: next(statuses))
+    monkeypatch.setattr(client, 'read', lambda *args: '43210' if args[-1] == 'port' else next(statuses))
     elapsed = [0.0]
     monkeypatch.setattr(client.time, 'monotonic', lambda: elapsed[0])
     monkeypatch.setattr(client.time, 'sleep', lambda seconds: elapsed.__setitem__(0, elapsed[0] + seconds))
@@ -175,7 +188,7 @@ def test_desktop_shared_service_checks_existing_and_delayed_start(monkeypatch, c
 
     def connect(_, deadline, url, pid=None):
         probes.append((url, pid))
-        if url != endpoint or len(probes) in {2, 4}:
+        if url != endpoint or len(probes) in {2, 3}:
             raise ValueError('private diagnostic')
 
     monkeypatch.setattr(client, 'connection', connect)
@@ -183,7 +196,7 @@ def test_desktop_shared_service_checks_existing_and_delayed_start(monkeypatch, c
     assert client.check_start('fake', 'before-start') == 1
     assert client.check_start('fake', 'before-start') == 255
     assert client.check_start('fake', '1234') == 0
-    assert probes[-3:] == [('stopped', 1234), (endpoint, 1234), (endpoint, 1234)]
+    assert probes[-2:] == [(endpoint, 1234), (endpoint, 1234)]
 
     monkeypatch.setattr(client, 'read', lambda *_: 'stopped')
     assert client.check_start('fake', '1234') == 75
@@ -295,7 +308,8 @@ def test_boot_proof_is_native_isolated_and_ubi10():
     assert 'timeout 5 loginctl show-user' in boot
     # A second Unix user's listener is part of the hosted proof, run as root after the fixture stage.
     assert 'tests/remote_opencode_systemd/verify-foreign.py' in container
-    assert boot.index('verify-user.py verify') < boot.index('timeout 90 python3 /opt/f01/verify-foreign.py')
+    assert boot.index('verify-user.py "$1"') < boot.index('timeout 90 python3 /opt/f01/verify-foreign.py')
+    assert 'prepare-desktop' in boot and 'verify-desktop' in boot
     foreign = (directory / 'verify-foreign.py').read_text()
     assert 'FOREIGN_UID = 65534' in foreign and "received != b'GET '" in foreign
 
