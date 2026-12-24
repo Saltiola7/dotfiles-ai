@@ -489,9 +489,15 @@ an unproven reuse claim, a cache hit or an advisory result.
 
 ## Publication
 
-`dagger-ci-publication` (INT-005, 011–013, 021, 029–031, 033). Prepare R and
-I in Foundation. Freeze the versioned wire schema, producer registration
-and proof fixtures against the delivered Parity results before this Build.
+`dagger-ci-publication` (INT-005, 011–013, 021, 029–031, 033). The
+[Publication gate plan](../../../initiatives/dagger-ci-cutover/PUBLICATION.plan.json)
+uses the continuous validation Engineering Profile, elevated risk and draft PR
+delivery (`DAGGER-CI-CUTOVER-004`). Consumes the delivered three-record wire
+schema in `private_dot_config/dotfiles-ai/continuous_validation/ci_decision_records.py`
+(#530) and the delivered 8-shard/10-component Parity check inventory (#534) to
+implement the pure-stdlib timer-driven status publisher in
+`private_dot_config/dotfiles-ai/continuous_validation/ci_status_publisher.py`
+with regression suite `tests/test_ci_status_publisher.py`.
 
 **R — issue #453.** Keep these three records distinct:
 
