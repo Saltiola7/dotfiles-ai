@@ -9,12 +9,18 @@ rollback, the next plain update returns to main.
 """
 
 import argparse
+import hashlib
+import io
+import json
 import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
+import tarfile
+import tempfile
 import tomllib
 
 COMMIT = re.compile(r"[0-9a-f]{40}")
@@ -29,16 +35,512 @@ def fail(message):
     sys.exit(1)
 
 
+def git_scoped(source, *args):
+    return subprocess.run(
+        ["git", "-C", str(source), *args],
+        text=True, capture_output=True, check=False,
+        env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"},
+    )
+
+
+def home_directory():
+    raw = os.environ.get("HOME", "")
+    if not raw or not Path(raw).is_absolute():
+        fail("HOME must be an absolute path")
+    return Path(raw)
+
+
+def config_state_path(data, home):
+    raw = data.get("persistentState")
+    if not isinstance(raw, str) or not raw:
+        fail("persistentState is required for scoped operations")
+    path = Path(raw).expanduser()
+    if not path.is_absolute() or ".." in path.parts:
+        fail("unsafe state path")
+    parent = path.parent
+    try:
+        parent_stat = os.lstat(parent)
+    except OSError:
+        fail("unsafe state path: parent directory is missing")
+    if stat.S_ISLNK(parent_stat.st_mode) or not stat.S_ISDIR(parent_stat.st_mode):
+        fail("unsafe state path")
+    if parent.resolve() != parent:
+        fail("unsafe state path")
+    if os.path.lexists(path):
+        child = os.lstat(path)
+        if stat.S_ISLNK(child.st_mode):
+            fail("unsafe state path: symlink")
+        if not stat.S_ISREG(child.st_mode):
+            fail("unsafe state path: not a regular file")
+        if child.st_uid != os.getuid():
+            fail("unsafe state path: wrong owner")
+    return path
+
+
+def snapshot_state(path):
+    if not os.path.lexists(path):
+        return {"path": str(path), "exists": False}
+    info = os.lstat(path)
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        fail("unsafe state path: not a regular file")
+    content = path.read_bytes()
+    return {
+        "path": str(path),
+        "exists": True,
+        "kind": "file",
+        "mode": info.st_mode & 0o777,
+        "size": len(content),
+        "sha256": hashlib.sha256(content).hexdigest(),
+    }
+
+
+def normalize_targets(home, targets):
+    if not targets:
+        fail("--scoped needs at least one --target")
+    seen = set()
+    normalized = []
+    for raw in targets:
+        if (not isinstance(raw, str) or not raw or raw.startswith("/") or raw.endswith("/")
+                or "//" in raw or "\\" in raw or "\0" in raw):
+            fail(f"unsafe target path: {raw!r}")
+        parts = raw.split("/")
+        if any(part in ("", ".", "..") for part in parts):
+            fail(f"unsafe target path: {raw!r}")
+        if raw in seen:
+            fail(f"duplicate --target: {raw}")
+        current = home
+        for index, part in enumerate(parts):
+            current = current / part
+            if os.path.lexists(current):
+                info = os.lstat(current)
+                if stat.S_ISLNK(info.st_mode):
+                    fail(f"unsafe symlink in target path: {raw}")
+                if index < len(parts) - 1 and not stat.S_ISDIR(info.st_mode):
+                    fail(f"unsafe target parent: {raw}")
+        seen.add(raw)
+        normalized.append(raw)
+    return sorted(normalized)
+
+
+def prepare_pinned_source(source, pin, scratch):
+    if not isinstance(pin, str) or not COMMIT.fullmatch(pin):
+        fail("--pin needs a full lowercase 40-character commit")
+    status = git_scoped(source, "status", "--porcelain", "--untracked-files=normal")
+    if status.returncode != 0:
+        fail("source checkout is unavailable")
+    if status.stdout.strip():
+        fail(f"{source} has local changes; nothing was changed")
+    repo = scratch / "repo"
+    clone = subprocess.run(
+        ["git", "clone", "--quiet", "--no-checkout", str(source), str(repo)],
+        text=True, capture_output=True, check=False,
+        env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"},
+    )
+    if clone.returncode != 0:
+        fail("could not prepare a clean pinned source")
+    fetched = git_scoped(repo, "fetch", "--quiet", "origin", "main")
+    if fetched.returncode != 0:
+        fail("fetching origin/main failed; nothing was changed")
+    tip = git_scoped(repo, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
+    if tip.returncode != 0 or tip.stdout.strip() != pin:
+        fail("--pin does not match clean fetched origin/main")
+    archived = subprocess.run(
+        ["git", "-C", str(repo), "archive", "--format=tar", pin],
+        capture_output=True, check=False,
+    )
+    if archived.returncode != 0:
+        fail("--pin commit is unavailable")
+    pinned = scratch / "pinned"
+    pinned.mkdir(mode=0o700)
+    try:
+        with tarfile.open(fileobj=io.BytesIO(archived.stdout), mode="r:") as archive:
+            archive.extractall(pinned, filter="data")
+    except (tarfile.TarError, OSError):
+        fail("pinned source archive could not be materialized")
+    return repo, pinned
+
+
+def chezmoi_call(chezmoi, config, pinned, state_path, cache_path, *arguments):
+    command = [
+        chezmoi, "--config", str(config), "--source", str(pinned),
+        "--persistent-state", str(state_path), "--cache", str(cache_path),
+        *arguments,
+    ]
+    return subprocess.run(command, text=True, capture_output=True, check=False)
+
+
+def managed_paths(chezmoi, config, pinned, scratch):
+    state = scratch / "state.boltdb"
+    cache = scratch / "cache"
+    result = {}
+    for kind in ("files", "dirs"):
+        call = chezmoi_call(chezmoi, config, pinned, state, cache, "managed", "--include", kind)
+        if call.returncode != 0:
+            fail("chezmoi managed failed")
+        result[kind] = {line.strip() for line in call.stdout.splitlines() if line.strip()}
+    return result["files"], result["dirs"]
+
+
+def validate_target_kinds(home, targets, managed_files, managed_dirs):
+    expected = {}
+    for rel in targets:
+        is_file = rel in managed_files
+        is_dir = (
+            rel in managed_dirs
+            or any(path.startswith(rel + "/") for path in managed_files)
+            or any(path.startswith(rel + "/") for path in managed_dirs)
+        )
+        if is_file and is_dir:
+            fail(f"wrong target type: {rel}")
+        if is_file:
+            kind = "file"
+        elif is_dir:
+            kind = "dir"
+        else:
+            fail(f"not a managed target: {rel}")
+        path = home / rel
+        if os.path.lexists(path):
+            info = os.lstat(path)
+            if stat.S_ISLNK(info.st_mode):
+                fail(f"unsafe symlink target: {rel}")
+            if kind == "file" and not stat.S_ISREG(info.st_mode):
+                fail(f"wrong target type: {rel}")
+            if kind == "dir" and not stat.S_ISDIR(info.st_mode):
+                fail(f"wrong target type: {rel}")
+        expected[rel] = kind
+    return expected
+
+
+def snapshot_targets(home, targets):
+    snapshot = {}
+
+    def record(rel):
+        path = home / rel
+        if not os.path.lexists(path):
+            snapshot[rel] = {"kind": "absent"}
+            return
+        info = os.lstat(path)
+        if stat.S_ISLNK(info.st_mode):
+            fail(f"unsafe symlink target: {rel}")
+        if stat.S_ISREG(info.st_mode):
+            content = path.read_bytes()
+            snapshot[rel] = {
+                "kind": "file",
+                "mode": info.st_mode & 0o777,
+                "size": len(content),
+                "sha256": hashlib.sha256(content).hexdigest(),
+            }
+        elif stat.S_ISDIR(info.st_mode):
+            snapshot[rel] = {"kind": "dir", "mode": info.st_mode & 0o777}
+            for child in sorted(path.iterdir(), key=lambda item: item.name):
+                record(rel + "/" + child.name)
+        else:
+            fail(f"unsafe target type: {rel}")
+
+    for target in targets:
+        record(target)
+    return snapshot
+
+
+def ensure_preimage_for_apply(raw):
+    path = Path(raw).expanduser()
+    if not path.is_absolute() or ".." in path.parts:
+        fail("unsafe preimage path")
+    if os.path.lexists(path):
+        info = os.lstat(path)
+        if (stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode)
+                or info.st_uid != os.getuid() or info.st_mode & 0o077):
+            fail("unsafe preimage path")
+        if any(path.iterdir()):
+            fail("unsafe preimage path: directory is not empty")
+        os.chmod(path, 0o700)
+    else:
+        path.mkdir(parents=True, mode=0o700, exist_ok=True)
+        os.chmod(path, 0o700)
+    return path
+
+
+def load_preimage_for_rollback(raw):
+    path = Path(raw).expanduser()
+    if not path.is_absolute() or ".." in path.parts:
+        fail("unsafe preimage path")
+    if not os.path.lexists(path):
+        fail("unsafe preimage path: missing")
+    info = os.lstat(path)
+    if (stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.getuid() or info.st_mode & 0o077):
+        fail("unsafe preimage path")
+    manifest_path = path / "manifest.json"
+    if not os.path.lexists(manifest_path):
+        fail("unsafe preimage path: missing manifest")
+    manifest_info = os.lstat(manifest_path)
+    if (stat.S_ISLNK(manifest_info.st_mode) or not stat.S_ISREG(manifest_info.st_mode)
+            or manifest_info.st_uid != os.getuid() or manifest_info.st_mode & 0o077):
+        fail("unsafe preimage path")
+    try:
+        manifest = json.loads(manifest_path.read_text())
+    except (OSError, json.JSONDecodeError):
+        fail("unsafe preimage path: invalid manifest")
+    return path, manifest
+
+
+def store_blob(preimage, content):
+    digest = hashlib.sha256(content).hexdigest()
+    blobs = preimage / "blobs"
+    blobs.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(blobs, 0o700)
+    destination = blobs / digest
+    if not os.path.lexists(destination):
+        handle = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            os.write(handle, content)
+            os.fsync(handle)
+        finally:
+            os.close(handle)
+    return digest
+
+
+def write_manifest(preimage, manifest):
+    payload = (json.dumps(manifest, sort_keys=True, indent=2, ensure_ascii=False) + "\n").encode()
+    temporary = preimage / ".manifest.json.tmp"
+    if os.path.lexists(temporary):
+        fail("unsafe preimage path: pending manifest exists")
+    handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        os.write(handle, payload)
+        os.fsync(handle)
+    finally:
+        os.close(handle)
+    os.replace(temporary, preimage / "manifest.json")
+
+
+def read_blob(preimage, digest):
+    path = preimage / "blobs" / digest
+    try:
+        info = os.lstat(path)
+    except OSError:
+        fail("unsafe preimage path: missing blob")
+    if (stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid() or info.st_mode & 0o077):
+        fail("unsafe preimage path: unsafe blob")
+    return path.read_bytes()
+
+
+def capture_blobs(preimage, home, snapshot, state_path, state_snapshot):
+    for rel, entry in snapshot.items():
+        if entry["kind"] == "file":
+            store_blob(preimage, (home / rel).read_bytes())
+    if state_snapshot.get("exists"):
+        store_blob(preimage, state_path.read_bytes())
+
+
+def remove_path(path):
+    if not os.path.lexists(path):
+        return
+    info = os.lstat(path)
+    if stat.S_ISDIR(info.st_mode):
+        path.rmdir()
+    else:
+        path.unlink()
+
+
+def restore_targets(home, targets, before, preimage):
+    current_paths = set(before)
+    # Remove paths absent before or whose kind changed, deepest first.
+    after_paths = set(snapshot_targets(home, targets))
+    removal = []
+    for rel in after_paths:
+        expected = before.get(rel)
+        current = os.lstat(home / rel) if os.path.lexists(home / rel) else None
+        if expected is None or expected.get("kind") == "absent":
+            removal.append(rel)
+        elif current is not None:
+            current_kind = "dir" if stat.S_ISDIR(current.st_mode) else "file"
+            if current_kind != expected.get("kind"):
+                removal.append(rel)
+    for rel in sorted(removal, key=lambda item: item.count("/"), reverse=True):
+        remove_path(home / rel)
+    # Restore directories and files from preimage blobs.
+    for rel in sorted(before, key=lambda item: (item.count("/"), item)):
+        entry = before[rel]
+        if entry["kind"] == "absent":
+            if os.path.lexists(home / rel):
+                remove_path(home / rel)
+            continue
+        path = home / rel
+        if entry["kind"] == "dir":
+            if not path.exists():
+                path.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if not path.is_dir() or path.is_symlink():
+                fail("unsafe preimage path: cannot restore directory")
+        elif entry["kind"] == "file":
+            if path.is_dir() and not path.is_symlink():
+                path.rmdir()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            content = read_blob(preimage, entry["sha256"])
+            path.write_bytes(content)
+            os.chmod(path, int(entry["mode"]))
+    for rel in sorted(before, key=lambda item: item.count("/"), reverse=True):
+        entry = before[rel]
+        if entry["kind"] == "dir":
+            os.chmod(home / rel, int(entry["mode"]))
+
+
+def restore_state(state_path, precondition, preimage):
+    if precondition.get("exists"):
+        parent = state_path.parent
+        if not parent.is_dir() or parent.is_symlink():
+            fail("unsafe state path")
+        if os.path.lexists(state_path):
+            info = os.lstat(state_path)
+            if stat.S_ISLNK(info.st_mode) or stat.S_ISDIR(info.st_mode):
+                fail("unsafe state path: cannot restore")
+        content = read_blob(preimage, precondition["sha256"])
+        state_path.write_bytes(content)
+        os.chmod(state_path, int(precondition["mode"]))
+    else:
+        if os.path.lexists(state_path):
+            info = os.lstat(state_path)
+            if stat.S_ISDIR(info.st_mode):
+                fail("unsafe state path: cannot remove directory")
+            state_path.unlink()
+
+
+def rollback_scoped(args, config, source, data, home, targets, state_path, preimage_path):
+    if not isinstance(args.pin, str) or not COMMIT.fullmatch(args.pin):
+        fail("--pin needs a full lowercase 40-character commit")
+    preimage, manifest = load_preimage_for_rollback(preimage_path)
+    if manifest.get("schema_version") != 1 or manifest.get("pin") != args.pin:
+        fail("preimage pin does not match --pin")
+    if manifest.get("targets") != targets:
+        fail("preimage target list does not match --target")
+    precondition = manifest.get("state_precondition", {})
+    if precondition.get("path") != str(state_path):
+        fail("preimage state path does not match persistentState")
+    current_targets = snapshot_targets(home, targets)
+    if current_targets != manifest.get("after"):
+        fail("intervening target or unmanaged edits detected; rollback refused; preimage retained")
+    current_state = snapshot_state(state_path)
+    if current_state != manifest.get("state_after"):
+        fail("intervening state edits detected; rollback refused; preimage retained")
+    restore_targets(home, targets, manifest["before"], preimage)
+    restore_state(state_path, precondition, preimage)
+    if snapshot_targets(home, targets) != manifest["before"] or snapshot_state(state_path) != precondition:
+        fail("rollback verification failed; preimage retained")
+    return 0
+
+
+def scoped_main(args, config, source, chezmoi):
+    try:
+        data = tomllib.loads(config.read_text())
+    except (OSError, tomllib.TOMLDecodeError):
+        fail(f"cannot read sourceDir from {config}; install with docs/RHEL_INSTALL.md first")
+    home = home_directory()
+    targets = normalize_targets(home, args.target)
+    state_path = config_state_path(data, home)
+    if not isinstance(args.pin, str) or not COMMIT.fullmatch(args.pin):
+        fail("--pin needs a full lowercase 40-character commit")
+    if args.scoped == "rollback":
+        return rollback_scoped(args, config, source, data, home, targets, state_path, args.preimage)
+    with tempfile.TemporaryDirectory(prefix="dotfiles-ai-update-scoped-") as temporary:
+        scratch = Path(temporary)
+        os.chmod(scratch, 0o700)
+        repo, pinned = prepare_pinned_source(source, args.pin, scratch)
+        managed_files, managed_dirs = managed_paths(chezmoi, config, pinned, scratch)
+        validate_target_kinds(home, targets, managed_files, managed_dirs)
+        state_before = snapshot_state(state_path)
+        targets_before = snapshot_targets(home, targets)
+        preview_state = scratch / "preview-state.boltdb"
+        preview_cache = scratch / "preview-cache"
+        absolute_targets = [str(home / target) for target in targets]
+        diff = chezmoi_call(
+            chezmoi, config, pinned, preview_state, preview_cache,
+            "diff", "--exclude", "scripts", "--recursive", "--no-pager", *absolute_targets,
+        )
+        if diff.returncode != 0:
+            fail("scoped preview diff failed")
+        if snapshot_state(state_path) != state_before or snapshot_targets(home, targets) != targets_before:
+            fail("preview changed the configured state database or target paths")
+        if args.scoped == "preview":
+            if diff.stdout:
+                print(diff.stdout, end="")
+            return 0
+        if not diff.stdout.strip():
+            return 0
+        preimage = ensure_preimage_for_apply(args.preimage)
+        capture_blobs(preimage, home, targets_before, state_path, state_before)
+        manifest = {
+            "schema_version": 1,
+            "pin": args.pin,
+            "targets": targets,
+            "before": targets_before,
+            "state_precondition": state_before,
+        }
+        write_manifest(preimage, manifest)
+        if git_scoped(source, "status", "--porcelain", "--untracked-files=normal").stdout.strip():
+            fail("source changed before apply; preimage retained without replay")
+        current_tip = git_scoped(repo, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
+        if current_tip.returncode != 0 or current_tip.stdout.strip() != args.pin:
+            fail("--pin changed before apply; preimage retained without replay")
+        if snapshot_state(state_path) != state_before or snapshot_targets(home, targets) != targets_before:
+            fail("targets or state changed before apply; preimage retained without replay")
+        applied = chezmoi_call(
+            chezmoi, config, pinned, state_path, scratch / "apply-cache",
+            "apply", "--exclude", "scripts", "--recursive", "--no-tty", *absolute_targets,
+        )
+        if applied.returncode != 0:
+            fail("scoped apply failed; preimage retained without replay")
+        post_state = scratch / "post-state.boltdb"
+        post_cache = scratch / "post-cache"
+        post = chezmoi_call(
+            chezmoi, config, pinned, post_state, post_cache,
+            "diff", "--exclude", "scripts", "--recursive", "--no-pager", *absolute_targets,
+        )
+        if post.returncode != 0 or post.stdout.strip():
+            fail("scoped apply did not converge; preimage retained without replay")
+        manifest["after"] = snapshot_targets(home, targets)
+        manifest["state_after"] = snapshot_state(state_path)
+        write_manifest(preimage, manifest)
+        return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--rollback", metavar="SHA", help="full commit of main to apply")
+    parser.add_argument("--scoped", choices=("preview", "apply", "rollback"), help="scoped update operation")
+    parser.add_argument("--pin", metavar="SHA", help="full lowercase 40-hex commit for scoped operations")
+    parser.add_argument("--target", action="append", default=[], metavar="PATH",
+                        help="canonical home-relative target for scoped operations")
+    parser.add_argument("--preimage", metavar="DIR", help="private preimage directory for scoped apply/rollback")
+    parser.add_argument("--force", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--parent-dirs", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.force:
+        fail("--force is not supported")
+    if args.parent_dirs:
+        fail("--parent-dirs is not supported")
     config = Path(os.environ.get("DOTFILES_AI_CONFIG", "~/.config/dotfiles-ai/chezmoi.toml")).expanduser()
     try:
         source = Path(tomllib.loads(config.read_text())["sourceDir"]).expanduser()
     except (OSError, KeyError, tomllib.TOMLDecodeError):
         fail(f"cannot read sourceDir from {config}; install with docs/RHEL_INSTALL.md first")
     chezmoi = shutil.which("chezmoi") or str(Path("~/.local/bin/chezmoi").expanduser())
+    if args.scoped is not None:
+        if args.rollback is not None:
+            fail("cannot combine --scoped with --rollback")
+        if args.pin is None:
+            fail("--scoped needs --pin")
+        if not args.target:
+            fail("--scoped needs at least one --target")
+        if args.scoped in ("apply", "rollback") and args.preimage is None:
+            fail(f"--scoped {args.scoped} needs --preimage")
+        if args.scoped == "preview" and args.preimage is not None:
+            fail("--scoped preview does not accept --preimage")
+        if not COMMIT.fullmatch(args.pin):
+            fail("--pin needs a full lowercase 40-character commit")
+        sys.exit(scoped_main(args, config, source, chezmoi))
+    if args.pin is not None or args.target or args.preimage is not None:
+        fail("--pin, --target and --preimage require --scoped")
     if git(source, "status", "--porcelain").stdout.strip():
         fail(f"{source} has local changes; nothing was changed")
     if git(source, "fetch", "--quiet", "origin", "main").returncode != 0:

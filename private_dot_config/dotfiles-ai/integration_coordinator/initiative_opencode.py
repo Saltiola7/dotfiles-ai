@@ -32,7 +32,15 @@ _ANSWERS_ROUTE = _SESSION_ROUTE + "/message" + _PAGE
 # Permissions an operator answered "always" for. Listing and removal are the only effects here.
 SAVED_ROUTE = "/api/permission/saved"
 SAVED_ID = r"[A-Za-z0-9_-]{1,128}"
+PROJECT_ID = r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}"
 _SAVED_MEMBER_ROUTE = SAVED_ROUTE + "/" + SAVED_ID
+
+
+def project_id(value: object) -> str:
+    core._require(isinstance(value, str) and re.fullmatch(PROJECT_ID, value) is not None,
+                  "opencode_project_id")
+    assert isinstance(value, str)
+    return value
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,12 +103,16 @@ def _json(raw: bytes | str) -> object:
 class LoopbackTransport:
     """Authenticated, bounded HTTP to one already-qualified local service."""
 
-    def __init__(self, approved: Qualification, password: str) -> None:
+    def __init__(self, approved: Qualification, password: str, *, project: str | None = None) -> None:
         self._approved = approved
         self._host, self._port = _endpoint(approved.origin)
         core._require(isinstance(password, str) and 0 < len(password) <= 4096,
                       "opencode_loopback_credential")
         self._credential = "Basic " + b64encode(("opencode:" + password).encode()).decode("ascii")
+        self._project = None if project is None else project_id(project)
+
+    def bind_project(self, project: str) -> None:
+        self._project = project_id(project)
 
     def qualification(self) -> Qualification:
         response = self.request("GET", "/api/info")
@@ -113,7 +125,8 @@ class LoopbackTransport:
 
     def request(self, method: str, path: str, payload: dict[str, object] | None = None) -> Response:
         if method == "GET":
-            core._require(payload is None and (path in {"/api/info", _MODEL_ROUTE, _ACTIVE_ROUTE, SAVED_ROUTE}
+            saved = self._project is not None and path == SAVED_ROUTE + "?projectID=" + self._project
+            core._require(payload is None and (path in {"/api/info", _MODEL_ROUTE, _ACTIVE_ROUTE} or saved
                           or any(re.fullmatch(route, path) is not None
                                  for route in (_SESSION_ROUTE, _INBOX_ROUTE, _MESSAGE_ROUTE,
                                                _INVENTORY_ROUTE, _ANSWERS_ROUTE))), "opencode_writer_route")

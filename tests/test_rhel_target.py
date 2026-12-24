@@ -457,6 +457,413 @@ def test_rollback_then_update_returns_to_main(updatable):
     assert calls.read_text().splitlines() == [f"--config {config} apply", f"--config {config} update"]
 
 
+# --- Scoped update and preview-safe state database guard -----------------------------------
+
+FAKE_CHEZMOI = r'''#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+state = source = cache = include = command = None
+targets = []
+i = 0
+while i < len(args):
+    a = args[i]
+    if a in ("--config", "--source", "--persistent-state", "--cache"):
+        value = args[i + 1] if i + 1 < len(args) else None
+        if a == "--persistent-state":
+            state = value
+        elif a == "--source":
+            source = value
+        elif a == "--cache":
+            cache = value
+        i += 2
+        continue
+    if a == "--include":
+        include = args[i + 1] if i + 1 < len(args) else None
+        i += 2
+        continue
+    if a in ("managed", "diff", "apply") and command is None:
+        command = a
+    elif not a.startswith("-"):
+        targets.append(a)
+    i += 1
+with open(os.environ["FAKE_CHEZMOI_LOG"], "a") as log:
+    log.write(json.dumps({"args": args, "command": command, "state": state, "source": source,
+                          "cache": cache, "include": include, "targets": targets}, sort_keys=True) + "\n")
+with open(os.environ["FAKE_CHEZMOI_CONTROL"]) as stream:
+    control = json.load(stream)
+configured_state = control["persistent_state"]
+if command == "managed":
+    if state is None or state == configured_state:
+        os.makedirs(os.path.dirname(configured_state), exist_ok=True)
+        with open(configured_state, "a") as stream:
+            stream.write("managed-touched")
+    if include == "files":
+        print("\n".join(control["managed_files"]))
+    elif include == "dirs":
+        print("\n".join(control["managed_dirs"]))
+    else:
+        print("\n".join(control["managed_files"] + control["managed_dirs"]))
+elif command == "diff":
+    if state is None or state == configured_state:
+        os.makedirs(os.path.dirname(configured_state), exist_ok=True)
+        with open(configured_state, "a") as stream:
+            stream.write("diff-touched")
+    lines = []
+    for rel, entry in sorted(control["desired"].items()):
+        absolute = os.path.join(control["home"], rel)
+        if not any(absolute == target or absolute.startswith(target.rstrip("/") + "/") for target in targets):
+            continue
+        if entry["kind"] == "file":
+            current = open(absolute, "rb").read() if os.path.isfile(absolute) else None
+            if current != entry["content"].encode():
+                lines.append("diff --git a/" + rel + " b/" + rel)
+        elif entry["kind"] == "dir" and not os.path.isdir(absolute):
+            lines.append("diff --git a/" + rel + " b/" + rel)
+    print("\n".join(lines))
+elif command == "apply":
+    if state is not None:
+        os.makedirs(os.path.dirname(state), exist_ok=True)
+        with open(state, "a") as stream:
+            stream.write(control.get("state_touch", "apply-touched"))
+    fail_after = os.environ.get("FAKE_CHEZMOI_FAIL_AFTER")
+    count = 0
+    for rel, entry in sorted(control["desired"].items()):
+        absolute = os.path.join(control["home"], rel)
+        if not any(absolute == target or absolute.startswith(target.rstrip("/") + "/") for target in targets):
+            continue
+        if entry["kind"] == "file":
+            os.makedirs(os.path.dirname(absolute), exist_ok=True)
+            with open(absolute, "w") as stream:
+                stream.write(entry["content"])
+            os.chmod(absolute, int(entry.get("mode", "644"), 8))
+        elif entry["kind"] == "dir":
+            os.makedirs(absolute, exist_ok=True)
+            os.chmod(absolute, int(entry.get("mode", "755"), 8))
+        count += 1
+        if fail_after and count >= int(fail_after):
+            sys.exit(1)
+    sys.exit(0)
+'''
+
+
+def home_snapshot(home):
+    result = {}
+    for path in sorted(home.rglob("*")):
+        rel = path.relative_to(home).as_posix()
+        info = path.lstat()
+        if path.is_symlink():
+            result[rel] = ("link", os.readlink(path))
+        elif path.is_dir():
+            result[rel] = ("dir", info.st_mode & 0o777)
+        elif path.is_file():
+            result[rel] = ("file", info.st_mode & 0o777, hashlib.sha256(path.read_bytes()).hexdigest())
+        else:
+            result[rel] = ("other", info.st_mode)
+    return result
+
+
+@pytest.fixture
+def scoped(tmp_path, home, monkeypatch):
+    public = tmp_path / "scoped-origin"
+    public.mkdir()
+    git(public, "init", "-q", "--initial-branch=main")
+    (public / "dot_config/dotfiles-ai/scoped").mkdir(parents=True)
+    (public / "dot_config/dotfiles-ai/scoped/file.txt").write_text("new-file\n")
+    (public / "dot_config/dotfiles-ai/scoped_dir").mkdir()
+    (public / "dot_config/dotfiles-ai/scoped_dir/file.txt").write_text("new-dir-file\n")
+    git(public, "add", "-A")
+    git(public, "commit", "-q", "-m", "scoped target")
+    source = home / ".local/share/chezmoi-dotfiles-ai"
+    subprocess.run(["git", "clone", "-q", str(public), str(source)], check=True)
+    pin = git(source, "rev-parse", "HEAD")
+    config = home / ".config/dotfiles-ai/chezmoi.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    state = home / ".local/state/dotfiles-ai/chezmoi.boltdb"
+    state.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    config.write_text(f'sourceDir = "{source}"\npersistentState = "{state}"\n')
+    home.joinpath(".config/dotfiles-ai/scoped").mkdir(parents=True)
+    home.joinpath(".config/dotfiles-ai/scoped/file.txt").write_text("old-file\n")
+    home.joinpath(".config/dotfiles-ai/scoped_dir").mkdir()
+    home.joinpath(".config/dotfiles-ai/scoped_dir/file.txt").write_text("old-dir-file\n")
+    home.joinpath(".config/dotfiles-ai/scoped_dir/keep.txt").write_text("keep\n")
+    home.joinpath(".local/bin").mkdir(parents=True, exist_ok=True)
+    bin_dir = tmp_path / "scoped-bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "chezmoi"
+    fake.write_text(FAKE_CHEZMOI)
+    fake.chmod(0o755)
+    calls = tmp_path / "scoped-calls.jsonl"
+    control = tmp_path / "scoped-control.json"
+    managed_files = [".config/dotfiles-ai/scoped/file.txt", ".local/bin/scoped-helper"]
+    managed_dirs = [".config/dotfiles-ai/scoped_dir"]
+    desired = {
+        ".config/dotfiles-ai/scoped/file.txt": {"kind": "file", "content": "new-file\n", "mode": "644"},
+        ".config/dotfiles-ai/scoped_dir/file.txt": {"kind": "file", "content": "new-dir-file\n", "mode": "644"},
+        ".local/bin/scoped-helper": {"kind": "file", "content": "#!/bin/sh\necho new\n", "mode": "755"},
+    }
+    control.write_text(json.dumps({"home": str(home), "persistent_state": str(state),
+                                   "managed_files": managed_files, "managed_dirs": managed_dirs,
+                                   "desired": desired, "state_touch": "state-after\n"}))
+    monkeypatch.setenv("FAKE_CHEZMOI_CONTROL", str(control))
+    monkeypatch.setenv("FAKE_CHEZMOI_LOG", str(calls))
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+
+    def update(*args, env=None):
+        return subprocess.run(
+            [sys.executable, str(ROOT / "dot_local/bin/executable_dotfiles-ai-update"), *args],
+            text=True, capture_output=True,
+            env={**os.environ, "HOME": str(home), **(env or {})})
+
+    def calls_list():
+        return [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
+
+    return {"tmp_path": tmp_path, "home": home, "source": source, "public": public, "pin": pin,
+            "config": config, "state": state, "control": control, "calls": calls,
+            "update": update, "calls_list": calls_list}
+
+
+def test_scoped_preview_isolates_state_and_preserves_home(scoped):
+    before = home_snapshot(scoped["home"])
+    result = scoped["update"]("--scoped", "preview", "--pin", scoped["pin"],
+                              "--target", ".config/dotfiles-ai/scoped/file.txt",
+                              "--target", ".config/dotfiles-ai/scoped_dir")
+    assert result.returncode == 0, result.stderr
+    assert "diff --git" in result.stdout and ".local/bin/scoped-helper" not in result.stdout
+    assert home_snapshot(scoped["home"]) == before
+    assert not scoped["state"].exists()
+    calls = scoped["calls_list"]()
+    assert calls and any(call["command"] == "managed" for call in calls)
+    assert any(call["command"] == "diff" for call in calls)
+    for call in calls:
+        assert call["state"] and call["state"] != str(scoped["state"])
+        assert call["cache"]
+        assert call["source"] != str(scoped["source"])
+        assert "--force" not in call["args"] and "--parent-dirs" not in call["args"]
+
+
+def test_scoped_preview_leaves_existing_state_unchanged(scoped):
+    scoped["state"].write_bytes(b"state-before\n")
+    scoped["state"].chmod(0o600)
+    before = home_snapshot(scoped["home"])
+    result = scoped["update"]("--scoped", "preview", "--pin", scoped["pin"],
+                              "--target", ".config/dotfiles-ai/scoped/file.txt")
+    assert result.returncode == 0, result.stderr
+    assert scoped["state"].read_bytes() == b"state-before\n"
+    assert home_snapshot(scoped["home"]) == before
+
+
+@pytest.mark.parametrize("case,extra,message", [
+    ("abbrev", ["--pin", "abc1234"], "--pin"),
+    ("unknown", ["--pin", "f" * 40], "--pin"),
+    ("dirty", ["--dirty-source"], "local changes"),
+    ("absolute", ["--target", "/etc/passwd"], "unsafe target"),
+    ("traversal", ["--target", "../escape"], "unsafe target"),
+    ("duplicate", ["--target", ".config/dotfiles-ai/scoped/file.txt"], "duplicate"),
+    ("unmanaged", ["--target", ".config/not-managed"], "managed"),
+    ("wrong-type", ["--wrong-type"], "wrong target type"),
+    ("symlink", ["--symlink-target"], "symlink"),
+    ("force", ["--force"], "--force"),
+    ("parent-dirs", ["--parent-dirs"], "--parent-dirs"),
+    ("conflict", ["--rollback", "f" * 40], "scoped"),
+])
+def test_scoped_contract_refusals_are_side_effect_free(scoped, case, extra, message):
+    args = ["--scoped", "preview", "--pin", scoped["pin"],
+            "--target", ".config/dotfiles-ai/scoped/file.txt"]
+    if case == "abbrev":
+        args[3:4] = ["abc1234"]
+    if case == "unknown":
+        args[3:4] = ["f" * 40]
+    if case == "dirty":
+        scoped["source"].joinpath("untracked").write_text("x")
+        args += []
+    if case in ("absolute", "traversal", "unmanaged"):
+        args.extend(extra)
+    if case == "duplicate":
+        args.extend(extra)
+    if case == "wrong-type":
+        target = scoped["home"] / ".config/dotfiles-ai/scoped/file.txt"
+        target.unlink()
+        target.mkdir()
+    if case == "symlink":
+        target = scoped["home"] / ".local/bin/scoped-helper"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.symlink_to(scoped["tmp_path"] / "outside")
+        args.extend(["--target", ".local/bin/scoped-helper"])
+    if case in ("force", "parent-dirs"):
+        args.append("--force" if case == "force" else "--parent-dirs")
+    if case == "conflict":
+        args.extend(extra)
+    before = home_snapshot(scoped["home"])
+    result = scoped["update"](*args)
+    assert result.returncode == 1, (case, result.returncode, result.stderr)
+    assert message in result.stderr.lower() or message in result.stderr
+    after = home_snapshot(scoped["home"])
+    # Only the deliberate fixture setup may differ; no updater write is allowed.
+    assert after == before
+    assert not any(call["command"] in ("diff", "apply") for call in scoped["calls_list"]())
+
+
+def test_scoped_apply_captures_preimage_second_apply_empty_and_rollback(scoped):
+    scoped["state"].write_bytes(b"state-before\n")
+    scoped["state"].chmod(0o600)
+    preimage = scoped["tmp_path"] / "preimage"
+    target_file = scoped["home"] / ".config/dotfiles-ai/scoped/file.txt"
+    target_dir = scoped["home"] / ".config/dotfiles-ai/scoped_dir"
+    helper = scoped["home"] / ".local/bin/scoped-helper"
+    before_home = home_snapshot(scoped["home"])
+    preview = scoped["update"]("--scoped", "preview", "--pin", scoped["pin"],
+                               "--target", ".config/dotfiles-ai/scoped/file.txt",
+                               "--target", ".config/dotfiles-ai/scoped_dir",
+                               "--target", ".local/bin/scoped-helper")
+    assert preview.returncode == 0, preview.stderr
+    assert home_snapshot(scoped["home"]) == before_home
+    args = ["--scoped", "apply", "--pin", scoped["pin"],
+            "--target", ".config/dotfiles-ai/scoped/file.txt",
+            "--target", ".config/dotfiles-ai/scoped_dir",
+            "--target", ".local/bin/scoped-helper",
+            "--preimage", str(preimage)]
+    result = scoped["update"](*args)
+    assert result.returncode == 0, result.stderr
+    assert target_file.read_text() == "new-file\n"
+    assert (target_dir / "file.txt").read_text() == "new-dir-file\n"
+    assert (target_dir / "keep.txt").read_text() == "keep\n"
+    assert helper.read_text() == "#!/bin/sh\necho new\n"
+    assert helper.stat().st_mode & 0o777 == 0o755
+    assert scoped["state"].read_bytes() == b"state-before\nstate-after\n"
+    manifest_path = preimage / "manifest.json"
+    assert preimage.stat().st_mode & 0o777 == 0o700
+    assert manifest_path.stat().st_mode & 0o777 == 0o600
+    manifest = json.loads(manifest_path.read_text())
+    assert manifest["pin"] == scoped["pin"]
+    assert manifest["targets"] == [".config/dotfiles-ai/scoped/file.txt",
+                                   ".config/dotfiles-ai/scoped_dir", ".local/bin/scoped-helper"]
+    assert manifest["before"][".config/dotfiles-ai/scoped/file.txt"]["kind"] == "file"
+    assert manifest["before"][".local/bin/scoped-helper"]["kind"] == "absent"
+    assert manifest["after"][".local/bin/scoped-helper"]["kind"] == "file"
+    assert manifest["state_precondition"]["exists"] is True
+    assert manifest["state_precondition"]["sha256"] == hashlib.sha256(b"state-before\n").hexdigest()
+    assert manifest["state_after"]["exists"] is True
+    after_apply = home_snapshot(scoped["home"])
+    preimage_snapshot = home_snapshot(preimage)
+    second = scoped["update"](*args)
+    assert second.returncode == 0, second.stderr
+    assert home_snapshot(scoped["home"]) == after_apply
+    assert home_snapshot(preimage) == preimage_snapshot
+    rollback = scoped["update"]("--scoped", "rollback", "--pin", scoped["pin"],
+                                "--target", ".config/dotfiles-ai/scoped/file.txt",
+                                "--target", ".config/dotfiles-ai/scoped_dir",
+                                "--target", ".local/bin/scoped-helper",
+                                "--preimage", str(preimage))
+    assert rollback.returncode == 0, rollback.stderr
+    assert target_file.read_text() == "old-file\n"
+    assert (target_dir / "file.txt").read_text() == "old-dir-file\n"
+    assert (target_dir / "keep.txt").read_text() == "keep\n"
+    assert not helper.exists()
+    assert scoped["state"].read_bytes() == b"state-before\n"
+
+
+def test_scoped_apply_records_absent_state_precondition_and_rollback_removes_it(scoped):
+    preimage = scoped["tmp_path"] / "preimage-absent"
+    result = scoped["update"]("--scoped", "apply", "--pin", scoped["pin"],
+                              "--target", ".config/dotfiles-ai/scoped/file.txt",
+                              "--preimage", str(preimage))
+    assert result.returncode == 0, result.stderr
+    manifest = json.loads((preimage / "manifest.json").read_text())
+    assert manifest["state_precondition"]["exists"] is False
+    assert manifest["state_after"]["exists"] is True
+    assert scoped["state"].exists()
+    rollback = scoped["update"]("--scoped", "rollback", "--pin", scoped["pin"],
+                                "--target", ".config/dotfiles-ai/scoped/file.txt",
+                                "--preimage", str(preimage))
+    assert rollback.returncode == 0, rollback.stderr
+    assert not scoped["state"].exists()
+    assert scoped["home"].joinpath(".config/dotfiles-ai/scoped/file.txt").read_text() == "old-file\n"
+
+
+@pytest.mark.parametrize("kind", ["nonempty", "symlink"])
+def test_scoped_apply_refuses_unsafe_preimage(scoped, kind):
+    preimage = scoped["tmp_path"] / "unsafe-preimage"
+    if kind == "nonempty":
+        preimage.mkdir(mode=0o700)
+        (preimage / "existing").write_text("x")
+    else:
+        preimage.symlink_to(scoped["tmp_path"] / "outside")
+    before = home_snapshot(scoped["home"])
+    result = scoped["update"]("--scoped", "apply", "--pin", scoped["pin"],
+                              "--target", ".config/dotfiles-ai/scoped/file.txt",
+                              "--preimage", str(preimage))
+    assert result.returncode == 1 and "unsafe preimage" in result.stderr.lower()
+    assert home_snapshot(scoped["home"]) == before
+
+
+def test_scoped_preview_refuses_unsafe_state_path(scoped):
+    scoped["state"].symlink_to(scoped["tmp_path"] / "outside-state")
+    before = home_snapshot(scoped["home"])
+    result = scoped["update"]("--scoped", "preview", "--pin", scoped["pin"],
+                              "--target", ".config/dotfiles-ai/scoped/file.txt")
+    assert result.returncode == 1 and "unsafe state" in result.stderr.lower()
+    assert home_snapshot(scoped["home"]) == before
+    assert not scoped["calls"].exists()
+
+
+def test_scoped_apply_partial_failure_retains_preimage_without_replay(scoped):
+    preimage = scoped["tmp_path"] / "partial-preimage"
+    result = scoped["update"]("--scoped", "apply", "--pin", scoped["pin"],
+                              "--target", ".config/dotfiles-ai/scoped/file.txt",
+                              "--target", ".config/dotfiles-ai/scoped_dir",
+                              "--preimage", str(preimage),
+                              env={"FAKE_CHEZMOI_FAIL_AFTER": "1"})
+    assert result.returncode == 1, result.stderr
+    assert "preimage retained" in result.stderr.lower()
+    manifest = preimage / "manifest.json"
+    assert manifest.is_file() and manifest.stat().st_mode & 0o777 == 0o600
+    data = json.loads(manifest.read_text())
+    assert data["pin"] == scoped["pin"] and "after" not in data
+    assert any(call["command"] == "apply" for call in scoped["calls_list"]())
+
+
+@pytest.mark.parametrize("change", ["target", "unmanaged", "state"])
+def test_scoped_rollback_refuses_intervening_edits_and_preserves_them(scoped, change):
+    if change == "state":
+        scoped["state"].write_bytes(b"state-before\n")
+        scoped["state"].chmod(0o600)
+    preimage = scoped["tmp_path"] / "rollback-preimage"
+    args = ["--scoped", "apply", "--pin", scoped["pin"],
+            "--target", ".config/dotfiles-ai/scoped/file.txt",
+            "--target", ".config/dotfiles-ai/scoped_dir",
+            "--preimage", str(preimage)]
+    result = scoped["update"](*args)
+    assert result.returncode == 0, result.stderr
+    target = scoped["home"] / ".config/dotfiles-ai/scoped/file.txt"
+    if change == "target":
+        target.write_text("intervening\n")
+    elif change == "unmanaged":
+        (scoped["home"] / ".config/dotfiles-ai/scoped_dir/new.txt").write_text("new\n")
+    else:
+        scoped["state"].write_bytes(b"state-intervening\n")
+    before_rollback = home_snapshot(scoped["home"])
+    rollback = scoped["update"]("--scoped", "rollback", "--pin", scoped["pin"],
+                                "--target", ".config/dotfiles-ai/scoped/file.txt",
+                                "--target", ".config/dotfiles-ai/scoped_dir",
+                                "--preimage", str(preimage))
+    assert rollback.returncode == 1 and "intervening" in rollback.stderr.lower()
+    assert home_snapshot(scoped["home"]) == before_rollback
+
+
+def test_scoped_rollback_refuses_changed_pin(scoped):
+    preimage = scoped["tmp_path"] / "changed-pin-preimage"
+    result = scoped["update"]("--scoped", "apply", "--pin", scoped["pin"],
+                              "--target", ".config/dotfiles-ai/scoped/file.txt",
+                              "--preimage", str(preimage))
+    assert result.returncode == 0, result.stderr
+    before = home_snapshot(scoped["home"])
+    rollback = scoped["update"]("--scoped", "rollback", "--pin", "0" * 40,
+                                "--target", ".config/dotfiles-ai/scoped/file.txt",
+                                "--preimage", str(preimage))
+    assert rollback.returncode == 1 and "pin" in rollback.stderr.lower()
+    assert home_snapshot(scoped["home"]) == before
+
+
 # --- Herdr service script and cutover ------------------------------------------------------
 
 def herdr_fixture(tmp_path, running=False):

@@ -200,4 +200,56 @@ test "$(git -C "$source" rev-parse HEAD)" = "$head"
 if dotfiles-ai-update --rollback abc1234 >/dev/null 2>&1; then echo "abbreviated commit accepted" >&2; exit 1; fi
 dotfiles-ai-update
 test "$(git -C "$source" symbolic-ref --short HEAD)" = main
+
+# Scoped preview/apply/rollback uses isolated state/cache, private preimage,
+# captures state precondition, is empty on second apply and refuses drift.
+file_digest() {
+  if [[ -f "$1" ]]; then sha256sum "$1" | cut -d' ' -f1; else printf 'absent\n'; fi
+}
+scoped_pin=$(git -C "$source" rev-parse HEAD)
+scoped_target_rel=".bashrc.d/00-dotfiles-ai-env.sh"
+scoped_target="$HOME/$scoped_target_rel"
+scoped_state="$HOME/.local/state/dotfiles-ai/chezmoi.boltdb"
+scoped_preimage="$HOME/.local/state/dotfiles-ai/rollout-preimages/scoped-smoke"
+scoped_clean=$(file_digest "$scoped_target")
+scoped_state_before=$(file_digest "$scoped_state")
+printf '\n# scoped-smoke-preimage\n' >> "$scoped_target"
+scoped_tampered=$(file_digest "$scoped_target")
+preview_args=(--scoped preview --pin "$scoped_pin" --target "$scoped_target_rel")
+apply_args=(--scoped apply --pin "$scoped_pin" --target "$scoped_target_rel" --preimage "$scoped_preimage")
+rollback_args=(--scoped rollback --pin "$scoped_pin" --target "$scoped_target_rel" --preimage "$scoped_preimage")
+scoped_preview_out=$(dotfiles-ai-update "${preview_args[@]}")
+grep -q "$scoped_target_rel" <<<"$scoped_preview_out"
+test "$(file_digest "$scoped_target")" = "$scoped_tampered"
+test "$(file_digest "$scoped_state")" = "$scoped_state_before"
+dotfiles-ai-update "${apply_args[@]}"
+test "$(file_digest "$scoped_target")" = "$scoped_clean"
+test "$(stat -c %a "$scoped_preimage")" = 700
+test "$(stat -c %a "$scoped_preimage/manifest.json")" = 600
+python3 - "$scoped_preimage/manifest.json" "$scoped_pin" "$scoped_target_rel" <<'PY'
+import json, sys
+manifest = json.load(open(sys.argv[1]))
+assert manifest["schema_version"] == 1
+assert manifest["pin"] == sys.argv[2]
+assert manifest["targets"] == [sys.argv[3]]
+for key in ("before", "after", "state_precondition", "state_after"):
+    assert key in manifest, key
+PY
+scoped_applied=$(file_digest "$scoped_target")
+dotfiles-ai-update "${apply_args[@]}"
+test "$(file_digest "$scoped_target")" = "$scoped_applied"
+dotfiles-ai-update "${rollback_args[@]}"
+test "$(file_digest "$scoped_target")" = "$scoped_tampered"
+test "$(file_digest "$scoped_state")" = "$scoped_state_before"
+if dotfiles-ai-update --scoped preview --pin abc1234 --target "$scoped_target_rel" >/dev/null 2>&1; then
+  echo "scoped abbreviated pin accepted" >&2; exit 1
+fi
+if dotfiles-ai-update --scoped preview --pin "$scoped_pin" --target ../escape >/dev/null 2>&1; then
+  echo "scoped traversal target accepted" >&2; exit 1
+fi
+if dotfiles-ai-update --scoped preview --pin "$scoped_pin" --target "$scoped_target_rel" --force >/dev/null 2>&1; then
+  echo "scoped --force accepted" >&2; exit 1
+fi
+test "$(file_digest "$scoped_target")" = "$scoped_tampered"
+test "$(file_digest "$scoped_state")" = "$scoped_state_before"
 echo "rhel target smoke: passed"

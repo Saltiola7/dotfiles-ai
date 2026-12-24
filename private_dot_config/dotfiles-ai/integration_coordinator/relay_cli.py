@@ -4,6 +4,8 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import hashlib
+import json
+import os
 from pathlib import Path
 import platform
 import re
@@ -169,7 +171,54 @@ def _connected(reader: view.Reader | None):
     return client
 
 
-def _saved_allows(client, commands: tuple[str, ...]) -> dict:
+def _home_record() -> dict:
+    default = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "dbsctr/swarm-home.json"
+    path = Path(os.environ.get("SWARM_HOME_STATE") or default)
+    try:
+        value = l.object_value(json.loads(path.read_text()))
+    except FileNotFoundError:
+        raise core.Invalid("relay_project_unavailable") from None
+    except (OSError, ValueError):
+        raise core.Invalid("relay_project_invalid") from None
+    return value
+
+
+def _verified_project(client, record: dict) -> str:
+    project = wire.project_id(record.get("project"))
+    session = record.get("session")
+    if not isinstance(session, str) or re.fullmatch(wire._SESSION_ID, session) is None:
+        raise core.Invalid("relay_project_mismatch")
+    try:
+        directory = l.text(record.get("directory"), 4096)
+    except ValueError:
+        raise core.Invalid("relay_project_mismatch") from None
+    route, row = client._session(session)
+    try:
+        observed = l.text(l.object_value(row.get("location")).get("directory"), 4096)
+    except ValueError:
+        raise core.Invalid("relay_project_mismatch") from None
+    if (row.get("agent") != "swarm" or wire.project_id(row.get("projectID")) != project
+            or Path(observed).resolve() != Path(directory).resolve()
+            or record.get("service") not in (None, route.service)):
+        raise core.Invalid("relay_project_mismatch")
+    return project
+
+
+def _selected_project(client, project: str | None = None) -> str:
+    if project is not None:
+        return wire.project_id(project)
+    return _verified_project(client, _home_record())
+
+
+def _bind_project(client, project: str) -> str:
+    project = wire.project_id(project)
+    bind = getattr(client.transport, "bind_project", None)
+    if callable(bind):
+        bind(project)
+    return project
+
+
+def _saved_allows(client, project: str, commands: tuple[str, ...]) -> dict:
     """Saved shell allows whose pattern covers one of the commands, plain or wrapped.
 
     The runtime remembers a prompt as a command prefix, `dbsctrctl *` for any
@@ -178,7 +227,8 @@ def _saved_allows(client, commands: tuple[str, ...]) -> dict:
     decision and is left alone. An entry without id, action and resource is
     reported under unrecognized, never ignored.
     """
-    response = client.transport.request("GET", wire.SAVED_ROUTE)
+    project = _bind_project(client, project)
+    response = client.transport.request("GET", wire.SAVED_ROUTE + "?projectID=" + project)
     client.transport.qualification()
     data = response.value.get("data") if response.status == 200 and isinstance(response.value, dict) else None
     if not isinstance(data, list) or not all(isinstance(row, dict) for row in data):
@@ -202,42 +252,49 @@ def _saved_allows(client, commands: tuple[str, ...]) -> dict:
     return {"matched": matched, "unrecognized": unrecognized}
 
 
-def dispatch_allows(reader: view.Reader | None = None) -> dict:
-    """Saved allows that match a dispatch command."""
-    return _saved_allows(_connected(reader), DISPATCH_COMMANDS)
+def dispatch_allows(reader: view.Reader | None = None, project: str | None = None) -> dict:
+    """Saved allows that match a dispatch command in the explicitly bound project."""
+    client = _connected(reader)
+    return _saved_allows(client, _selected_project(client, project), DISPATCH_COMMANDS)
 
 
-def forget_dispatch_allows(reader: view.Reader | None = None) -> dict:
+def forget_dispatch_allows(reader: view.Reader | None = None, project: str | None = None) -> dict:
     """Remove every saved allow that matches a dispatch command. Each outcome is reported."""
     client = _connected(reader)
+    selected = _selected_project(client, project)
     removed, failed = [], []
-    for row in _saved_allows(client, DISPATCH_COMMANDS)["matched"]:
+    for row in _saved_allows(client, selected, DISPATCH_COMMANDS)["matched"]:
         client.transport.qualification()
         response = client.transport.request("DELETE", wire.SAVED_ROUTE + "/" + row["id"])
         client.transport.qualification()
         (removed if response.status in (200, 204) else failed).append({**row, "status": response.status})
-    left = _saved_allows(client, DISPATCH_COMMANDS)
+    left = _saved_allows(client, selected, DISPATCH_COMMANDS)
     return {"removed": removed, "failed": failed, "remaining": left["matched"],
             "unrecognized": left["unrecognized"]}
 
 
-def send(args: argparse.Namespace, reader: view.Reader | None = None) -> dict:
+def send(args: argparse.Namespace, reader: view.Reader | None = None,
+         project: str | None = None) -> dict:
     """One scoped message to one verified top-level session, after native permission. One post only."""
     raw = sys.stdin.buffer.read(SEND_LIMIT + 1)
     core._require(len(raw) <= SEND_LIMIT, "relay_send_size")
     text = raw.decode("utf-8").strip("\n")
-    core._require(text and not any(ord(char) < 32 and char not in "\n\t" for char in text),
+    core._require(text != "" and not any(ord(char) < 32 and char not in "\n\t" for char in text),
                   "relay_send_text")
-    core._require(re.fullmatch(wire._SESSION_ID, args.to)
-                  and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", args.request)
-                  and re.fullmatch(r"[a-z][a-z-]{0,39}", args.purpose)
-                  and (args.sender is None or re.fullmatch(wire._SESSION_ID, args.sender)),
+    core._require(re.fullmatch(wire._SESSION_ID, args.to) is not None
+                  and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", args.request) is not None
+                  and re.fullmatch(r"[a-z][a-z-]{0,39}", args.purpose) is not None
+                  and (args.sender is None or re.fullmatch(wire._SESSION_ID, args.sender) is not None),
                   "relay_send_selection")
     client = _connected(reader)
-    remembered = _saved_allows(client, SEND_COMMANDS)
+    explicit = project if project is not None else getattr(args, "project", None)
+    selected = _selected_project(client, explicit)
+    route, row = client._session(args.to)
+    if wire.project_id(row.get("projectID")) != selected:
+        raise Refused("relay_project_mismatch", {"session": args.to})
+    remembered = _saved_allows(client, selected, SEND_COMMANDS)
     if remembered["matched"] or remembered["unrecognized"]:
         raise Refused("relay_send_remembered", remembered)
-    route = client.route(args.to)
     meta = {"schema_version": 1, "authority": "none", "purpose": args.purpose, "request": args.request,
             "sender": args.sender, "recipient": args.to, "sequence": 1, "payload_digest": l.digest(text)}
     prompt = {"id": "msg_" + hashlib.sha256(("msg_" + args.request).encode()).hexdigest(),

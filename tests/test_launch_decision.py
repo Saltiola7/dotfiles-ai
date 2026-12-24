@@ -14,9 +14,24 @@ import test_dbsctrctl as harness
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "private_dot_config/dotfiles-ai"))
 from integration_coordinator import relay_cli, relay_view as view  # noqa: E402
-from test_session_relay import A, RememberingService, saved  # noqa: E402
+from test_session_relay import A, RememberingService, saved, session  # noqa: E402
 
 NOTHING = {"matched": [], "unrecognized": []}
+
+
+@pytest.fixture
+def home_state(monkeypatch, tmp_path):
+    path = tmp_path / "swarm-home.json"
+    path.write_text(json.dumps({"project": "fixture", "session": "ses_Coordinator",
+                                "directory": "/private/checkout"}))
+    monkeypatch.setenv("SWARM_HOME_STATE", str(path))
+    return path
+
+
+def remember_coordinator(service):
+    service.sessions["ses_Coordinator"] = session(
+        "ses_Coordinator", agent="swarm", projectID="fixture",
+        location={"directory": "/private/checkout"})
 
 
 @pytest.fixture
@@ -122,8 +137,9 @@ def test_a_removal_that_cannot_run_is_reported_and_never_claimed(helper, monkeyp
     assert report["removed"] == [] and report["remaining"] == [] and "error" in report
 
 
-def test_send_command_prints_one_receipt(helper, monkeypatch, capsys):
+def test_send_command_prints_one_receipt(helper, monkeypatch, capsys, home_state):
     service = RememberingService()
+    remember_coordinator(service)
     monkeypatch.setattr(relay_cli, "_local_reader", lambda recipe=None: view.Reader(service.client))
     monkeypatch.setattr(helper.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(b"Review head abc.")))
     args = helper.parser().parse_args(["session-relay", "send", "--to", A, "--request", "r1",
@@ -134,8 +150,9 @@ def test_send_command_prints_one_receipt(helper, monkeypatch, capsys):
     assert [payload["text"] for _, payload in service.posts] == ["Review head abc."]
 
 
-def test_send_command_refusal_keeps_its_reason(helper, monkeypatch, capsys):
+def test_send_command_refusal_keeps_its_reason(helper, monkeypatch, capsys, home_state):
     service = RememberingService()
+    remember_coordinator(service)
     service.busy = {A: {"since": 1}}
     monkeypatch.setattr(relay_cli, "_local_reader", lambda recipe=None: view.Reader(service.client))
     monkeypatch.setattr(helper.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(b"busy?")))
@@ -156,7 +173,15 @@ def test_each_dispatch_command_consults_the_launch_decision_before_it_steps(help
     def calls(name):
         nodes = sorted((node for node in ast.walk(functions[name]) if isinstance(node, ast.Call)),
                        key=lambda node: (node.lineno, node.col_offset))
-        return [node.func.id if isinstance(node.func, ast.Name) else node.func.attr for node in nodes]
+
+        def callee(node):
+            target = node.func
+            if isinstance(target, ast.Name):
+                return target.id
+            assert isinstance(target, ast.Attribute)
+            return target.attr
+
+        return [callee(node) for node in nodes]
 
     build = calls("command_draft_worker_batch")
     assert build.index("require_fresh_launch_decision") < build.index("build") < build.index("end_launch_decision")
