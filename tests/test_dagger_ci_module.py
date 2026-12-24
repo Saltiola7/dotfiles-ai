@@ -761,7 +761,7 @@ def test_dependency_audit_rhel_smoke_and_x86_nightly_mirror_hosted_ci(staged, mo
 
     env = toolchain.lane_environment("a" * 64)
     assert env["TMPDIR"] == toolchain.SCRATCH
-    assert env["PYTHONPYCACHEPREFIX"] == f"{toolchain.SCRATCH}/pycache"
+    assert "PYTHONPYCACHEPREFIX" not in env
     assert "python3-pyyaml" in toolchain.DNF_PACKAGES
 
     asyncio.run(main.DotfilesCi().dependency_audit())

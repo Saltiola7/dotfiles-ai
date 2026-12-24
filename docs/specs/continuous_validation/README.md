@@ -26,8 +26,10 @@ repository's Dagger module: `contracts`, `dependency-audit`, `rhel-smoke`,
 `shard-0` to `shard-3`, `aggregate` and `full`, each argument-free and defined
 once. Its workspace lock pins the UBI 10 and uv image tags by digest for
 `linux/arm64` and `linux/amd64`; `dagger --lock=frozen` refuses anything else.
-`TMPDIR` and `PYTHONPYCACHEPREFIX` sit on the engine-backed `/tmp` scratch
-volume. A check never reads a working copy. It runs against a staged snapshot
+`TMPDIR` and the staged `/tmp/source` workspace sit on the engine-backed `/tmp`
+scratch volume (`PYTHONPYCACHEPREFIX` stays unset because
+`continuous_validation.generation` forbids Python import-path variables). A
+check never reads a working copy. It runs against a staged snapshot
 of one commit, produced by `tests/ci_shard.py snapshot`, whose manifest the
 shard runner and the publication check verify before and after the tests.
 A test that needs to know what is committed asks `committed_paths` there:

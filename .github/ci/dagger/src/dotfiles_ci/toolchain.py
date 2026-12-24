@@ -415,13 +415,15 @@ def as_lane_user(command: list[str], *, sandbox: bool) -> list[str]:
 
 
 def lane_environment(snapshot_sha256: str, shard: int | None = None) -> dict[str, str]:
+    # Leave PYTHONPYCACHEPREFIX unset: continuous_validation.generation forbids
+    # Python import/cache environment variables, and /tmp/source already lives on
+    # the engine-backed SCRATCH volume while /opt/venv is read-only to runner.
     environment = {
         "CI_SNAPSHOT_MANIFEST": f"{SNAPSHOT}/snapshot.json",
         "CI_SNAPSHOT_SHA256": snapshot_sha256,
         "PYTEST_ADDOPTS": "",
         "PYTEST_PLUGINS": "",
         "TMPDIR": SCRATCH,
-        "PYTHONPYCACHEPREFIX": f"{SCRATCH}/pycache",
     }
     if shard is not None:
         environment.update({
