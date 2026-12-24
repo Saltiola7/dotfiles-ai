@@ -1,41 +1,53 @@
 # Continuous Validation Changelog
 
-## 2026-12-23 — DAGGER-CI-CUTOVER-003: parity scheduling, selection, storage preflight and amd64 CI mirror
+## 2026-12-24 — DAGGER-CI-CUTOVER-003: parity 8-shard LPT concurrency, full ownership, storage preflight and amd64 CI mirror
 
 Initiative `dagger-ci-cutover`, slice `dagger-ci-parity`. Reconciled with
-`main` through #521 (`validation-shadow.yml` retired) and #524 (single CPython
-`3.14` policy and single required `test (3.14)` check):
+`main` through #521 (`validation-shadow.yml` retired) and #524–#527 (single
+CPython `3.14` policy, 16-shard hosted method-split LPT and single required
+`test (3.14)` check):
 
-- **Dagger module & hosted x86 lane:** admits `linux/amd64` beside `linux/arm64`
-  in `.dagger/lock` and `toolchain.py`, adds native checks `dependency-audit`
-  (`python3-pyyaml` offline unit tests and duplicate-pin audit, included in
-  `full`) and `rhel-smoke` (`linux/amd64` UBI 10 installer, drop-in and update
-  smoke), runs `contracts`, `dependency-audit` and `shard-0..3` concurrently
-  across disjoint scratch cache volumes with fail-fast sibling cancellation in
-  `aggregate`/`full`, routes `TMPDIR` and the staged `/tmp/source` workspace
-  onto the `/tmp` scratch volume (leaving `PYTHONPYCACHEPREFIX` unset to
-  preserve `continuous_validation.generation`'s import-environment boundary),
-  and adds `.github/workflows/dagger-x86-nightly.yml` (`04:23 UTC`
-  advisory nightly and manual dispatch with pinned CLI/engine `0.21.10`).
-- **Selection & commit scheduling:** `.github/validation-ownership.json` adds
-  `continuous-validation-runtime` and `dagger-ci-module` with a dependency edge
-  to `validation-adapter`. The runner and adapter gain the closed `commit`
-  trigger: `watch` pins the committed candidate and requests the affected set
-  immediately on `HEAD` movement, coalesces equivalent commit requests,
-  prioritizes interactive waiters without cancelling running checks, and sets
-  `test.yml` `cancel-in-progress: false`.
+- **Dagger 8-shard method-split LPT & bytecode precompile:** scales baseline
+  sharding to `PARTITIONS = 8` (`shard-0..7`, `PRIVILEGED_PARTITIONS = range(8)`)
+  with method-level splitting of `HOSTED_SPLIT_MODULES` and non-function fixture
+  enforcement in both baseline and hosted lanes, rebalanced from hosted JUnit
+  receipts (`~493.4s` hosted-equivalent per bin, preserving `"hosted"` intact).
+  `PREPARE` precompiles Python bytecode (`compileall -q /tmp/source`) before
+  `chown -R runner:runner` while keeping `PYTHONPYCACHEPREFIX` unset for
+  `continuous_validation.generation` import isolation. `aggregate` and `full`
+  execute `contracts`, `dependency-audit` and `shard-0..7` concurrently across
+  disjoint scratch cache volumes with fail-fast sibling cancellation; `ci_executor_run.py`
+  and `dagger-x86-nightly.yml` admit `shard-0..7`. Records the evidenced
+  rootless-vs-privileged systemd PID-1 and `systemd-creds` boundary retaining
+  `remote-opencode-service.yml` on hosted Actions, and hardens `test.yml` with
+  `persist-credentials: false` and dual-arch (`x86_64`/`aarch64`) `chezmoi`
+  checksum verification.
+- **Full-repository affected ownership (>95%) & commit scheduling:** expands
+  `.github/validation-ownership.json` and `.github/continuous_validation.py`
+  across 10 components (`validation-adapter`, `lifecycle-helper`,
+  `continuous-validation-runtime`, `dagger-ci-module`, `docs-governance`,
+  `portable-skills`, `opencode-control-plane`, `codex-control-plane`,
+  `integration-coordinator`, `workstation-distribution`) with targeted checks
+  (`dotfiles.docs`, `dotfiles.skills`, `dotfiles.dagger_ci`, `dotfiles.opencode`,
+  `dotfiles.codex`, `dotfiles.coordinator`, `dotfiles.distribution`) covering
+  >95% of tracked paths (mapping `harness-history-source.schemas.json` to
+  `lifecycle-helper`) while preserving `ALWAYS_BROAD` and unowned broad fallback.
+  The runner and adapter keep the closed `commit` trigger, deterministic request
+  joining, interactive admission priority and `cancel-in-progress: false`.
 - **Shared admission, storage & sandbox boundaries:** `ci_executor_run.py`
   acquires one expensive slot from the runner's host-wide `Budget` before
   staging, enforces complete allocated-byte accounting within the 25 GiB CI
   budget and 8 GiB persistent free floor alongside a separate 512 MiB
-  `XDG_RUNTIME_DIR` runtime-tmpfs floor with growth sampling, and
+  `XDG_RUNTIME_DIR` and RAM-backed `/tmp` tmpfs floor with growth sampling,
+  accepts bare-metal ARM64 LUKS volumes and 16 KiB page headroom, and
   `runner.trusted_parent` / `checkpoints._safe_parents` admit kernel
   overflow-uid (`65534`) sticky or read-only mount ancestors inside
   unprivileged user namespaces without uid-0 mapping.
-- Validation: `test_dagger_ci_module.py`, `test_ci_executor_run.py`,
-  `test_continuous_validation*.py`, `test_dbsctr_lifecycle.py`,
-  `test_ci_shard.py`, `test_portable_distribution.py` and `ty check` passed.
-  Target: draft PR to `main`.
+- Validation: `test_ci_shard.py`, `test_dagger_ci_module.py`,
+  `test_ci_executor_run.py`, `test_ci_executor_bootstrap.py`,
+  `test_continuous_validation*.py`, `test_dotfiles_validation_adapter.py`,
+  `test_dbsctr_lifecycle.py`, `test_portable_distribution.py` and `ty check`
+  passed. Target: draft PR to `main`.
 
 ## 2026-12-17 — CV-ROUTING-001: portable validation target routing and cross-architecture guard
 

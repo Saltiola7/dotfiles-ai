@@ -1,12 +1,14 @@
 # Dagger-only CI cutover
 
-Parity Discovery amended 2026-12-23 against `main` at `1ffc0a81` (#521, #524).
+Parity Discovery amended 2026-12-24 against `main` at `320b89f5` (#521, #524–#527).
 **2 of 6 delivered.** [Executor bootstrap](../../specs/dotfiles_ai_distribution/features/ci-executor-bootstrap.md)
 landed in #485 and [Foundation](../../specs/continuous_validation/features/dagger-ci-cutover.md#foundation)
 landed in #500 (`145dc5fc`), with its post-delivery receipt verified.
 [Parity](../../specs/continuous_validation/features/dagger-ci-cutover.md#parity)
-has an active Build (`DAGGER-CI-CUTOVER-003`) reconciling the post-#521/#524
-CI baseline, shadow-telemetry retirement and storage/user-namespace rules.
+has an active Build (`DAGGER-CI-CUTOVER-003`) reconciling the post-#524/#525
+CI baseline, 8-partition method-split LPT concurrency, comprehensive repository
+affected-selection ownership, bare-metal ARM64 LUKS/tmpfs/16K-page support,
+workflow security hardening and the evidenced systemd PID-1 boundary.
 Hosted CI continues to decide whether a PR may merge.
 
 ## Mandate
@@ -64,7 +66,7 @@ Related Initiatives, deliberately not duplicated:
 | ID | Kind | Summary |
 |---|---|---|
 | INT-001 | requirement | One repository-native Dagger module owns CI test execution and check definitions. The existing suite remains only as specified in INT-014. |
-| INT-002 | decision | The primary executor is the workstation VM: native ARM64 Linux, Podman, and UBI 10 pinned by digest through the Dagger lockfile. |
+| INT-002 | decision | The primary executor is the native ARM64 Linux workstation (VM or bare-metal, including verified `disk -> part -> crypt` LUKS volumes and 512-byte `lsblk` `START` sectors), rootless Podman, and UBI 10 pinned by digest through the Dagger lockfile. |
 | INT-003 | decision | Actions owns the required `test (3.14)` verifier, trigger/report bridges, Semgrep and CodeQL, Dagger x86 nightly, fallback and cold comparison. |
 | INT-004 | decision | Admit affected checks immediately on local commit. Poll for PRs, reuse valid results, execute outstanding obligations and publish on the exact candidate. |
 | INT-005 | requirement | Issue #453: prove unchanged per-check inputs, including relevant base, dependencies, definitions, platform and pins. Recompute the complete decision for each candidate. |
@@ -84,19 +86,20 @@ Related Initiatives, deliberately not duplicated:
 | INT-019 | constraint | Dagger native checks exist in the pinned 0.21.10 (`dagger check` since v0.19.7). The pin changes only through the requalification the continuous validation Profile requires. |
 | INT-020 | risk | Nested-capability parity gaps: bubblewrap user namespaces, a systemd boot, or sockets may fail in Dagger even with privileges. Mitigation: a capability census and privileged execution in the foundation slice, and an explicit exception list before the cutover. |
 | INT-021 | risk | A status-writing credential lives on the executor. Mitigation: a dedicated CI identity with the narrowest scope, a separate operating-system identity, and the fact that only identities with write access can create statuses. |
-| INT-022 | risk | Give interactive work priority. Require allocated bytes, bounded peaks, 16 GiB engine GC, 25 GiB total and 8 GiB free on persistent storage, a separate 512 MiB runtime-tmpfs floor (`XDG_RUNTIME_DIR`), and one expensive execution. |
+| INT-022 | risk | Give interactive work priority and apply `user-<ci-uid>.slice` cgroup fairness (`CPUWeight`, `IOWeight`, `MemoryHigh`, `MemoryMax`). Require allocated bytes, bounded peaks, 16 GiB engine GC, 25 GiB total and 8 GiB free on persistent storage (`TMPDIR=/var/tmp` and CI home), a separate 512 MiB floor on `XDG_RUNTIME_DIR` tmpfs and RAM-backed `/tmp` tmpfs, and one expensive execution. |
 | INT-023 | constraint | A team repository's CI identity needs its repository administrator. Deferred to that repository's adoption. |
 | INT-024 | constraint | The owner reconfirms live requirements, producer bindings and native protections before the cutover slice. |
 | INT-025 | requirement | Supply validated snapshot identity and tracked inventory to shards and publication checks; reconcile partition, collection, execution and attempt coverage. |
 | INT-026 | decision | A dedicated CI user owns the engine and receipts. Isolate the publisher credential from test code. Rootful fallback requires a demonstrated rootless parity gap and separate approval. |
 | INT-027 | requirement | Qualify managed SDK delivery, generated Quadlets, pinned engine, private socket, CI-only last-success evidence, no-op reapply, verified stop and restart with lingering. |
-| INT-028 | decision | Expand proven affected coverage in the existing map. Use broad validation for uncertain coverage or selection misses. |
+| INT-028 | decision | Expand affected ownership across docs governance, portable skills, Dagger/CI tooling, OpenCode, Codex, integration coordinator and workstation distribution so docs-only and focused commits run in seconds; `ALWAYS_BROAD` and unowned paths fall back to broad validation. |
 | INT-029 | requirement | Retire shadow-workflow telemetry; measure Dagger check/reuse/resource receipts and cycle-performance baselines with sanitized aggregates. |
 | INT-030 | requirement | Qualify the exact candidate on its actual predecessor with current claim or ticket, check plan, producer and attempt evidence. |
 | INT-031 | decision | Use hosted Dagger for forks, other actors and owner PRs without usable local execution. Require settled ownership and trusted publication. |
-| INT-032 | requirement | Mirror the latest hosted CI inventory in Dagger: single Python 3.14 suite (#524), publication/isolation checks, RHEL UBI 10 smoke, remote/desktop systemd smokes and dependency-lane audit. |
+| INT-032 | requirement | Mirror the post-#524/#525 hosted CI inventory in Dagger on CPython 3.14: 8 method-split LPT concurrent partitions (`shard-0..7`, precompiled bytecode, `PYTHONPYCACHEPREFIX` unset), `contracts`, `dependency-audit`, `rhel-smoke`, evidenced systemd PID-1 boundary retaining `remote-opencode-service.yml` on hosted Actions, and hardened workflow hygiene. |
 | INT-033 | decision | Deliver one slice at a time. Prepare independent inputs early, reconcile each join in one checkout and verify inclusion on `main` before the next Build. |
 | INT-034 | decision | A staged source carries no Git metadata; the manifest records what is committed. Tests read that record through one shared inventory or skip as a named gap when they need repository history. |
+| INT-035 | decision | Keep Parity and initial Cutover on the local ARM64 workstation executor plus hosted x86 Actions workflows; defer scale-to-zero remote GKE Dagger engine offload (`remote-gke`) to a separate post-cutover follow-on. |
 
 ## Delivery slices and dependencies
 
@@ -104,7 +107,7 @@ Related Initiatives, deliberately not duplicated:
 |---|---|---|---|---|---|
 | `ci-executor-bootstrap` | `dotfiles_ai_distribution` | delivered | INT-002, INT-015, INT-016, INT-026, INT-027 | none | Repeatable managed installation and recovery |
 | `dagger-ci-foundation` | `continuous_validation` | delivered | INT-001, INT-008, INT-019, INT-020, INT-022, INT-025, INT-032, INT-033, INT-034 | `ci-executor-bootstrap` | Inventory, module, toolchain and one partition end to end |
-| `dagger-ci-parity` | `continuous_validation` | ready | INT-004, INT-006, INT-007, INT-013, INT-014, INT-022, INT-028, INT-029, INT-031, INT-032, INT-033 | `dagger-ci-foundation` | All checks, selection, cadence, fallback and measured comparison |
+| `dagger-ci-parity` | `continuous_validation` | ready | INT-004, INT-006, INT-007, INT-013, INT-014, INT-022, INT-028, INT-029, INT-031, INT-032, INT-033 | `dagger-ci-foundation` | All checks, 8-shard LPT concurrency, full repo ownership, fallback and measured comparison |
 | `dagger-ci-publication` | `continuous_validation` | discovering | INT-005, INT-011, INT-012, INT-013, INT-021, INT-029, INT-030, INT-031, INT-033 | `dagger-ci-parity` | Qualified receipts, CI identity and publisher |
 | `dagger-ci-status-consumption` | `dbsctr_v3_lifecycle` | discovering | INT-005, INT-006, INT-010, INT-011, INT-030, INT-031, INT-033 | `dagger-ci-publication` | Coordinator verification and the lifecycle half of #453 |
 | `dagger-ci-cutover` | `dbsctr_v3_lifecycle` | discovering | INT-003, INT-009, INT-014, INT-017, INT-024, INT-031, INT-032, INT-033 | `dagger-ci-status-consumption` | Execution transition and rollback under unchanged protection |
@@ -247,19 +250,21 @@ the cutover. Retiring the hosted reference is a later owner decision.
 
 ## Workflow coverage and telemetry
 
-Inventory refreshed at `1ffc0a81` (#521, #524). Foundation mapped the core
-4-partition module and `contracts`. Parity mirrors every remaining active
-hosted CI obligation in Dagger on CPython `3.14` and compares actual
-collection, execution and outcomes, including skips, on the same tested tree.
+Inventory refreshed at `320b89f5` (#521, #524–#527). Foundation mapped the core
+4-partition module and `contracts`. Parity upgrades Dagger to 8 method-split
+LPT concurrent partitions (`shard-0..7`), mirrors every active hosted CI
+obligation on CPython `3.14`, hardens hosted workflow security hygiene, and
+compares actual collection, execution and outcomes, including skips, on the
+same tested tree.
 
 | Existing source | Required coverage or role |
 |---|---|
-| `test.yml` | Single CPython `3.14` PR, weekly and manual suite (#524 superseded 3.12/3.13/3.15 and removed duplicate `push: [main]` runs). Hosted runs `shard 0` early publication/instructions and `shards 1..15` LPT workers into the single required `test (3.14)` check. Dagger mirrors the identical collected test union across `contracts`, `shard-0..3`, `aggregate` and `full`, keeping the SDK interpreter separate from workload `3.14`. |
+| `test.yml` | Single CPython `3.14` PR, weekly and manual suite (#524/#525). Hosted runs `shard 0` early publication/instructions and `shards 1..15` method-split LPT workers into the single required `test (3.14)` check (median 7m 17s across 4 post-#525 PR runs; 3,948.9 s summed JUnit time across 10,508 testcases). Dagger mirrors the identical collected test union across `contracts`, `shard-0..7` (8 method-split LPT partitions balanced at ~493.6 s hosted-equivalent each, running concurrently on disjoint scratch cache volumes with precompiled bytecode), `aggregate` and `full`, keeping the SDK interpreter separate from workload `3.14`. Harden `persist-credentials: false` and dual-arch `chezmoi` checksum verification. |
 | `validation-shadow.yml` | Retired and removed in #521. Shadow-workflow comparison and shadow telemetry are out of scope; affected selection runs directly through Dagger and the runner. |
-| `rhel-remote-user.yml` | Path-triggered and manual UBI 10 user/install smoke on `uv`-managed Python `3.14` (`test_codex_runtime_state.py`, `rhel_target_smoke.sh`, `test_rhel_target.py`, `test_remote_user_environment.py`, `test_remote_agent_hold.py`, `test_remote_agent_watchdog.py`). Mirror as a native Dagger check (`rhel-smoke`). |
-| `remote-opencode-service.yml` | Path-triggered and manual real systemd `/sbin/init` boot, lingering user manager and container restart across `remote` and `desktop` profiles (`tests/remote_opencode_systemd/boot-smoke.sh`). Qualify in Dagger or record an evidenced rootless-vs-privileged boundary for owner review; rendering alone cannot qualify boot. |
-| `dependency-lane-audit.yml` | Advisory duplicate-pin reporting (`unittest discover -s .github/ci` and `.github/ci/audit-dependency-lanes.py` on `main` pushes and manual dispatch). Mirror as a native Dagger check (`dependency-audit`). |
-| Semgrep, CodeQL default setup | Retain hosted analyzers and independent verification. Preserve Semgrep `push: [main]`, daily and manual triggers (#521) and dynamic CodeQL PR/`main` analysis. |
+| `rhel-remote-user.yml` | Path-triggered and manual UBI 10 user/install smoke on `uv`-managed Python `3.14` (`test_codex_runtime_state.py`, `rhel_target_smoke.sh`, `test_rhel_target.py`, `test_remote_user_environment.py`, `test_remote_agent_hold.py`, `test_remote_agent_watchdog.py`). Mirrored as native Dagger check `rhel-smoke` (`linux/amd64`), with hosted workflow hardened (`permissions: contents: read`, `concurrency`, `timeout-minutes`, `persist-credentials: false`, digest-pinned UBI 10 container). |
+| `remote-opencode-service.yml` | Path-triggered and manual real systemd `/sbin/init` boot, lingering user manager and container restart across `remote` and `desktop` profiles (`tests/remote_opencode_systemd/boot-smoke.sh`). Evidenced rootless-vs-privileged boundary: rootless Podman BuildKit `with_exec` provides neither a rebootable `/sbin/init` PID-1 cgroup hierarchy nor `systemd-creds` user-scoped credential encryption (which also skips the two `test_forgejo_consumer_service.py` transient-service tests on hosted `test.yml`). Dagger runs all unit/drop-in/linger/hold/watchdog Python suites while `remote-opencode-service.yml` remains on hosted x86 Actions (with `concurrency: cancel-in-progress: false`). |
+| `dependency-lane-audit.yml` | Advisory duplicate-pin reporting (`unittest discover -s .github/ci` and `.github/ci/audit-dependency-lanes.py` on `main` pushes and manual dispatch). Mirrored as native Dagger check `dependency-audit` (included in `full`), with `concurrency: cancel-in-progress: false` added to the hosted workflow. |
+| Semgrep, CodeQL default setup | Retain hosted analyzers and independent verification. Preserve Semgrep `push: [main]`, daily and manual triggers (#521, hardened with `concurrency`, `timeout-minutes` and `persist-credentials: false`) and dynamic CodeQL PR/`main` analysis. |
 | `dbsctr-integration.yml` | Preserve manual `workflow_dispatch` while `DBSCTR_COORDINATOR_ENABLED` is disabled (#524). Enroll and qualify the single coordinator before transferring any writer role. |
 
 Retire shadow-workflow telemetry. Reuse [runner telemetry](../../specs/continuous_validation/README.md#telemetry-and-validation),

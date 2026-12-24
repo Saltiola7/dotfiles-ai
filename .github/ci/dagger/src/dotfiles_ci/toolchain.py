@@ -190,11 +190,13 @@ SANDBOX_GATE = f"""if ! /usr/bin/{SANDBOX_PROBE}; then
 fi
 echo 'lane gate: the evidence sandbox opens for the lane user'"""
 # Before a lane, as root: an empty, world-writable scratch, a results directory the lane user
-# owns, and the lane user's copy of the verified tree. Any failure fails the lane.
+# owns, and the lane user's copy of the verified tree with precompiled bytecode. Any failure fails the lane.
 PREPARE = ["bash", "-c", "set -e; " + SWEEP[2] + f"; chmod 1777 {SCRATCH}; mkdir -p {RESULTS};"
            f" chown {LANE_USER}:{LANE_USER} {RESULTS};"
-           f" cp -a {STAGED} {SOURCE} && chown -R {LANE_USER}:{LANE_USER} {SOURCE}"]
-PARTITIONS = 4
+           f" cp -a {STAGED} {SOURCE}"
+           f" && {PROJECT_ENVIRONMENT}/bin/python -m compileall -q {SOURCE}"
+           f" && chown -R {LANE_USER}:{LANE_USER} {SOURCE}"]
+PARTITIONS = 8
 
 # A check runs with root capabilities on its exec only after the capability census showed
 # a need and the owner approved it. Each addition is a reviewed data change with an
@@ -203,8 +205,9 @@ PARTITIONS = 4
 # capability set to whichever id the engine starts, so the lane enters as root, drops to its
 # user inside the exec, and its gate refuses to start until the user holds no capability.
 # Partition 0: 2026-12-16, for one qualification run; partitions 1 to 3 and the contracts
-# check: 2026-12-16, on the census of the replica.
-PRIVILEGED_PARTITIONS: frozenset[int] = frozenset({0, 1, 2, 3})
+# check: 2026-12-16, on the census of the replica; partitions 4 to 7: 2026-12-24, on the
+# 8-shard method-split LPT rebalance.
+PRIVILEGED_PARTITIONS: frozenset[int] = frozenset(range(8))
 PRIVILEGED_CHECKS: frozenset[str] = frozenset({"contracts"})
 
 CONTRACT_TESTS = (

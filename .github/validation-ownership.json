@@ -5,8 +5,11 @@
       "id": "validation-adapter",
       "owned_path_patterns": [
         ".github/continuous_validation.py",
+        ".github/validation-ownership.json",
+        ".github/validation_shadow.py",
         "tests/test_continuous_validation_dotfiles_adapter.py",
-        "tests/test_dotfiles_validation_adapter.py"
+        "tests/test_dotfiles_validation_adapter.py",
+        "tests/test_validation_shadow.py"
       ],
       "check_ids": [
         "dotfiles.adapter"
@@ -16,9 +19,39 @@
       "id": "lifecycle-helper",
       "owned_path_patterns": [
         "dot_local/bin/executable_dbsctrctl",
+        "dot_local/bin/executable_dbsctr-graphify",
+        "dot_local/bin/executable_dbsctr-project-graphify",
+        "dot_local/bin/executable_dbsctr-rnd.tmpl",
+        "dot_local/bin/executable_history-projection-refresh.tmpl",
+        "dot_local/bin/executable_worktree-dvc-setup",
         "dot_local/share/dotfiles-ai/dbsctrctl_core.py",
+        "dot_local/share/dotfiles-ai/dbsctr-native-runtime.py",
+        "docs/specs/dbsctr_v3_lifecycle/features/harness-history-source.schemas.json",
         "tests/test_dbsctrctl.py",
-        "tests/test_evidence_reuse.py"
+        "tests/test_evidence_reuse.py",
+        "tests/test_dbsctr_*.py",
+        "tests/test_completion_*.py",
+        "tests/test_cycle_telemetry.py",
+        "tests/test_cross_repository_amendment.py",
+        "tests/test_deferred_discovery_documents.py",
+        "tests/test_discovery_approval_reuse.py",
+        "tests/test_draft_*.py",
+        "tests/test_graphify_installation.py",
+        "tests/test_history_*.py",
+        "tests/test_launch_decision.py",
+        "tests/test_lifecycle_validation_compat.py",
+        "tests/test_lineage_recovery.py",
+        "tests/test_native_*.py",
+        "tests/test_ordinary_*.py",
+        "tests/test_orphan_workspace_recovery.py",
+        "tests/test_plain_draft_followup.py",
+        "tests/test_post_delivery_receipts.py",
+        "tests/test_published_feature_followup.py",
+        "tests/test_stacked_cycles.py",
+        "tests/test_worker_continuation.py",
+        "tests/test_workspace_*.py",
+        "tests/test_worktree_*.py",
+        "tests/test_worktrunk_*.py"
       ],
       "check_ids": [
         "dotfiles.lifecycle"
@@ -27,7 +60,32 @@
     {
       "id": "continuous-validation-runtime",
       "owned_path_patterns": [
-        "private_dot_config/dotfiles-ai/continuous_validation/**"
+        "private_dot_config/dotfiles-ai/continuous_validation/**",
+        "dot_local/bin/executable_continuous-validation",
+        "tests/test_continuous_validation.py",
+        "tests/test_continuous_validation_activation.py",
+        "tests/test_continuous_validation_admission_target.py",
+        "tests/test_continuous_validation_affected.py",
+        "tests/test_continuous_validation_checkpoints.py",
+        "tests/test_continuous_validation_cycle_status.py",
+        "tests/test_continuous_validation_dagger.py",
+        "tests/test_continuous_validation_dagger_refusals.py",
+        "tests/test_continuous_validation_feedback.py",
+        "tests/test_continuous_validation_feedback_cleanup.py",
+        "tests/test_continuous_validation_generation.py",
+        "tests/test_continuous_validation_identity.py",
+        "tests/test_continuous_validation_managed_owner.py",
+        "tests/test_continuous_validation_pr_agent.py",
+        "tests/test_continuous_validation_pr_agent_backend.py",
+        "tests/test_continuous_validation_pr_agent_feedback.py",
+        "tests/test_continuous_validation_pr_agent_integration.py",
+        "tests/test_continuous_validation_remote_engine.py",
+        "tests/test_continuous_validation_remote_runner.py",
+        "tests/test_continuous_validation_storage.py",
+        "tests/test_continuous_validation_storage_capacity.py",
+        "tests/test_continuous_validation_storage_replay_edges.py",
+        "tests/test_continuous_validation_target_routing.py",
+        "tests/test_continuous_validation_vm_local.py"
       ],
       "check_ids": [
         "dotfiles.portable"
@@ -36,17 +94,199 @@
     {
       "id": "dagger-ci-module",
       "owned_path_patterns": [
-        ".github/ci/dagger/**",
-        "tests/test_dagger_ci_module.py"
+        ".github/ci/**",
+        "dot_local/bin/executable_ci-executor",
+        "tests/ci_shard.py",
+        "tests/ci_shard_allocation.json",
+        "tests/test_ci_shard.py",
+        "tests/test_ci_executor_bootstrap.py",
+        "tests/test_ci_executor_run.py",
+        "tests/test_dagger_ci_module.py",
+        "tests/test_dependency_maintenance.py"
       ],
       "check_ids": [
-        "dotfiles.full"
+        "dotfiles.dagger_ci"
+      ]
+    },
+    {
+      "id": "docs-governance",
+      "owned_path_patterns": [
+        "README.md",
+        "docs/**/*.md",
+        "docs/initiatives/**/*.json",
+        "docs/specs/*/*.plan.json",
+        "docs/specs/*/_archive/*.plan.json"
+      ],
+      "check_ids": [
+        "dotfiles.docs"
+      ]
+    },
+    {
+      "id": "portable-skills",
+      "owned_path_patterns": [
+        "dot_agents/**",
+        "tests/skill_router_eval.py",
+        "tests/test_skill_*.py",
+        "tests/test_*_skills.py",
+        "tests/test_*_specialists.py",
+        "tests/test_asvs_review.py",
+        "tests/test_python_architecture.py",
+        "tests/test_python_audit.py",
+        "tests/test_python_advanced_methods.py",
+        "tests/test_python_performance.py",
+        "tests/test_global_agent_instructions.py"
+      ],
+      "check_ids": [
+        "dotfiles.skills"
+      ]
+    },
+    {
+      "id": "opencode-control-plane",
+      "owned_path_patterns": [
+        "private_dot_config/opencode/**",
+        "private_dot_config/dotfiles-ai/opencode-*/**",
+        "dot_local/share/dotfiles-ai/opencode-*.py",
+        "dot_local/bin/executable_opencode*",
+        "dot_local/bin/executable_op-session.tmpl",
+        "dot_local/bin/executable_vertex-reauth*",
+        ".chezmoitemplates/opencode*.tmpl",
+        ".chezmoitemplates/vertex-project.tmpl",
+        "tests/probe_opencode_v2.py",
+        "tests/remote_opencode_systemd/**",
+        "tests/test_opencode_*.py",
+        "tests/test_remote_opencode_service.py",
+        "tests/test_remote_idle_hold_plugin.py",
+        "tests/test_handoff_relay.py",
+        "tests/test_session_relay.py",
+        "tests/test_relay_view.py"
+      ],
+      "check_ids": [
+        "dotfiles.opencode"
+      ]
+    },
+    {
+      "id": "codex-control-plane",
+      "owned_path_patterns": [
+        "private_dot_config/dotfiles-ai/codex-managed/**",
+        "dot_local/bin/executable_codex*",
+        "tests/omarchy_codex_smoke.sh",
+        "tests/test_codex_*.py",
+        "tests/test_headless_codex.py"
+      ],
+      "check_ids": [
+        "dotfiles.codex"
+      ]
+    },
+    {
+      "id": "integration-coordinator",
+      "owned_path_patterns": [
+        "private_dot_config/dotfiles-ai/integration_coordinator/**",
+        ".github/dbsctr-integration.json",
+        "dot_local/bin/executable_dbsctr-integration",
+        "dot_local/share/dbsctr/**",
+        "tests/forgejo_broker_systemd/**",
+        "tests/test_integration_*.py",
+        "tests/test_forgejo_*.py",
+        "tests/test_initiative_*.py"
+      ],
+      "check_ids": [
+        "dotfiles.coordinator"
+      ]
+    },
+    {
+      "id": "workstation-distribution",
+      "owned_path_patterns": [
+        "private_dot_config/systemd/**",
+        "private_dot_config/containers/**",
+        "private_dot_config/mise/**",
+        "private_dot_config/herdr/**",
+        "private_dot_config/herdr-app/**",
+        "private_dot_config/git/**",
+        "private_dot_config/atuin/**",
+        "private_dot_config/worktrunk/**",
+        "private_dot_config/starship.toml",
+        "private_dot_config/dotfiles-ai/runtime/**",
+        "private_dot_config/dotfiles-ai/knowledge/**",
+        "private_dot_config/dotfiles-ai/engineering_ticket_upkeep/**",
+        "private_dot_config/dotfiles-ai/private_*.tmpl",
+        "private_dot_hermes/**",
+        "dot_local/bin/executable_agent-worktree",
+        "dot_local/bin/executable_cline-*",
+        "dot_local/bin/executable_dbsctr-code-embedding.tmpl",
+        "dot_local/bin/executable_dbsctr-embedding*",
+        "dot_local/bin/executable_dbsctr-reranker.tmpl",
+        "dot_local/bin/executable_dks*",
+        "dot_local/bin/executable_docker",
+        "dot_local/bin/executable_dotfiles-ai-*",
+        "dot_local/bin/executable_herdr-*",
+        "dot_local/bin/executable_managed-dvc",
+        "dot_local/bin/executable_pm*",
+        "dot_local/bin/executable_prefect-mcp",
+        "dot_local/bin/executable_remote-*",
+        "dot_local/bin/executable_state-root-exec",
+        "dot_local/bin/executable_swarm-home",
+        "dot_local/bin/executable_workflow-policy",
+        "dot_local/bin/symlink_herdr-host.tmpl",
+        "dot_local/share/dbsctr-knowledge/**",
+        "dot_local/share/pm-kernel/**",
+        "dot_local/share/dotfiles-ai/remote-agent-*.py",
+        ".chezmoitemplates/workflow-policy.tmpl",
+        ".chezmoitemplates/history-projection-calendar.tmpl",
+        ".chezmoitemplates/herdr-*",
+        ".chezmoitemplates/dev.dotfiles-ai.herdr-host-agent.plist",
+        ".chezmoitemplates/engineering-ticket-upkeep.tmpl",
+        ".chezmoitemplates/agent-activation.md",
+        "dot_bashrc.d/**",
+        "dot_bashrc",
+        "dot_bash_profile",
+        "dot_common_profile.tmpl",
+        "run_*.sh",
+        "run_*.sh.tmpl",
+        "config*.example.toml",
+        "install/**",
+        "Brewfile",
+        "tests/rhel_target_smoke.sh",
+        "tests/probe_herdr_release.py",
+        "tests/checkout_observer/**",
+        "tests/test_portable_distribution.py",
+        "tests/test_rhel_target.py",
+        "tests/test_remote_agent_*.py",
+        "tests/test_remote_mise.py",
+        "tests/test_remote_personalisation.py",
+        "tests/test_remote_profile_spec.py",
+        "tests/test_remote_user_environment.py",
+        "tests/test_remote_workflow_policy.py",
+        "tests/test_remote_worktree_activation.py",
+        "tests/test_linux_workstation.py",
+        "tests/test_omarchy_try_distribution.py",
+        "tests/test_herdr_launchagent.py",
+        "tests/test_managed_dvc.py",
+        "tests/test_pm_kernel*.py",
+        "tests/test_engineering_ticket_*.py",
+        "tests/test_tracker_distribution.py",
+        "tests/test_cline_distribution.py",
+        "tests/test_prefect_mcp_*.py",
+        "tests/test_jfrog_cli.py",
+        "tests/test_jfrog_project_cache.py",
+        "tests/test_blackarch_toolchain.py",
+        "tests/test_atlassian_mcp.py",
+        "tests/test_agent_worktree.py",
+        "tests/test_swarm_home.py",
+        "tests/test_inference_cost_report.py",
+        "tests/test_synthetic_jira_reported_shape.py"
+      ],
+      "check_ids": [
+        "dotfiles.distribution"
       ]
     }
   ],
   "dependencies": [
     {
       "consumer": "validation-adapter",
+      "dependency": "continuous-validation-runtime"
+    },
+    {
+      "consumer": "dagger-ci-module",
       "dependency": "continuous-validation-runtime"
     }
   ],

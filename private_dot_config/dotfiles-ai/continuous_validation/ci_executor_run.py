@@ -57,7 +57,9 @@ MODULE_FILES = ("dagger.json", "pyproject.toml", "uv.lock", ".dagger/lock", "src
 MODULE_DIRECTORY = ".github/ci/dagger"
 CHECKS = (
     "contracts", "dependency-audit", "rhel-smoke",
-    "shard-0", "shard-1", "shard-2", "shard-3", "aggregate", "full",
+    "shard-0", "shard-1", "shard-2", "shard-3",
+    "shard-4", "shard-5", "shard-6", "shard-7",
+    "aggregate", "full",
 )
 STAGE_ID = re.compile(r"[0-9]{1,20}-[0-9]{1,10}")
 MAX_STAGE, MAX_OUTPUT, MAX_LOG = 512 * 2 ** 20, 256 * 2 ** 20, 64 * 2 ** 20
@@ -988,7 +990,7 @@ def evidence_directory(export: Path, check: str) -> Path:
     own (engine census, 2026-12-17), so the artifact directory is named here: the layout the
     hosted workflow uploads and tests/ci_shard.py's verifier reads.
     """
-    if not re.fullmatch(r"shard-[0-3]", check):
+    if not re.fullmatch(r"shard-[0-7]", check):
         raise Refused("invalid_request")
     return export / "ci-results" / f"pytest-{LANE_PYTHON}-{WORKTRUNK}-{check.rsplit('-', 1)[1]}"
 
@@ -1087,7 +1089,7 @@ def ci_run(options: dict, archive: bytes, *, probe=probe_engine, run=spawn,
                     "exit_code": outcome.returncode, "wall_seconds": round(time.monotonic() - started, 1),
                     **cache_counts(log),
                 }
-                if outcome.returncode == 0 and not _STOP.is_set() and re.fullmatch(r"shard-[0-3]", check):
+                if outcome.returncode == 0 and not _STOP.is_set() and re.fullmatch(r"shard-[0-7]", check):
                     export = run([*dagger, "call", "partition", "--shard", check.rsplit("-", 1)[1],
                                   "--output", str(evidence_directory(export_dir, check))],
                                  cwd=workspace, env=environment, timeout=CHECK_TIMEOUT)

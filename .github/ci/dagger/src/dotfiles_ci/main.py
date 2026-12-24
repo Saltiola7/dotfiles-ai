@@ -263,7 +263,7 @@ async def _gather_checked(*coroutines: Coroutine[Any, Any, _T]) -> list[_T]:
 
 async def _aggregate(stage: dict) -> None:
     # Each partition has its own scratch CacheVolume (dotfiles-ci-scratch-<platform>-shard-<n>),
-    # so running all four partitions concurrently shares no mutable scratch state.
+    # so running all eight partitions concurrently shares no mutable scratch state.
     containers = await _gather_checked(*(_partition(shard, stage) for shard in range(PARTITIONS)))
     container = stage["container"]
     for shard, part in enumerate(containers):
@@ -328,6 +328,30 @@ class DotfilesCi:
         """Partition 3 of the full suite on the committed tree."""
         await _partition(3, await _stage())
 
+    @check
+    @function(name="shard-4")
+    async def shard_4(self) -> None:
+        """Partition 4 of the full suite on the committed tree."""
+        await _partition(4, await _stage())
+
+    @check
+    @function(name="shard-5")
+    async def shard_5(self) -> None:
+        """Partition 5 of the full suite on the committed tree."""
+        await _partition(5, await _stage())
+
+    @check
+    @function(name="shard-6")
+    async def shard_6(self) -> None:
+        """Partition 6 of the full suite on the committed tree."""
+        await _partition(6, await _stage())
+
+    @check
+    @function(name="shard-7")
+    async def shard_7(self) -> None:
+        """Partition 7 of the full suite on the committed tree."""
+        await _partition(7, await _stage())
+
     @function
     async def partition(self, shard: int) -> Directory:
         """One partition's evidence (manifest.json and junit.xml); fails like the check."""
@@ -339,7 +363,7 @@ class DotfilesCi:
     @check
     @function
     async def aggregate(self) -> None:
-        """The four partition receipts cover the whole collection exactly once."""
+        """The eight partition receipts cover the whole collection exactly once."""
         await _aggregate(await _stage())
 
     @check
@@ -347,7 +371,7 @@ class DotfilesCi:
     async def full(self) -> None:
         """Every check, for the nightly run."""
         stage = await _stage()
-        # contracts, dependency-audit and shard-0..3 each use a disjoint scratch CacheVolume.
+        # contracts, dependency-audit and shard-0..7 each use a disjoint scratch CacheVolume.
         await _gather_checked(
             _contracts(stage),
             _dependency_audit(stage),

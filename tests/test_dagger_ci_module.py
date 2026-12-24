@@ -229,15 +229,16 @@ def test_every_check_is_registered_argument_free_and_documented(toolchain, objec
     assert list(inspect.signature(methods["partition"]).parameters) == ["self", "shard"]
     contract = (ROOT / "docs/specs/continuous_validation/features/dagger-ci-cutover.md").read_text()
     documented = set(re.findall(r"`([a-z0-9-]+)`", contract))
-    assert set(checks) - documented <= {"shard-1", "shard-2"}, "The contract lists every check by name"
-    assert {"shard-0", "shard-3"} <= documented, "The contract names the partition range"
+    assert set(checks) <= documented, f"The contract must list every check by name: {sorted(set(checks) - documented)}"
+    assert {"shard-0", "shard-7"} <= documented, "The contract names the partition range"
 
 
 def test_only_the_recorded_checks_run_with_root_capabilities(toolchain):
-    """Owner decisions of 2026-12-16: partition 0 for one qualification run, then partitions 1 to 3
-    and the contracts check, each on evidence that its tests need the evidence sandbox."""
+    """Owner decisions of 2026-12-16 and 2026-12-24: partitions 0 to 7 and the contracts check,
+    each on evidence that its tests need the evidence sandbox."""
     assert tuple(toolchain.QUALIFIED_PLATFORMS) == ("linux/arm64", "linux/amd64")
-    assert toolchain.PRIVILEGED_PARTITIONS == frozenset({0, 1, 2, 3})
+    assert toolchain.PARTITIONS == 8
+    assert toolchain.PRIVILEGED_PARTITIONS == frozenset(range(8))
     assert toolchain.PRIVILEGED_CHECKS == frozenset({"contracts"})
     contract = (ROOT / "docs/specs/continuous_validation/features/dagger-ci-cutover.md").read_text()
     records = contract.split("#### Escalation records\n", 1)[1].split("\n#### ", 1)[0]
@@ -298,17 +299,19 @@ def test_artifact_names_are_the_ones_the_verifier_requires(toolchain):
     naming = "{expected['python_version']}-{expected['worktrunk_version']}"
     assert source.count(f'f"pytest-{naming}-') == 2, "The verifier derives and requires this exact name"
     assert [toolchain.artifact_name(shard) for shard in range(core.PARTITIONS)] == [
-        f"pytest-{toolchain.LANE_PYTHON}-{toolchain.WORKTRUNK}-{shard}" for shard in range(4)]
-    assert core.PARTITIONS == toolchain.PARTITIONS
+        f"pytest-{toolchain.LANE_PYTHON}-{toolchain.WORKTRUNK}-{shard}" for shard in range(8)]
+    assert core.PARTITIONS == toolchain.PARTITIONS == 8
 
 
 def test_toolchain_versions_and_digests_match_the_hosted_workflow(toolchain):
     """test.yml is the external anchor for every version and for the digests it also pins."""
     assert toolchain.DOWNLOADS["chezmoi"]["sha256"]["amd64"] in WORKFLOW
+    assert toolchain.DOWNLOADS["chezmoi"]["sha256"]["arm64"] in WORKFLOW
     assert toolchain.DOWNLOADS["worktrunk"]["sha256"]["arm64"] in WORKFLOW
     assert toolchain.DOWNLOADS["worktrunk"]["sha256"]["amd64"] in WORKFLOW
     worktrunk = re.search(r'worktrunk-version: \["([0-9.]+)"\]', WORKFLOW)
-    chezmoi = re.search(r"\n\s+version=([0-9.]+)\n\s+sha256=", WORKFLOW)
+    chezmoi_step = WORKFLOW.split("      - name: Install pinned chezmoi\n", 1)[1].split("\n      - ", 1)[0]
+    chezmoi = re.search(r"\n\s+version=([0-9.]+)\n", chezmoi_step)
     assert worktrunk and chezmoi, "The hosted workflow pins Worktrunk and chezmoi by version"
     assert toolchain.WORKTRUNK == worktrunk[1]
     assert toolchain.CHEZMOI == chezmoi[1]
@@ -418,8 +421,14 @@ def test_the_lane_runs_its_tests_as_an_ordinary_user(staged, toolchain):
     prepare_at = next(i for i, (method, args, _) in enumerate(calls)
                       if method == "with_exec" and toolchain.PREPARE[2] in args[0])
     assert ("with_workdir", (toolchain.SOURCE,), {}) in calls[prepare_at + 1:lane_at], "the lane runs in the copy"
-    assert f"cp -a {toolchain.STAGED} {toolchain.SOURCE} && chown -R {toolchain.LANE_USER}:{toolchain.LANE_USER} {toolchain.SOURCE}" in toolchain.PREPARE[2]
-    assert toolchain.PREPARE[2].startswith("set -e;"), "a failed preparation must fail the lane"
+    prep_cmd = toolchain.PREPARE[2]
+    assert prep_cmd.startswith("set -e;"), "a failed preparation must fail the lane"
+    prep_order = [prep_cmd.index(token) for token in (
+        f"cp -a {toolchain.STAGED} {toolchain.SOURCE}",
+        f"{toolchain.PROJECT_ENVIRONMENT}/bin/python -m compileall -q {toolchain.SOURCE}",
+        f"chown -R {toolchain.LANE_USER}:{toolchain.LANE_USER} {toolchain.SOURCE}",
+    )]
+    assert prep_order == sorted(prep_order), "copy staged tree, precompile bytecode, then chown to runner"
     script = toolchain.toolchain_script("arm64")
     order = [script.index(token) for token in (
         "systemd-machine-id-setup", "useradd --create-home --uid 1001 --user-group --shell /bin/bash runner",
@@ -819,7 +828,7 @@ def test_full_and_aggregate_run_lanes_concurrently_on_disjoint_scratches_and_can
 
     monkeypatch.setattr(main, "_partition", tracked_partition)
     asyncio.run(main.DotfilesCi().full())
-    assert peak_shards == toolchain.PARTITIONS, "all four partitions must run concurrently"
+    assert peak_shards == toolchain.PARTITIONS == 8, "all eight partitions must run concurrently"
     scratch_keys = [key for key in volumes if "-scratch-" in key]
     assert len(scratch_keys) == len(set(scratch_keys)) == toolchain.PARTITIONS + 3
     mounts = [args[0] for method, args, _ in container.calls
@@ -843,4 +852,4 @@ def test_full_and_aggregate_run_lanes_concurrently_on_disjoint_scratches_and_can
     monkeypatch.setattr(main, "_partition", failing_partition)
     with pytest.raises(main.CheckFailed, match="shard-1 exited 1"):
         asyncio.run(main.DotfilesCi().aggregate())
-    assert sorted(cancelled_shards) == [0, 2, 3]
+    assert sorted(cancelled_shards) == [0, 2, 3, 4, 5, 6, 7]

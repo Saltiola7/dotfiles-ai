@@ -121,7 +121,11 @@ LISTING = ("Name                    Description\n"
            "dotfiles-ci:shard-0     Partition 0 of the full suite on the committed tree.\n"
            "dotfiles-ci:shard-1     Partition 1 of the full suite on the committed tree.\n"
            "dotfiles-ci:shard-2     Partition 2 of the full suite on the committed tree.\n"
-           "dotfiles-ci:shard-3     Partition 3 of the full suite on the committed tree.\n")
+           "dotfiles-ci:shard-3     Partition 3 of the full suite on the committed tree.\n"
+           "dotfiles-ci:shard-4     Partition 4 of the full suite on the committed tree.\n"
+           "dotfiles-ci:shard-5     Partition 5 of the full suite on the committed tree.\n"
+           "dotfiles-ci:shard-6     Partition 6 of the full suite on the committed tree.\n"
+           "dotfiles-ci:shard-7     Partition 7 of the full suite on the committed tree.\n")
 
 
 # Step lines as the pinned CLI prints them; the first real run showed that the older

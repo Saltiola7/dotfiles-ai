@@ -227,6 +227,10 @@ slice, and the executor's own runs complete the rows.
 | 1 | Unprivileged, the evidence sandbox cannot mount `/proc`; 91 tests reach `record-evidence` (static lower bound). | The same switch, for the same reason | Owner material only; the tests run as the ordinary user; the engine stays rootless Podman. Owner decision of 2026-12-16 | Real lane in the engine, head `545f2c11`: 1,766 passed, 38 skipped, none failed, 17m20s. |
 | 2 | The same failure; 230 tests reach `record-evidence`. | The same switch | The same class and decision. | Real lane in the engine, head `545f2c11`: 2,113 passed, 12 skipped, none failed, 12m57s. |
 | 3 | The same failure; 156 tests reach `record-evidence`. | The same switch | The same class and decision. | Real lane in the engine, head `545f2c11`: 4,277 passed, 16 skipped, none failed, 15m01s. |
+| 4 | Parity 8-shard method-split LPT rebalance (`shard-0..7`): tests reaching `record-evidence` require `bwrap --unshare-user` `/proc` mount, blocked under the unprivileged engine syscall filter. | The same switch | The same class and decision (owner 2026-12-24 Parity rebalance). | Qualified by `LANE_GATE` + `SANDBOX_GATE` before the first test and verified through `aggregate` / `full` receipt reconciliation. |
+| 5 | The same failure across `record-evidence` tests assigned by the 8-shard method-split LPT map. | The same switch | The same class and decision (owner 2026-12-24 Parity rebalance). | Qualified by `LANE_GATE` + `SANDBOX_GATE` and verified through `aggregate` / `full`. |
+| 6 | The same failure across `record-evidence` tests assigned by the 8-shard method-split LPT map. | The same switch | The same class and decision (owner 2026-12-24 Parity rebalance). | Qualified by `LANE_GATE` + `SANDBOX_GATE` and verified through `aggregate` / `full`. |
+| 7 | The same failure across `record-evidence` tests assigned by the 8-shard method-split LPT map. | The same switch | The same class and decision (owner 2026-12-24 Parity rebalance). | Qualified by `LANE_GATE` + `SANDBOX_GATE` and verified through `aggregate` / `full`. |
 | contracts | The set includes the evidence-isolation tests, which need the sandbox. | The same switch | The same class and decision. | On the executor, `run-10` (at `ab583c7e`): 102 passed, 1 skipped in 6.12s. Real lane in the engine, head `545f2c11`: 102 passed, 1 skipped in 7.23s. |
 
 ### F3 — committed snapshot and shard contract
@@ -362,20 +366,21 @@ engine stop, upgrade and disposal belong to the bootstrap owner.
 
 ## Parity
 
-`dagger-ci-parity` (INT-004, 006–008, 013, 014, 022, 028, 029, 031–033).
+`dagger-ci-parity` (INT-002, 004, 006–008, 013, 014, 022, 028, 029, 031–033).
 The [Parity gate plan](../../../initiatives/dagger-ci-cutover/PARITY.plan.json)
 uses the continuous validation Engineering Profile, elevated risk and draft
 PR delivery. Existing required checks remain authoritative. Parity qualifies
 an advisory candidate policy; trusted publication and protection changes are
-later slices. The check names below are module obligations, independent of the
+later slices, and scale-to-zero remote GKE engine offload is deferred
+(INT-035). The check names below are module obligations, independent of the
 eventual protected context names.
 
 | Workstream | Deliverable and proof |
 |---|---|
-| P1 — complete coverage | Run `shard-0` through `shard-3`, `aggregate`, `contracts` and `full` through the actual engine on CPython `3.14` (#524 superseded 3.12–3.15). Add native Dagger checks mirroring `rhel-remote-user.yml` (`rhel-smoke` on UBI 10 + `uv` Python `3.14`) and `dependency-lane-audit.yml` (`dependency-audit`), and qualify `remote-opencode-service.yml` (`remote` and `desktop` real systemd `/sbin/init` boot, linger and restart) in Dagger or record an evidenced rootless-vs-privileged boundary for owner review. Keep `PYTHONPYCACHEPREFIX` and `TMPDIR` on the engine-backed scratch volume and stage source in one root exec. Reconcile exact collected and executed test node-ID union, outcomes and skips against hosted `test.yml`'s 16-partition (`0..15`) `3.14` union on the same tested tree. |
-| P2 — affected selection | Extend [existing ownership](../../../../.github/validation-ownership.json) and [selector](shift-left-affected-validation.md) with demonstrated dependencies. A local commit immediately requests its affected set (`trigger: commit`). Compare selections to P1 full results directly; `validation-shadow.yml` is retired (#521). Any unknown input, incomplete dependency coverage or miss broadens validation until corrected. |
-| P3 — scheduling | Route committed demand through the existing runner and dedicated CI user without granting developers the private engine socket. The runner and Foundation's executor command share one admission owner before either can start work. Equivalent commit, PR and session demand joins by exact candidate, check, validated inputs and lane. Queue different work; give interactive requests priority at admission, never by cancelling an admitted run. Committed CI is separate from edit supersession. Remove PR supersession cancellation from `test.yml` (`cancel-in-progress: false`) while preserving the single required `test (3.14)` context. Inside an unprivileged user namespace without uid-0 mapping (such as Lifecycle `record-evidence`), `runner.private_dir` permits the kernel overflow uid (`65534`) only on sticky (`01777`) or read-only mount ancestors (`/` and `/tmp`), keeping strict uid and mode checks on the private directory and every owned parent. Keep late results attached to the original attempt. |
-| P4 — hosted execution | Qualify native Linux amd64 with independently verified image/tool digests and a frozen lock, then run the same module nightly on hosted x86 as an advisory lane. Forks and other actors use hosted Dagger without local privilege or access to publisher or merge credentials. Retry invalid owner evidence locally first. If local execution is unavailable, settle its ownership before hosted takeover. Real failures remain failures. ARM64 cannot satisfy an amd64-pinned target. |
+| P1 — complete coverage & 8-shard LPT concurrency | Run `shard-0` through `shard-7` (`shard-0`, `shard-1`, `shard-2`, `shard-3`, `shard-4`, `shard-5`, `shard-6`, `shard-7`), `aggregate`, `contracts`, `dependency-audit` and `full` through the actual engine on CPython `3.14` (#524/#525), plus `rhel-smoke` (`linux/amd64` UBI 10 + `uv` Python `3.14`). Weight `tests/ci_shard_allocation.json` across 8 method-split LPT partitions from complete same-attempt hosted JUnit receipts (`SPLIT_MODULES` method-level splitting matching `--hosted`, eliminating single-module stragglers) and run independent checks/partitions concurrently across disjoint per-check `/tmp` scratch `CacheVolume`s with fail-fast sibling cancellation. Stage `/tmp/source` and precompile Python bytecode (`compileall -q`) in one root `PREPARE` exec, keep `TMPDIR=/tmp` on the scratch volume, and leave `PYTHONPYCACHEPREFIX` unset so `continuous_validation.generation`'s `PYTHON*` import-environment boundary holds. Record the evidenced rootless-vs-privileged systemd PID-1 and `systemd-creds` boundary retaining `remote-opencode-service.yml` on hosted Actions, harden hosted workflow permissions/concurrency/timeouts/image pins (`gha-security-review`: zero external-attacker exploit findings), and reconcile exact collected and executed test node-ID union, outcomes and skips against hosted `test.yml`'s 16-partition (`0..15`) `3.14` union on the same tested tree. |
+| P2 — affected selection | Expand [existing ownership](../../../../.github/validation-ownership.json) and [selector](shift-left-affected-validation.md) across `docs-governance`, `portable-skills`, `dagger-ci-module`, `opencode-control-plane`, `codex-control-plane`, `integration-coordinator` and `workstation-distribution` alongside `validation-adapter`, `lifecycle-helper` and `continuous-validation-runtime` using reverse-dependency verification so docs-only and focused domain commits run targeted checks in seconds without coverage loss. A local commit immediately requests its affected set (`trigger: commit`). Compare selections to P1 full results directly; `validation-shadow.yml` is retired (#521). `ALWAYS_BROAD` paths, unknown inputs, incomplete dependency coverage or misses fall back to broad validation. |
+| P3 — scheduling & cgroup fairness | Route committed demand through the existing runner and dedicated CI user without granting developers the private engine socket. The runner and Foundation's executor command share one admission owner before either can start work, and `user-<ci-uid>.slice` cgroup fairness (`CPUWeight`, `IOWeight`, `MemoryHigh`, `MemoryMax`) bounds concurrent shard CPU/memory pressure without OOM or foreground lag. Equivalent commit, PR and session demand joins by exact candidate, check, validated inputs and lane. Queue different work; give interactive requests priority at admission, never by cancelling an admitted run. Committed CI is separate from edit supersession. Keep `test.yml` and companion workflows `cancel-in-progress: false` while preserving the single required `test (3.14)` context. Inside an unprivileged user namespace without uid-0 mapping (such as Lifecycle `record-evidence`), `runner.private_dir` permits the kernel overflow uid (`65534`) only on sticky (`01777`) or read-only mount ancestors (`/` and `/tmp`), keeping strict uid and mode checks on the private directory and every owned parent. Keep late results attached to the original attempt. |
+| P4 — hosted execution | Qualify native Linux amd64 with independently verified image/tool digests and a frozen lock, then run the same module nightly and on manual dispatch on hosted x86 (`dagger-x86-nightly.yml`) as an advisory lane. Forks and other actors use hosted Dagger without local privilege or access to publisher or merge credentials. Retry invalid owner evidence locally first. If local execution is unavailable, settle its ownership before hosted takeover. Real failures remain failures. ARM64 cannot satisfy an amd64-pinned target. |
 | P5 — matched measurements | Retire hosted shadow-workflow telemetry. Compare P1 and P2 on identical inputs using Dagger execution/reuse/resource receipts and `dbsctrctl cycle-performance` baselines. Include P3 waits, P4 fallback and the [telemetry contract](../../../initiatives/dagger-ci-cutover/README.md#workflow-coverage-and-telemetry). Preserve Unix OTLP handling. Keep raw measurements private; report counts, denominators, unavailable data and platform differences. |
 
 Run a blocking full nightly on the current base. For waiting PRs missing
@@ -393,13 +398,29 @@ clear a blocking failure. Qualify this policy in shadow before enforcement.
   This is prior evidence for sizing and inventory. A Parity result must
   qualify the actual Parity candidate. Preserve the hosted retry verifier's
   same-run attempt behavior from #499 alongside snapshot collection.
-- Resolve the two partition-0 transient-user-service credential skips with
-  proof of a real manager, boot/linger/restart and successful delivery of
-  fixture credentials. A rendered unit, a live bus and a skipped test cannot
-  qualify service coverage. Reconcile the history-dependent skip without
-  embedding `.git` in staged source. If coverage cannot be preserved, bring
-  the exact exception and its owner to review before declaring parity.
-  Rootful fallback requires its own evidence and owner decision.
+- **Evidenced systemd PID-1 & `systemd-creds` boundary (2026-12-24):**
+  1. Hosted `test.yml` run `51490532832` independently skips the same two
+     `test_forgejo_consumer_service.py` transient-user-service tests
+     (`user-scoped credential encryption is unavailable on this host (exit 1)`),
+     establishing exact skip parity on `3.14` without weakening service tests.
+  2. `remote-opencode-service.yml` runs a standalone `docker run -d --privileged
+     --cgroupns=private --tmpfs /run --tmpfs /run/lock ... /sbin/init` container
+     and exercises `docker restart` across a live PID-1 systemd reboot. Rootless
+     Podman's BuildKit `with_exec` model cannot host a rebootable `/sbin/init`
+     container with writable cgroup controller delegation without rootful host
+     privileges. Dagger therefore runs all non-boot service, drop-in, linger,
+     hold and watchdog Python suites plus `rhel-smoke`, while
+     `remote-opencode-service.yml` remains an explicit hosted x86 Actions check
+     (INT-020, INT-026, INT-032). Keep the single history-dependent skip as the
+     recorded INT-034 staged-snapshot census gap.
+- **Bare-metal ARM64 workstation portability (2026-12-24):** `ci-executor`
+  accepts verified `disk -> part (crypto_LUKS) -> crypt` root/home volumes
+  (`>= 190 GiB`, full filesystem fill, `>= 40 GiB` free) and converts `lsblk`
+  `START` offsets using 512-byte Linux sysfs sectors even on 4K-sector NVMe
+  drives without emitting unsafe raw `parted` resize commands on encrypted
+  layouts (`grow_encrypted_volume_first`). Executor pressure tests derive
+  filesystem block headroom via `allocation_unit` for 16 KiB Apple Silicon
+  kernel pages.
 - Review the Foundation follow-ups at the evidence boundary: distinguish
   snapshot source validation from receipt-only verification, document typed
   refusals and hosted version ranges accurately, and exercise cancellation
@@ -409,29 +430,37 @@ clear a blocking failure. Qualify this policy in shadow before enforcement.
 
 ### Admission and nightly baseline
 
-Start with **one expensive execution**. Count internal work in `aggregate`
-and `full` toward the same budget; initial qualification runs their
-memory-intensive partitions serially. Use **02:00–06:00 UTC** as the proposed
-nightly window for launch review. Queue work if the slot is occupied; a
-window boundary never stops an admitted run. Report a missed window and
-reconcile outstanding base demand with the same exact-base owner.
+Start with **one expensive execution** at the host-wide admission `Budget`.
+Inside an admitted `aggregate` or `full` execution, Dagger evaluates the 8
+method-split LPT partitions (`shard-0..7`) and fast checks (`contracts`,
+`dependency-audit`) concurrently across disjoint per-check scratch
+`CacheVolume`s (`dotfiles-ci-scratch-<platform>-<check>`) with fail-fast sibling
+cancellation, bounded by the dedicated CI user's systemd slice (`CPUWeight`,
+`IOWeight`, `MemoryHigh`, `MemoryMax`). Use **02:00–06:00 UTC** as the proposed
+nightly window for launch review (`04:23 UTC` in `dagger-x86-nightly.yml`).
+Queue work if the slot is occupied; a window boundary never stops an admitted
+run. Report a missed window and reconcile outstanding base demand with the same
+exact-base owner.
 
 Before any engine-heavy qualification, measure free space on each affected
 filesystem and total managed CI footprint, including images, cache, stages,
 temporary outputs and retained evidence. Require a successful, complete
-allocated-byte inventory in the executor's namespace. Reject apparent size,
-partial output even with a plausible total, unknown mounts and failed
-walks. The engine's 16 GiB GC target covers only part of this budget.
+allocated-byte inventory in the executor's namespace (admitting verified live
+rootless Podman `overlay` and `shm` submounts without hiding storage). Reject
+apparent size, partial output even with a plausible total, unknown mounts and
+failed walks. The engine's 16 GiB GC target covers only part of this budget.
 Admit only with a measured or conservatively bounded peak across two distinct
 storage tiers:
 
-- **Persistent storage** (CI home, `/tmp`, `/var/tmp`): total CI use plus new
-  growth stays at or below 25 GiB, and available space minus predicted growth
-  stays at or above 8 GiB.
-- **Runtime tmpfs** (`XDG_RUNTIME_DIR`, `/run/user/<ci-uid>`, sized at 10% of
-  guest RAM): available space stays at or above **512 MiB** on both sides of
-  the storage walk with before/after growth sampled, and stage archives,
-  temporary outputs and image pulls stay off `XDG_RUNTIME_DIR`.
+- **Persistent storage** (CI home and `/var/tmp`, with `TMPDIR=/var/tmp` in
+  `ci_environment`, plus `/tmp` when backed by persistent disk): total CI use
+  plus new growth stays at or below 25 GiB, and available space minus predicted
+  growth stays at or above 8 GiB.
+- **Tmpfs tiers** (`XDG_RUNTIME_DIR` `/run/user/<ci-uid>`, plus `/tmp` when
+  mounted as RAM-backed `tmpfs`): available space stays at or above **512 MiB**
+  on both sides of the storage walk with before/after growth sampled on
+  `XDG_RUNTIME_DIR`, and stage archives, temporary outputs and image pulls stay
+  on persistent storage (`TMPDIR=/var/tmp`).
 
 Do not count on cache GC, presumed deletion or a warm cache. Unknown capacity
 holds the job.

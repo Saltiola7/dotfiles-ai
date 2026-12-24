@@ -33,6 +33,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
         with:
           node-version: "26.12.1"
@@ -103,14 +104,24 @@ jobs:
         run: |
           set -euo pipefail
           version=2.74.1
-          sha256=ae01c66b1a6dbf563667c63fbbd9986b3cfa3c98dd266ddee732f63e8af2e9d1
+          case "$(uname -m)" in
+            x86_64)
+              arch=amd64
+              sha256=ae01c66b1a6dbf563667c63fbbd9986b3cfa3c98dd266ddee732f63e8af2e9d1
+              ;;
+            aarch64)
+              arch=arm64
+              sha256=8c62619c4303770342e7c7e75d168b6cc6efee4ad5e4b994980de7cf794d68e2
+              ;;
+            *) echo "Unsupported chezmoi CI architecture" >&2; exit 1 ;;
+          esac
           cache_dir="$HOME/.cache/dotfiles-ci-tools"
           install_dir="$RUNNER_TEMP/chezmoi-$version"
-          archive="$cache_dir/chezmoi_${version}_linux_amd64.tar.gz"
+          archive="$cache_dir/chezmoi_${version}_linux_${arch}.tar.gz"
           mkdir -p "$cache_dir" "$install_dir"
           if ! { [ -f "$archive" ] && echo "$sha256  $archive" | sha256sum --check >/dev/null 2>&1; }; then
             curl --fail --location --silent --show-error --retry 3 --proto '=https' --tlsv1.2 \
-              "https://github.com/twpayne/chezmoi/releases/download/v$version/chezmoi_${version}_linux_amd64.tar.gz" \
+              "https://github.com/twpayne/chezmoi/releases/download/v$version/chezmoi_${version}_linux_${arch}.tar.gz" \
               --output "$archive"
           fi
           echo "$sha256  $archive" | sha256sum --check
@@ -241,6 +252,8 @@ jobs:
         worktrunk-version: ["0.83.0"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e  # v10.3.2
         with:
           enable-cache: true

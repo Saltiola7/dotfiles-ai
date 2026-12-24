@@ -35,7 +35,7 @@
     {
       "id": "INT-002",
       "kind": "decision",
-      "text": "The primary executor is the workstation VM: native ARM64 Linux, Podman, and UBI 10 pinned by digest through the Dagger lockfile.",
+      "text": "The primary executor is the native ARM64 Linux workstation (VM or bare-metal, including verified disk -> part -> crypt LUKS volumes with 512-byte lsblk START sector accounting), rootless Podman, and UBI 10 pinned by digest through the Dagger lockfile.",
       "disposition": "ready",
       "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/dotfiles_ai_distribution/features/ci-executor-bootstrap.md"]
     },
@@ -175,7 +175,7 @@
     {
       "id": "INT-022",
       "kind": "risk",
-      "text": "Development and CI contend for the same VM. Prioritize interactive work. Require complete allocated-byte accounting, bounded peak growth, a 16 GiB engine GC target, 25 GiB total managed budget and 8 GiB free floor on persistent storage, a separate 512 MiB free floor with growth sampling on the CI user's runtime tmpfs while keeping temp and image writes off XDG_RUNTIME_DIR, and one expensive execution at a time.",
+      "text": "Development and CI contend for the same workstation. Prioritize interactive work at admission and apply systemd user-slice cgroup fairness (CPUWeight, IOWeight, MemoryHigh, MemoryMax) to the dedicated CI user so concurrent Dagger lanes utilize multi-core capacity without OOM or interactive lag. Require complete allocated-byte accounting, bounded peak growth, a 16 GiB engine GC target, 25 GiB total managed budget and 8 GiB free floor on persistent storage (/var/tmp and CI home with TMPDIR=/var/tmp), a separate 512 MiB free floor on XDG_RUNTIME_DIR tmpfs (with growth sampling) and on /tmp when RAM-backed tmpfs, and one expensive execution at a time.",
       "disposition": "ready",
       "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md"]
     },
@@ -217,7 +217,7 @@
     {
       "id": "INT-028",
       "kind": "decision",
-      "text": "Expand affected coverage in the existing repository ownership map using dependency evidence and same-snapshot full-suite comparisons. Unknown inputs, missing dependency coverage or selection misses require broad validation.",
+      "text": "Expand affected coverage in the repository ownership map across documentation governance, portable skills, Dagger/CI tooling, OpenCode, Codex, integration coordinator and workstation distribution using reverse-dependency evidence and same-snapshot full-suite comparisons so docs-only and focused domain commits run targeted checks in seconds while ALWAYS_BROAD paths, unknown inputs or selection misses fall back to broad validation.",
       "disposition": "ready",
       "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md"]
     },
@@ -245,7 +245,7 @@
     {
       "id": "INT-032",
       "kind": "requirement",
-      "text": "Mirror the latest hosted CI inventory in Dagger: single CPython 3.14 suite (3.12, 3.13, 3.15 matrix and validation-shadow.yml superseded on main), isolation and publication checks, RHEL UBI 10 install/render smoke, remote and desktop systemd boot/linger/restart smokes, and advisory dependency-lane audit, while retaining hosted Semgrep, CodeQL and coordinator triggers.",
+      "text": "Mirror the latest hosted CI inventory in Dagger on single CPython 3.14 (#524/#525): 8 method-split LPT partitions (shard-0..7) running concurrently across disjoint scratch cache volumes with fail-fast sibling cancellation and precompiled workspace bytecode (leaving PYTHONPYCACHEPREFIX unset for generation import-environment isolation), contracts, dependency-audit and rhel-smoke (linux/amd64 UBI 10). Record the evidenced rootless-vs-privileged systemd PID-1 and systemd-creds boundary retaining remote-opencode-service.yml on hosted x86 Actions alongside Semgrep, CodeQL, dagger-x86-nightly.yml and coordinator triggers, and harden hosted workflow permissions, concurrency, timeouts and image digests.",
       "disposition": "ready",
       "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md"]
     },
@@ -261,6 +261,13 @@
       "kind": "decision",
       "text": "A staged source carries no Git metadata, and the snapshot manifest is the record of what is committed. Tests ask it through one shared inventory, pass an explicit root where the production caller does, and a test that needs repository history skips in the staged lane as a named census gap until the owner decides otherwise.",
       "disposition": "ready",
+      "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md"]
+    },
+    {
+      "id": "INT-035",
+      "kind": "decision",
+      "text": "Keep Parity and initial Cutover on the local ARM64 workstation executor plus hosted x86 Actions workflows; defer scale-to-zero remote GKE Dagger engine offload (target_routing.py remote-gke) to a separate post-cutover follow-on.",
+      "disposition": "deferred",
       "artifacts": ["docs/initiatives/dagger-ci-cutover/README.md", "docs/specs/continuous_validation/features/dagger-ci-cutover.md"]
     }
   ],

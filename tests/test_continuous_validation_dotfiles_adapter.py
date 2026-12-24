@@ -14,10 +14,16 @@ import pytest
 
 SOURCE = Path(__file__).parents[1] / ".github/continuous_validation.py"
 BROAD = ["dotfiles.syntax", "dotfiles.instructions", "dotfiles.adapter", "dotfiles.full", "dotfiles.portable"]
-FULL = [*BROAD[:3], "dotfiles.lifecycle", *BROAD[3:]]
+FULL = [
+    "dotfiles.syntax", "dotfiles.instructions", "dotfiles.adapter", "dotfiles.lifecycle",
+    "dotfiles.docs", "dotfiles.skills", "dotfiles.dagger_ci", "dotfiles.opencode",
+    "dotfiles.codex", "dotfiles.coordinator", "dotfiles.distribution",
+    "dotfiles.full", "dotfiles.portable",
+]
 ADAPTER_PATHS = [".github/continuous_validation.py", "tests/test_continuous_validation_dotfiles_adapter.py",
                  "tests/test_dotfiles_validation_adapter.py"]
 LIFECYCLE_PATHS = ["dot_local/bin/executable_dbsctrctl", "dot_local/share/dotfiles-ai/dbsctrctl_core.py",
+                   "docs/specs/dbsctr_v3_lifecycle/features/harness-history-source.schemas.json",
                    "tests/test_dbsctrctl.py", "tests/test_evidence_reuse.py"]
 DAGGER = {"dagger": {"engine": "unix:///fixture.sock", "image": "fixture-pinned-image",
                      "python_version": "3.14.0", "uv_version": "0.9.2"},
@@ -96,7 +102,7 @@ def test_action_cli_selects_committed_dependencies(snapshot):
                "trigger": "commit", "changed_paths": ["private_dot_config/dotfiles-ai/continuous_validation/runner.py"]}
     assert _action_cli("select", request=request) == {
         "schema_version": 1, "basis": "affected", "complete": False, "reason": "affected_by_changed_paths",
-        "checks": ["dotfiles.adapter", "dotfiles.portable"],
+        "checks": ["dotfiles.adapter", "dotfiles.dagger_ci", "dotfiles.portable"],
     }
 
 
@@ -177,8 +183,7 @@ def test_described_lanes_follow_the_hosted_linux_matrix(adapter):
     checks = adapter.describe()["checks"]
     assert [check["id"] for check in checks] == FULL
     assert all(check["lane"]["os"] == "linux" for check in checks)
-    assert {check["id"] for check in checks if check["backend"] == "native"} == {
-        "dotfiles.syntax", "dotfiles.instructions", "dotfiles.adapter", "dotfiles.lifecycle", "dotfiles.full"}
+    assert {check["id"] for check in checks if check["backend"] == "native"} == set(FULL) - {"dotfiles.portable"}
     assert _check(adapter, "dotfiles.portable")["lane"]["python"] == "3.14"
     assert _check(adapter, "dotfiles.portable", DAGGER)["lane"]["python"] == "3.14.0"
     assert _check(adapter, "dotfiles.instructions", DAGGER)["lane"]["python"] == "3.14"
@@ -186,20 +191,64 @@ def test_described_lanes_follow_the_hosted_linux_matrix(adapter):
 
 def test_shipped_table_maps_adapter_and_lifecycle_components(adapter):
     table = adapter._ownership()
-    assert [(component["id"], component["owned_path_patterns"], component["check_ids"])
-            for component in table["components"]] == [
-                ("validation-adapter", ADAPTER_PATHS, ["dotfiles.adapter"]),
-                ("lifecycle-helper", LIFECYCLE_PATHS, ["dotfiles.lifecycle"]),
-                ("continuous-validation-runtime",
-                 ["private_dot_config/dotfiles-ai/continuous_validation/**"], ["dotfiles.portable"]),
-                ("dagger-ci-module", [".github/ci/dagger/**", "tests/test_dagger_ci_module.py"], ["dotfiles.full"]),
-            ]
+    by_id = {component["id"]: component for component in table["components"]}
+    assert list(by_id) == [
+        "validation-adapter",
+        "lifecycle-helper",
+        "continuous-validation-runtime",
+        "dagger-ci-module",
+        "docs-governance",
+        "portable-skills",
+        "opencode-control-plane",
+        "codex-control-plane",
+        "integration-coordinator",
+        "workstation-distribution",
+    ]
+    assert set(ADAPTER_PATHS) <= set(by_id["validation-adapter"]["owned_path_patterns"])
+    assert by_id["validation-adapter"]["check_ids"] == ["dotfiles.adapter"]
+    assert set(LIFECYCLE_PATHS) <= set(by_id["lifecycle-helper"]["owned_path_patterns"])
+    assert by_id["lifecycle-helper"]["check_ids"] == ["dotfiles.lifecycle"]
+    assert "private_dot_config/dotfiles-ai/continuous_validation/**" in by_id["continuous-validation-runtime"]["owned_path_patterns"]
+    assert by_id["continuous-validation-runtime"]["check_ids"] == ["dotfiles.portable"]
+    assert {".github/ci/**", "tests/ci_shard.py", "tests/ci_shard_allocation.json",
+            "tests/test_ci_shard.py", "tests/test_dagger_ci_module.py"} <= set(by_id["dagger-ci-module"]["owned_path_patterns"])
+    assert by_id["dagger-ci-module"]["check_ids"] == ["dotfiles.dagger_ci"]
+    assert {"README.md", "docs/**/*.md"} <= set(by_id["docs-governance"]["owned_path_patterns"])
+    assert by_id["docs-governance"]["check_ids"] == ["dotfiles.docs"]
+    assert "dot_agents/**" in by_id["portable-skills"]["owned_path_patterns"]
+    assert by_id["portable-skills"]["check_ids"] == ["dotfiles.skills"]
     assert table["dependencies"] == [
-        {"consumer": "validation-adapter", "dependency": "continuous-validation-runtime"}
+        {"consumer": "validation-adapter", "dependency": "continuous-validation-runtime"},
+        {"consumer": "dagger-ci-module", "dependency": "continuous-validation-runtime"},
     ] and table["broad_check_ids"] == BROAD
     check = _check(adapter, "dotfiles.adapter")
     assert check["class"] == "cheap" and check["configuration"]["test_identity"] == "pytest-junit-v1"
     assert check["configuration"]["argv"][-4:] == ["pytest", *ADAPTER_PATHS[1:], "-q"]
+    # Verify every concrete test target named in every check descriptor exists in the repository.
+    root = SOURCE.parents[1]
+    for item in adapter.describe()["checks"]:
+        argv = item["configuration"].get("argv") or []
+        for token in argv:
+            if token.startswith("tests/"):
+                module_path = token.split("::", 1)[0]
+                assert (root / module_path).is_file(), f"{item['id']} references missing test {token}"
+
+
+def test_shipped_ownership_covers_over_95_percent_of_tracked_files(adapter):
+    root = SOURCE.parents[1]
+    if os.environ.get("CI_SNAPSHOT_MANIFEST"):
+        spec = importlib.util.spec_from_file_location("ci_shard_coverage", root / "tests/ci_shard.py")
+        assert spec is not None and spec.loader is not None
+        shard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(shard)
+        tracked = shard.committed_paths(root)
+    else:
+        raw = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], capture_output=True, check=True).stdout
+        tracked = [name.decode() for name in raw.split(b"\0") if name]
+    assert tracked
+    targeted = sum(1 for path in tracked if _select(adapter, "affected", [path])["basis"] == "affected")
+    ratio = targeted / len(tracked)
+    assert ratio > 0.95, f"Targeted affected ownership coverage {ratio:.2%} ({targeted}/{len(tracked)}) must exceed 95%"
 
 
 def test_repository_keeps_no_second_ownership_table(adapter):
@@ -234,15 +283,27 @@ def test_repository_keeps_no_second_ownership_table(adapter):
     (".github/continuous_validation.py", "affected", ["dotfiles.adapter"]),
     ("tests/test_dotfiles_validation_adapter.py", "affected", ["dotfiles.adapter"]),
     ("private_dot_config/dotfiles-ai/continuous_validation/runner.py", "affected",
-     ["dotfiles.adapter", "dotfiles.portable"]),
-    (".github/ci/dagger/src/dotfiles_ci/main.py", "affected", ["dotfiles.full"]),
-    ("tests/test_dagger_ci_module.py", "affected", ["dotfiles.full"]),
-    ("dot_agents/skills/dbsctr/SKILL.md", "broad", BROAD),
+     ["dotfiles.adapter", "dotfiles.dagger_ci", "dotfiles.portable"]),
+    (".github/ci/dagger/src/dotfiles_ci/main.py", "affected", ["dotfiles.dagger_ci"]),
+    ("tests/test_dagger_ci_module.py", "affected", ["dotfiles.dagger_ci"]),
+    ("tests/ci_shard_allocation.json", "affected", ["dotfiles.dagger_ci"]),
+    ("README.md", "affected", ["dotfiles.docs"]),
+    ("docs/UPDATES.md", "affected", ["dotfiles.docs"]),
+    ("docs/specs/continuous_validation/README.md", "affected", ["dotfiles.docs"]),
+    ("docs/specs/dbsctr_v3_lifecycle/features/harness-history-source.schemas.json", "affected", ["dotfiles.lifecycle"]),
+    ("dot_agents/skills/dbsctr/SKILL.md", "affected", ["dotfiles.skills"]),
+    ("private_dot_config/opencode/AGENTS.md", "affected", ["dotfiles.opencode"]),
+    ("private_dot_config/dotfiles-ai/codex-managed/README.md", "affected", ["dotfiles.codex"]),
+    ("private_dot_config/dotfiles-ai/integration_coordinator/cli.py", "affected", ["dotfiles.coordinator"]),
+    ("dot_bashrc", "affected", ["dotfiles.distribution"]),
     (".github/workflows/test.yml", "broad", BROAD),
     (".github/actions/integration-coordinator/action.yml", "broad", BROAD),
     ("uv.lock", "broad", BROAD),
     ("pyproject.toml", "broad", BROAD),
+    (".chezmoidata.toml", "broad", BROAD),
+    (".chezmoiignore", "broad", BROAD),
     ("tests/ci_shard.py", "broad", BROAD),
+    ("unowned.py", "broad", BROAD),
 ])
 def test_selection_follows_changed_paths_through_the_ownership_table(adapter, path, basis, checks):
     for trigger in ("edit", "affected"):
@@ -279,7 +340,7 @@ def test_commit_trigger_selects_the_affected_ownership(adapter):
 
 
 def test_changes_request_cheap_checks_and_keep_full_validation_pending(adapter):
-    value = _select(adapter, "edit", ["dot_agents/skills/dbsctr/SKILL.md"])
+    value = _select(adapter, "edit", ["unowned.py"])
     assert {"dotfiles.syntax", "dotfiles.instructions", "dotfiles.full"} <= set(value["checks"])
     assert value["complete"] is False and value["basis"] == "broad"
 
@@ -403,7 +464,7 @@ def test_unreachable_engine_result_is_returned_once_without_a_native_substitutio
     monkeypatch.setattr(adapter, "_native", lambda *args: pytest.fail("native substitution"))
     # A synthetic unmapped change selects the Dagger check alongside the native ones.
     monkeypatch.setattr(adapter, "_snapshot", lambda request: root)
-    monkeypatch.setattr(adapter, "_changed", lambda root, base: ["dot_agents/skills/dbsctr/SKILL.md"])
+    monkeypatch.setattr(adapter, "_changed", lambda root, base: ["unowned.py"])
     result = adapter.execute({"schema_version": 1, "snapshot": str(root), "base": base, "trigger": "affected",
                               "check": _check(adapter, "dotfiles.portable", DAGGER), "config": DAGGER,
                               "log_path": str(root.parent / "portable.log")})
@@ -449,7 +510,7 @@ def test_syntax_checks_concrete_python_and_leaves_templates_to_rendering_authori
 def test_native_signal_preserves_crash_diagnostic_in_protocol_exit_range(adapter, tmp_path, monkeypatch):
     monkeypatch.setattr(adapter.platform, "system", lambda: "Linux")
     monkeypatch.setattr(adapter, "_snapshot", lambda request: tmp_path)
-    monkeypatch.setattr(adapter, "_changed", lambda root, base: ["dot_agents/skills/dbsctr/SKILL.md"])
+    monkeypatch.setattr(adapter, "_changed", lambda root, base: ["unowned.py"])
     monkeypatch.setattr(adapter.shutil, "which", lambda name: "/prepared/" + name)
     monkeypatch.setattr(adapter, "_run", lambda *args: (-9, None))
     check = _check(adapter, "dotfiles.instructions")
