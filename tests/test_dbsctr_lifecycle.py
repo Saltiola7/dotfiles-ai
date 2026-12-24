@@ -888,7 +888,7 @@ def test_ci_and_specs_cover_lifecycle_sources():
     assert "fail-fast: false" in workflow
     assert "timeout-minutes: 150" in workflow
     assert "contents: read" in workflow
-    assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in workflow
+    assert "cancel-in-progress: false" in workflow and "cancel-in-progress: true" not in workflow
     assert "name: test (${{ matrix.python-version }})" in workflow
 
     spec = text("docs/specs/dbsctr_v3_lifecycle/README.md")

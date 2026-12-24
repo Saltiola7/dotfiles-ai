@@ -9,6 +9,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("dotfiles_validation_adapter", ROOT / ".github/continuous_validation.py")
+assert spec is not None and spec.loader is not None
 adapter = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(adapter)
 
@@ -27,8 +28,11 @@ def test_manifest_explicitly_classifies_pytest_and_non_test_checks():
     checks = adapter.describe()["checks"]
     assert {c["id"]: c["configuration"]["test_identity"] for c in checks} == {
         "dotfiles.syntax": "not_applicable", "dotfiles.instructions": "pytest-junit-v1",
-        "dotfiles.adapter": "pytest-junit-v1", "dotfiles.full": "pytest-junit-v1",
-        "dotfiles.lifecycle": "pytest-junit-v1",
+        "dotfiles.adapter": "pytest-junit-v1", "dotfiles.lifecycle": "pytest-junit-v1",
+        "dotfiles.docs": "pytest-junit-v1", "dotfiles.skills": "pytest-junit-v1",
+        "dotfiles.dagger_ci": "pytest-junit-v1", "dotfiles.opencode": "pytest-junit-v1",
+        "dotfiles.codex": "pytest-junit-v1", "dotfiles.coordinator": "pytest-junit-v1",
+        "dotfiles.distribution": "pytest-junit-v1", "dotfiles.full": "pytest-junit-v1",
         "dotfiles.portable": "pytest-junit-v1"}
 
 

@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "id": "ci-cutover-verifier",
+  "title": "Dagger CI privilege-hardening boundary, thin-wrapper verifier and instant cold-hosted rollback logic",
+  "state": "ready",
+  "coordinator_repository": "Saltiola7/dotfiles-ai",
+  "contexts": [
+    {
+      "id": "dbsctr_v3_lifecycle",
+      "repository": "Saltiola7/dotfiles-ai",
+      "status": "ready",
+      "depends_on": []
+    }
+  ],
+  "statements": [
+    {
+      "id": "INT-001",
+      "kind": "requirement",
+      "text": "Establish the privileged-execution hardening contract (satisfying dagger-ci-cutover INT-009): restrict local privileged Dagger evidence strictly to verified owner actors, isolate status/merge credentials under separate OS identities outside test containers, and route fork or non-owner actors exclusively to hosted execution.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/ci-cutover-verifier/README.md",
+        "docs/specs/dbsctr_v3_lifecycle/features/dagger-ci-privilege-and-verifier.md"
+      ]
+    },
+    {
+      "id": "INT-002",
+      "kind": "requirement",
+      "text": "Implement a pure standard-library verifier and rollback selector (dagger_ci_verifier.py) for the required test (3.14) thin-wrapper gate and integration coordinator consumption, supporting CI_DAGGER_CUTOVER_DISABLED=true instant cold-hosted fallback without branch-protection edits.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/ci-cutover-verifier/README.md",
+        "docs/specs/dbsctr_v3_lifecycle/features/dagger-ci-privilege-and-verifier.md"
+      ]
+    },
+    {
+      "id": "INT-003",
+      "kind": "decision",
+      "text": "Keep file ownership strictly disjoint (dagger_ci_verifier.py, test_dagger_ci_verifier.py, changelog.d/CI-CUTOVER-VERIFIER-001.md) so Wave 1 prepares Wave 3 status consumption and Wave 4 cutover in parallel with Dagger CI parity.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/ci-cutover-verifier/README.md",
+        "docs/specs/dbsctr_v3_lifecycle/features/dagger-ci-privilege-and-verifier.md"
+      ]
+    }
+  ],
+  "slices": [
+    {
+      "id": "ci-cutover-verifier",
+      "context": "dbsctr_v3_lifecycle",
+      "state": "ready",
+      "execution_owner": "build",
+      "requirements": ["INT-001", "INT-002", "INT-003"],
+      "depends_on": [],
+      "release_group": "verifier",
+      "artifacts": [
+        "docs/initiatives/ci-cutover-verifier/README.md",
+        "docs/initiatives/ci-cutover-verifier/PLAN.json",
+        "docs/specs/dbsctr_v3_lifecycle/features/dagger-ci-privilege-and-verifier.md",
+        "docs/specs/dbsctr_v3_lifecycle/PROFILE.md"
+      ]
+    }
+  ],
+  "release_groups": [
+    {
+      "id": "verifier",
+      "state": "ready",
+      "members": ["ci-cutover-verifier"]
+    }
+  ]
+}

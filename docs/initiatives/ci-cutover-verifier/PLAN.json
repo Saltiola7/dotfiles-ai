@@ -1,0 +1,25 @@
+{
+  "profile": "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {
+      "applicability": "not_applicable",
+      "reason": "Delivers repository-internal stdlib verifier logic and privilege-hardening contracts without a separately versioned artifact."
+    },
+    "deploy": {
+      "applicability": "not_applicable",
+      "reason": "Does not switch test.yml or branch protection yet; live cutover activation remains gated on Wave 4 operator approval."
+    },
+    "operate": {
+      "applicability": "not_applicable",
+      "reason": "Pure deterministic verifier evaluated against synthetic and fixture candidate envelopes with no resident service."
+    },
+    "maintain_retire": {"applicability": "required"}
+  }
+}

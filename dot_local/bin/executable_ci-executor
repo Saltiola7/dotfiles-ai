@@ -396,21 +396,32 @@ def storage_facts(target: Path) -> dict[str, Any]:
 
     disk = None
     partition = None
+    volume = None
     for candidate_disk in tree:
         if not isinstance(candidate_disk, dict) or candidate_disk.get("type") != "disk":
             continue
         for child in candidate_disk.get("children") or []:
-            if (isinstance(child, dict) and child.get("type") == "part"
-                    and child.get("path") == source_dev and child.get("pkname") == candidate_disk.get("name")):
-                disk, partition = candidate_disk, child
+            if not (isinstance(child, dict) and child.get("type") == "part"
+                    and child.get("pkname") == candidate_disk.get("name")):
+                continue
+            if child.get("path") == source_dev:
+                disk, partition, volume = candidate_disk, child, child
+                break
+            for grand in child.get("children") or []:
+                if (isinstance(grand, dict) and grand.get("type") == "crypt"
+                        and grand.get("path") == source_dev and grand.get("pkname") == child.get("name")):
+                    disk, partition, volume = candidate_disk, child, grand
+                    break
+            if partition is not None:
                 break
         if partition is not None:
             break
-    if disk is None or partition is None:
+    if disk is None or partition is None or volume is None:
         return {"ok": False, "note": "layout_unrecognized", "source": source_dev, "free_bytes": free, "fs_size": fs_total_live}
 
-    fstype = str(partition.get("fstype") or mount_fstype).lower()
-    fs_uuid = partition.get("uuid") if isinstance(partition.get("uuid"), str) and partition.get("uuid") else None
+    encrypted = volume is not partition
+    fstype = str(volume.get("fstype") or mount_fstype).lower()
+    fs_uuid = volume.get("uuid") if isinstance(volume.get("uuid"), str) and volume.get("uuid") else None
     part_uuid = partition.get("partuuid") if isinstance(partition.get("partuuid"), str) and partition.get("partuuid") else None
     if fstype == "btrfs" and fs_uuid:
         same_uuid = [dev for dev in _all_block_devices(tree) if dev.get("uuid") == fs_uuid]
@@ -418,7 +429,8 @@ def storage_facts(target: Path) -> dict[str, Any]:
             return {"ok": False, "note": "layout_unrecognized", "source": source_dev, "free_bytes": free, "fs_size": fs_total_live}
 
     disk_size = _pos_int(disk.get("size"))
-    part_size = _pos_int(partition.get("size"))
+    raw_part_size = _pos_int(partition.get("size"))
+    part_size = _pos_int(volume.get("size")) if encrypted else raw_part_size
     part_start = _nonneg_int(partition.get("start"))
     log_sec = _pos_int(partition.get("log-sec") or disk.get("log-sec") or 512)
     part_num = _pos_int(partition.get("partn"))
@@ -426,14 +438,16 @@ def storage_facts(target: Path) -> dict[str, Any]:
         match = re.search(r"([0-9]+)$", str(partition.get("name") or ""))
         part_num = int(match[1]) if match and int(match[1]) > 0 else None
     disk_path = disk.get("path")
-    part_path = partition.get("path")
-    if (disk_size is None or part_size is None or part_start is None or log_sec is None or part_num is None
+    part_path = volume.get("path")
+    if (disk_size is None or raw_part_size is None or part_size is None or part_start is None
+            or log_sec is None or part_num is None
             or not isinstance(disk_path, str) or not disk_path.startswith("/dev/")
             or not isinstance(part_path, str) or not part_path.startswith("/dev/")):
         return {"ok": False, "note": "layout_unrecognized", "source": source_dev, "free_bytes": free, "fs_size": fs_total_live}
 
-    part_start_bytes = part_start * log_sec
-    part_end_bytes = part_start_bytes + part_size
+    # Linux sysfs/lsblk START is always expressed in 512-byte sectors, even on 4K-sector NVMe.
+    part_start_bytes = part_start * 512
+    part_end_bytes = part_start_bytes + raw_part_size
     if part_end_bytes > disk_size:
         return {"ok": False, "note": "layout_unrecognized", "source": source_dev, "free_bytes": free, "fs_size": fs_total_live}
 
@@ -444,11 +458,10 @@ def storage_facts(target: Path) -> dict[str, Any]:
             continue
         s_start = _nonneg_int(sibling.get("start"))
         s_size = _pos_int(sibling.get("size"))
-        s_sec = _pos_int(sibling.get("log-sec") or log_sec)
-        if s_start is None or s_size is None or s_sec is None:
+        if s_start is None or s_size is None:
             is_last = False
             break
-        if (s_start * s_sec) + s_size > part_start_bytes:
+        if (s_start * 512) + s_size > part_start_bytes:
             is_last = False
             break
 
@@ -457,7 +470,7 @@ def storage_facts(target: Path) -> dict[str, Any]:
     usable_end = max(0, disk_size - pt_reserve)
     trailing_bytes = max(0, usable_end - part_end_bytes) if is_last else 0
 
-    fssize_blk = _pos_int(partition.get("fssize"))
+    fssize_blk = _pos_int(volume.get("fssize"))
     fs_size = fs_total_live if fs_total_live is not None else fssize_blk
     if fs_size is None:
         fs_reaches_partition = False
@@ -470,6 +483,7 @@ def storage_facts(target: Path) -> dict[str, Any]:
 
     return {
         "ok": True,
+        "encrypted": encrypted,
         "disk_path": disk_path,
         "part_path": part_path,
         "part_num": part_num,
@@ -526,22 +540,27 @@ def evaluate_initial_disk(facts: dict[str, Any], *, receipt_unknown: bool = Fals
         step["note"] = "grow_the_virtual_disk_first"
         step["grow_bytes"] = MIN_EXPANDED_DISK_BYTES - facts["disk_size"]
         return step
-    if not facts["is_last"]:
-        step["note"] = "partition_not_last"
-        return step
-    if facts["trailing_bytes"] > PARTITION_ALIGN_TOLERANCE:
-        step["note"] = "extend_partition_and_filesystem"
-        step["trailing_bytes"] = facts["trailing_bytes"]
-        step["commands"] = [
-            f"sudo parted --script {shlex.quote(facts['disk_path'])} resizepart {facts['part_num']} 100%",
-            f"sudo partx --update {shlex.quote(facts['disk_path'])}",
-            _fs_resize_command(facts),
-        ]
-        return step
-    if not facts["fs_reaches_partition"]:
-        step["note"] = "extend_filesystem_only"
-        step["commands"] = [_fs_resize_command(facts)]
-        return step
+    if facts.get("encrypted"):
+        if facts["part_size"] < MIN_EXPANDED_DISK_BYTES or not facts["fs_reaches_partition"]:
+            step["note"] = "grow_encrypted_volume_first"
+            return step
+    else:
+        if not facts["is_last"]:
+            step["note"] = "partition_not_last"
+            return step
+        if facts["trailing_bytes"] > PARTITION_ALIGN_TOLERANCE:
+            step["note"] = "extend_partition_and_filesystem"
+            step["trailing_bytes"] = facts["trailing_bytes"]
+            step["commands"] = [
+                f"sudo parted --script {shlex.quote(facts['disk_path'])} resizepart {facts['part_num']} 100%",
+                f"sudo partx --update {shlex.quote(facts['disk_path'])}",
+                _fs_resize_command(facts),
+            ]
+            return step
+        if not facts["fs_reaches_partition"]:
+            step["note"] = "extend_filesystem_only"
+            step["commands"] = [_fs_resize_command(facts)]
+            return step
     free = facts.get("free_bytes")
     if free is None:
         step["note"] = "layout_unavailable"

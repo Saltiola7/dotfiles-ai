@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Coroutine
 import hashlib
 import json
+from typing import Any, TypeVar
 
 from dagger import Container, Directory, ReturnType, check, dag, function, object_type
+
+_T = TypeVar("_T")
 
 from .toolchain import (
     INIT_ARGS,
@@ -16,7 +21,7 @@ from .toolchain import (
     PREPARE,
     PRIVILEGED_CHECKS,
     PRIVILEGED_PARTITIONS,
-    QUALIFIED_PLATFORM,
+    QUALIFIED_PLATFORMS,
     RESULTS,
     SCRATCH,
     SNAPSHOT,
@@ -32,11 +37,13 @@ from .toolchain import (
     as_lane_user,
     base_environment,
     contract_command,
+    dependency_audit_command,
     dependency_check,
     dependency_command,
     lane_environment,
     lane_user_check,
     partition_command,
+    rhel_smoke_command,
     toolchain_script,
 )
 
@@ -57,8 +64,8 @@ async def _stage() -> dict:
     against every file inside the check's container.
     """
     platform = str(await dag.default_platform())
-    if platform != QUALIFIED_PLATFORM:
-        raise ValueError(f"this module is qualified only for {QUALIFIED_PLATFORM}, not {platform}")
+    if platform not in QUALIFIED_PLATFORMS:
+        raise ValueError(f"this module is qualified only for {', '.join(QUALIFIED_PLATFORMS)}, not {platform}")
     source = dag.current_module().source()
     raw = await source.file("snapshot/snapshot.json").contents()
     run = json.loads(await source.file("snapshot/run.json").contents())
@@ -200,13 +207,69 @@ async def _contracts(stage: dict) -> None:
     await _require("contracts", exit_code, stdout, stderr)
 
 
-async def _aggregate(stage: dict) -> None:
-    receipts = []
-    for shard in range(PARTITIONS):
-        receipts.append((await _partition(shard, stage)).directory(f"{RESULTS}/{artifact_name(shard)}"))
+async def _dependency_audit(stage: dict) -> None:
+    identity = stage["identity"]
+    _, exit_code, stdout, stderr = await _lane(
+        stage["container"], dependency_audit_command(), lane_environment(identity["snapshot_sha256"]),
+        scratch=_scratch(stage["platform"], "dependency-audit"),
+        sweep_key=f"{identity['run_id']}-{identity['attempt']}",
+    )
+    await _require("dependency-audit", exit_code, stdout, stderr)
+
+
+async def _rhel_smoke(stage: dict) -> None:
+    if stage["platform"] != "linux/amd64":
+        raise ValueError(f"rhel-smoke requires linux/amd64, not {stage['platform']}")
+    identity = stage["identity"]
     container = stage["container"]
-    for shard, receipt in enumerate(receipts):
-        container = container.with_mounted_directory(f"{RESULTS}/{artifact_name(shard)}", receipt)
+    for name, value in lane_environment(identity["snapshot_sha256"]).items():
+        container = container.with_env_variable(name, value)
+    container = container.with_mounted_cache(SCRATCH, dag.cache_volume(_scratch(stage["platform"], "rhel-smoke")))
+    container, swept = await _exec(container, [*PREPARE, "sweep", f"{identity['run_id']}-{identity['attempt']}"])
+    if swept:
+        raise CheckFailed(f"the preparation before the lane exited {swept}")
+    lane, exit_code = await _exec(container.with_workdir(SOURCE), rhel_smoke_command())
+    stdout, stderr = await lane.stdout(), await lane.stderr()
+    lane, swept = await _exec(lane, SWEEP)
+    if swept and not exit_code:
+        raise CheckFailed(f"the scratch sweep after the lane exited {swept}")
+    await _require("rhel-smoke", exit_code, stdout, stderr)
+
+
+async def _gather_checked(*coroutines: Coroutine[Any, Any, _T]) -> list[_T]:
+    """Run independent lanes concurrently; cancel pending siblings cleanly on first failure."""
+    tasks = [asyncio.create_task(coro) for coro in coroutines]
+    try:
+        done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+        first_error = next(
+            (task.exception() for task in tasks
+             if task in done and not task.cancelled() and task.exception() is not None),
+            None,
+        )
+        if first_error is not None:
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            raise first_error
+        return [task.result() for task in tasks]
+    except BaseException:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+
+
+async def _aggregate(stage: dict) -> None:
+    # Each partition has its own scratch CacheVolume (dotfiles-ci-scratch-<platform>-shard-<n>),
+    # so running all eight partitions concurrently shares no mutable scratch state.
+    containers = await _gather_checked(*(_partition(shard, stage) for shard in range(PARTITIONS)))
+    container = stage["container"]
+    for shard, part in enumerate(containers):
+        container = container.with_mounted_directory(
+            f"{RESULTS}/{artifact_name(shard)}", part.directory(f"{RESULTS}/{artifact_name(shard)}"),
+        )
     identity = stage["identity"]
     _, exit_code, stdout, stderr = await _lane(
         container,
@@ -228,6 +291,18 @@ class DotfilesCi:
     async def contracts(self) -> None:
         """Publication and instruction contracts on the committed tree."""
         await _contracts(await _stage())
+
+    @check
+    @function(name="dependency-audit")
+    async def dependency_audit(self) -> None:
+        """Dependency-lane unit tests and duplicate-pin audit on the committed tree."""
+        await _dependency_audit(await _stage())
+
+    @check
+    @function(name="rhel-smoke")
+    async def rhel_smoke(self) -> None:
+        """UBI 10 RHEL remote-user installer, drop-in and update smoke on linux/amd64."""
+        await _rhel_smoke(await _stage())
 
     @check
     @function(name="shard-0")
@@ -253,6 +328,30 @@ class DotfilesCi:
         """Partition 3 of the full suite on the committed tree."""
         await _partition(3, await _stage())
 
+    @check
+    @function(name="shard-4")
+    async def shard_4(self) -> None:
+        """Partition 4 of the full suite on the committed tree."""
+        await _partition(4, await _stage())
+
+    @check
+    @function(name="shard-5")
+    async def shard_5(self) -> None:
+        """Partition 5 of the full suite on the committed tree."""
+        await _partition(5, await _stage())
+
+    @check
+    @function(name="shard-6")
+    async def shard_6(self) -> None:
+        """Partition 6 of the full suite on the committed tree."""
+        await _partition(6, await _stage())
+
+    @check
+    @function(name="shard-7")
+    async def shard_7(self) -> None:
+        """Partition 7 of the full suite on the committed tree."""
+        await _partition(7, await _stage())
+
     @function
     async def partition(self, shard: int) -> Directory:
         """One partition's evidence (manifest.json and junit.xml); fails like the check."""
@@ -264,7 +363,7 @@ class DotfilesCi:
     @check
     @function
     async def aggregate(self) -> None:
-        """The four partition receipts cover the whole collection exactly once."""
+        """The eight partition receipts cover the whole collection exactly once."""
         await _aggregate(await _stage())
 
     @check
@@ -272,5 +371,9 @@ class DotfilesCi:
     async def full(self) -> None:
         """Every check, for the nightly run."""
         stage = await _stage()
-        await _contracts(stage)
-        await _aggregate(stage)
+        # contracts, dependency-audit and shard-0..7 each use a disjoint scratch CacheVolume.
+        await _gather_checked(
+            _contracts(stage),
+            _dependency_audit(stage),
+            _aggregate(stage),
+        )
