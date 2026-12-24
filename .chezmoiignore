@@ -25,7 +25,7 @@ history-projection-refresh-systemd.sh
 {{ end }}
 # Retired from source. An installed copy stays until the rollout removes it.
 .config/opencode/agents/discovery-coordinator.md
-{{ if not (and $workstation (not .dotfiles_ai.remote_user_environment.enabled)) }}
+{{ if not (and $linux (ternary (eq .chezmoi.arch "amd64") .dotfiles_ai.linux_workstation.enabled .dotfiles_ai.remote_user_environment.enabled)) }}
 install-herdr-session-parker.sh
 {{ end }}
 {{ $guestDVC := and $workstation (eq .chezmoi.arch "arm64") (not .dotfiles_ai.remote_user_environment.enabled) (not .dotfiles_ai.headless_server.enabled) (eq .dotfiles_ai.try_omarchy.managed_dvc true) }}

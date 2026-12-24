@@ -522,6 +522,8 @@ keeps a marker with the conversation title and session ID. Press `Ctrl+B`,
 then `u` in the marker to resume. The workstation installs the pinned
 [Session Parker plugin](https://github.com/Saltiola7/dotfiles/tree/c939547bd05fe6518e22dc009ed63d27863dfce4/herdr-plugins/session-parker)
 and Herdr's OpenCode integration; existing local plugin links and bookmarks are preserved.
+The [RHEL target](#rhel-target) uses the same shortcuts and plugin pin with
+stock Herdr.
 
 On Omarchy (including Try Omarchy), the workstation profile also ensures that
 `openai-codex-desktop`, the ChatGPT desktop app with Codex, is installed.

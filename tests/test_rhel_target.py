@@ -528,6 +528,42 @@ def test_service_script_never_starts_beside_a_foreign_server(tmp_path):
     assert "--user start herdr.service" not in calls.read_text().splitlines()
 
 
+def test_session_parker_waits_for_cutover_and_then_installs_on_reapply(tmp_path):
+    bin_dir, _ = stub_bin(tmp_path, retired_enabled=True)
+    home = tmp_path / "home"
+    home.mkdir()
+    script = render(rhel_data(), "execute-template", template=(
+        ROOT / "run_after_install-herdr-session-parker.sh.tmpl").read_text()).stdout
+    subprocess.run(["bash", "-n"], input=script, text=True, check=True)
+    env = {"HOME": str(home), "PATH": f"{bin_dir}:/usr/bin:/bin"}
+
+    def apply():
+        return subprocess.run(["bash"], input=script, text=True, capture_output=True, env=env)
+
+    result = apply()
+    assert result.returncode == 0 and "dotfiles-ai-herdr-cutover" in result.stderr
+    systemctl = bin_dir / "systemctl"
+    systemctl.write_text("#!/bin/sh\nexit 1\n")
+    result = apply()
+    assert result.returncode != 0 and "managed stock Herdr" in result.stderr
+
+    herdr = home / ".local/bin/herdr"
+    herdr.parent.mkdir(parents=True)
+    expected = "Saltiola7/dotfiles/herdr-plugins/session-parker --ref c939547bd05fe6518e22dc009ed63d27863dfce4 --yes"
+    herdr.write_text(
+        '#!/bin/bash\n[[ "$HERDR_CONFIG_PATH" == "$HOME/.config/herdr/config.toml" ]] || exit 1\n'
+        'case "$*" in\n'
+        '  --version) echo "herdr 0.9.5" ;;\n'
+        '  "plugin list --plugin herdr-session-parker --json") echo \'{"result":{"plugins":[]}}\' ;;\n'
+        f'  "plugin install {expected}") touch "$HOME/installed-parker" ;;\n'
+        '  *) exit 1 ;;\nesac\n'
+    )
+    herdr.chmod(0o755)
+    result = apply()
+    assert result.returncode == 0, result.stderr
+    assert (home / "installed-parker").exists()
+
+
 def test_cutover_rollback_and_retire_refuse_unsafe_states(tmp_path):
     script = render(rhel_data(), "execute-template",
                     template=(ROOT / "dot_local/bin/executable_dotfiles-ai-herdr-cutover.tmpl").read_text()).stdout
