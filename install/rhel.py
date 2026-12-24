@@ -26,12 +26,12 @@ import tomllib
 import urllib.request
 
 PUBLIC_SOURCE = "https://github.com/Saltiola7/dotfiles-ai.git"
-CHEZMOI_VERSION = "2.69.4"
+CHEZMOI_VERSION = "2.75.0"
 CHEZMOI_URL = (
-    "https://github.com/twpayne/chezmoi/releases/download/v2.69.4/"
-    "chezmoi_2.69.4_linux_amd64.tar.gz"
+    "https://github.com/twpayne/chezmoi/releases/download/v2.75.0/"
+    "chezmoi_2.75.0_linux_amd64.tar.gz"
 )
-CHEZMOI_SHA256 = "5054cf09cb2993725f525c8bb6ec3ff8625489ecfc061e019c17e737e7c7057b"
+CHEZMOI_SHA256 = "b98d9f3b398399417924a8f999b36a3bad6f970d0758897f7299abf437e18f84"
 BWRAP = Path("/usr/bin/bwrap")
 
 # Optional features (INT-097, INT-108): setup name -> chezmoi data table.

@@ -128,7 +128,7 @@ hub_port = 25464
 ```
 
 Desktop uses Homebrew's `cline-app` cask on macOS. New CLI installations use
-`npm install --global cline@3.0.73`; npm must already be available. Installation
+`npm install --global cline@3.0.77`; npm must already be available. Installation
 hooks preserve existing versions. Shared Vertex settings require CLI 3 or later;
 review an explicit npm update for an older installation before using them.
 Other providers and settings are preserved, with private preimages retained.
@@ -309,7 +309,7 @@ machine by following [`docs/RHEL_INSTALL.md`](docs/RHEL_INSTALL.md); the
 is normative. No step uses `sudo` or asks for a credential.
 
 - **Install:** `install/rhel.py` checks host prerequisites, places SHA-256-verified
-  chezmoi 2.69.4 in `~/.local/bin`, clones this source tracking `main`, writes
+  chezmoi 2.75.0 in `~/.local/bin`, clones this source tracking `main`, writes
   `~/.config/dotfiles-ai/chezmoi.toml` if missing, and applies.
 - **Update and roll back:** `dotfiles-ai-update` follows `main`;
   `dotfiles-ai-update --rollback <full sha>` applies an earlier commit.
@@ -395,7 +395,7 @@ Opt into the missing-only CLI installer in the private machine TOML:
 enabled = true
 ```
 
-It verifies official JFrog CLI 2.129.0
+It verifies official JFrog CLI 2.139.0
 assets, preserves any compatible existing CLI owner and never logs in or writes
 platform/client configuration. Existing CLI versions below 2.106.0 remain intact
 and are reported as an unmet prerequisite. See the

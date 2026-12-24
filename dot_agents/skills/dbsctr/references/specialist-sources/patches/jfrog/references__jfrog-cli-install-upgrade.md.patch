@@ -13,7 +13,7 @@
 -`jf api` is an unknown command and the login flow stops. Web login itself needs
 -**2.86.0** or later. Check with `jf --version`; upgrade below that floor.
 +For this distribution, use its optional default-off missing-only CLI installer
-+when explicitly selected. It pins official 2.129.0 platform assets and hashes,
++when explicitly selected. It pins official 2.139.0 platform assets and hashes,
 +qualifies in a private isolated CLI home and preserves existing installations.
 +For another environment, first identify its actual installer and supported update
 +workflow. An existing Homebrew/Mise/package-managed CLI stays with that owner.

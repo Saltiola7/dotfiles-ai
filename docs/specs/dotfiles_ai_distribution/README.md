@@ -304,7 +304,7 @@ authority.
   `run_onchange_after_install-cline-desktop.sh.tmpl` Homebrew hook.
 - `[data.dotfiles_ai.cline_cli] enabled = false` selects the macOS/Linux
   `run_onchange_after_install-cline-cli.sh.tmpl` npm hook. New installations use
-  `cline@3.0.73`; an existing CLI is not silently upgraded or downgraded.
+  `cline@3.0.77`; an existing CLI is not silently upgraded or downgraded.
 - `[data.dotfiles_ai.cline_vertex] enabled = false` opts into shared Vertex
   settings and process-local launchers when at least one Cline tool is enabled.
   `model = "claude-sonnet-5-5@default"` selects Sonnet; `hub_port = 25464` selects
@@ -1798,7 +1798,7 @@ and live guest qualification remain separate.
   this is pending implementation, not a claim about the current executable.
 - `remote-user-bootstrap bootstrap REVISION` accepts one full public commit,
   rejects user-home symlink or ownership escapes, verifies or clones the fixed
-  public source, installs checksum-pinned chezmoi `2.69.4` under the invoking
+  public source, installs checksum-pinned chezmoi `2.75.0` under the invoking
   user's home, creates only the mode-`0600` non-secret remote config, and invokes
   the existing foundation apply at that exact revision.
 - `remote-user-foundation refresh-auth` verifies the recorded source revision,
