@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: dependency-lane-audit-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   report:
     name: Report duplicate full-suite dependency pins
