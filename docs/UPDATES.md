@@ -211,7 +211,7 @@ only when it is missing; keep it private. It records these non-secret settings:
 | TOML key | Type / value | Ownership |
 |---|---|---|
 | `sourceDir` | absolute path to the source clone, tracking `main` | Installer |
-| `persistentState` | absolute user-owned chezmoi state file | Installer |
+| `persistentState` | absolute user-owned chezmoi state file | Installer. Preview checks must isolate `--persistent-state` and create no state database outside the reviewed selection; the `linux-rollout-source` guard enforces the precondition. |
 | `data.dotfiles_ai.remote_user_environment.enabled` | boolean `true` | RHEL target selection |
 | `data.dotfiles_ai.workspaces.schema_version` | integer `1` | Existing Worktrunk policy |
 | `data.dotfiles_ai.workspaces.root` | absolute `HOME/.local/state/worktrees` | Policy retains `<repo>-<path-hash>/<branch>` |
@@ -233,6 +233,9 @@ edit its `enabled` key and run `dotfiles-ai-update`.
 `remote-user-foundation` (`apply`, `retry`, `rollback`, `status`, `refresh-auth`,
 `supported-flags`) are retired on this target; `dotfiles-ai-update` follows `main`
 and `dotfiles-ai-update --rollback <full sha>` applies an earlier commit.
+The `linux-rollout-source` slice adds explicit scoped preview/apply/rollback
+over a reviewed target set and pin without changing the plain update or
+rollback modes; plain updates still follow `main`.
 Keys this target no longer reads (`herdr.runtime`, the `herdr_core` table) are
 reported as ignored and left in place.
 

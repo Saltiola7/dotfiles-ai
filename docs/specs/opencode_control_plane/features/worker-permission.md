@@ -27,7 +27,8 @@ decisions. No custom permission key, new credential or listener is introduced.
 | Plan | A compound command chains an allowed lookup with a denied command | Each part is evaluated, and the denied part refuses the command. |
 | General | Any `dbsctrctl` call runs | Denied. No rule names the relay. |
 | A Build-family agent, supervised, a saved allow covers a dispatch command | The dispatch command runs | Refused. The message names the saved permission and the native command that removes it. |
-| A Build-family agent, supervised, saved permissions cannot be read | The dispatch command runs | Refused. This fails closed. |
+| A Build-family agent, supervised, saved permissions cannot be read or the selected project is not explicitly bound | The dispatch command runs | Refused. This fails closed; never fall back to the service default project. |
+| A Build-family agent or helper | The selected project differs from the service default | Use the explicit `--project` selection and exact project-scoped saved-permission read. Preserve existing entries and verify the readback; mismatch holds. |
 | A Build-family agent, YOLO | A dispatch command runs | The helper adds no check. The prompt decides between `once` and `always`. |
 | A draft batch | Every worker is `delivered`, `stopped` or `superseded`, or the grant is inactive or revoked | Every saved allow matching a dispatch command is removed, and each removal is reported. |
 | Initiative Auto | A resume tick reports `complete`, or the grant is inactive or revoked | The same removal and report. |
@@ -44,7 +45,7 @@ decisions. No custom permission key, new credential or listener is introduced.
 | Build-family rules | In `build` and `build-rnd`, and in the `build-gpt` and `build-claude` agent files, after the six allows: `*dbsctrctl*draft-worker-batch*build*`, `*dbsctrctl*initiative-auto*start*`, `*dbsctrctl*initiative-auto*resume*` and `*dbsctrctl*session-relay*send*`, each `ask`. |
 | Plan rules | After `*dbsctrctl *` and the existing allows: `dbsctrctl session-relay search*`, `dbsctrctl session-relay task*` and `dbsctrctl session-relay status*`, each `allow`. Each starts at the command: the runtime takes the last match on the raw text, so an allow with a leading wildcard would pass any command that carries the text. Anchored by `swarm-primary`. Nothing wider. |
 | `dbsctrctl session-relay send --to SESSION --request KEY --purpose NAME [--from SESSION]` | Text on standard input, at most 6 KiB of UTF-8. The request key derives the message ID. A refusal prints its code and detail, never the generic read diagnostic. |
-| Saved permissions | `GET /api/permission/saved` and `DELETE /api/permission/saved/{id}`, added to the service-local transport's allowlist. No other method or path is admitted for them. |
+| Saved permissions | `GET /api/permission/saved?projectID=<exact selected project>` and `DELETE /api/permission/saved/{id}`, added to the service-local transport's allowlist with an explicit project binding. The service default project, bare route, malformed or mismatched project, and any other method or path are refused. Existing entries are preserved unless a matching grant end removes them. |
 | `require_fresh_launch_decision` | Runs in `draft-worker-batch build`, before `initiative-auto start` confirms a grant, and before its resume loop. |
 | `grant_finished`, `status_finished` and `end_launch_decision` | Decide the end of a grant from the controller's own states and the status report, and perform the removal. |
 
@@ -178,7 +179,9 @@ decisions. No custom permission key, new credential or listener is introduced.
 
 **Text Equivalent.** Four Build rules ask and three Plan rules allow. The
 helper refuses a supervised launch while a saved allow matches a dispatch
-command, and removes every matching one when a grant ends, reporting each
-outcome. One send command posts once to one verified session and reads it
-back. Owner: OpenCode control-plane maintainer. Change trigger: a rule, a
-dispatch command, the saved-permission routes or a contract decision.
+command in the explicitly bound selected project, and removes every matching
+one when a grant ends, reporting each outcome. It never substitutes a
+service's different default project for explicit project selection. One send
+command posts once to one verified session and reads it back. Owner: OpenCode
+control-plane maintainer. Change trigger: a rule, a dispatch command, the
+saved-permission routes, project selection or a contract decision.

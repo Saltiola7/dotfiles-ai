@@ -22,7 +22,7 @@ configuration, one shell-backed helper and their tests.
 | `opencode run` | Build, `build-rnd`, `build-gpt` and `build-claude` ask before `opencode run`, after every allow of the same agent. `swarm` refuses it. | Managed template |
 | Legacy profile | `discovery-coordinator` leaves managed source. New selections cannot pick it. An installed copy stays where it is. | Agent source, ignore rules |
 | `/swarm` command | A thin command over the helper. It is the only thing that opens a home. | OpenCode command source |
-| Home helper | Find the home, create it once, start one named launch, reuse it, hold when the recorded coordinator is missing, or hold. Read the binding back before any success. | `dot_local/bin` |
+| Home helper | Find the home, create it once, start one named launch with explicit `--project` selection, reuse it, verify the project ID in readback, hold when the recorded coordinator is missing, or hold. Read the binding back before any success. | `dot_local/bin` |
 
 ## Behavior
 
@@ -42,8 +42,9 @@ configuration, one shell-backed helper and their tests.
 | A `swarm` session | It asks for any other shell command | Asked, as Plan is. |
 | A `swarm` session | It edits a file under `docs/**` | Allowed. Any other edit is refused. |
 | Any Build-family agent | It runs `opencode run`, with any spacing between the two words | Asked. |
-| A host with Herdr and no Swarm home | The operator runs `/swarm` | The home is created without taking focus, with one Coordinator tab and pane. One `swarm` session starts in it. The binding is read back: service identity, operator, role, pane and directory. |
-| A host with a live coordinator | The operator runs `/swarm` | Nothing is created or started. The live coordinator is reused and its binding is read again. |
+| A host with Herdr and no Swarm home | The operator runs `/swarm` with explicit `--project PROJECT` | The home is created without taking focus, with one Coordinator tab and pane. One `swarm` session starts in the selected project. The binding is read back: service identity, operator, role, project ID, pane and directory. |
+| The service default project differs from the selected owner | `/swarm` omits, mismatches or cannot verify `--project` | Refuse or hold before reporting success; never infer the selected project from the service default. |
+| A host with a live coordinator | The operator runs `/swarm` | Nothing is created or started. The live coordinator is reused only when the explicit project binding and directory verify. The binding is read again. |
 | A host whose coordinator session has ended | The operator runs `/swarm` | The helper holds with `coordinator_missing`; it neither starts a replacement nor calls a recovery owner. If that exact session is live again, reuse and binding verification succeed normally. |
 | A launch whose acknowledgement is lost | The operator runs `/swarm` | The launch is found by the name it was given before anything started. No second session starts. |
 | Two opens at once | Both run | One holds with `home_busy`. The other opens once. |
@@ -79,21 +80,23 @@ configuration, one shell-backed helper and their tests.
 - **Legacy profile.** The managed agent file is removed from source and the
   installed path is ignored, so an apply leaves an existing copy in place
   and a fresh host never receives one.
-- **`/swarm` command.** It runs `swarm-home open` once, with the operator's
-  directory argument if there is one, and reports the JSON result. It grants
-  nothing.
-- **Home helper.** `swarm-home open [DIRECTORY]`; the directory defaults to
-  the invoking session's. It talks to Herdr through `HERDR_BIN`. It holds one
-  lock per host, so two opens cannot both start. Its record is written before
-  each step that cannot be taken back and names the host, the home, the tab,
+- **`/swarm` command.** It runs `swarm-home open --project <projectID>`
+  once, with the operator's directory argument if there is one, and reports
+  the JSON result. It grants nothing.
+- **Home helper.** `swarm-home open --project PROJECT [DIRECTORY]`; the
+  project is explicit and the directory defaults to the invoking session's.
+  It talks to Herdr through `HERDR_BIN`. It holds one lock per host, so two
+  opens cannot both start. Its record is written before each step that cannot
+  be taken back and names the host, the home, the selected project, the tab,
   the pane, the directory, the launch name, the session and the service
   identity. Legacy records carrying `state_root` remain readable and that field
-  is ignored. A launch is started under Herdr's native controls with a name no
-  other launch has, and that name is on record first. The binding is read by
-  the relay's own service-local reader. When a recorded home has no live
-  coordinator, the helper returns a held `coordinator_missing` report without
-  creating, starting, sending input or loading a recovery owner. The helper
-  checks its own location before it takes the lock and resolves only the
+  is ignored. The read-back uses the relay's own service-local reader and must
+  match the selected project ID; a service default project never substitutes.
+  A launch is started under Herdr's native controls with a name no other launch
+  has, and that name is on record first. When a recorded home has no live
+  coordinator, the helper returns a held `coordinator_missing` report (exit 3)
+  without creating, starting, sending input or loading a recovery owner. The
+  helper checks its own location before it takes the lock and resolves only the
   existing relay reader as its package companion. Any other failure is held as
   `internal_error`, with the exception's class and message as the detail.
 
@@ -104,8 +107,9 @@ configuration, one shell-backed helper and their tests.
   live, the home holds with `coordinator_missing`. Only a launch carrying this
   home's own name is adopted after a lost acknowledgement.
 - **Binding is verified before success.** Service identity, operator, role,
-  pane and directory are read back. A mismatch is a gap with its reason, not
-  a success.
+  explicit project ID, pane and directory are read back. A mismatch is a gap
+  with its reason, not a success. A missing or unverified project holds; the
+  service default is never accepted as the selected owner.
 - **No side effects without explicit use.** Installation, apply, Herdr
   starting and other commands never open a home.
 - **Nothing is renamed outside this home.** A home the helper did not open is
@@ -163,6 +167,11 @@ configuration, one shell-backed helper and their tests.
   `coordinator_missing` until the exact recorded session is live again; it
   does not start a replacement or call a recovery owner. The operator or
   stock Herdr recovery owns any later restart.
+- **Project selection is explicit.** Both services may resolve a different
+  default project from the selected owner; `--project` must be supplied and
+  verified against the live session before a home is reported opened or
+  reused. Saved permissions remain project-scoped and are not inferred from
+  the service default.
 - **The read-back needs the relay package.** Without it the helper holds
   with `service_reader_unavailable`.
 - **The `opencode run` refusals over-match.** `git commit -m 'opencode run'`
@@ -204,40 +213,42 @@ and `swarm` ask or refuse it.
 ```mermaid
 sequenceDiagram
     accTitle: One run of /swarm
-    accDescr: The operator runs /swarm. The helper takes the host lock and finds the home. An absent home is created and one named launch starts. A live coordinator is reused. A recorded home with no live coordinator holds with coordinator_missing. Every success is read back from the service first. Anything unclear is held.
+    accDescr: The operator runs /swarm with an explicit project selection. The helper takes the host lock and finds the home. An absent home is created and one named launch starts in the selected project. A live coordinator is reused only after project and directory readback. A recorded home with no live coordinator holds with coordinator_missing and exit 3. Every success is read back from the service first. Anything unclear is held.
     actor O as Operator
     participant C as /swarm command
     participant H as swarm-home helper
     participant L as Host lock
     participant D as Herdr
     participant S as OpenCode service
-    O->>C: /swarm
-    C->>H: open
+    O->>C: /swarm --project PROJECT [DIR]
+    C->>H: open --project PROJECT [DIR]
     H->>L: take, or hold with home_busy
     H->>D: find the Swarm home and its Coordinator pane
     alt home absent
         H->>D: create the home without focus
-        H->>H: record the home and a launch name
+        H->>H: record the home, project and a launch name
         H->>D: start one agent of kind opencode with agent swarm
-        D->>S: start session
+        D->>S: start session in selected project
     else coordinator live
-        H->>H: reuse it
+        H->>H: verify project and reuse it
     else session ended and recorded
         H-->>O: held coordinator_missing; record and pane unchanged
-    else label, occupant, identity or service unclear
+    else label, occupant, project, identity or service unclear
         H-->>O: held, with the reason
     end
-    H->>S: read back service, role and directory
+    H->>S: read back service, role, projectID and directory
     H->>D: read back the pane and its process
     H-->>O: one verified coordinator, or held
 ```
 
-**Text Equivalent.** One run of `/swarm` takes the host lock and finds the
-home. An absent home is created without focus and one named launch starts; a
-live coordinator is reused; a recorded home with no live coordinator holds
-with `coordinator_missing` without starting or loading a recovery owner. Every
-success is read back from the service before it is reported. A gap holds and
-reports. At most one session starts per home.
+**Text Equivalent.** One run of `/swarm` takes the host lock, requires an
+explicit project selection and finds the home. An absent home is created
+without focus and one named launch starts in the selected project; a live
+coordinator is reused only after project and directory readback; a recorded
+home with no live coordinator holds with `coordinator_missing` (exit 3)
+without starting or loading a recovery owner. Every success is read back from
+the service before it is reported. A gap holds and reports. At most one
+session starts per home.
 
 | Home state | Event | Guard | Next state |
 | --- | --- | --- | --- |

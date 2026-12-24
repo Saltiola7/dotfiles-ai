@@ -7,12 +7,18 @@ one question at the responsible conversation when work needs a decision.
 
 | I want to… | Discovery contract |
 | --- | --- |
+| Review the remaining work once and know when coordination stops | [Completion DAG, owners and limits](COMPLETION-DAG.md) · INT-074–078 |
 | Start disjoint workers and recover them after closing the chat | [Worker execution and automatic handoffs](WORKER-EXECUTION.md) · INT-015–INT-023, INT-036, INT-038 |
 | Keep independently opened sessions in sync when `main` moves | [CI coordination and frozen landing claims](SESSION-COORDINATION.md) · INT-024–INT-027, INT-034, INT-037 |
 | Share one current CI result across sessions on this repository | [Local Dagger evidence and fallback](SESSION-COORDINATION.md#local-dagger-evidence-for-dotfiles-ai) · INT-039 |
 | Find work across both hosts or coordinate any task from my current session | [The `/handoff-relay` skill and optional `swarm` primary](HANDOFF-RELAY.md) · INT-028–INT-033 |
+| Check what can proceed while worker admission is blocked | [Source prerequisite](LINUX-WORKER-ROLLOUT.md#native-worker-admission) and [owner handoffs](SESSION-COORDINATION.md#handoff-to-the-other-owners) · INT-065–071, INT-073 |
+| Deliver ordinary work without a separate manual PR review | [Protected merge and explicit delivery limits](SESSION-COORDINATION.md#delivery-choices-and-approval) · INT-067, INT-072 |
+| Prepare the Linux rollout source prerequisites before live rollout | [Prerequisite source slice](LINUX-ROLLOUT-SOURCE.md) · INT-079 |
 
-These are Discovery decisions. The [manifest](MANIFEST.json) and declared
+The completion DAG selects outcomes from existing Initiatives. It preserves
+their release groups and delivery evidence. Checkpoints within a slice never
+create another cycle. These are Discovery decisions. The [manifest](MANIFEST.json) and declared
 artifacts control readiness. No preference, message or coordinator pane
 enrolls work or authorizes an effect.
 
@@ -46,16 +52,19 @@ import: their cycles were closed at publication, without a merge observation.
 The lifecycle observed each merge on 12-18. Offline overlap has no cycle
 record and is marked on this line and GitHub's merge record. `command-prefix-guard`
 merged in #503 as `9f17dcef`; its post-delivery receipt observed that merge,
-and this promote commit marks it `delivered`.
+and this promote commit marks it `delivered`. `protected-ci` merged in #504 as
+`89842205`; its post-delivery receipt observed that merge, and this promote
+commit marks it `delivered`.
 [Offline overlap](WIRE-OVERLAP-QUALIFICATION.md) (#446) exercises a transport
 double. Approval reuse (#438), ordinary restart composition (#447) and
 interrupted batch recovery (#455) supply individual mechanisms. These results
 do not establish installed unattended delivery on either current host.
 Draft #373 and its separate regression remain outside this rollout.
 
-Direct one-to-one exchanges on an existing service demonstrated scoped
-delivery, exact request readback and retrieval of a named response. They
-do not establish automated return, fleet search or CI coordination.
+The [direct status exchange](SESSION-COORDINATION.md#direct-and-managed-messages)
+verified four requests and correlated replies on one service. Managed
+dispatch, automated return, fleet search and CI coordination require
+separate proof.
 
 ## Linux delivery order
 
@@ -74,19 +83,32 @@ pins the local owner's committed contract and the consumer checks.
 | Delivered | `session-relay` · [plan](SESSION-RELAY.plan.json) | #482 merged at `e48d883f`. Verified the source commits in the original cycle and its follow-up. The [relay limits](HANDOFF-RELAY.md#context-and-attention-budget) are tested with controlled transports; the paired rollout verifies installed behavior. |
 | Delivered | `handoff-relay` · [plan](HANDOFF-RELAY.plan.json) | #490 merged at `c7aee21c`. Verified the source through four review rounds. The skill reads and previews in Build; Plan and General wait for the next slice. |
 | Delivered | `worker-permission` · [plan](WORKER-PERMISSION.plan.json) · [contract](WORKER-PERMISSION.md) | #496 merged at `bbeb97cc`. Verified the source through eight review rounds. The dispatch commands and the send ask, and a remembered allow ends with its grant. |
-| Delivered | `swarm-primary` · [plan](SWARM-PRIMARY.plan.json) · [contract](SWARM-PRIMARY.md) | #501 merged at `3b54ddb1`. Verified the source through five review rounds. Plan and `swarm` take GPT-6.3 Astra Max at the next service start; the paired rollout opens the homes. |
+| Delivered | `swarm-primary` · [plan](SWARM-PRIMARY.plan.json) · [contract](SWARM-PRIMARY.md) | #501 merged at `3b54ddb1`. Verified the source through five review rounds. Plan and `swarm` take GPT-6.3 Astra Max at the next service start; the paired rollout opens the homes when the running service serves the reviewed agent, and otherwise records them inactive until the next legitimate start. |
 | Delivered | `command-prefix-guard` · [plan](COMMAND-PREFIX-GUARD.plan.json) · [contract](COMMAND-PREFIX-GUARD.md) | #503 merged at `9f17dcef`. Verified the source through five review rounds. 71 new ask twins stand at the head of the global block ahead of every refuse rule (the six that already have one stay where they stand), and each refuse rule is followed directly by its own twin: 38 in the global block, 5 in `general` and 55 per builder; `plan` and `swarm` untouched. |
-| Ready | `protected-ci` · [plan](PROTECTED-CI.plan.json) · [contract](PROTECTED-CI.md) | Import this amendment first. Put shared exclusion at `runtime.reserve_native` for every eligible caller, add guarded refresh on the local Initiative route and the refresh-only turn under an explicit refresh right that never reaches a merge reservation, and consume the typed qualified exact-candidate CI decision. Recheck the INT-037 and Dagger pins before Build and before merge; controlled transports only, no enrollment or activation. |
-| After the eight source merges | `linux-worker-rollout` · [plan](LINUX-WORKER-ROLLOUT.plan.json) | One reviewed revision for both hosts. Verify activation and operator work separately on each. |
+| Delivered | `protected-ci` · [plan](PROTECTED-CI.plan.json) · [contract](PROTECTED-CI.md) | #504 merged at `89842205`. Verified the source through four review rounds. Shared exclusion at `runtime.reserve_native`, guarded refresh on the local Initiative route, the refresh-only turn under an explicit refresh right that never reaches a merge reservation, and the typed exact-candidate CI consumer boundary. Controlled transports; no enrollment or activation. |
+| Ready | `linux-rollout-source` · [plan](LINUX-ROLLOUT-SOURCE.plan.json) · [contract](LINUX-ROLLOUT-SOURCE.md) | Prerequisite source slice on Omarchy under D8: explicit `--project` helper/relay selection, scoped RHEL `dotfiles-ai-update` support and preview-safe state-database guard. Source-only and disjoint from `target-turn` and `executable_dbsctrctl`; no coordinator merge/accounting edits. |
+| Blocked | `linux-worker-rollout` · [plan](LINUX-WORKER-ROLLOUT.plan.json) · [contract](LINUX-WORKER-ROLLOUT.md) | `1b384d7c` (#509) is an isolated rehearsal baseline. The CLI refuses multiple workers. Require delivered `linux-rollout-source` and verified `managed-run` source (#454), a fresh pin, [renewed 9A–9C evidence](LINUX-WORKER-ROLLOUT.md#remediation-dag-and-backlog) and a separately approved amendment to the existing cycle. Run L1–L4 on Omarchy only; hold L5–L8 until RHEL IAP SSH authentication is restored. |
 
 **Text Equivalent.** The policy, recovery and relay share a source and
 custody chain. The handoff relay then makes that chain usable from any
 conversation, permissions add its effects and the Swarm primary adds the
-optional homes. Protected CI has a different owner and is ready next: shared
+optional homes. Protected CI has a different owner and is delivered: shared
 exclusion at the reservation boundary, guarded refresh, the refresh-only turn
-under an explicit refresh right and the exact-candidate CI consumer boundary,
-rechecking the landing and Dagger pins before Build and before merge. The
-local landing design is settled. Overlapping live writers stay disabled until
+under an explicit refresh right and the exact-candidate CI consumer boundary.
+The paired rollout's earlier rehearsal covered #504. At #509, Swarm can
+open a new home or reuse the exact live coordinator. A missing recorded
+coordinator holds with `coordinator_missing`. Installed copies of the retired
+helpers stay untouched. Before L2–L8, the ready `linux-rollout-source` slice
+delivers explicit project selection, scoped RHEL updater support and the
+preview-safe state-database guard on Omarchy; its write set is disjoint from
+`target-turn` and `executable_dbsctrctl`. Live deployment then requires a new
+rehearsal, independent review, fresh paired previews and preimages, and
+separate approval. Its target is one merged revision on Omarchy and RHEL,
+installed and active behavior verified separately without a restart, Auto and
+protected delivery left disabled, draft delivery and real operator work for
+acceptance, and preimages retained for managed rollback. L1–L4 run on
+Omarchy; L5–L8 wait for restored RHEL IAP SSH authentication. The local
+landing design is settled. Overlapping live writers stay disabled until
 shared exclusion is proven or they operate on disjoint refs.
 The primary updates the [manifest](MANIFEST.json) and this table together
 when dependencies change. See [exclusive writes](WORKER-EXECUTION.md#delivery-ownership-and-validation).
@@ -104,16 +126,17 @@ operator reviews the selected work, delivery choices and limits. Before
 starting multiple sessions, Build requests native permission and offers
 sequential execution. Under YOLO that permission covers later eligible
 workers within the grant. Supervised execution asks before additional launches.
-The builder follows the normal DBSCTR cycle for that slice,
-including its test and review gates, draft PR or other approved output, CI
-feedback and bounded repair. A fresh session can read how many slices have
-finished. A draft awaiting review is distinct from a verified merge.
+The builder runs the slice's DBSCTR gates, including Review/Integrate, and
+handles CI feedback and bounded repair. New qualified ordinary work targets
+verified protected merge through one ready PR. The operator can choose a
+narrower outcome. A fresh session shows which changes were published,
+which landed and which need a decision.
 
 Independently opened sessions automatically share verified repository CI
 state. A moving base can trigger one authorized clean refresh at the
 appropriate turn, never a race between sessions. A frozen member cannot
 be rewritten. A supervised or draft PR may have refresh rights without
-merge rights. The optional [Swarm home on each host](HANDOFF-RELAY.md#one-home-per-host-open-once-and-restore)
+merge rights. The optional [Swarm home on each host](HANDOFF-RELAY.md#one-home-per-host)
 shows the same information on demand. Ordinary CI progress requires no model turn.
 
 The first planning slice changed the managed Discovery and Build guidance to derive
@@ -151,6 +174,10 @@ blocks Auto; an explicit Draft PR selection uses the publication-only path.
 Existing grants retain their recorded scope. Keep the single protected
 candidate slot and serialize same-target implementation until the controller
 qualifies disjoint claims. Worktree selection alone is not write confinement.
+For [ordinary delivery](SESSION-COORDINATION.md#delivery-choices-and-approval),
+DBSCTR adds no manual PR sign-off or standing second reviewer. Enforce the
+repository's actual rules and hold known blockers. Preserve each separate
+effect approval and this rollout's draft acceptance route.
 
 ## What the dependency graph must decide
 
@@ -179,7 +206,8 @@ the operation boundary; a shell command pattern or a prompt is not an access
 boundary for a host process. Never confer broad forge credentials or
 privileges on General. A worker cannot widen its plan, approve itself, admit
 another cycle, bypass review, change branch protection or self-authorize a
-merge. Independent review remains independent.
+merge. When a control requires an independent assessor, keep that role
+separate from the writer.
 
 Accept a builder's test run once for an applicable gate when a trusted runner
 attests the exact tested tree, relevant inputs and environment, command or
