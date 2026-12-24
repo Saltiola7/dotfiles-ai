@@ -654,7 +654,9 @@ def test_capacity_precedes_even_the_namespace_probe(tool, tmp_path, monkeypatch,
         if path == blocked:
             if fault == "unknown":
                 raise OSError("private storage details")
-            floor = tool.RUNTIME_FLOOR if root == "runtime" else tool.FREE_FLOOR
+            floor = tool.RUNTIME_FLOOR if root == "runtime" else (
+                tool.tmp_floor() if root == "/tmp" else tool.FREE_FLOOR
+            )
             return SimpleNamespace(free=floor - 1)
         return SimpleNamespace(free=40 << 30)
 
@@ -664,6 +666,19 @@ def test_capacity_precedes_even_the_namespace_probe(tool, tmp_path, monkeypatch,
         tool.ci_run(options_for(tool, "0" * 64), b"", user=tool.CI_USER, home=home,
                     run=lambda *a, **kw: pytest.fail("started a child before checking free space"))
     assert failure.value.detail is None and list(earlier.parent.iterdir()) == [earlier]
+
+
+def test_tmp_floor_uses_runtime_floor_only_for_tmpfs(tool, tmp_path):
+    assert tool.ci_environment(tmp_path)["TMPDIR"] == "/var/tmp"
+    mountinfo = tmp_path / "mountinfo"
+    mountinfo.write_bytes(
+        b"35 2 0:32 /@ / rw - btrfs /dev/mapper/root rw\n"
+        b"62 35 0:56 / /tmp rw,nosuid,nodev - tmpfs tmpfs rw\n"
+    )
+    assert tool.tmp_floor(Path("/tmp"), mountinfo=mountinfo) == tool.RUNTIME_FLOOR
+    assert tool.tmp_floor(Path("/var/tmp"), mountinfo=mountinfo) == tool.FREE_FLOOR
+    mountinfo.write_bytes(b"35 2 0:32 /@ / rw - btrfs /dev/mapper/root rw\n")
+    assert tool.tmp_floor(Path("/tmp"), mountinfo=mountinfo) == tool.FREE_FLOOR
 
 
 def test_runtime_tmpfs_uses_its_own_floor_and_samples_growth(tool, tmp_path, monkeypatch, committed):
@@ -1896,8 +1911,9 @@ def test_owner_and_ci_sides_agree_on_the_handoff_argument_vector(
                 data = data.replace(b"<testsuites/>", b"<changedata/>")
             if fault in ("pressure_on_return", "stop_under_pressure"):
                 # The result still fits. The owner can no longer accept the full export.
+                unit = max(8192, tool.allocation_unit(tmp_path))
                 monkeypatch.setattr(tool.shutil, "disk_usage", lambda path: SimpleNamespace(
-                    free=tool.FREE_FLOOR + 8192 if path == tmp_path / "out" else 40 << 30))
+                    free=tool.FREE_FLOOR + unit if path == tmp_path / "out" else 40 << 30))
             self.stdout, self.stderr = reply_stream(data), reply_stream()
             seen["home"] = home
             if fault == "handoff_timeout":

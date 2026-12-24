@@ -447,6 +447,7 @@ def runtime_directory(uid: int) -> Path:
 def ci_environment(home: Path) -> dict[str, str]:
     return {
         "HOME": str(home), "PATH": SYSTEM_PATH, "LANG": "C.UTF-8",
+        "TMPDIR": "/var/tmp",
         "XDG_RUNTIME_DIR": str(runtime_directory(os.getuid())),
         "XDG_CONFIG_HOME": str(home / ".config"), "XDG_DATA_HOME": str(home / ".local/share"),
         "XDG_CACHE_HOME": str(home / ".cache"),
@@ -662,11 +663,30 @@ def creation_parent(path: Path) -> Path:
     raise Refused("capacity_unavailable")
 
 
+def tmp_floor(path: Path = Path("/tmp"), *, mountinfo: Path = Path("/proc/self/mountinfo")) -> int:
+    """Apply the runtime tmpfs floor when /tmp is RAM-backed tmpfs; keep 8 GiB on persistent disk."""
+    try:
+        target = path.resolve(strict=True)
+        covering = []
+        for line in mountinfo.read_bytes().splitlines():
+            fields = line.split()
+            if len(fields) < 10 or fields[-4] != b"-":
+                continue
+            mount = Path(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), os.fsdecode(fields[4])))
+            if target.is_relative_to(mount):
+                covering.append((len(mount.parts), fields[-3]))
+        if covering and max(covering, key=lambda item: item[0])[1] == b"tmpfs":
+            return RUNTIME_FLOOR
+    except OSError:
+        pass
+    return FREE_FLOOR
+
+
 def check_runtime_space(uid: int) -> int:
-    # Even `podman unshare` can need rootless runtime state. The clean CI
-    # environment leaves temporary files and image downloads at their defaults.
+    # Even `podman unshare` can need rootless runtime state. ci_environment pins
+    # TMPDIR=/var/tmp so bulk temporary writes use persistent storage.
     runtime_free = require_space(runtime_directory(uid), private_uid=uid, floor=RUNTIME_FLOOR)
-    require_space(Path("/tmp"))
+    require_space(Path("/tmp"), floor=tmp_floor(Path("/tmp")))
     require_space(Path("/var/tmp"))
     return runtime_free
 
