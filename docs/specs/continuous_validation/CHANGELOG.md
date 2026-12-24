@@ -1,23 +1,37 @@
 # Continuous Validation Changelog
 
-## 2026-12-20 — DAGGER-CI-CUTOVER-003: parity scheduling, selection and amd64 module support
+## 2026-12-23 — DAGGER-CI-CUTOVER-003: parity scheduling, selection, storage preflight and amd64 CI mirror
 
-Initiative `dagger-ci-cutover`, slice `dagger-ci-parity`. The Dagger module
-admits `linux/amd64` beside `linux/arm64`: the workspace lock pins both image
-tags for both platforms by index digest, and the toolchain data selects every
-release archive by architecture. The affected ownership table adds the
-continuous-validation runtime and the Dagger CI module, with one dependency
-edge from the runtime to the validation adapter. The runner gains the closed
-`commit` trigger, `watch` requests the affected set immediately when `HEAD`
-moves with a deterministic request id, and committed requests are not
-superseded by newer source or `HEAD` movement. The executor-run owner acquires
-one expensive slot from the runner's host-wide admission Budget before staging
-or execution, so the executor command and the developer runner share one
-admission owner. `test.yml` and `validation-shadow.yml` no longer cancel
-running work on newer demand.
+Initiative `dagger-ci-cutover`, slice `dagger-ci-parity`. Reconciled with
+`main` through #521 (`validation-shadow.yml` retired) and #524 (single CPython
+`3.14` policy and single required `test (3.14)` check):
 
-- Validation: the affected module, executor-run, continuous-validation
-  adapter/runner, shadow and lifecycle tests passed. Target: draft PR to `main`.
+- **Dagger module & hosted x86 lane:** admits `linux/amd64` beside `linux/arm64`
+  in `.dagger/lock` and `toolchain.py`, adds native checks `dependency-audit`
+  (`python3-pyyaml` offline unit tests and duplicate-pin audit, included in
+  `full`) and `rhel-smoke` (`linux/amd64` UBI 10 installer, drop-in and update
+  smoke), routes `TMPDIR` and `PYTHONPYCACHEPREFIX` onto the `/tmp` scratch
+  volume, and adds `.github/workflows/dagger-x86-nightly.yml` (`04:23 UTC`
+  advisory nightly and manual dispatch with pinned CLI/engine `0.21.10`).
+- **Selection & commit scheduling:** `.github/validation-ownership.json` adds
+  `continuous-validation-runtime` and `dagger-ci-module` with a dependency edge
+  to `validation-adapter`. The runner and adapter gain the closed `commit`
+  trigger: `watch` pins the committed candidate and requests the affected set
+  immediately on `HEAD` movement, coalesces equivalent commit requests,
+  prioritizes interactive waiters without cancelling running checks, and sets
+  `test.yml` `cancel-in-progress: false`.
+- **Shared admission, storage & sandbox boundaries:** `ci_executor_run.py`
+  acquires one expensive slot from the runner's host-wide `Budget` before
+  staging, enforces complete allocated-byte accounting within the 25 GiB CI
+  budget and 8 GiB persistent free floor alongside a separate 512 MiB
+  `XDG_RUNTIME_DIR` runtime-tmpfs floor with growth sampling, and
+  `runner.trusted_parent` / `checkpoints._safe_parents` admit kernel
+  overflow-uid (`65534`) sticky or read-only mount ancestors inside
+  unprivileged user namespaces without uid-0 mapping.
+- Validation: `test_dagger_ci_module.py`, `test_ci_executor_run.py`,
+  `test_continuous_validation*.py`, `test_dbsctr_lifecycle.py`,
+  `test_ci_shard.py`, `test_portable_distribution.py` and `ty check` passed.
+  Target: draft PR to `main`.
 
 ## 2026-12-17 — CV-ROUTING-001: portable validation target routing and cross-architecture guard
 

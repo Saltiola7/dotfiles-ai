@@ -55,7 +55,10 @@ SDK_PYTHON = STATE / "sdk/.venv/bin/python"
 # Copied from the committed tree to the module root of the staged workspace.
 MODULE_FILES = ("dagger.json", "pyproject.toml", "uv.lock", ".dagger/lock", "src")
 MODULE_DIRECTORY = ".github/ci/dagger"
-CHECKS = ("contracts", "shard-0", "shard-1", "shard-2", "shard-3", "aggregate", "full")
+CHECKS = (
+    "contracts", "dependency-audit", "rhel-smoke",
+    "shard-0", "shard-1", "shard-2", "shard-3", "aggregate", "full",
+)
 STAGE_ID = re.compile(r"[0-9]{1,20}-[0-9]{1,10}")
 MAX_STAGE, MAX_OUTPUT, MAX_LOG = 512 * 2 ** 20, 256 * 2 ** 20, 64 * 2 ** 20
 MAX_RECEIPT = 32 << 20  # tests/ci_shard.py verifies each partition file within this limit

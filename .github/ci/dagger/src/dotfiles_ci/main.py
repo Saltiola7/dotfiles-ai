@@ -32,11 +32,13 @@ from .toolchain import (
     as_lane_user,
     base_environment,
     contract_command,
+    dependency_audit_command,
     dependency_check,
     dependency_command,
     lane_environment,
     lane_user_check,
     partition_command,
+    rhel_smoke_command,
     toolchain_script,
 )
 
@@ -200,6 +202,35 @@ async def _contracts(stage: dict) -> None:
     await _require("contracts", exit_code, stdout, stderr)
 
 
+async def _dependency_audit(stage: dict) -> None:
+    identity = stage["identity"]
+    _, exit_code, stdout, stderr = await _lane(
+        stage["container"], dependency_audit_command(), lane_environment(identity["snapshot_sha256"]),
+        scratch=_scratch(stage["platform"], "dependency-audit"),
+        sweep_key=f"{identity['run_id']}-{identity['attempt']}",
+    )
+    await _require("dependency-audit", exit_code, stdout, stderr)
+
+
+async def _rhel_smoke(stage: dict) -> None:
+    if stage["platform"] != "linux/amd64":
+        raise ValueError(f"rhel-smoke requires linux/amd64, not {stage['platform']}")
+    identity = stage["identity"]
+    container = stage["container"]
+    for name, value in lane_environment(identity["snapshot_sha256"]).items():
+        container = container.with_env_variable(name, value)
+    container = container.with_mounted_cache(SCRATCH, dag.cache_volume(_scratch(stage["platform"], "rhel-smoke")))
+    container, swept = await _exec(container, [*PREPARE, "sweep", f"{identity['run_id']}-{identity['attempt']}"])
+    if swept:
+        raise CheckFailed(f"the preparation before the lane exited {swept}")
+    lane, exit_code = await _exec(container.with_workdir(SOURCE), rhel_smoke_command())
+    stdout, stderr = await lane.stdout(), await lane.stderr()
+    lane, swept = await _exec(lane, SWEEP)
+    if swept and not exit_code:
+        raise CheckFailed(f"the scratch sweep after the lane exited {swept}")
+    await _require("rhel-smoke", exit_code, stdout, stderr)
+
+
 async def _aggregate(stage: dict) -> None:
     receipts = []
     for shard in range(PARTITIONS):
@@ -228,6 +259,18 @@ class DotfilesCi:
     async def contracts(self) -> None:
         """Publication and instruction contracts on the committed tree."""
         await _contracts(await _stage())
+
+    @check
+    @function(name="dependency-audit")
+    async def dependency_audit(self) -> None:
+        """Dependency-lane unit tests and duplicate-pin audit on the committed tree."""
+        await _dependency_audit(await _stage())
+
+    @check
+    @function(name="rhel-smoke")
+    async def rhel_smoke(self) -> None:
+        """UBI 10 RHEL remote-user installer, drop-in and update smoke on linux/amd64."""
+        await _rhel_smoke(await _stage())
 
     @check
     @function(name="shard-0")
@@ -273,4 +316,5 @@ class DotfilesCi:
         """Every check, for the nightly run."""
         stage = await _stage()
         await _contracts(stage)
+        await _dependency_audit(stage)
         await _aggregate(stage)

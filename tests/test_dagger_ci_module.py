@@ -329,7 +329,7 @@ UBI_10_AARCH64_PACKAGES = frozenset({
     "meson", "ninja-build", "libcap-devel",
     # Git's build dependencies, resolved by dnf inside the pinned image on 2026-12-16.
     "zlib-devel", "curl-devel", "openssl-devel", "expat-devel", "pcre2-devel",
-    "catatonit", "perl", "patch", "jq", "podman",
+    "catatonit", "perl", "patch", "jq", "podman", "python3-pyyaml",
 })
 
 
@@ -748,3 +748,50 @@ def test_the_executor_names_the_artifact_directory_of_each_partition(toolchain):
             Path("/run/export/ci-results") / toolchain.artifact_name(shard)), "one pin, one name, both sides"
     with pytest.raises(executor.Refused):
         executor.evidence_directory(Path("/run/export"), "contracts")
+
+
+def test_dependency_audit_rhel_smoke_and_x86_nightly_mirror_hosted_ci(staged, monkeypatch, toolchain):
+    main, container, _, _ = staged
+    spec = importlib.util.spec_from_file_location("ci_executor_for_checks", ROOT / RUNTIME_PARENT / "ci_executor_run.py")
+    assert spec is not None and spec.loader is not None
+    executor = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(executor)
+    assert set(toolchain.check_names()) == set(executor.CHECKS)
+    assert {"dependency-audit", "rhel-smoke"} <= set(toolchain.check_names())
+
+    env = toolchain.lane_environment("a" * 64)
+    assert env["TMPDIR"] == toolchain.SCRATCH
+    assert env["PYTHONPYCACHEPREFIX"] == f"{toolchain.SCRATCH}/pycache"
+    assert "python3-pyyaml" in toolchain.DNF_PACKAGES
+
+    asyncio.run(main.DotfilesCi().dependency_audit())
+    with pytest.raises(ValueError, match="linux/amd64"):
+        asyncio.run(main.DotfilesCi().rhel_smoke())
+
+    async def amd64():
+        return "linux/amd64"
+
+    monkeypatch.setattr(main.dag, "default_platform", amd64)
+    asyncio.run(main.DotfilesCi().rhel_smoke())
+    rhel_workflow = (ROOT / ".github/workflows/rhel-remote-user.yml").read_text()
+    rhel_cmd = " ".join(toolchain.rhel_smoke_command())
+    for module_name in (
+        "tests/test_codex_runtime_state.py",
+        "tests/rhel_target_smoke.sh",
+        "tests/test_rhel_target.py",
+        "tests/test_remote_user_environment.py",
+        "tests/test_remote_agent_hold.py",
+        "tests/test_remote_agent_watchdog.py",
+    ):
+        assert module_name in rhel_workflow and module_name in rhel_cmd
+
+    nightly = (ROOT / ".github/workflows/dagger-x86-nightly.yml").read_text()
+    assert "cancel-in-progress: false" in nightly
+    assert "contents: read" in nightly and "secrets." not in nightly
+    assert not re.search(r"\bwrite\b\s*(?:#.*)?$", nightly, re.MULTILINE)
+    assert 'cron: "23 4 * * *"' in nightly
+    assert "f9ee083767dd12cdac583f9db3fedbebbbb3064f69152998be1f121d1a6cc103" in nightly
+    assert "registry.dagger.io/engine@sha256:2a7c054e0864e297671c24a0726ebf1c9747d70291b8843b1726daaff200a334" in nightly
+    assert "--lock=frozen" in nightly
+    actions = re.findall(r"^\s*(?:-\s+)?uses:\s+(\S+)", nightly, re.MULTILINE)
+    assert actions and all(re.fullmatch(r"[\w-]+/[\w-]+@[0-9a-f]{40}", action) for action in actions)

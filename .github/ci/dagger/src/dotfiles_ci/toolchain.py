@@ -102,7 +102,7 @@ DNF_PACKAGES = (
     "gcc", "make", "openssh-clients", "shadow-utils", "sudo", "hostname",
     "meson", "ninja-build", "libcap-devel",
     "zlib-devel", "curl-devel", "openssl-devel", "expat-devel", "pcre2-devel",
-    "catatonit", "perl", "patch", "jq", "podman",
+    "catatonit", "perl", "patch", "jq", "podman", "python3-pyyaml",
 )
 
 class Source(TypedDict):
@@ -420,6 +420,8 @@ def lane_environment(snapshot_sha256: str, shard: int | None = None) -> dict[str
         "CI_SNAPSHOT_SHA256": snapshot_sha256,
         "PYTEST_ADDOPTS": "",
         "PYTEST_PLUGINS": "",
+        "TMPDIR": SCRATCH,
+        "PYTHONPYCACHEPREFIX": f"{SCRATCH}/pycache",
     }
     if shard is not None:
         environment.update({
@@ -438,6 +440,40 @@ def uv_run(*arguments: str) -> list[str]:
 def contract_command() -> list[str]:
     """The publication and instruction contracts, as the hosted workflow runs them."""
     return uv_run("pytest", *CONTRACT_TESTS, "-q")
+
+
+def dependency_audit_command() -> list[str]:
+    """The dependency-lane audit unit tests and duplicate-pin check, offline."""
+    return [
+        "bash", "-ec",
+        "/usr/bin/python3 -I -B -m unittest discover -s .github/ci -v"
+        " && /usr/bin/python3 -I -B .github/ci/audit-dependency-lanes.py",
+    ]
+
+
+def rhel_smoke_command() -> list[str]:
+    """The UBI 10 RHEL remote-user install, render and update smoke on linux/amd64."""
+    script = (
+        "set -euo pipefail; "
+        + " ".join(uv_run("pytest", "tests/test_codex_runtime_state.py", "-q"))
+        + "; public=/tmp/dotfiles-ai-public; rm -rf \"$public\"; install -d -m 0755 \"$public\"; "
+        "tar -cf - . | tar --no-same-owner -xf - -C \"$public\"; "
+        "env -i PATH=\"$PATH\" git init -q --initial-branch=main \"$public\"; "
+        "git -C \"$public\" -c user.name=CI -c user.email=ci@example.invalid add -A; "
+        "git -C \"$public\" -c user.name=CI -c user.email=ci@example.invalid commit -q -m baseline; "
+        "env -i PATH=\"$PATH\" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' "
+        "\"$public/tests/rhel_target_smoke.sh\" \"$public\"; "
+        "PATH=\"/home/you/.local/bin:$PATH\" "
+        + " ".join(uv_run(
+            "pytest",
+            "tests/test_rhel_target.py",
+            "tests/test_remote_user_environment.py",
+            "tests/test_remote_agent_hold.py",
+            "tests/test_remote_agent_watchdog.py",
+            "-q",
+        ))
+    )
+    return ["bash", "-c", script]
 
 
 def _shard_arguments(kind: str, repository: str, commit: str, run_id: str, attempt: str,
@@ -466,4 +502,11 @@ def aggregate_command(repository: str, commit: str, run_id: str, attempt: str,
 
 def check_names() -> list[str]:
     """The module's check names in execution order."""
-    return ["contracts", *[f"shard-{shard}" for shard in range(PARTITIONS)], "aggregate", "full"]
+    return [
+        "contracts",
+        "dependency-audit",
+        "rhel-smoke",
+        *[f"shard-{shard}" for shard in range(PARTITIONS)],
+        "aggregate",
+        "full",
+    ]

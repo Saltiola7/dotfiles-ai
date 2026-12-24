@@ -22,10 +22,12 @@ feedback; an advisory observation cannot satisfy CI.
 ### Native checks
 
 [`.github/ci/dagger`](../../../.github/ci/dagger/dagger.json) is the
-repository's Dagger module: `contracts`, `shard-0` to `shard-3`, `aggregate`
-and `full`, each argument-free and defined once. Its workspace lock pins the
-UBI 10 and uv image tags by digest for `linux/arm64` and `linux/amd64`;
-`dagger --lock=frozen` refuses anything else. A check never reads a working copy. It runs against a staged snapshot
+repository's Dagger module: `contracts`, `dependency-audit`, `rhel-smoke`,
+`shard-0` to `shard-3`, `aggregate` and `full`, each argument-free and defined
+once. Its workspace lock pins the UBI 10 and uv image tags by digest for
+`linux/arm64` and `linux/amd64`; `dagger --lock=frozen` refuses anything else.
+`TMPDIR` and `PYTHONPYCACHEPREFIX` sit on the engine-backed `/tmp` scratch
+volume. A check never reads a working copy. It runs against a staged snapshot
 of one commit, produced by `tests/ci_shard.py snapshot`, whose manifest the
 shard runner and the publication check verify before and after the tests.
 A test that needs to know what is committed asks `committed_paths` there:
@@ -44,10 +46,13 @@ trigger beside `edit`, `affected`, `checkpoint` and `manual`; a moving `HEAD`
 in `watch` requests the affected set immediately with a deterministic request
 id, so equivalent commit demand joins one owner. Committed requests are not
 superseded by newer source or `HEAD` movement. The executor-run owner and the
-runner share one host-wide admission Budget before staging or execution.
-`test.yml` and `validation-shadow.yml` keep running work queued instead of
-cancelling it on newer demand. Hosted x86 qualification and the
-selection-versus-full comparison remain qualification work.
+runner share one host-wide admission Budget before staging or execution, with a
+two-tier storage check (8 GiB persistent free floor and 25 GiB allocated-byte
+budget alongside a 512 MiB `XDG_RUNTIME_DIR` tmpfs floor) and user-namespace
+overflow-uid handling in `runner.trusted_parent`. `test.yml` keeps running work
+queued instead of cancelling it on newer demand (`validation-shadow.yml` was
+retired in #521), and [`.github/workflows/dagger-x86-nightly.yml`](../../../.github/workflows/dagger-x86-nightly.yml)
+runs the pinned module nightly and on manual dispatch on hosted `linux/amd64`.
 
 **Status:** implemented default-off local advisory shadow with explicit checkpoint
 hooks, complete test-identity receipts, typed Codex/OpenCode CLI feedback and
