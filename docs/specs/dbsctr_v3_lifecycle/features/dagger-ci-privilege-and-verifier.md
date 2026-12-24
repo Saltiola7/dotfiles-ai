@@ -76,6 +76,20 @@ execution when `CI_DAGGER_CUTOVER_DISABLED=true`.
    `evaluate_cutover_gate` runs with cutover enabled, **then** it returns
    `verified_dagger_decision`.
 
+## Interface and Contract
+
+Module: `private_dot_config/dotfiles-ai/integration_coordinator/dagger_ci_verifier.py` (100% Python stdlib, no network or subprocess I/O).
+
+- **Closed constants:** `REQUIRED_CHECK_CONTEXT = "test (3.14)"`, `GITHUB_ACTIONS_APP_ID = 15368`, `ROLLBACK_ENV_VAR = "CI_DAGGER_CUTOVER_DISABLED"`, `LOCAL_OWNER_EXECUTOR_TRUST = "local-owner-podman"`, `HOSTED_EXECUTOR_TRUST = "hosted-github-actions"`.
+- **Immutable outputs:** `PrivilegeVerdict(ok, reason)` and `GateEvaluation(disposition, reason, required_context="test (3.14)")` with canonical JSON serialization (`to_dict()`, `to_json()`, `GateEvaluation.from_json(...)`) and safe duplicate-key/nonfinite-rejecting `decode_json_object(...)`.
+- **`verify_privilege_boundary(policy, candidate, receipt) -> PrivilegeVerdict`:** enforces distinct non-empty `ci_engine_user`, `publisher_user`, and `coordinator_user` (`credential_isolation_violation`), restricts `local-owner-podman` strictly to same-repo `owner_actors` (`non_owner_local_privileged_forbidden`), and requires `lane_capabilities_dropped`, `sandbox_probe_passed`, and `staged_without_git` all `True` (`privileged_lane_unqualified`).
+- **`evaluate_cutover_gate(policy, candidate, decision=None, *, env=None) -> GateEvaluation`:**
+  1. Checks `CI_DAGGER_CUTOVER_DISABLED` in `env` or `policy` first: truthy (`"1"`, `"true"`, `"yes"` case-insensitively, or `True`) returns `cold_hosted_rollback` (`cutover_disabled_by_operator`); unrecognized non-empty toggles fail closed (`invalid_rollback_toggle`).
+  2. Enforces closed policy/candidate/decision schemas and OS credential isolation.
+  3. Routes fork/non-owner candidates with `decision=None` to `hosted_dagger_fallback` (`non_owner_requires_hosted`) and refuses local privileged receipts (`non_owner_local_privileged_forbidden`).
+  4. Refuses genuine test failures (`status == "failed"` or any required check `"failed"`) as `check_failed` without hosted fallback; routes unavailable owner runs to `hosted_dagger_fallback` (`local_unavailable_ownership_settled`) only when `local_ownership_settled is True`, else `ownership_unsettled`.
+  5. Returns `verified_dagger_decision` (`all_obligations_verified`) only when producer identity/app ID (`untrusted_producer`), privilege boundary, exact candidate/parent/authority/attempt bindings (`repository_mismatch`, `target_ref_mismatch`, `predecessor_mismatch`, `head_commit_mismatch`, `tested_commit_mismatch`, `tested_tree_mismatch`, `ordered_parents_mismatch`, `authority_binding_mismatch`, `stale_attempt`), `base_full_passed` on `predecessor_commit` (`base_full_unqualified`), and all `policy["required_checks"]` (`obligation_missing`) verify.
+
 ## Visual Evidence
 
 | Concern | Decision | Rationale |
