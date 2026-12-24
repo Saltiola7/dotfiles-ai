@@ -1,0 +1,25 @@
+{
+  "profile": "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {
+      "applicability": "not_applicable",
+      "reason": "Delivers repository-internal stdlib cutover gate CLI and rehearsal tests without a separately versioned artifact."
+    },
+    "deploy": {
+      "applicability": "not_applicable",
+      "reason": "Leaves test.yml and live branch protection unchanged; live cutover activation remains gated on Wave 4 owner review."
+    },
+    "operate": {
+      "applicability": "not_applicable",
+      "reason": "Deterministic CLI and bidirectional rehearsal harness with no resident daemon."
+    },
+    "maintain_retire": {"applicability": "required"}
+  }
+}
