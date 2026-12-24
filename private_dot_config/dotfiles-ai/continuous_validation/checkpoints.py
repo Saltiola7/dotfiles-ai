@@ -84,9 +84,7 @@ def _safe_parents(path):
     for parent in path.parents:
         if not parent.exists():
             continue
-        item = parent.stat()
-        if (not stat.S_ISDIR(item.st_mode) or item.st_uid not in {0, os.getuid()}
-                or item.st_mode & 0o022 and not item.st_mode & stat.S_ISVTX):
+        if not runner.trusted_parent(parent, parent.stat()):
             raise runner.ValidationError("unsafe_checkpoint_parent")
 
 

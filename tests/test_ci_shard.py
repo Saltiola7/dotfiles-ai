@@ -77,10 +77,10 @@ def receipts(tmp_path, core):
         "tests/test_initiative_authority_amendment.py::test_existing_setup_skip",
         "tests/test_lineage_recovery.py::test_existing_call_skip",
         "tests/test_lineage_recovery.py::test_literal_parameter[<tag>::雪]",
-        *[f"tests/test_sample_{index}.py::test_passes[value-{index}]" for index in range(12)],
+        *[f"tests/test_sample_{index}.py::test_passes[value-{index}]" for index in range(40)],
     ]
     manifests = []
-    for shard in range(4):
+    for shard in range(core.PARTITIONS):
         selected = [node for node in nodes if core.partition(node) == shard]
         assert selected, "Synthetic collection must exercise every worker"
         reports = []
@@ -103,14 +103,25 @@ def receipts(tmp_path, core):
 
 
 def test_module_assignment_preserves_affinity_and_measured_allocation(core):
+    assert core.PARTITIONS == 8
+    assert set(core.MODULE_SHARDS.values()) == set(range(core.PARTITIONS))
+    pinned_module = "tests/test_continuous_validation.py"
+    expected_shard = core.MODULE_SHARDS[pinned_module]
     for suffix in ("test_one", "TestCase::test_two[one::two]", "test_unicode[雪]"):
-        assert core.partition(f"tests/test_initiative_authority_amendment.py::{suffix}") == 3
-        assert core.partition(f"tests/test_lineage_recovery.py::{suffix}") == 3
+        assert core.partition(f"{pinned_module}::{suffix}") == expected_shard
+    pinned_method = next(key for key in core.MODULE_SHARDS if "::" in key)
+    method_shard = core.MODULE_SHARDS[pinned_method]
+    assert 0 <= method_shard < core.PARTITIONS
+    assert core.partition(pinned_method) == method_shard
+    assert core.partition(f"{pinned_method}[alpha]") == method_shard
+    assert core.partition(f"{pinned_method}[beta::gamma]") == method_shard
+    unpinned_split = "tests/test_lineage_recovery.py::test_unpinned_method"
+    assert core.partition(f"{unpinned_split}[a]") == core.partition(f"{unpinned_split}[雪]")
     allocations = {
-        core.partition(f"tests/test_sample_{index}.py::test_one") for index in range(30)
+        core.partition(f"tests/test_sample_{index}.py::test_one") for index in range(60)
     }
-    assert allocations == {0, 1, 2, 3}
-    for index in range(30):
+    assert allocations == set(range(core.PARTITIONS))
+    for index in range(60):
         module = f"tests/test_sample_{index}.py"
         assert core.partition(module + "::test_one") == core.partition(module + "::TestCase::test_two[雪]")
 
@@ -160,13 +171,40 @@ def test_hosted_method_pins_keep_parameters_together_and_reject_invalid_selector
         {**base_hosted, "tests/test_out_of_range.py": core.HOSTED_PARTITIONS},
     ):
         with pytest.raises(ValueError):
-            core.validate_allocation(bad, range(1, core.HOSTED_PARTITIONS), allow_methods=True)
+            core.validate_allocation(bad, range(1, core.HOSTED_PARTITIONS), allow_methods=True, hosted=True)
+    base_local = {f"tests/test_worker_{index}.py": index for index in range(core.PARTITIONS)}
+    # Baseline shards cover the full union, so early selectors are permitted when hosted=False.
+    allowed_baseline = {
+        **base_local,
+        "tests/test_dbsctr_lifecycle.py": 0,
+        "tests/test_dbsctrctl.py::DbsctrctlTest::test_evidence_descendants_cannot_write_original_paths": 1,
+    }
+    assert core.validate_allocation(allowed_baseline, range(core.PARTITIONS), allow_methods=True, hosted=False) == allowed_baseline
+    for bad in (
+        {**base_local, "tests/test_unsplit.py::test_method": 0},
+        {**base_local, "tests/test_dbsctrctl.py::DbsctrctlTest::test_param[a]": 0},
+        {**base_local, "tests/test_dbsctrctl.py::": 0},
+        {**base_local, "tests/test_dbsctrctl.py": 0},
+        {**base_local, "tests/test_out_of_range.py": core.PARTITIONS},
+    ):
+        with pytest.raises(ValueError):
+            core.validate_allocation(bad, range(core.PARTITIONS), allow_methods=True, hosted=False)
     with pytest.raises(ValueError):
         core.validate_allocation(
-            {"tests/test_dbsctrctl.py::test_only_hosted": 0, "tests/test_b.py": 1,
-             "tests/test_c.py": 2, "tests/test_d.py": 3},
+            {**base_local, "tests/test_dbsctrctl.py::test_only_hosted": 0},
             range(core.PARTITIONS),
         )
+
+
+@pytest.mark.parametrize("hosted", [False, True])
+def test_split_modules_reject_non_function_fixtures_in_both_lanes(core, hosted):
+    plugin = core.PartitionPlugin(0, {"tests/test_dbsctrctl.py"}, hosted=hosted)
+    fixturedef = SimpleNamespace(
+        baseid="tests/test_dbsctrctl.py", scope="module",
+        argname="shared_state", func=SimpleNamespace(__module__="tests.test_dbsctrctl"),
+    )
+    with pytest.raises(pytest.UsageError, match="shared fixture requires keeping the split module together"):
+        plugin.pytest_fixture_setup(fixturedef, SimpleNamespace(cls=None))
 
 
 def test_hosted_verifier_reconciles_early_execution_once(core, receipts):
@@ -312,7 +350,7 @@ def test_incomplete_or_unsafe_artifact_set_refuses(core, receipts, tmp_path, cha
     if change == "missing_worker":
         (directory / "manifest.json").unlink()
     elif change == "extra_worker":
-        (root / "pytest-3.14-0.83.0-4").mkdir()
+        (root / f"pytest-3.14-0.83.0-{core.PARTITIONS}").mkdir()
     elif change == "extra_file":
         (directory / "unexplained.json").write_text("{}")
     elif change == "malformed_json":
@@ -390,8 +428,8 @@ def test_complete_union_cannot_launder_wrong_partition_assignment(core, receipts
 
 @pytest.mark.parametrize("change", ["failure", "error", "missing_id", "duplicate_id", "wrong_id", "lost_skip", "invented_skip", "invalid_xml"])
 def test_junit_must_match_exact_attempts_and_skips(core, receipts, change):
-    root, expected, _, _ = receipts
-    path = artifact(root, expected, 3) / "junit.xml"
+    root, expected, _, nodes = receipts
+    path = artifact(root, expected, core.partition(nodes[0])) / "junit.xml"
     document = ET.parse(path)
     case = document.find(".//testcase")
     assert case is not None, "Synthetic JUnit must contain a testcase to corrupt"
@@ -516,7 +554,7 @@ def native_checkout(tmp_path):
         '@pytest.mark.xfail(strict=True, reason="Existing expected failure")\n'
         'def test_xfail():\n    assert False\n'
     )
-    for index in range(8):
+    for index in range(32):
         (repository / f"tests/test_sample_{index}.py").write_text(
             f'def test_pass():\n    assert {index} == {index}\n'
         )
@@ -574,11 +612,11 @@ def native_checkout(tmp_path):
     return repository, commit, Invoke(), output
 
 
-def test_native_execution_all_partitions_and_cli_verification(native_checkout):
+def test_native_execution_all_partitions_and_cli_verification(native_checkout, core):
     repository, _, invoke, _ = native_checkout
     populations = []
     attempted = []
-    for shard in range(4):
+    for shard in range(core.PARTITIONS):
         result, output = invoke("run", shard=shard)
         assert result.returncode == 0, result.stdout + result.stderr
         receipt = json.loads((output / "manifest.json").read_text())
@@ -588,29 +626,30 @@ def test_native_execution_all_partitions_and_cli_verification(native_checkout):
         populations.append(receipt["collected"])
         attempted.extend(receipt["selected"])
     assert all(population == populations[0] for population in populations)
-    assert len(attempted) == len(set(attempted)) == 13
+    assert len(attempted) == len(set(attempted)) == 37
     assert set(attempted) == set(populations[0])
     verified, _ = invoke("verify", workers_result="success")
     assert verified.returncode == 0, verified.stdout + verified.stderr
     assert json.loads(verified.stdout) == {
-        "selected": 13, "passed": 10, "skipped": 3, "collection_skipped": 1, "subtests_passed": 0, "subtests_skipped": 0,
+        "selected": 37, "passed": 34, "skipped": 3, "collection_skipped": 1, "subtests_passed": 0, "subtests_skipped": 0,
     }
     assert (repository / "tests/test_lineage_recovery.py").is_file()
 
 
 @pytest.mark.parametrize("failure", ["assertion", "collection"])
-def test_native_test_or_collection_failure_never_qualifies(native_checkout, failure):
+def test_native_test_or_collection_failure_never_qualifies(native_checkout, core, failure):
     repository, commit, invoke, _ = native_checkout
     target = repository / "tests/test_initiative_authority_amendment.py"
     target.write_text('def test_failure():\n    assert False\n' if failure == "assertion" else 'def test_broken(\n')
     commit()
     results = []
-    for shard in range(4):
+    for shard in range(core.PARTITIONS):
         result, output = invoke("run", shard=shard)
         results.append(result.returncode)
         receipt = json.loads((output / "manifest.json").read_text())
         assert receipt["exit_code"] == result.returncode
-    assert results[3] != 0
+    failing_shard = core.partition("tests/test_initiative_authority_amendment.py::test_failure")
+    assert results[failing_shard] != 0
     # Even an incorrect provider-success claim cannot launder actual red receipts.
     verified, _ = invoke("verify", workers_result="success")
     assert verified.returncode != 0
@@ -656,7 +695,7 @@ def test_native_ignore_hook_cannot_remove_module_before_item_collection(native_c
     assert receipt["exit_code"] == result.returncode and receipt["collection_complete"] is False
 
 
-def test_native_zero_exit_with_partial_execution_is_rejected(native_checkout):
+def test_native_zero_exit_with_partial_execution_is_rejected(native_checkout, core):
     repository, commit, invoke, _ = native_checkout
     (repository / "tests/conftest.py").write_text(
         'import pytest\n\n'
@@ -667,14 +706,16 @@ def test_native_zero_exit_with_partial_execution_is_rejected(native_checkout):
         '    pytest.exit("Synthetic incomplete execution", returncode=0)\n'
     )
     commit()
-    for shard in range(4):
+    partial = False
+    for shard in range(core.PARTITIONS):
         result, output = invoke("run", shard=shard)
         assert result.returncode == 0, result.stdout + result.stderr
         receipt = json.loads((output / "manifest.json").read_text())
         assert receipt["collection_complete"] is True and receipt["exit_code"] == 0
-        if shard == 0:
-            assert len(receipt["selected"]) == 2
+        if len(receipt["selected"]) >= 2:
             assert len({report["nodeid"] for report in receipt["reports"]}) == 1
+            partial = True
+    assert partial
     verified, _ = invoke("verify", workers_result="success")
     assert verified.returncode != 0
 
@@ -732,7 +773,7 @@ def test_subtest_corruption_never_qualifies_a_successful_parent(core, receipts, 
     elif change == "foreign_parent":
         child["nodeid"] = nodes[0]
     elif change == "setup_skipped_parent":
-        manifest = manifests[0]
+        manifest = manifests[core.partition(nodes[0])]
         manifest["subtests"] = [{"nodeid": nodes[0], "index": 1, "outcome": "passed"}]
         write_junit(root, expected, manifest)
     elif change == "missing_parent":
@@ -784,7 +825,7 @@ def test_subtest_population_is_bounded_independently(core, receipts):
         core.execution_counts(manifest, manifest["selected"])
 
 
-def test_native_subtests_preserve_repeated_nested_and_skipped_occurrences(native_checkout):
+def test_native_subtests_preserve_repeated_nested_and_skipped_occurrences(native_checkout, core):
     repository, commit, invoke, output = native_checkout
     (repository / "tests/test_initiative_authority_amendment.py").write_text(
         'import unittest\nimport pytest\n\n'
@@ -807,14 +848,14 @@ def test_native_subtests_preserve_repeated_nested_and_skipped_occurrences(native
         '    with subtests.test(msg="same"):\n        pytest.skip("Existing fixture child skip")\n'
     )
     commit()
-    for shard in range(4):
+    for shard in range(core.PARTITIONS):
         result, _ = invoke("run", shard=shard)
         assert result.returncode == 0, result.stdout + result.stderr
     # This real aggregate rejected duplicate ordinary call phases before the repair.
     verified, _ = invoke("verify", workers_result="success")
     assert verified.returncode == 0, verified.stdout + verified.stderr
     assert json.loads(verified.stdout) == {
-        "selected": 16, "passed": 13, "skipped": 3, "collection_skipped": 1,
+        "selected": 40, "passed": 37, "skipped": 3, "collection_skipped": 1,
         "subtests_passed": 6, "subtests_skipped": 4,
     }
     receipts = [json.loads(p.read_text()) for p in output.glob("*/manifest.json")]
@@ -831,18 +872,23 @@ def test_native_failed_subtest_never_qualifies_even_when_parent_passes(native_ch
         content = ('import unittest\nclass TestChild(unittest.TestCase):\n'
                    '    def test_child(self):\n'
                    '        with self.subTest(value=1):\n            self.assertTrue(False)\n')
+        failing_node = "tests/test_initiative_authority_amendment.py::TestChild::test_child"
     else:
         content = ('def test_child(subtests):\n'
                    '    with subtests.test(msg="failure"):\n        assert False\n')
+        failing_node = "tests/test_initiative_authority_amendment.py::test_child"
     (repository / "tests/test_initiative_authority_amendment.py").write_text(content)
     commit()
-    result, output = invoke("run", shard=3)
+    failing_shard = core.partition(failing_node)
+    result, output = invoke("run", shard=failing_shard)
     assert result.returncode != 0
     receipt = json.loads((output / "manifest.json").read_text())
     assert any(c["outcome"] == "failed" for c in receipt["subtests"])
     if kind == "unittest":
-        assert next(r for r in receipt["reports"] if r["when"] == "call")["outcome"] == "passed"
-    for shard in range(3):
+        assert next(r for r in receipt["reports"] if r["nodeid"] == failing_node and r["when"] == "call")["outcome"] == "passed"
+    for shard in range(core.PARTITIONS):
+        if shard == failing_shard:
+            continue
         other, _ = invoke("run", shard=shard)
         assert other.returncode == 0, other.stdout + other.stderr
     # No native result can be manufactured from these failed worker receipts.
@@ -891,7 +937,7 @@ def test_child_outcomes_cannot_replace_parent_coverage(core, outcomes):
         core.execution_counts(receipt, [parent])
 
 
-def test_native_teardown_skips_preserve_event_counts_and_parent_totals(native_checkout):
+def test_native_teardown_skips_preserve_event_counts_and_parent_totals(native_checkout, core):
     repository, commit, invoke, _ = native_checkout
     (repository / "tests/test_initiative_authority_amendment.py").write_text(
         'import pytest\n\n'
@@ -907,13 +953,13 @@ def test_native_teardown_skips_preserve_event_counts_and_parent_totals(native_ch
         '    raise AssertionError("Skipped setup must not execute call")\n'
     )
     commit()
-    for shard in range(4):
+    for shard in range(core.PARTITIONS):
         result, _ = invoke("run", shard=shard)
         assert result.returncode == 0, result.stdout + result.stderr
     verified, _ = invoke("verify", workers_result="success")
     assert verified.returncode == 0, verified.stdout + verified.stderr
     assert json.loads(verified.stdout) == {
-        "selected": 13, "passed": 9, "skipped": 4, "collection_skipped": 1,
+        "selected": 37, "passed": 33, "skipped": 4, "collection_skipped": 1,
         "subtests_passed": 0, "subtests_skipped": 0,
     }
 
@@ -978,6 +1024,17 @@ def test_workflow_installs_the_pinned_worktrunk_lane_for_each_architecture(tmp_p
     ordered = [step.index(needle) for needle in
                ("| sha256sum --check", "tar -xJf", '= "wt v$WORKTRUNK_VERSION"')]
     assert ordered == sorted(ordered)
+
+
+def test_workflow_hardens_checkout_credentials_and_verifies_both_chezmoi_architectures():
+    workflow = (ROOT / ".github/workflows/test.yml").read_text()
+    checkouts = re.findall(r"uses: actions/checkout@[0-9a-f]{40}.*?(?=\n      - )", workflow, re.DOTALL)
+    assert len(checkouts) == 2
+    assert all("persist-credentials: false" in block for block in checkouts)
+    chezmoi_step = workflow.split("      - name: Install pinned chezmoi\n", 1)[1].split("\n      - ", 1)[0]
+    assert "x86_64)" in chezmoi_step and "aarch64)" in chezmoi_step
+    assert "ae01c66b1a6dbf563667c63fbbd9986b3cfa3c98dd266ddee732f63e8af2e9d1" in chezmoi_step
+    assert "8c62619c4303770342e7c7e75d168b6cc6efee4ad5e4b994980de7cf794d68e2" in chezmoi_step
 
 
 # ---- Snapshot identity: a committed tree proven without a Git checkout ----
@@ -1161,7 +1218,7 @@ def test_snapshot_run_and_verify_need_no_git_and_match_the_committed_identity(na
     assert tools.summary.returncode == 0, tools.summary.stdout + tools.summary.stderr
     evidence = tmp_path / "evidence"
     populations, attempted = [], []
-    for shard in range(4):
+    for shard in range(core.PARTITIONS):
         result = tools.lane("run", tools.artifact(evidence, shard), shard=shard)
         assert result.returncode == 0, result.stdout + result.stderr
         receipt = json.loads((tools.artifact(evidence, shard) / "manifest.json").read_text())
@@ -1173,10 +1230,10 @@ def test_snapshot_run_and_verify_need_no_git_and_match_the_committed_identity(na
         populations.append(receipt["collected"])
         attempted.extend(receipt["selected"])
     assert all(population == populations[0] for population in populations)
-    assert len(attempted) == len(set(attempted)) == 13
+    assert len(attempted) == len(set(attempted)) == 37
     verified = tools.lane("verify", evidence, workers_result="success")
     assert verified.returncode == 0, verified.stdout + verified.stderr
-    assert json.loads(verified.stdout)["selected"] == 13
+    assert json.loads(verified.stdout)["selected"] == 37
     stale = tools.lane("verify", evidence, workers_result="success", commit="f" * 40)
     assert stale.returncode == 1 and "CI evidence rejected" in stale.stderr
 
@@ -1247,6 +1304,8 @@ def test_snapshot_run_tolerates_only_generated_caches_written_by_the_tests(nativ
     caches = (
         "    (root / 'tests/__pycache__').mkdir(exist_ok=True)\n"
         "    (root / 'tests/__pycache__/generated.pyc').write_bytes(b'cache')\n"
+        "    (root / 'private_dot_config/dotfiles-ai/__pycache__').mkdir(parents=True, exist_ok=True)\n"
+        "    (root / 'private_dot_config/dotfiles-ai/__pycache__/precompiled.cpython-314.pyc').write_bytes(b'cache')\n"
         "    (root / '.pytest_cache').mkdir(exist_ok=True)\n"
         "    (root / '.pytest_cache/generated').write_text('cache')\n"
         # Hypothesis writes its example database at the project root and ignores it itself.
@@ -1260,7 +1319,7 @@ def test_snapshot_run_tolerates_only_generated_caches_written_by_the_tests(nativ
         "def test_writes_generated_caches():\n" + root + caches)
     # A stray file poisons every later shard too, so the writer belongs to the last one.
     stray = next(f"test_stray_{index}.py" for index in range(100)
-                 if core.partition(f"tests/test_stray_{index}.py") == 3)
+                 if core.partition(f"tests/test_stray_{index}.py") == core.PARTITIONS - 1)
     (repository / "tests" / stray).write_text(
         "from pathlib import Path\n\n"
         "def test_writes_a_stray_file():\n" + root + caches +
@@ -1270,15 +1329,16 @@ def test_snapshot_run_tolerates_only_generated_caches_written_by_the_tests(nativ
     tools = snapshot_tools(native_checkout, tmp_path)
     assert tools.summary.returncode == 0, tools.summary.stdout + tools.summary.stderr
     evidence = tmp_path / "evidence"
-    results = [tools.lane("run", tools.artifact(evidence, shard), shard=shard) for shard in range(4)]
-    assert [result.returncode for result in results] == [0, 0, 0, 1], [
+    results = [tools.lane("run", tools.artifact(evidence, shard), shard=shard) for shard in range(core.PARTITIONS)]
+    assert [result.returncode for result in results] == [0] * (core.PARTITIONS - 1) + [1], [
         result.stdout + result.stderr for result in results]
     assert (tools.source / ".pytest_cache/generated").is_file(), "generated caches really were written"
+    assert (tools.source / "private_dot_config/dotfiles-ai/__pycache__/precompiled.cpython-314.pyc").is_file()
     codes = [result.returncode for result in results]
     failed = tools.artifact(evidence, codes.index(1))
     assert (failed / "junit.xml").is_file() and not (failed / "manifest.json").exists()
     assert all((tools.artifact(evidence, shard) / "manifest.json").is_file()
-               for shard in range(4) if shard != codes.index(1))
+               for shard in range(core.PARTITIONS) if shard != codes.index(1))
 
 
 def test_checkout_mode_never_falls_back_when_git_is_unavailable(native_checkout, tmp_path):

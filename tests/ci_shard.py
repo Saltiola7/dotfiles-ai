@@ -19,7 +19,7 @@ import xml.etree.ElementTree as ET
 import pytest
 
 
-PARTITIONS = 4
+PARTITIONS = 8
 HOSTED_PARTITIONS = 16  # Publication precheck plus fifteen suite workers.
 EARLY_SELECTION = (
     "tests/test_portable_distribution.py::test_public_tree_has_no_maintainer_identifiers",
@@ -95,6 +95,12 @@ def partition(nodeid: str, *, hosted: bool = False) -> int:
         if module in HOSTED_MODULE_SHARDS:
             return HOSTED_MODULE_SHARDS[module]
         return 1 + int.from_bytes(hashlib.sha256(module.encode()).digest()[:4]) % (HOSTED_PARTITIONS - 1)
+    if module in HOSTED_SPLIT_MODULES:
+        # Keep all parameters of an independent method together.
+        method = nodeid.split("[", 1)[0]
+        if method in MODULE_SHARDS:
+            return MODULE_SHARDS[method]
+        return int.from_bytes(hashlib.sha256(method.encode()).digest()[:4]) % PARTITIONS
     if module in MODULE_SHARDS:
         return MODULE_SHARDS[module]
     return hashlib.sha256(module.encode()).digest()[-1] % PARTITIONS
@@ -150,7 +156,8 @@ def unique_object(pairs: list[tuple[str, object]]) -> dict:
     return value
 
 
-def validate_allocation(allocation: object, partitions: range, *, allow_methods: bool = False) -> dict[str, int]:
+def validate_allocation(allocation: object, partitions: range, *, allow_methods: bool = False,
+                        hosted: bool = False) -> dict[str, int]:
     if not isinstance(allocation, dict):
         raise ValueError("invalid shard allocation")
     entries = identifiers(list(allocation))
@@ -161,8 +168,8 @@ def validate_allocation(allocation: object, partitions: range, *, allow_methods:
                     or entry.split("::", 1)[0] not in HOSTED_SPLIT_MODULES):
                 raise ValueError("invalid shard allocation")
         elif allow_methods and entry in HOSTED_SPLIT_MODULES:
-            raise ValueError("hosted allocation overrides a split module")
-        if allow_methods and early_selector(entry) in EARLY_SELECTION:
+            raise ValueError("allocation overrides a split module")
+        if hosted and early_selector(entry) in EARLY_SELECTION:
             raise ValueError("hosted allocation overrides an early selector")
     if (any(type(shard) is not int or shard not in partitions for shard in allocation.values())
             or set(allocation.values()) != set(partitions)):
@@ -175,8 +182,9 @@ def load_allocations() -> tuple[dict[str, int], dict[str, int]]:
     allocation = json.loads(read_bounded(path), object_pairs_hook=unique_object)
     if not isinstance(allocation, dict) or "hosted" not in allocation:
         raise ValueError("invalid shard allocation lanes")
-    hosted = validate_allocation(allocation.pop("hosted"), range(1, HOSTED_PARTITIONS), allow_methods=True)
-    baseline = validate_allocation(allocation, range(PARTITIONS))
+    hosted = validate_allocation(allocation.pop("hosted"), range(1, HOSTED_PARTITIONS),
+                                 allow_methods=True, hosted=True)
+    baseline = validate_allocation(allocation, range(PARTITIONS), allow_methods=True, hosted=False)
     return baseline, hosted
 
 
@@ -448,7 +456,7 @@ class PartitionPlugin:
 
     def pytest_fixture_setup(self, fixturedef, request):
         owner = fixturedef.baseid.split("::", 1)[0]
-        if self.hosted and fixturedef.scope != "function" and owner in HOSTED_SPLIT_MODULES:
+        if fixturedef.scope != "function" and owner in HOSTED_SPLIT_MODULES:
             # Pytest registers a class fixture even for unittest's no-op hooks.
             cls = request.cls
             if (fixturedef.func.__module__ == "_pytest.unittest"
@@ -458,7 +466,7 @@ class PartitionPlugin:
                             is getattr(TestCase, name).__func__
                             for name in ("setUpClass", "tearDownClass"))):
                 return
-            raise pytest.UsageError("shared fixture requires keeping the hosted module together")
+            raise pytest.UsageError("shared fixture requires keeping the split module together")
 
     def pytest_collection_finish(self, session):
         if self.visited != self.modules or [item.nodeid for item in session.items] != self.selected:
