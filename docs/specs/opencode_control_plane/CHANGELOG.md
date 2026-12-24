@@ -1,5 +1,18 @@
 # OpenCode Control Plane Changelog
 
+## OPENCODE-ADAPTER-PKG-001 — Add ESM package manifest for runtime adapter
+
+Add `private_dot_config/dotfiles-ai/opencode-runtime-adapter/package.json`
+declaring `"name": "dotfiles-ai-opencode-runtime-adapter"`, `"type": "module"`,
+and `"exports": "./index.ts"` (matching `opencode-idle-hold/package.json`) so
+Bun and OpenCode resolve the deployed adapter directory cleanly without
+modifying `opencode.json` plugin lists, `INT-103` routing defaults, or running
+services.
+
+Qualify with Bun directory-import resolution, chezmoi managed-target rendering,
+and publication/privacy checks. Host installation and any live service reload
+remain separate operator-approved steps.
+
 ## OPENCODE-RUNTIME-ADAPTER-001 — Observe native DBSCTR activity
 
 Add a default-off OpenCode V2 plugin and a private phase-observation lane.

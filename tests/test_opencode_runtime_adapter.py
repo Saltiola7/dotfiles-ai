@@ -172,3 +172,29 @@ console.log(JSON.stringify(subscribed))
                        "created": START, "sequence": 5, "request": None, "type": "session.execution.started"}
     assert started["sequence"] == 5 and asked["request"] == "form"
     assert "never forward" not in stored + run.stdout + run.stderr
+
+
+def test_runtime_adapter_package_manifest_resolves_directory_import_and_renders():
+    manifest = PLUGIN.with_name("package.json")
+    assert json.loads(manifest.read_text()) == {
+        "name": "dotfiles-ai-opencode-runtime-adapter",
+        "type": "module",
+        "exports": "./index.ts",
+    }
+    bun = shutil.which("bun")
+    assert bun is not None
+    script = f"""
+import {{ mock }} from "bun:test"
+mock.module("@opencode/plugin", () => ({{ Plugin: {{ define: value => value }} }}))
+const plugin = (await import({json.dumps(str(PLUGIN.parent))})).default
+console.log(JSON.stringify({{ id: plugin.id, hasSetup: typeof plugin.setup === "function" }}))
+"""
+    resolved = subprocess.run([bun, "--no-install", "-e", script], text=True, capture_output=True,
+                              check=True, timeout=20)
+    assert json.loads(resolved.stdout) == {"id": "dotfiles-ai.dbsctr-runtime-adapter", "hasSetup": True}
+
+    from test_rhel_target import managed, rhel_data
+
+    targets = managed(rhel_data())
+    assert ".config/dotfiles-ai/opencode-runtime-adapter/package.json" in targets
+    assert ".config/dotfiles-ai/opencode-runtime-adapter/index.ts" in targets
