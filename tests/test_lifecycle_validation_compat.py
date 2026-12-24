@@ -480,6 +480,9 @@ def managed_action(action, **fields):
     installed = home / ".local/bin/dbsctrctl"
     installed.parent.mkdir(parents=True)
     installed.write_bytes(SCRIPT.read_bytes())
+    installed_core = home / ".local/share/dotfiles-ai/dbsctrctl_core.py"
+    installed_core.parent.mkdir(parents=True, exist_ok=True)
+    installed_core.write_bytes(lifecycle_harness.CORE_SCRIPT.read_bytes())
     bootstrap.write_text(
         "from pathlib import Path\n"
         f"Path.home = classmethod(lambda cls: Path({str(home)!r}))\n"

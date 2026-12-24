@@ -17,8 +17,8 @@ BROAD = ["dotfiles.syntax", "dotfiles.instructions", "dotfiles.adapter", "dotfil
 FULL = [*BROAD[:3], "dotfiles.lifecycle", *BROAD[3:]]
 ADAPTER_PATHS = [".github/continuous_validation.py", "tests/test_continuous_validation_dotfiles_adapter.py",
                  "tests/test_dotfiles_validation_adapter.py"]
-LIFECYCLE_PATHS = ["dot_local/bin/executable_dbsctrctl", "tests/test_dbsctrctl.py",
-                   "tests/test_evidence_reuse.py"]
+LIFECYCLE_PATHS = ["dot_local/bin/executable_dbsctrctl", "dot_local/share/dotfiles-ai/dbsctrctl_core.py",
+                   "tests/test_dbsctrctl.py", "tests/test_evidence_reuse.py"]
 DAGGER = {"dagger": {"engine": "unix:///fixture.sock", "image": "fixture-pinned-image",
                      "python_version": "3.14.0", "uv_version": "0.9.2"},
           "dagger_helper_argv": ["/fixture/helper"]}
@@ -172,7 +172,7 @@ def test_lifecycle_paths_select_the_focused_pytest_check(adapter, path):
     check = _check(adapter, "dotfiles.lifecycle")
     assert check["backend"] == "native"
     assert check["configuration"]["test_identity"] == "pytest-junit-v1"
-    assert check["configuration"]["argv"][-4:] == ["pytest", *LIFECYCLE_PATHS[1:], "-q"]
+    assert check["configuration"]["argv"][-4:] == ["pytest", "tests/test_dbsctrctl.py", "tests/test_evidence_reuse.py", "-q"]
 
 
 @pytest.mark.parametrize("path", ["uv.lock", "tests/fixtures/sample.py", "unowned.py"])
