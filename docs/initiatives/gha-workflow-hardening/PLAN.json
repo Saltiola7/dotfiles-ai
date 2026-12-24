@@ -1,0 +1,25 @@
+{
+  "profile": "docs/specs/dotfiles_ai_distribution/PROFILE.md",
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {
+      "applicability": "not_applicable",
+      "reason": "Delivers repository workflow YAML and regression tests without a separately versioned package or image release."
+    },
+    "deploy": {
+      "applicability": "not_applicable",
+      "reason": "Workflow definitions take effect through normal repository branch delivery without host deployment."
+    },
+    "operate": {
+      "applicability": "not_applicable",
+      "reason": "Companion workflows execute on ephemeral hosted runners during pull request and push events; no resident service changes."
+    },
+    "maintain_retire": {"applicability": "required"}
+  }
+}
