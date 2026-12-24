@@ -12,7 +12,7 @@ Auto start presents the repository and target branch, the canonical Initiative d
 
 Keep the approved normative snapshot and execution records separate. The digest must cover material requirements, acceptance evidence, boundaries, dependency and release conditions, repository target, and authoritative artifact references. Keep status, retries, ticket links, and delivery evidence in the execution record. The same grant must survive its own progress. Verify the approved snapshot’s digest and compare the current slice and its dependency closure against the snapshot before each launch and before each next external mutation. Fresh base or head evidence alone can be reconciled under the same grant when the change stays inside its approved contract. A change to the selected requirements, acceptance conditions, artifact meaning, dependency graph, or approved mutation rights returns affected work to Discovery. Independent work can continue only where evidence confirms that its scope and dependencies still match the snapshot. A replacement scope requires its own approval.
 
-The current per-slice receipt reads the committed manifest and requires the slice to be marked ready and its dependencies delivered. Extend receipt issuance for Auto to verify the committed approved snapshot and derive eligibility from verified prerequisite delivery records. A reviewed slice can wait for an approved prerequisite without changing the snapshot. Preserve the existing manual receipt path.
+The current per-slice receipt reads the committed manifest and requires the slice to be marked ready and its dependencies delivered. Extend receipt issuance for Auto to verify the committed approved snapshot and derive eligibility from verified prerequisite delivery records. A reviewed slice can wait for an approved prerequisite without changing the snapshot. Preserve the existing manual receipt path. For a manifest with that reviewed waiting relationship, `dbsctrctl initiative-check --auto-waiting --manifest PATH --json` validates the complete manifest explicitly; default `initiative-check` and manual receipt issuance continue to refuse an undelivered prerequisite.
 
 At activation, issue a fresh Initiative receipt and exact launch plan for the current slice under its inherited Auto authority. Preserve checks for a clean isolated checkout, selected upstream, current base, required Build/review gates, and deterministic affected validation. Record which grant authorized this exact launch. The controller acts as its own authenticated identity and records the operator identity as the source of authorization. The controller must durably acknowledge admitted work so delivery state survives closing the chat, restarts, and replay. A local preference, a previously approved neighboring slice, or an unrelated integration obligation cannot authorize implementation.
 
@@ -35,6 +35,20 @@ Exercise restart, replay, dependency inclusion, scope drift, expiry and revocati
 Connect the merged grant, journal, writer and managed Begin components in one private runtime entry point. Start presents and records the exact approved scope. Resume opens the same private journal and rechecks its current authority before any new effect. Give the writer only an opaque activation reference. Bind it to the exact reserved native session and accepted first Build request before fresh cycle registration. A caller-supplied session ID is insufficient.
 
 Use the shared Initiative controller and qualified OpenCode v2 writer for the first installed demonstration on one separately approved, disposable, private Forgejo repository. Bind the original grant to the exact provider, origin, repository, target ref, enrolled actor, effective protections, CI producer and definition, controller, writer, selected slices, and expiry. Grant only launch, admission and protected merge, with a repair limit of zero. GitHub uses its existing managed launch, ordinary protected rebase delivery, and delivery receipt format. The deferred GitHub follow-up applies the same acceptance contract on a separately enrolled protected target.
+
+`dbsctrctl initiative-auto qualify` is the explicit local operator command for
+recording an installed controller and native writer qualification. It requires
+no recipe or grant and performs no remote operation. It discovers the owned
+loopback OpenCode service, verifies its live identity through the existing
+transport, computes the loaded controller and writer source fingerprints, and
+atomically records or replaces only a valid owner-only schema 1 witness in
+repository custody with the origin, process identity, version, both
+fingerprints and evidence digest. Missing, malformed, unavailable or
+mismatched identity refuses without creating or replacing a witness,
+credential, grant, process or remote effect. Start preview, Start confirmation,
+Resume and writer access still load and recheck that witness and the live
+service; a source change invalidates the prior witness until the operator
+qualifies again. Never hand-author or synthesize the witness.
 
 The Forgejo writer uses the typed Initiative receipt and native local-only Cycle Record. It completes the existing Build gates in its scoped Worktrunk checkout and records the exact completed source head, tree and owned commits through local completion. The durable controller verifies that proof against the registered activation, current grant and completed Build record. The proof identifies the source the controller may hand off through its separate publication and integration boundary under the original grant. The writer receives only its opaque activation reference. The same Initiative journal owns eligibility, order, reservations and restart recovery across both providers.
 

@@ -34,6 +34,7 @@ branch protection, and operation authorization remain the acceptance authorities
 - [Delivery preference](DELIVERY-PREFERENCE.md)
 - [Initiative Auto and CI recovery](INITIATIVE-AUTO.md)
 - [Forgejo parity](FORGEJO-PARITY.md)
+- [Installed personal GitHub qualification](GITHUB-AUTO-QUALIFICATION.md)
 
 Use the existing [DBSCTR Lifecycle profile](../../specs/dbsctr_v3_lifecycle/PROFILE.md)
 and [Distribution profile](../../specs/dotfiles_ai_distribution/PROFILE.md) for
@@ -91,8 +92,9 @@ with the Forgejo consumer work, under the operator-identity reading in the
 | `ci-recovery-and-tally` | `initiative-continuation`, `forgejo-ci` | One shared repair for qualified source or infrastructure failures, fenced rechecks and actionable stall evidence, and one read-only text and JSON tally. |
 | `auto-qualification` | `forgejo-merge`, `ci-recovery-and-tally` | Qualify the current installed release on private Forgejo and native Linux. Verify protected continuation, one shared attempt for a qualified repair class, fresh CI, and private status readback. |
 | `github-recipe-tooling` | `auto-qualification` | Delivered in [#421](https://github.com/Saltiola7/dotfiles-ai/pull/421) at `88ef42a2`: offline recipe authoring, validation and digest preview. |
-| `github-protection-reader` | `github-recipe-tooling` | Discovery approved. Ready for [Build planning](#github-protection-reader-handoff). |
-| `github-auto-qualification` | `github-recipe-tooling`, `github-protection-reader` | Personal `dotfiles-ai` pilot. Require installed qualification and a separate grant for the [two-slice restart proof](#personal-github-pilot). |
+| `github-protection-reader` | `github-recipe-tooling` | Delivered in [#488](https://github.com/Saltiola7/dotfiles-ai/pull/488) at `7bda804f`: schema 7 credential-role binding and GET-only verifier source, with source tests only. |
+| `github-qualification-source` | `github-recipe-tooling`, `github-protection-reader` | Ready for [Build planning](#github-qualification-source-handoff): installed qualification witness recording and explicit Auto waiting-dependency validation. Source only; no host, credential or grant qualification. |
+| `github-auto-qualification` | `github-recipe-tooling`, `github-protection-reader` | Personal `dotfiles-ai` pilot. Require installed qualification and a separate grant for the [two-slice restart proof](#personal-github-pilot). See [installed qualification handoff](GITHUB-AUTO-QUALIFICATION.md). |
 
 Work on the preference and Forgejo adapter is independent at the contract level.
 Build must serialize edits to shared lifecycle entry points and tests. A
@@ -105,6 +107,12 @@ required CI the target has already approved.
 
 ## GitHub protection reader handoff
 
+**Source delivered.** PR [#488](https://github.com/Saltiola7/dotfiles-ai/pull/488)
+merged at `7bda804f`; the source acceptance is complete and the slice is
+delivered. This records no installed target, host or provider qualification.
+The original source contract and build handoff below remain the reference for
+requalification and the installed work tracked by `github-auto-qualification`.
+
 The operator approved the personal pilot design and risk boundary (INT-033–035).
 Before requesting Build authority, recheck the protected base and committed
 artifacts, generate the critical-risk Python/Security applicability plan
@@ -114,7 +122,8 @@ Use [the source gate plan](GITHUB-PROTECTION-READER.plan.json) for
 `GITHUB-PROTECTION-READER-001`. Discovery imports documentation only. At
 Build, first reproduce the stale readiness assertion in
 `tests/test_forgejo_consumer_initiative.py`. Update it to require delivered
-recipe tooling, a ready reader and both dependencies for GitHub qualification.
+recipe tooling, a delivered reader and both dependencies for GitHub
+qualification.
 
 | Owner | Future work and acceptance |
 |---|---|
@@ -136,6 +145,25 @@ Separate later decisions cover Build, publication and merge, paired install,
 operator credential setup and control protection, enrollment PR, native
 witness, reversible Auto preference, launch permission and the exact
 two-slice Start. No work-organization enrollment inherits this pilot.
+
+## GitHub qualification source handoff
+
+`github-qualification-source` is ready for Build planning under the
+[installed qualification handoff](GITHUB-AUTO-QUALIFICATION.md). The source work
+is critical-risk Python and Security because it touches private installed
+identity evidence and readiness authority. Use
+[the source plan](GITHUB-QUALIFICATION-SOURCE.plan.json) for
+`GITHUB-QUALIFICATION-SOURCE-001`.
+
+| Owner | Acceptance |
+|---|---|
+| Lifecycle | Add an explicit local operator command that qualifies the installed controller and native writer against the live owned loopback service and atomically records or replaces only a valid owner-only schema 1 witness. Refuse missing, malformed, unavailable or mismatched identity without writing a witness, grant, credential or remote effect. |
+| Lifecycle | Add explicit `initiative-check --auto-waiting` validation for a reviewed Auto manifest with a ready slice waiting on an undelivered ready prerequisite. Keep ordinary `initiative-check`, manual receipt issuance and stricter delivery checks unchanged outside that explicit mode. |
+
+No host installation, credential provisioning, enrollment, recipe publication,
+live pilot grant or tracker activation belongs to this source slice. Preserve the
+installed source qualification requirement: any changed controller or writer
+source still requires a fresh operator qualification witness.
 
 ## Personal GitHub pilot
 

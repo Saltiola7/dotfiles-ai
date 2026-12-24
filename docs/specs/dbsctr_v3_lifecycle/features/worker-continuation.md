@@ -47,6 +47,18 @@ the grant under its effect lock after the durable claim and the last
 catalog, Git URL or provider read, immediately before the corresponding
 write. A late expiry leaves the claim available for observation only.
 
+`initiative-auto qualify` is the local operator qualification command. It
+needs no recipe or grant and performs no remote effect. It discovers the owned
+live loopback OpenCode service, verifies its identity through the existing
+transport, computes the loaded controller and writer source fingerprints, and
+atomically records or replaces only a valid owner-only schema 1 qualification
+witness in repository custody with origin, process identity, version, both
+fingerprints and an evidence digest. Missing, malformed, unavailable or
+mismatched identity refuses without writing. Start preview and confirmation,
+Resume and writer access still require that witness to match the loaded source
+and live service; a source change requires fresh qualification and the witness
+is never hand-authored.
+
 `initiative-auto resume` reopens the inode-bound journal; `status` projects
 all selected slices. A bounded tick visits existing claims before admitting
 eligible work. Registration changes process working directory, so tick
