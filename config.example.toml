@@ -57,7 +57,7 @@ refresh_timeout_seconds = 3600
 channel = "stable"
 
 [data.dotfiles_ai.jfrog_cli]
-# Optional missing-only CLI 2.129.0; preserves compatible existing installer owners.
+# Optional missing-only CLI 2.139.0; preserves compatible existing installer owners.
 # No login, platform setup, plugin, Agent Guard or MCP registration is performed.
 enabled = false
 

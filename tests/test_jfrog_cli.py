@@ -15,10 +15,10 @@ from test_portable_distribution import ROOT, data
 
 SOURCE = ROOT / "run_onchange_after_install-jfrog-cli.sh.tmpl"
 ASSETS = {
-    ("darwin", "arm64"): ("mac-arm64", "0c576178e007a21f8b3df421e1c0bb735f4ed6461a78c3b97dd170c1e6ed911c"),
-    ("darwin", "amd64"): ("mac-386", "83dd20eb3a9be26b101ae9253ecafd59822c33b24d50e56339c1214600452daa"),
-    ("linux", "amd64"): ("linux-amd64", "8aaa3d46934e23a75c23a209780d95508199cddb5398b88e1c179cc86024a314"),
-    ("linux", "arm64"): ("linux-arm64", "affa031c592fa4f587794dbfd7d4ed5e47c9b91ef15a494015a6fecc0a5bc43a"),
+    ("darwin", "arm64"): ("mac-arm64", "3045a6416d3be0083d84fa306bcbb8ab3028c857d72b149409a51eb1b2d93fb1"),
+    ("darwin", "amd64"): ("mac-386", "ce061d0e7305ba836bdb35b1402b23e5085821e967dcfcbfb60beef0154dedb3"),
+    ("linux", "amd64"): ("linux-amd64", "4eb69688a6b29861bc6a97a8c15bea6455f8b4fef0d6dd6534852f26c969028d"),
+    ("linux", "arm64"): ("linux-arm64", "3b693627018b2cb86e86f8bfd13374084bd67254f8e18ca8a9e2c960d3e98bc2"),
 }
 
 
@@ -41,7 +41,7 @@ def executable(path, content):
     return path
 
 
-def candidate_content(log, version="2.129.0", exit_code=0, noisy=False):
+def candidate_content(log, version="2.139.0", exit_code=0, noisy=False):
     return f"#!{sys.executable}\n" + (
         "import json,os,pathlib,sys\n"
         f"log=pathlib.Path({str(log)!r})\n"
@@ -124,7 +124,7 @@ def test_each_supported_platform_downloads_only_its_pinned_asset(sandbox, platfo
     assert len(calls) == 1
     assert calls[0][0] == "-q"
     assert calls[0][-1] == (
-        "https://releases.jfrog.io/artifactory/jfrog-cli/v2-jf/2.129.0/jfrog-cli-"
+        "https://releases.jfrog.io/artifactory/jfrog-cli/v2-jf/2.139.0/jfrog-cli-"
         + ASSETS[platform, arch][0] + "/jf"
     )
     target = sandbox["home"] / ".local/bin/jf"
@@ -220,8 +220,8 @@ def test_download_failure_retains_status_without_leaking_output(sandbox):
     assert not sandbox["cli_log"].exists() and not (sandbox["home"] / ".local/bin/jf").exists()
 
 
-@pytest.mark.parametrize("version,exit_code,noisy", [("2.128.0", 0, False), ("2.129.0", 17, False),
-                                                     ("2.129.0", 0, True)])
+@pytest.mark.parametrize("version,exit_code,noisy", [("2.128.0", 0, False), ("2.139.0", 17, False),
+                                                     ("2.139.0", 0, True)])
 def test_unqualified_candidate_is_not_published(sandbox, version, exit_code, noisy):
     sandbox["candidate"].write_text(candidate_content(sandbox["cli_log"], version, exit_code, noisy))
     result = run(synthetic_script(sandbox), sandbox)

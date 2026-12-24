@@ -23,14 +23,14 @@ import sys
 import tempfile
 import time
 
-VERSION = "2.129.0"
+VERSION = "2.139.0"
 MINIMUM = (2, 106, 0)
-# Official v2.129.0 assets; source cd054c449b92da78fd707da04f629ff4bb1515ad.
+# Official v2.139.0 assets; source cd054c449b92da78fd707da04f629ff4bb1515ad.
 ASSETS = {
-    ("darwin", "arm64"): ("mac-arm64", "0c576178e007a21f8b3df421e1c0bb735f4ed6461a78c3b97dd170c1e6ed911c"),
-    ("darwin", "amd64"): ("mac-386", "83dd20eb3a9be26b101ae9253ecafd59822c33b24d50e56339c1214600452daa"),
-    ("linux", "amd64"): ("linux-amd64", "8aaa3d46934e23a75c23a209780d95508199cddb5398b88e1c179cc86024a314"),
-    ("linux", "arm64"): ("linux-arm64", "affa031c592fa4f587794dbfd7d4ed5e47c9b91ef15a494015a6fecc0a5bc43a"),
+    ("darwin", "arm64"): ("mac-arm64", "3045a6416d3be0083d84fa306bcbb8ab3028c857d72b149409a51eb1b2d93fb1"),
+    ("darwin", "amd64"): ("mac-386", "ce061d0e7305ba836bdb35b1402b23e5085821e967dcfcbfb60beef0154dedb3"),
+    ("linux", "amd64"): ("linux-amd64", "4eb69688a6b29861bc6a97a8c15bea6455f8b4fef0d6dd6534852f26c969028d"),
+    ("linux", "arm64"): ("linux-arm64", "3b693627018b2cb86e86f8bfd13374084bd67254f8e18ca8a9e2c960d3e98bc2"),
 }
 
 
@@ -190,7 +190,7 @@ def main():
             os.link(candidate, destination, follow_symlinks=False)
         except FileExistsError:
             raise InstallError("destination appeared during installation; preserved") from None
-    print("jfrog-cli: installed verified 2.129.0 without authentication or MCP changes")
+    print("jfrog-cli: installed verified 2.139.0 without authentication or MCP changes")
     return 0
 
 

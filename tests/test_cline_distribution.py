@@ -106,7 +106,7 @@ def test_cli_installs_reviewed_package_only_when_missing(tmp_path):
     for _ in range(2):
         result = subprocess.run(["/bin/bash"], input=script, text=True, capture_output=True, env=env)
         assert result.returncode == 0, result.stderr
-    assert Path(env["TEST_LOG"]).read_text().splitlines() == ["install --global cline@3.0.73"]
+    assert Path(env["TEST_LOG"]).read_text().splitlines() == ["install --global cline@3.0.77"]
 
 
 def test_existing_cli_keeps_its_installer_and_version(tmp_path):

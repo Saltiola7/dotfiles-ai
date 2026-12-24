@@ -67,7 +67,7 @@ maintainer; update when any represented boundary or imported root changes.
 | B13 | Project discovery invokes cache helpers or encounters a legacy cache | Cache always misses; helpers do not read credential properties or read/write cache files; selected discovery uses live enumeration |
 
 The optional CLI owner is default-off and missing-only, independently of skill
-installation. It selects official JFrog CLI 2.129.0 assets; an existing compatible
+installation. It selects official JFrog CLI 2.139.0 assets; an existing compatible
 CLI remains owned by its current installer. Minimum capability is 2.106.0 for the
 whole collection. Planning alone does not require a CLI or configured platform.
 No credentials, platform identity or global default selection are provided.
@@ -99,7 +99,7 @@ source execution bits and declared installed modes are separate facts.
 | DBSCTR platform table | One row per actual JFrog concern; no duplicate router in language modules |
 | QA | Configured Xray remains existing vulnerability authority; link relevant base guidance without making JFrog mandatory |
 | `.chezmoidata.toml` | Optional `dotfiles_ai.jfrog_cli.enabled=false`; no target or authentication fields |
-| `run_onchange_after_install-jfrog-cli.sh.tmpl` | Independent default-off, missing-only native binary installer; supported Darwin/Linux ARM64/AMD64 assets for 2.129.0 with reviewed SHA-256 |
+| `run_onchange_after_install-jfrog-cli.sh.tmpl` | Independent default-off, missing-only native binary installer; supported Darwin/Linux ARM64/AMD64 assets for 2.139.0 with reviewed SHA-256 |
 | CLI destination | Existing local-bin convention; refuse collisions/symlinks and preserve any existing selected CLI owner/version |
 | CLI check | Existing CLI >=2.106.0 qualifies; older CLI is preserved and reported unmet; isolated private home and reporting/version checks disabled |
 | Project enumeration cache API | `jfrog-init/scripts/lib/project-cache.mjs` keeps `readCachedProjectList(serverId, creds)` and `writeCachedProjectList(serverId, creds, body)` signatures; read returns `null`, write is a no-op, and neither accesses arguments or persistent state |
