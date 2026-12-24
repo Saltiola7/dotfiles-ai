@@ -551,28 +551,53 @@ import sys
 home = Path(sys.argv[1])
 
 
+def decode_path(raw: bytes) -> Path:
+    return Path(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), os.fsdecode(raw)))
+
+
 def layout():
     identity = home.lstat()
     if (home.resolve(strict=True) != home or not home.is_dir()
             or (identity.st_dev, identity.st_ino) != (int(sys.argv[2]), int(sys.argv[3]))):
         sys.exit(1)
+    rows = []
     covering = []
     for line in Path("/proc/self/mountinfo").read_bytes().splitlines():
         fields = line.split()
         if len(fields) < 10 or fields[-4] != b"-":
             sys.exit(1)
-        mount = Path(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), os.fsdecode(fields[4])))
+        mount = decode_path(fields[4])
+        rows.append((mount, fields, line))
         if home.is_relative_to(mount):
-            covering.append(line)
-        elif mount.is_relative_to(home):
-            sys.exit(1)
+            covering.append((mount, fields, line))
     if not covering:
         sys.exit(1)
-    return covering
+    base_mount, base_fields, _ = max(covering, key=lambda item: len(item[0].parts))
+    base_dev = base_fields[2]
+    base_root = decode_path(base_fields[3])
+    expected_overlay = base_root / home.relative_to(base_mount) / ".local/share/containers/storage/overlay"
+    submounts = []
+    for mount, fields, line in rows:
+        if mount == home or not mount.is_relative_to(home):
+            continue
+        rel = mount.relative_to(home).parts
+        fstype = fields[-3]
+        if (rel == (".local", "share", "containers", "storage", "overlay")
+                and fields[2] == base_dev and decode_path(fields[3]) == expected_overlay):
+            submounts.append(line)
+        elif (len(rel) == 7 and rel[:5] == (".local", "share", "containers", "storage", "overlay")
+                and rel[6] == "merged" and fstype == b"overlay"):
+            submounts.append(line)
+        elif (len(rel) == 8 and rel[:5] == (".local", "share", "containers", "storage", "overlay-containers")
+                and rel[6:] == ("userdata", "shm") and fstype == b"tmpfs"):
+            submounts.append(line)
+        else:
+            sys.exit(1)
+    return [line for _, _, line in covering] + submounts
 
 
 before = layout()
-subprocess.run(["/usr/bin/du", "-s", "-B1", "--", str(home)], check=True)
+subprocess.run(["/usr/bin/du", "-s", "-x", "-B1", "--", str(home)], check=True)
 if layout() != before:
     sys.exit(1)
 """

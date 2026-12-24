@@ -590,6 +590,46 @@ def test_home_inventory_requires_a_stable_single_mount_inside_unshare(tool, tmp_
         assert tool.directory_bytes(home, run=unshared) is None
 
 
+def test_home_inventory_admits_live_rootless_podman_engine_mounts_without_hiding_storage(tool, tmp_path):
+    home = tmp_path / "ci-executor"
+    storage = home / ".local/share/containers/storage"
+    (storage / "overlay/4a63bf/diff").mkdir(parents=True)
+    (storage / "overlay/4a63bf/diff/layer").write_bytes(b"x" * 4096)
+    enc = lambda p: os.fsencode(p).replace(b" ", b"\\040")
+    subvol_home = b"/@" + enc(home)
+    root = b"1 0 0:32 /@ / rw - btrfs /dev/vda2 rw,subvol=/@\n"
+    self_bind = (
+        b"2 1 0:32 " + subvol_home + b"/.local/share/containers/storage/overlay "
+        + enc(storage / "overlay") + b" rw - btrfs /dev/vda2 rw,subvol=/@\n"
+    )
+    shm = (
+        b"3 1 0:91 / "
+        + enc(storage / "overlay-containers/1a04e6/userdata/shm")
+        + b" rw - tmpfs shm rw,size=64000k\n"
+    )
+    merged = (
+        b"4 2 0:112 / "
+        + enc(storage / "overlay/4a63bf/merged")
+        + b" rw - overlay overlay rw,upperdir=/diff\n"
+    )
+    spoofed_bind = (
+        b"2 1 0:32 /@/other "
+        + enc(storage / "overlay") + b" rw - btrfs /dev/vda2 rw,subvol=/@\n"
+    )
+
+    def unshared(command, *, env, timeout):
+        prefix = f"from unittest.mock import patch\npatch('pathlib.Path.read_bytes', side_effect={views!r}).start()\n"
+        return subprocess.run([*command[2:5], prefix + command[5], *command[6:]],
+                              env=env, timeout=timeout, text=True, capture_output=True)
+
+    live_view = root + self_bind + shm + merged
+    views = [live_view, live_view]
+    measured = tool.directory_bytes(home, run=unshared)
+    assert measured is not None and measured >= 4096
+    views = [root + spoofed_bind, root + spoofed_bind]
+    assert tool.directory_bytes(home, run=unshared) is None
+
+
 def test_home_inventory_rejects_a_redirected_run_directory_before_locking(tool, tmp_path):
     home = tmp_path / "home"
     home.mkdir()
