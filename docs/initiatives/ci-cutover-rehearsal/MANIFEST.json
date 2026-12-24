@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "id": "ci-cutover-rehearsal",
+  "title": "Dagger CI thin-wrapper gate CLI and bidirectional cutover/rollback rehearsal (workstream T)",
+  "state": "ready",
+  "coordinator_repository": "Saltiola7/dotfiles-ai",
+  "contexts": [
+    {
+      "id": "dbsctr_v3_lifecycle",
+      "repository": "Saltiola7/dotfiles-ai",
+      "status": "ready",
+      "depends_on": []
+    }
+  ],
+  "statements": [
+    {
+      "id": "INT-001",
+      "kind": "requirement",
+      "text": "Provide a pure standard-library CLI and library (.github/ci/verify_cutover_gate.py) composing ci_decision_records.py (#530) and dagger_ci_verifier.py (#532) for the required test (3.14) (app_id: 15368) thin-wrapper gate.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/ci-cutover-rehearsal/README.md",
+        "docs/specs/dbsctr_v3_lifecycle/features/dagger-ci-cutover-rehearsal.md"
+      ]
+    },
+    {
+      "id": "INT-002",
+      "kind": "requirement",
+      "text": "Rehearse bidirectional execution-policy transitions (enabled -> CI_DAGGER_CUTOVER_DISABLED=true cold-hosted rollback -> re-enabled), whole-wave reuse, selective reuse returning exact uncovered obligations, settled hosted fallback, anti-shopping failure refusal, and held integration windows.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/ci-cutover-rehearsal/README.md",
+        "docs/specs/dbsctr_v3_lifecycle/features/dagger-ci-cutover-rehearsal.md"
+      ]
+    },
+    {
+      "id": "INT-003",
+      "kind": "decision",
+      "text": "Keep .github/workflows/test.yml untouched until Wave 4 live cutover approval so Wave 2 delivers and qualifies verify_cutover_gate.py and test_verify_cutover_gate.py in parallel with dagger-ci-publication.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/ci-cutover-rehearsal/README.md",
+        "docs/specs/dbsctr_v3_lifecycle/features/dagger-ci-cutover-rehearsal.md"
+      ]
+    }
+  ],
+  "slices": [
+    {
+      "id": "ci-cutover-rehearsal",
+      "context": "dbsctr_v3_lifecycle",
+      "state": "ready",
+      "execution_owner": "build",
+      "requirements": ["INT-001", "INT-002", "INT-003"],
+      "depends_on": [],
+      "release_group": "rehearsal",
+      "artifacts": [
+        "docs/initiatives/ci-cutover-rehearsal/README.md",
+        "docs/initiatives/ci-cutover-rehearsal/PLAN.json",
+        "docs/specs/dbsctr_v3_lifecycle/features/dagger-ci-cutover-rehearsal.md",
+        "docs/specs/dbsctr_v3_lifecycle/PROFILE.md"
+      ]
+    }
+  ],
+  "release_groups": [
+    {
+      "id": "rehearsal",
+      "state": "ready",
+      "members": ["ci-cutover-rehearsal"]
+    }
+  ]
+}
