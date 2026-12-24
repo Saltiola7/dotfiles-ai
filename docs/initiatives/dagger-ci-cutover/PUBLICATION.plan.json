@@ -1,0 +1,25 @@
+{
+  "profile": "docs/specs/continuous_validation/PROFILE.md",
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {
+      "applicability": "not_applicable",
+      "reason": "Publication delivers the repository-internal stdlib publisher, #453 Parity receipt reuse engine and journal recovery without a separately versioned package or image."
+    },
+    "deploy": {
+      "applicability": "not_applicable",
+      "reason": "Dedicated CI status-writing credential provisioning and live timer enablement under ci-executor require separate owner credential enrollment before live forge publication; this slice delivers and qualifies the publisher source."
+    },
+    "operate": {
+      "applicability": "not_applicable",
+      "reason": "Open-PR polling, selective reuse, uncertain-write reconciliation and sanitized telemetry are verified against deterministic fixture forge transports and real Parity check layouts without starting a resident daemon."
+    },
+    "maintain_retire": {"applicability": "required"}
+  }
+}

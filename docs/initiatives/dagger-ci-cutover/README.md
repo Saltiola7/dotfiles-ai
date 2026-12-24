@@ -1,14 +1,15 @@
 # Dagger-only CI cutover
 
-Parity Discovery amended 2026-12-24 against `main` at `320b89f5` (#521, #524–#527).
-**2 of 6 delivered.** [Executor bootstrap](../../specs/dotfiles_ai_distribution/features/ci-executor-bootstrap.md)
-landed in #485 and [Foundation](../../specs/continuous_validation/features/dagger-ci-cutover.md#foundation)
-landed in #500 (`145dc5fc`), with its post-delivery receipt verified.
-[Parity](../../specs/continuous_validation/features/dagger-ci-cutover.md#parity)
-has an active Build (`DAGGER-CI-CUTOVER-003`) reconciling the post-#524/#525
-CI baseline, 8-partition method-split LPT concurrency, comprehensive repository
-affected-selection ownership, bare-metal ARM64 LUKS/tmpfs/16K-page support,
-workflow security hardening and the evidenced systemd PID-1 boundary.
+Publication Discovery refreshed 2026-12-24 against `main` at `2114bf18` (#530–#532, #534).
+**3 of 6 delivered.** [Executor bootstrap](../../specs/dotfiles_ai_distribution/features/ci-executor-bootstrap.md)
+landed in #485, [Foundation](../../specs/continuous_validation/features/dagger-ci-cutover.md#foundation)
+landed in #500 (`145dc5fc`), and [Parity](../../specs/continuous_validation/features/dagger-ci-cutover.md#parity)
+landed in #534 (`c089cb2d`, live 8-shard concurrent `full` 10,780 passed / 0 failed
+in 14m 28s, `contracts` 14.2s, 97.95% repository affected ownership), alongside
+issue #453 decision records (#530), companion workflow hardening (#531), and
+privilege-hardening/thin-wrapper verifier foundations (#532).
+[Publication](../../specs/continuous_validation/features/dagger-ci-cutover.md#publication)
+is now ready for Build (`DAGGER-CI-CUTOVER-004`).
 Hosted CI continues to decide whether a PR may merge.
 
 ## Mandate
@@ -107,8 +108,8 @@ Related Initiatives, deliberately not duplicated:
 |---|---|---|---|---|---|
 | `ci-executor-bootstrap` | `dotfiles_ai_distribution` | delivered | INT-002, INT-015, INT-016, INT-026, INT-027 | none | Repeatable managed installation and recovery |
 | `dagger-ci-foundation` | `continuous_validation` | delivered | INT-001, INT-008, INT-019, INT-020, INT-022, INT-025, INT-032, INT-033, INT-034 | `ci-executor-bootstrap` | Inventory, module, toolchain and one partition end to end |
-| `dagger-ci-parity` | `continuous_validation` | ready | INT-004, INT-006, INT-007, INT-013, INT-014, INT-022, INT-028, INT-029, INT-031, INT-032, INT-033 | `dagger-ci-foundation` | All checks, 8-shard LPT concurrency, full repo ownership, fallback and measured comparison |
-| `dagger-ci-publication` | `continuous_validation` | discovering | INT-005, INT-011, INT-012, INT-013, INT-021, INT-029, INT-030, INT-031, INT-033 | `dagger-ci-parity` | Qualified receipts, CI identity and publisher |
+| `dagger-ci-parity` | `continuous_validation` | delivered | INT-004, INT-006, INT-007, INT-013, INT-014, INT-022, INT-028, INT-029, INT-031, INT-032, INT-033 | `dagger-ci-foundation` | All checks, 8-shard LPT concurrency, full repo ownership, fallback and measured comparison |
+| `dagger-ci-publication` | `continuous_validation` | ready | INT-005, INT-011, INT-012, INT-013, INT-021, INT-029, INT-030, INT-031, INT-033 | `dagger-ci-parity` | Qualified receipts, CI identity and publisher |
 | `dagger-ci-status-consumption` | `dbsctr_v3_lifecycle` | discovering | INT-005, INT-006, INT-010, INT-011, INT-030, INT-031, INT-033 | `dagger-ci-publication` | Coordinator verification and the lifecycle half of #453 |
 | `dagger-ci-cutover` | `dbsctr_v3_lifecycle` | discovering | INT-003, INT-009, INT-014, INT-017, INT-024, INT-031, INT-032, INT-033 | `dagger-ci-status-consumption` | Execution transition and rollback under unchanged protection |
 
@@ -176,11 +177,12 @@ the cutover. Retiring the hosted reference is a later owner decision.
 
 ### Delegation handoff
 
-- **Now:** the validation owner reconciles the active Build against the
-  [Parity gate plan](PARITY.plan.json) and
-  [producer contract](../../specs/continuous_validation/features/dagger-ci-cutover.md#parity).
-  That contract carries forward the Foundation census gaps and operational
-  findings. The census informs H; new privileges require a separate decision.
+- **Now:** the validation owner executes `dagger-ci-publication`
+  (`DAGGER-CI-CUTOVER-004`) against the [Publication gate plan](PUBLICATION.plan.json)
+  and [producer contract](../../specs/continuous_validation/features/dagger-ci-cutover.md#publication),
+  wiring the delivered `ci_decision_records.py` (#530) and 8-shard/10-component
+  Parity inventory (#534) into the timer-driven stdlib publisher
+  (`private_dot_config/dotfiles-ai/continuous_validation/ci_status_publisher.py`).
 - **During Parity:** compare P2 selections with P1 full results, exercise P3 and P4
   together for takeover, and use all four as P5 inputs. Prepare coordinator
   refusal cases (A) during Parity and Publication, and hosted rollback (T)
