@@ -179,6 +179,10 @@ shared machine.
 - **Configuration:** `[session] resume_agents_on_restore = true`, and agent starts
   are paced with `startup_per_agent_delay_ms`. Herdr's OpenCode integration is
   installed and kept current at install and update.
+- **Session Parker:** the existing Linux workstation plugin pin also applies on
+  RHEL 10 x86_64. `Ctrl+B` then `i` parks an idle or done agent pane with a
+  reported session ID; `Ctrl+B` then `u` in the marker resumes it in its saved
+  directory. Bookmarks stay in Herdr's per-user plugin state.
 - **Attach:** users attach with `herdr` over SSH (`ssh -t <host> herdr`) or a saved
   Herdr machine. The TUI is the only runtime.
 - **Retired on the RHEL target:**
@@ -219,6 +223,14 @@ shared machine.
 - Given any restart above
 - When restore completes
 - Then no session has more than one client
+
+**Scenario: Apply on stock Herdr or retry after cutover.**
+- Given the RHEL user applies dotfiles-ai with stock Herdr available
+- Then Herdr installs the pinned Session Parker package after its service hook,
+  keeping local links and explicit disables and refusing a conflicting source
+- Given the legacy Herdr runtime is enabled or active
+- Then installation waits for cutover and retries on the next apply; neither
+  apply nor plugin registration restarts Herdr or closes a pane
 
 Agent panes resume as `opencode --session <id>`. That command resolves through
 the managed OpenCode wrapper, so resumed agents connect to the shared service.
@@ -355,6 +367,13 @@ Gate applicability for the cycle:
   and revision-pinned commands, plus the `docs/UPDATES.md` inventory.
 
 ## Visual Evidence
+
+Session Parker uses the existing user-local Herdr boundary and unit topology
+below. Its deployment order is expressed in “Apply on stock Herdr or retry
+after cutover”; registration adds no service, data boundary, schema or timing
+requirement. Canonical source: the Session Parker apply hook and Herdr
+configuration template. Distribution maintainers update this note when their
+ordering or ownership changes.
 
 | Concern | Decision evidence |
 |---|---|

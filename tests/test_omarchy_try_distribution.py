@@ -191,15 +191,18 @@ def test_chatgpt_package_is_only_managed_on_omarchy_workstations(os_name, distro
     assert ("install-omarchy-chatgpt-desktop.sh" in scripts) == expected
 
 
-@pytest.mark.parametrize("profile,os_name,enabled", [
-    ("omarchy", "linux", True), ("omarchy-try", "linux", True),
-    ("remote-user", "linux", False), ("headless-server", "linux", False),
-    ("", "linux", False), ("", "darwin", False),
+@pytest.mark.parametrize("profile,os_name,arch,enabled", [
+    ("omarchy", "linux", "arm64", True), ("omarchy-try", "linux", "amd64", True),
+    ("remote-user", "linux", "amd64", True), ("remote-user", "linux", "arm64", False),
+    ("headless-server", "linux", "arm64", False),
+    ("", "linux", "amd64", False), ("", "darwin", "arm64", False),
 ])
-def test_session_parker_hook_and_keybindings_share_a_profile(profile, os_name, enabled):
-    data = profile_data(profile, os_name)
+def test_session_parker_hook_and_keybindings_share_a_profile(profile, os_name, arch, enabled):
+    data = profile_data(profile, os_name, arch)
     scripts = chezmoi("managed", "--include=scripts", data=data).splitlines()
     assert ("install-herdr-session-parker.sh" in scripts) is enabled
+    if profile == "remote-user" and enabled:
+        assert scripts.index("install-05-herdr-service.sh") < scripts.index("install-herdr-session-parker.sh")
     config = tomllib.loads(chezmoi("execute-template", data=data, template=(
         ROOT / "private_dot_config/herdr/config.toml.tmpl").read_text()))
     bindings = {b["key"]: b["command"] for b in config.get("keys", {}).get("command", [])
@@ -224,18 +227,21 @@ def test_session_parker_installer_respects_existing_owner(tmp_path, source, enab
         plugin["repo"] = "other"
     calls = tmp_path / "calls"
     binary = tmp_path / "herdr"
-    executable(binary, '#!/bin/bash\nif [[ $1:$2 == plugin:list ]]; then echo "$INSTALLED"; '
-                       'else echo "$*" >> "$CALLS"; fi\n')
+    executable(binary, '#!/bin/bash\ncase "$1:$2" in\n'
+                       '  plugin:list) echo "$INSTALLED" ;;\n'
+                       '  integration:status) echo "$INTEGRATION" ;;\n'
+                       '  *) echo "$*" >> "$CALLS" ;;\nesac\n')
     data = configured()
     data["dotfiles_ai"]["herdr"]["executable"] = str(binary)
-    script = render("run_onchange_after_install-herdr-session-parker.sh.tmpl", data)
+    script = render("run_after_install-herdr-session-parker.sh.tmpl", data)
     result = subprocess.run(["bash"], input=script, text=True, capture_output=True, env={
         "PATH": os.environ["PATH"], "HOME": str(tmp_path), "CALLS": str(calls),
+        "INTEGRATION": "opencode: current (v13)" if source == "pinned" else "opencode: not installed",
         "INSTALLED": json.dumps({"result": {"plugins": [{"source": plugin, "enabled": enabled}] if source else []}}),
     })
     assert (result.returncode == 0) is success, result.stderr
     expected = [f"plugin install {package} --ref {pin} --yes"] if install else []
-    if success:
+    if success and source != "pinned":
         expected.append("integration install opencode")
     assert (calls.read_text().splitlines() if calls.exists() else []) == expected
 

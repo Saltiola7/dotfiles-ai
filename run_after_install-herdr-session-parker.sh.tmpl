@@ -1,0 +1,53 @@
+#!/bin/bash
+set -euo pipefail
+
+{{ if .dotfiles_ai.remote_user_environment.enabled -}}
+# Run after install-05-herdr-service. Retry on apply after any explicit cutover.
+for unit in remote-herdr-tui.service remote-herdr-restore.timer; do
+    if systemctl --user is-enabled --quiet "$unit" 2>/dev/null || systemctl --user is-active --quiet "$unit" 2>/dev/null; then
+        echo "Session Parker waits for stock Herdr (dotfiles-ai-herdr-cutover)" >&2
+        exit 0
+    fi
+done
+herdr="$HOME/.local/bin/herdr"
+export HERDR_CONFIG_PATH="$HOME/.config/herdr/config.toml"
+version={{ .dotfiles_ai.herdr.version | quote }}
+[[ -x "$herdr" && "$("$herdr" --version)" == "herdr $version" ]] \
+    || { echo "Session Parker requires the managed stock Herdr release" >&2; exit 1; }
+{{ else -}}
+herdr={{ .dotfiles_ai.herdr.executable | quote }}
+case "$herdr" in "~/"*) herdr="$HOME/${herdr#\~/}" ;; esac
+{{ end -}}
+package=Saltiola7/dotfiles/herdr-plugins/session-parker
+ref=c939547bd05fe6518e22dc009ed63d27863dfce4
+
+# Herdr owns the registry. Keep local development links and explicit disables.
+installed=$("$herdr" plugin list --plugin herdr-session-parker --json | python3 -I -c '
+import json
+import sys
+
+plugins = json.load(sys.stdin)["result"]["plugins"]
+if not isinstance(plugins, list) or len(plugins) > 1:
+    sys.exit("Unexpected Session Parker registry response")
+if plugins:
+    plugin, = plugins
+    source = plugin["source"]
+    if plugin["enabled"] is False or source["kind"] == "local":
+        print("keep")
+    elif source["kind"] == "github":
+        print("{owner}/{repo}/{subdir}@{resolved_commit}".format(**source))
+    else:
+        sys.exit("Unrecognized Session Parker registry source")
+')
+case "$installed" in
+    keep|"$package@$ref") ;;
+    ""|"$package@"*) "$herdr" plugin install "$package" --ref "$ref" --yes ;;
+    *) echo "Session Parker is installed from another source" >&2; exit 1 ;;
+esac
+
+{{ if not .dotfiles_ai.remote_user_environment.enabled -}}
+integrations=$("$herdr" integration status)
+if ! grep -q '^opencode: current ' <<<"$integrations"; then
+    "$herdr" integration install opencode
+fi
+{{ end -}}

@@ -148,6 +148,12 @@ test "$("$HOME/.local/bin/herdr" --version)" = "herdr $(python3 -c "import tomll
 test -e /tmp/dotfiles-ai-test-bin/herdr.enabled
 test -s "$HOME/.agents/skills/herdr/SKILL.md"
 herdr integration status | grep -E '^opencode: current'
+herdr plugin list --plugin herdr-session-parker --json | python3 -I -c '
+import json, sys
+plugin, = json.load(sys.stdin)["result"]["plugins"]
+assert plugin["enabled"]
+assert plugin["source"]["resolved_commit"] == "c939547bd05fe6518e22dc009ed63d27863dfce4"
+'
 dvc_qualified='{"backend": "gs", "dvc": "3.67.1", "dvc_data": "3.18.3", "dvc_gs": "3.1.0"}'
 test "$("$HOME/.local/bin/managed-dvc" --check-runtime)" = "$dvc_qualified"
 python3 - <<'PY'
@@ -162,6 +168,7 @@ for name, key in [('mise', 'mise_sha256'), ('gh', 'gh_binary_sha256'), ('uv', 'u
 assert hashlib.sha256((home / '.local/bin/herdr').read_bytes()).hexdigest() == data['herdr']['linux_amd64_asset_sha256']
 herdr = tomllib.loads((home / '.config/herdr/config.toml').read_text())
 assert herdr['session'] == {'resume_agents_on_restore': True, 'startup_per_agent_delay_ms': 250}
+assert {entry['key'] for entry in herdr['keys']['command']} >= {'prefix+i', 'prefix+u'}
 unit = (home / '.config/systemd/user/herdr.service').read_text()
 assert 'ExecStart=%h/.local/bin/herdr server' in unit and 'WantedBy=default.target' in unit
 worktrunk = tomllib.loads((home / '.config/worktrunk/config.toml').read_text())

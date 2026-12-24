@@ -39,6 +39,11 @@ mise and uv, managed DVC, and Worktrunk. These optional features are off unless 
 Not offered: DKS (retired), and Hermes and the R&D worker, which are macOS-only
 until their systemd port.
 
+In stock Herdr, press `Ctrl+B`, then `i` to park an idle OpenCode pane.
+Press `Ctrl+B`, then `u` in its marker to resume the saved session. If the
+legacy Herdr runtime is still in use, apply again after the existing cutover.
+To activate the shortcuts in a running server, use `herdr server reload-config`.
+
 ## 3. Install
 
 ```bash

@@ -15,7 +15,7 @@ agent_panel_sort = {{ .dotfiles_ai.herdr.agent_panel_sort | quote }}{{ if .dotfi
 [worktrees]
 directory = {{ printf "%s/herdr/worktrees" .dotfiles_ai.state.root | quote }}
 {{ end }}
-{{ if and (eq .chezmoi.os "linux") .dotfiles_ai.linux_workstation.enabled (not .dotfiles_ai.remote_user_environment.enabled) }}
+{{ if and (eq .chezmoi.os "linux") (ternary (eq .chezmoi.arch "amd64") .dotfiles_ai.linux_workstation.enabled .dotfiles_ai.remote_user_environment.enabled) }}
 [[keys.command]]
 key = "prefix+i"
 type = "plugin_action"

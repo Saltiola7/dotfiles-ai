@@ -1,5 +1,17 @@
 # dotfiles-ai Distribution Changelog
 
+## HERDR-SESSION-PARKER-001 — Enable Session Parker on RHEL
+
+Extend the Linux workstation plugin pin and shortcuts to stock Herdr on the
+RHEL 10 x86_64 target. Retry on apply after a legacy cutover; keep existing
+local plugin links, disables and bookmarks. Use system Python to read the
+registry, so installation needs no `jq`.
+
+Validation covers profile rendering, installer ownership, legacy-runtime
+deferral and retry, and the RHEL userland smoke assertions. Deliver as a draft
+PR to `main`; live RHEL activation is separate. Roll back the source and
+reload Herdr to withdraw the shortcuts; retain the plugin and bookmarks.
+
 ## PY314-ONLY-CI-001 — Single Python 3.14 policy and 15-worker LPT CI
 
 Converge root `pyproject.toml` (`>=3.14,<3.15`), `uv.lock`, hosted workflows
