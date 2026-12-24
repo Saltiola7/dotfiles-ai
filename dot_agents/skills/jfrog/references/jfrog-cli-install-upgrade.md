@@ -5,7 +5,7 @@ setup workflow needs 2.106.0. A lower or missing CLI is an unmet prerequisite,
 not consent to replace the user's selected owner or install another runtime.
 
 For this distribution, use its optional default-off missing-only CLI installer
-when explicitly selected. It pins official 2.139.0 platform assets and hashes,
+when explicitly selected. It pins official 2.129.0 platform assets and hashes,
 qualifies in a private isolated CLI home and preserves existing installations.
 For another environment, first identify its actual installer and supported update
 workflow. An existing Homebrew/Mise/package-managed CLI stays with that owner.
