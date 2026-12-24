@@ -96,6 +96,15 @@ target files.
     renewed by `vertex-reauth` without changing default Cline state or global
     credentials. Disabled installation switches do not uninstall native tools.
 
+22. An operator receives the merged Linux worker generation on Omarchy and
+    RHEL as one paired rollout. Both hosts receive the same reviewed revision
+    through their managed update owners, local edits, sessions, worktrees and
+    evidence are preserved, and installed and active behavior are verified
+    separately. The rollout does not restart the system or the running OpenCode
+    service; configuration that loads at service start is reported installed
+    but inactive until the next legitimate start, and rollback retains the
+    previous coherent generation.
+
 ## Visual Evidence
 
 ### Successful-completion extension
@@ -187,6 +196,17 @@ approval outcome changes.
   silent CI waivers, deleting unpreserved data, moving active checkouts or external
   reporting without configured consent. Private adopter policy never enters Git.
 
+- Journey 22 installs and verifies one merged Linux worker generation. It does
+  not restart the system or the running OpenCode service, enable Auto or
+  protected delivery, create a credential or merge right, or replace local
+  edits, sessions, worktrees and evidence. Configuration that loads at service
+  start is reported installed but inactive until the next legitimate start.
+  L1–L4 run on Omarchy first; L5–L8 wait for restored RHEL IAP SSH
+  authentication. The prerequisite `linux-rollout-source` slice delivers
+  explicit project selection, scoped RHEL updater support and the preview-safe
+  Omarchy state-database guard before rollout L2–L8; D8 keeps those source
+  changes outside the rollout cycle.
+
 - Journeys 2/3 describe the approved successor policy in
   [native platform updates](features/native-platform-updates.md). Live ownership
   remains with the deployed updater until transition qualification passes;
@@ -264,14 +284,26 @@ approval outcome changes.
   secret-free rendering, local-only history and rollback must pass before the
   RHEL successor rollout. UBI userland proof does not replace live RHEL, OS Login,
   SELinux, rootless Podman, IAP or independently owned authentication evidence.
+- The paired Linux worker rollout verifies installed bytes and active behavior
+  separately on Omarchy and RHEL without restarting the system or the running
+  OpenCode service. It preserves local edits, sessions, worktrees and evidence,
+  keeps Auto and protected delivery disabled, uses draft delivery and real
+  operator work for acceptance, and retains preimages for managed rollback.
+  The ready `linux-rollout-source` slice supplies explicit project selection,
+  scoped RHEL updater support and the preview-safe Omarchy state-database guard
+  before rollout L2–L8; L1–L4 run on Omarchy and L5–L8 are gated on restored
+  RHEL IAP SSH authentication.
 
 ## Optional coordinated delivery journey
 
 An opted-in developer keeps concurrent coding sessions and separate PRs, while a
 [shared integration coordinator](features/integration-coordinator-rollout.md)
 qualifies one final candidate per repository and preserves individual phase
-commits through rebase delivery. New cycles inherit exact repository/task policy;
+commits through ordinary merge-commit delivery. New cycles inherit exact repository/task policy;
 existing PRs require explicit adoption. Qualified hosted delivery remains available
 when the computer is asleep; repairs and local evidence reconciliation wait for
 the original task. Shared users retain disabled defaults and their selected
-delivery modes. Current CI triggers remain unchanged in the first release.
+delivery modes. After PR #524 (`1ffc0a81`) the protected target keeps the
+single required `test (3.14)` app `15368` check, ordinary `[base, head]` merge
+and tested-tree/race-proof accounting; current security, audit and dependency
+checks remain unchanged.

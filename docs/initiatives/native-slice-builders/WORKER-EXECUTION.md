@@ -40,6 +40,14 @@ the storage and enrollment authority digest. Reject malformed, stale or
 mixed generations before launch. Do not reinterpret legacy documents,
 change admitted work or treat missing policy as consent.
 
+For the [fixed completion DAG](COMPLETION-DAG.md), present a single review
+of the members and their permitted effects (INT-075). A qualified owner may
+derive fresh technical authorizations within the accepted limits. Preserve
+separate checks at registration, publication, merge, accounting and live
+operations. While a capability is unavailable, use only an explicitly
+permitted existing route. Group missing approvals in the original primary.
+The native timer and direct messages cannot attest an operator decision.
+
 Apply explicit task overrides before the managed defaults for new selections.
 The effective mode belongs in the exact launch review. A changed selection
 invalidates its preview. `reuse_discovery_approval = false` disables reuse
@@ -86,7 +94,7 @@ and the lifetime.
    Medium, or `build-claude` with Vertex Opus 5.5 High orchestrating Vertex
    Sonnet 5.5 Medium workers, only where served. Announce named Herdr tabs and
    branches, or session IDs and checkouts outside Herdr. Workers get only
-   their own activation. Preserve independent review.
+   their own activation. Keep separately required assessments independent.
 5. A qualified controller outside the conversation resumes from private
    custody. Reuse the [ordinary restart owner](../dbsctr-auto-forge-parity/ORDINARY-BEGIN-RESTART.md)
    only for an existing ordinary checkpoint; managed grants use their own
@@ -97,10 +105,12 @@ and the lifetime.
 6. Serialize publication and the [protected candidate](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md).
    Auto requires current repository, target, actor, writer, controller, CI and
    protection enrollment. Report missing capability before effects. Never
-   silently fall back to drafts. Reconcile advancing `main`, require fresh
-   trusted checks on the exact candidate and applicable independent review,
-   and prove protected inclusion before releasing dependents. A draft,
-   dispatched prompt or stale green check cannot release a merge dependency.
+   silently fall back to drafts. Reconcile advancing `main`, check the exact
+   candidate against native CI and repository review rules, and prove
+   protected inclusion before releasing dependents. Apply the
+   [ordinary delivery decision](SESSION-COORDINATION.md#delivery-choices-and-approval)
+   (INT-072) on every new head. A draft, dispatched prompt or stale green
+   check cannot release a merge dependency.
 
 | Given | When | Required result |
 | --- | --- | --- |
@@ -111,16 +121,20 @@ and the lifetime.
 | Trusted CI fails | The shared repair limit is exhausted or the class is unqualified | Hold the obligation with its reason. Preserve an explicit zero limit. |
 | A resume finds a previous generation | Only preferences changed | Preserve recorded choices and recheck live authority; incompatible helper or scope changes require review. |
 
-**Implementation concurrency is separate from target order.** The current
-`initiative_controller.ExecutionStore` has an `active_target` uniqueness
-rule. `_reserve` also excludes a second active slice in a grant. `active`
-and `initiative_service.resume` expect a single active result. Qualify
-disjoint implementation through the existing controller, including all
-readers, recovery, progress and dependent selection. Removing one index
-does not qualify it. Preserve sole-writer claims, legacy serial grants,
-serialized publication and the single protected slot. If the active
-generation cannot prove disjointness, use the sequential route or hold
-the affected launch under the reviewed choice.
+**Implementation concurrency is separate from target order.** At #509,
+`ExecutionStore.active` returns all active records and `initiative_service`
+resumes them through `advance_wave`. `_reserve` permits disjoint workers in
+one reviewed grant and target with distinct cycles and checkouts. It migrates
+the old `active_target` index only on an admitted write. The production CLI
+still [refuses multi-worker selection](LINUX-WORKER-ROLLOUT.md#native-worker-admission)
+on both routes. A2 `review-proof` is deferred with `review_unavailable`, so
+`managed-run` does not assume a native multi-session issuer: qualify
+sequential supervised execution and terminal-consented multi-worker `BEGIN`,
+`discovery-approval` and `draft-worker-batch` with disjoint claims, recovery,
+one terminal result per dispatch and missing-coordinator exit 3. Preserve
+exclusive claims, serialized publication and one protected slot. Under #524
+use tested-tree/race-proof accounting on the single required `test (3.14)`
+app `15368` without a redundant post-merge full-suite rerun.
 
 ## Automatic session handoffs
 
@@ -128,7 +142,7 @@ The operator works in one conversation. In both draft and protected modes,
 the existing Initiative controller delivers assignments to dedicated OpenCode
 sessions and collects their updates. The operator can inspect a worker but
 never has to copy messages between sessions. Discovery names the primary,
-workers, independent reviewers and dependency edges. Build shows each
+workers, dependency edges and any explicitly required assessors. Build shows each
 assignment, last verified progress, blocker and result in the primary
 conversation. Ask the operator there for decisions that exceed the grant.
 A sequential run needs no new worker. Its own CI can still be coordinated.
@@ -228,7 +242,8 @@ out of Git. Reassign any shared edit explicitly before it starts.
 | `worker-permission` | OpenCode: the ask rules for the three dispatch commands and the ordinary send, the Plan rules for three read-only lookups, the lifetime of a remembered allow, the `session-relay send` command in the helper, and tests | After the handoff relay. Follow the [permission contract](WORKER-PERMISSION.md). Verify with the stock permission engine, transport doubles and grant fixtures: ask, refusal, sequential choice, supervised waves, YOLO, reconnect, recipient limits and role boundaries. |
 | `swarm-primary` | OpenCode and distribution: the `swarm` primary, legacy profile retirement, one Herdr home per host, restoration, and tests | After permissions. Prove that selection changes no default and starts no batch, that the legacy profile leaves new selections without disturbing a live or restorable session, and that each home opens and restores once. |
 | `protected-ci` | Lifecycle integration owner: `operator`, `controller`, `runtime`, GitHub adapter, operation bindings, CI status and effect tests | After relay **and** the [landing checkpoint](SESSION-COORDINATION.md#promotion-checkpoint). Exercise individual PR admission, shared exclusion, guarded refresh, refresh-only completion and exact-candidate proof with controlled transports. No batch writer or CI producer. |
-| `linux-worker-rollout` | Distribution: managed destinations, one Herdr home per host, restoration, target runbooks, private preimages, activation receipts and operator feedback | After all seven source changes land. Verify both-host search, permissions, quiet operation and coordinated real delivery in one rollout wave. |
+| `linux-rollout-source` | Distribution, OpenCode and Codex: `executable_swarm-home`, `private_dot_config/opencode/commands/swarm.md`, relay project-binding modules, `executable_dotfiles-ai-update`, `docs/RHEL_INSTALL.md`, `docs/UPDATES.md`, matching specs and helper/updater tests | Ready prerequisite source slice on Omarchy before rollout L2–L8. Deliver explicit `--project` helper/relay selection, scoped RHEL updater support and preview-safe state-database guard. No `executable_dbsctrctl`, coordinator merge/accounting path or shared fixture edits; disjoint from `target-turn`. |
+| `linux-worker-rollout` | Distribution: managed destinations, one Herdr home per host, restoration, target runbooks, private preimages, activation receipts and operator feedback | After `linux-rollout-source`, `managed-run` and all eight earlier source changes land. Follow the [rollout contract](LINUX-WORKER-ROLLOUT.md): one exact merged revision, Omarchy first (L1–L4), RHEL only after IAP SSH auth is restored (L5–L8), installed and active behavior verified separately without a restart, Auto and protected delivery disabled, draft delivery and real operator work for acceptance, and preimages retained for managed rollback. D8 keeps runtime/updater fixes outside this cycle. |
 
 Recovery and relay share the journal, writer and CLI; land them in that
 order. The handoff relay, then permissions, then the Swarm primary form
@@ -269,7 +284,7 @@ For recovery and relay include `test_integration_initiative_opencode`,
 `test_initiative_protected_delivery`. For the native surface include
 `test_opencode_control_plane`, `test_native_opencode_permissions`,
 `test_native_helper_delegation`, `test_global_agent_instructions`,
-`test_skill_discovery` and `test_opencode_v2_session_recovery`. Verify
+`test_skill_discovery` and `test_swarm_home`. Verify
 native OpenCode catalog, actual selection and behavior separately. A
 different client's router evaluation is not OpenCode evidence.
 Use native readback for live claims. A skipped capability test is a gap.
@@ -278,35 +293,59 @@ exceptions. Reopen readiness if the implementation needs broader authority.
 
 ## Rollout and acceptance
 
-Pin the complete current merged `main` for both hosts. The rollout consumes
-merged runtime changes only. If a required change is missing, return it to
-its source owner before deployment. Preview the Omarchy
-managed source and the [RHEL per-user update](../../RHEL_INSTALL.md#5-update-and-roll-back)
+**Discovery baseline `1b384d7c`; `linux-rollout-source` is the ready
+prerequisite source slice and live deployment stays blocked on its delivery,
+`managed-run` and restored RHEL IAP auth for L5–L8.** The
+[exact targets and runbook](LINUX-WORKER-ROLLOUT.md#scoped-retry-implementation)
+include the #509 resolver. Deliver `linux-rollout-source` first on Omarchy
+(explicit project selection, scoped RHEL updater and preview-safe state
+database), then repeat the isolated rehearsal at the new pin after
+`managed-run` source delivery. Keep prior evidence: L1–L4 run on Omarchy;
+L5–L8 stay held while RHEL IAP SSH authentication is unavailable (exit 255).
+Verify runtime identity and effective configuration independently of unit
+status. Reconcile with each update owner and obtain independent review, fresh
+paired previews, preimages and deployment approval.
+
+The [rollout contract](LINUX-WORKER-ROLLOUT.md) is authoritative. Pin the
+complete current merged `main` for both hosts, including #524 tested-tree/race
+proof and the single required `test (3.14)` app `15368` check. The rollout
+consumes merged runtime changes only and preserves D8: any missing runtime or
+updater fix returns to its source owner before deployment. Preview the
+Omarchy managed source and the [RHEL per-user update](../../RHEL_INSTALL.md#5-update-and-roll-back)
 before applying either. Inventory local edits, activation state and running
 sessions. Preserve preimages and worktrees. Resolve conflicts with their
 owners; never force an apply. Reconcile any base change before the wave.
-Verify installed bytes, policy activation, actual served routes and effective
-permissions on each host. Neither the system nor the running OpenCode service
-may be restarted. If a change needs a restart, report it as installed but
-inactive. On a partial failure stop new launches, retain evidence and use the
-reviewed preimages to recover the prior coherent generation without replacing
-new edits.
+Create the Build checkout with Worktrunk and let its managed path template
+choose the destination; do not pass `--path`, which the permission policy
+denies. Verify installed bytes, policy activation, actual served routes and
+effective permissions on each host. Neither the system nor the running
+OpenCode service may be restarted. If a change needs a restart, report it as
+installed but inactive. On a partial failure stop new launches, retain
+evidence and use the reviewed preimages to recover the prior coherent
+generation without replacing new edits. Hold L5–L8 until RHEL IAP SSH auth is
+restored; do not infer RHEL state from Omarchy or from a historical inventory.
 
 Use operator-selected production work through ordinary Plan and Build.
 Record the launch decision, mode, grant and dispatch correlation privately.
 Show overlapping useful activity by at least two distinct workers, exclusive
 checkouts, matching cycles, one terminal result per dispatch and verified
-delivery. Record operator feedback. Independently observe recovery with no
-replay and later eligible work after conversation closure. Qualify controller
-restart and upgrades only on corresponding observations. Offline doubles,
-CLI versions and overlapping idle sessions do not establish these outcomes.
-Also exercise the [general relay cases](HANDOFF-RELAY.md#acceptance-and-later-work)
+delivery. Qualify sequential supervised and terminal-consented multi-worker
+`BEGIN`, `discovery-approval` and `draft-worker-batch`; A2 remains deferred
+with `review_unavailable`. Record operator feedback. Independently observe
+recovery with no replay and later eligible work after conversation closure.
+Qualify controller restart and upgrades only on corresponding observations.
+Offline doubles, CLI versions and overlapping idle sessions do not establish
+these outcomes. Also exercise the [general relay cases](HANDOFF-RELAY.md#acceptance-and-later-work)
 and [moving-base cases](SESSION-COORDINATION.md#acceptance-on-omarchy-and-rhel).
-Verify both unopened and previously opened [Swarm homes](HANDOFF-RELAY.md#one-home-per-host-open-once-and-restore).
-Use controlled recovery tests and permitted observations; do not induce
-a production service restart. An empty pane proves layout only.
-On disable, stop new sends and authorized maintenance through their owners,
-preserve open effects and pending decisions, and retain read-only recovery.
+For each [Swarm home](HANDOFF-RELAY.md#one-home-per-host), verify `opened`
+with explicit `--project` on first use and `reused` for the exact live
+coordinator. In an isolated fixture, remove the live binding while preserving
+the recorded session and pane. Require `held`, `coordinator_missing` and exit
+3 without input, replacement or recovery-owner calls. A live hold leaves
+acceptance pending. Never end a production session or restart a service for
+this test. An empty pane proves layout only. On disable, stop new sends and
+authorized maintenance through their owners, preserve open effects and pending
+decisions, and retain read-only recovery.
 
 ## Visual Evidence
 
@@ -317,10 +356,10 @@ state or rollout order.
 
 | Concern | Evidence |
 | --- | --- |
-| Boundary | required: delivery ownership table |
+| Boundary | required: delivery ownership and prerequisite source slice table |
 | Interaction | required: ordered Dispatch and recovery steps and automatic handoff transitions |
 | State | required: mode matrix and recovery transition table |
 | Data/trust | required: reviewed scope to private grant, worker activation and protected candidate in steps 2–6 |
 | Schema | required: preference matrix and request-to-result correlation in the handoff table; existing policy, journal and grant owners define persistence |
-| Dependency/deployment | required: slice entry and exit table and paired rollout sequence |
+| Dependency/deployment | required: slice entry and exit table, `linux-rollout-source` prerequisite and paired Omarchy-first/RHEL-gated rollout sequence |
 | Quantitative | not_applicable: no throughput threshold or speedup claim |

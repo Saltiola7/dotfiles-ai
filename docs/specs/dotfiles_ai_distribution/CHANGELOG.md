@@ -1,5 +1,13 @@
 # dotfiles-ai Distribution Changelog
 
+## LINUX-ROLLOUT-SOURCE-001 — Explicit project binding and scoped RHEL updates
+
+Bind `swarm-home`, `/swarm`, and saved-permission relay routes (`GET /api/permission/saved?projectID=<project>` and `DELETE /api/permission/saved/{id}`) to an explicit validated `--project` selection with read-back verification of service identity, operator role, session project, and coordinator directory; preserve legacy records and other-project entries while failing closed without writes or replay on missing, malformed, or mismatched bindings.
+
+Extend `dotfiles-ai-update` with `--scoped {preview,apply,rollback} --pin <40hex> --target <home-rel>... [--preimage <dir>]` verifying clean configured upstream `origin` `main`, isolated scratch `--persistent-state`/`--cache` previews that never create or mutate configured state databases, strict preimage and manifest validation before writes or rollback, empty second apply, and rollback refusal preserving intervening edits while leaving plain update and full rollback behavior unchanged.
+
+Validate with affected pytest suites (`test_swarm_home.py`, `test_session_relay.py`, `test_rhel_target.py`, `test_launch_decision.py`, `test_portable_distribution.py`, `test_opencode_control_plane.py`, `test_dbsctr_lifecycle.py`, `test_handoff_relay.py`, `test_relay_view.py`, and cross-repo caller sweep), `py_compile`, `ty check`, `bash -n tests/rhel_target_smoke.sh`, and independent critical review; no gate exceptions and no live host deployment. Intended Final Push target is a `draft_pr` to `main`.
+
 ## PY314-ONLY-CI-001 — Single Python 3.14 policy and 15-worker LPT CI
 
 Converge root `pyproject.toml` (`>=3.14,<3.15`), `uv.lock`, hosted workflows

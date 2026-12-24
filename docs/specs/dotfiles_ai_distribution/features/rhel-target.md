@@ -84,6 +84,32 @@ guide each user. Users run them themselves; no machine provisioning calls them.
 - Then the source moves to the latest `main` and is applied
 - And with local changes in the source checkout, the update refuses and changes nothing
 
+**Scenario: Scoped update and preview follow the reviewed target set.**
+- Given a clean source checkout whose fetched `origin main` is a full lowercase
+  40-hex pin and an exact reviewed list of canonical home-relative targets
+- When `dotfiles-ai-update --scoped preview --pin <40hex> --target <home-rel>...` runs
+- Then it validates the pin, source cleanliness, managed target membership and
+  expected file/dir kinds, refusing local edits, wrong types, symlinks,
+  traversal, drift, abbreviated/unknown pins and unlisted mutations
+- And preview compares only the selected managed targets, including absent paths
+  and modes, using isolated `--persistent-state <scratch>/state.boltdb` and
+  `--cache <scratch>/cache` so no configured state database, state database
+  outside the preview or unlisted path is created or changed
+- When `dotfiles-ai-update --scoped apply --pin <40hex> --target <home-rel>... --preimage <dir>`
+  runs
+- Then it rechecks the pin, source cleanliness, target types and drift, captures
+  the exact target tree and configured state precondition in a private
+  `0700`/`0600` `<preimage>/manifest.json` before writing only the selected
+  targets through the managed owner (refusing unsafe state/preimages, flag
+  conflicts, `--force` and `--parent-dirs`), and a second apply is empty
+- When `dotfiles-ai-update --scoped rollback --pin <40hex> --target <home-rel>... --preimage <dir>`
+  runs
+- Then it refuses and preserves intervening target, unmanaged or configured-state
+  edits; otherwise it restores the captured targets, modes and state
+  precondition, and a partial apply failure retains the preimage without replay
+- And plain `dotfiles-ai-update` and `dotfiles-ai-update --rollback <full-sha>`
+  keep their existing follow-main/apply behavior unchanged
+
 **Scenario: Roll back to an earlier commit.**
 - Given an installed target
 - When the user runs the documented rollback with an earlier full commit of `main`
@@ -342,7 +368,7 @@ converts in place like any other.
 |---|---|
 | Rendering | `pytest` render tests of the RHEL target. They check that there is no target for `.bashrc`, `.bash_profile`, `.common_profile`, starship or atuin; that the drop-ins are present; and the `herdr.service` content and Herdr pin. They check that nothing retired remains: `remote-herdr`, `remote-herdr-core`, `herdr-host`, the custom build, `remote-agent-readiness` and `remote-herdr-tui.service`. They check the `google-vertex` provider with the environment mapping and no `google-vertex-anthropic`, and that optional features render, while DKS, Hermes and the R&D worker are refused with a clear message. |
 | No company values | Rendered output and defaults contain no company project, account, repository or host name |
-| Installer | Stub-tool tests: refusal on a missing prerequisite before any write, refusal on a checksum mismatch, idempotent second run, in-place conversion of a revision-pinned install, update refusal on a changed checkout, rollback to a full commit |
+| Installer | Stub-tool tests: refusal on a missing prerequisite before any write, refusal on a checksum mismatch, idempotent second run, in-place conversion of a revision-pinned install, update refusal on a changed checkout, rollback to a full commit, scoped preview/apply/rollback CLI/pin/target/flag-conflict refusals, isolated persistent-state/cache preview with no state-database creation, private preimage/state-precondition capture, empty second apply, rollback intervening-edit refusal and partial-failure retention |
 | RHEL lane | The existing RHEL CI workflow renders and installs into a RHEL 10 container without systemd; units are checked statically there |
 | Live | Workspace cutover counts and the owner-verified restart (above) |
 
@@ -359,7 +385,7 @@ Gate applicability for the cycle:
 | Concern | Decision evidence |
 |---|---|
 | Boundary | required: ownership table in "Domain and boundaries" |
-| Interaction | required: cutover sequence below |
+| Interaction | required: cutover sequence below; scoped update/preview contracts keep updates and previews bounded to the reviewed target set |
 | State | required: runtime transition table below |
 | Data/trust | required: Vertex value flow table below |
 | Schema | not_applicable: no persistent entity changes; configuration keys are listed in prose |
@@ -390,7 +416,10 @@ the layout, then starts `herdr.service` on the same `session.json`. Evidence cou
 tabs, panes, exact sessions and duplicates. An owner-approved VM restart proves
 that added panes return, closed panes stay closed and resizes persist. Only after
 that does the owner approve deleting the held state. Until then, rollback
-re-enables the retained runtime.
+re-enables the retained runtime. Scoped update preview and apply operate only on
+the reviewed target set from a clean pin; preview uses an isolated state path and
+creates no database outside the selection, while apply/rollback refuse drift,
+wrong types or local changes and preserve intervening edits.
 
 | Runtime state | Event | Next state |
 |---|---|---|
