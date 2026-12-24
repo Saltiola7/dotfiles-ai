@@ -599,10 +599,12 @@ def qualify_source_config(root: Path, git: Path, env: Mapping[str, str], deadlin
 class SourceSnapshot:
     root: Path
     helper: Path
+    core: Path
     commit: str
     tree: str
     lock_sha256: str
     helper_sha256: str
+    core_sha256: str
 
     @classmethod
     def observe(cls, path: Path, git: Path, env: Mapping[str, str], deadline: float,
@@ -615,8 +617,9 @@ class SourceSnapshot:
         if git_call(git, root, env, deadline, "status", "--porcelain=v1", "--untracked-files=all", control=control):
             raise BenchmarkError("source_not_clean")
         helper = root / "dot_local/bin/executable_dbsctrctl"
+        core = root / "dot_local/share/dotfiles-ai/dbsctrctl_core.py"
         lock = root / "uv.lock"
-        for selected in (helper, lock):
+        for selected in (helper, core, lock):
             current = root
             for part in selected.relative_to(root).parts:
                 current /= part
@@ -625,10 +628,10 @@ class SourceSnapshot:
             if not selected.is_file():
                 raise BenchmarkError("source_unavailable")
         return cls(
-            root, helper,
+            root, helper, core,
             git_call(git, root, env, deadline, "rev-parse", "HEAD", control=control).decode().strip(),
             git_call(git, root, env, deadline, "rev-parse", "HEAD^{tree}", control=control).decode().strip(),
-            file_digest(lock), file_digest(helper),
+            file_digest(lock), file_digest(helper), file_digest(core),
         )
 
     def verify(self, git: Path, env: Mapping[str, str], deadline: float,
@@ -805,7 +808,7 @@ def _load_fixture() -> dict:
     if len(raw) > STREAM_LIMIT:
         raise BenchmarkError("fixture_unavailable")
     config = json.loads(raw)
-    if (set(config) != {"schema_version", "helper_sha256", "columns", "runtime_help", "histories", "cases"}
+    if (set(config) != {"schema_version", "helper_sha256", "core_sha256", "columns", "runtime_help", "histories", "cases"}
             or config["schema_version"] != 1 or config["columns"] != 100
             or config["histories"] != [1, 100]
             or config["cases"] != [{"id": "help", "nodes": 0}, {"id": "status_empty", "nodes": 0},
@@ -859,7 +862,7 @@ def benchmark_cli(source_root: Path, output: Path, *, smoke: bool = False, profi
             fixtures[commits] = create_fixture(scratch / f"git-{commits}", commits, git, env, deadline, control)
         qualification = qualify_git(git, fixtures[1][0], env, deadline, control)
         source = SourceSnapshot.observe(source_root, git, env, deadline, control)
-        if source.helper_sha256 != config["helper_sha256"]:
+        if source.helper_sha256 != config["helper_sha256"] or source.core_sha256 != config["core_sha256"]:
             raise BenchmarkError("helper_oracle_unavailable")
         tool_root = Path(__file__).resolve().parents[2]
         tool_commit = git_call(git, tool_root, env, deadline, "rev-parse", "HEAD", control=control).decode().strip()

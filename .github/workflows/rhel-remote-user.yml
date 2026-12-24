@@ -18,6 +18,7 @@ on:
       - "dot_local/bin/executable_agent-worktree"
       - "dot_local/bin/executable_worktree-dvc-setup"
       - "dot_local/bin/executable_dbsctrctl"
+      - "dot_local/share/dotfiles-ai/dbsctrctl_core.py"
       - "private_dot_config/worktrunk/**"
       - "dot_local/bin/executable_opencode*"
       - "dot_local/share/dotfiles-ai/opencode-shared-client.py"

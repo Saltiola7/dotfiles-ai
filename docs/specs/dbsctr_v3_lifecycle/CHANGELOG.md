@@ -1,5 +1,29 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## DBSCTRCTL-FAST-IMPORT-001 — Bytecode-cached CLI core and fast CI fixtures
+
+Split `dot_local/bin/executable_dbsctrctl` into a thin CLI launcher and a
+bytecode-cached Python module at `dot_local/share/dotfiles-ai/dbsctrctl_core.py`
+so CPython reuses `__pycache__/dbsctrctl_core.cpython-314.pyc` across CLI
+subprocesses and `SourceFileLoader`/`runpy` fixtures while preserving identical
+`__file__` resolution, CLI help output, exit codes, and fail-closed refusal of
+missing or symlinked core files.
+
+Bind both `dot_local/bin/executable_dbsctrctl` and
+`dot_local/share/dotfiles-ai/dbsctrctl_core.py` in `cli_workloads.json`
+(`helper_sha256` and `core_sha256`), `tests/benchmarks/python_performance.py`,
+`running_identities`, inventory scope digests, `.github/validation-ownership.json`,
+and `.github/workflows/rhel-remote-user.yml`. Replace repeated six-command Git
+initialization in `DbsctrctlTest.setUp` with a per-process template copy and
+cache verified CI runner archives, global `opencode-ai@1.19.4`, and `.deb`
+packages in `.github/workflows/test.yml` alongside precompiled core bytecode.
+
+Qualify with cold/warm spawn measurements, dual-file benchmark drift checks,
+affected lifecycle/distribution/benchmark pytest suites, `ty` under CPython
+`3.14`, and hosted 15-worker PR CI. Atomic host rollout installs both
+`~/.local/bin/dbsctrctl` and `~/.local/share/dotfiles-ai/dbsctrctl_core.py`
+together after separate approval.
+
 ## HISTORY-V2-OPAQUE-FALLBACK-001 — Keep V2 History rebuilds available
 
 Treat unsupported and over-budget V2 payloads as opaque after structural

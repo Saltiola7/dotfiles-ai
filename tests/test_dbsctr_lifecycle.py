@@ -1007,8 +1007,10 @@ def test_v334_normative_specs_require_accessible_visual_evidence():
 
 def test_v31_helper_and_reviewer_surfaces_exist():
     helper = ROOT / "dot_local/bin/executable_dbsctrctl"
+    core = ROOT / "dot_local/share/dotfiles-ai/dbsctrctl_core.py"
     reviewer = ROOT / "private_dot_config/opencode/agents/reviewer-openai.md"
     assert helper.exists()
+    assert core.exists()
     assert reviewer.exists()
     assert "mode: subagent" in reviewer.read_text()
     assert "edit: deny" in reviewer.read_text()
@@ -1018,7 +1020,7 @@ def test_v32_requires_planned_ordered_monotonic_cycles():
     spec = text("docs/specs/dbsctr_v3_lifecycle/README.md")
     dbsctr = text(SKILLS / "dbsctr/SKILL.md")
     discovery = text(SKILLS / "discovery/SKILL.md")
-    helper = text("dot_local/bin/executable_dbsctrctl")
+    helper = text("dot_local/share/dotfiles-ai/dbsctrctl_core.py")
     roadmap = text("docs/specs/dbsctr_v3_lifecycle/ROADMAP.md")
 
     for term in ("Method Revision `3.30`", "applicability plan", "predecessor", "V3.1"):
@@ -1033,7 +1035,7 @@ def test_v32_requires_planned_ordered_monotonic_cycles():
 
 def test_v33_uses_common_worktree_registry_and_delivery_lock():
     spec = text("docs/specs/dbsctr_v3_lifecycle/README.md")
-    helper = text("dot_local/bin/executable_dbsctrctl")
+    helper = text("dot_local/share/dotfiles-ai/dbsctrctl_core.py")
     for term in ("<git-common-dir>/dbsctr/cycles/", "worktrees/<worktree-id>/active", "Delivery Target Lock"):
         assert term in spec
     assert "--git-common-dir" in helper
@@ -1042,7 +1044,7 @@ def test_v33_uses_common_worktree_registry_and_delivery_lock():
 
 def test_v34_automates_isolation_and_safe_cleanup():
     spec = text("docs/specs/dbsctr_v3_lifecycle/README.md")
-    helper = text("dot_local/bin/executable_dbsctrctl")
+    helper = text("dot_local/share/dotfiles-ai/dbsctrctl_core.py")
     dbsctr = text(SKILLS / "dbsctr/SKILL.md")
     for term in ("dbsctrctl begin", "24 hours", "unknown ahead commits"):
         assert term in spec
@@ -1071,7 +1073,7 @@ def test_v36_audit_is_fixed_commit_report_only_and_distinct_from_qa():
 def test_v362_uses_validated_build_begin_authorization_and_method_revision_compatibility():
     spec = text("docs/specs/dbsctr_v3_lifecycle/README.md")
     dbsctr = text(SKILLS / "dbsctr/SKILL.md")
-    helper = text("dot_local/bin/executable_dbsctrctl")
+    helper = text("dot_local/share/dotfiles-ai/dbsctrctl_core.py")
     assert "CURRENT_METHOD_REVISION = \"3.30\"" in helper
     assert '"method_revision": CURRENT_METHOD_REVISION' in helper
     assert not (ROOT / "private_dot_config/opencode/tools/dbsctr.ts").exists()
@@ -1083,7 +1085,7 @@ def test_v362_uses_validated_build_begin_authorization_and_method_revision_compa
 
 def test_v326_inventory_and_batch_cleanup_remain_explicit_and_dvc_efficient():
     spec = text("docs/specs/dbsctr_v3_lifecycle/README.md")
-    helper = text("dot_local/bin/executable_dbsctrctl")
+    helper = text("dot_local/share/dotfiles-ai/dbsctrctl_core.py")
     for term in ("Worktree Inventory", "Cleanup Candidate", "cleanup --completed", "reflink,copy"):
         assert term in spec
     assert 'commands.add_parser("worktree-list")' in helper
@@ -1091,7 +1093,7 @@ def test_v326_inventory_and_batch_cleanup_remain_explicit_and_dvc_efficient():
 
 
 def test_stale_cycle_retirement_is_explicit_and_preserves_dirty_work():
-    helper = (ROOT / "dot_local/bin/executable_dbsctrctl").read_text()
+    helper = (ROOT / "dot_local/share/dotfiles-ai/dbsctrctl_core.py").read_text()
     spec = (ROOT / "docs/specs/dbsctr_v3_lifecycle/STALE_CYCLE_RETIREMENT.md").read_text()
     assert 'commands.add_parser("cycle-retire")' in helper
     assert 'commands.add_parser("cycle-retire-worktree")' in helper
@@ -1102,7 +1104,7 @@ def test_stale_cycle_retirement_is_explicit_and_preserves_dirty_work():
 def test_v324_profiles_explicit_spans_and_keeps_dispatch_primary_mediated():
     spec = text("docs/specs/dbsctr_v3_lifecycle/README.md")
     dbsctr = text(SKILLS / "dbsctr/SKILL.md")
-    helper = text("dot_local/bin/executable_dbsctrctl")
+    helper = text("dot_local/share/dotfiles-ai/dbsctrctl_core.py")
     for term in ("Phase Span", "Execution DAG", "90 days", "partial", "10 percent"):
         assert term in spec
     for term in ("dbsctrctl phase-span", "dbsctrctl execution-dag", "primary", "serial"):
@@ -1152,7 +1154,7 @@ def test_v310_product_intent_and_web_ui_are_conditional_and_accessible():
 
 def test_v37_inspection_is_fixed_commit_bounded_and_read_only():
     spec = text("docs/specs/dbsctr_v3_lifecycle/README.md")
-    helper = text("dot_local/bin/executable_dbsctrctl")
+    helper = text("dot_local/share/dotfiles-ai/dbsctrctl_core.py")
     for term in ("Fixed-Commit Inspection Contract", "`read`, `tree`", "`search`, and", "`object` actions", "dirty overlay"):
         assert term in spec
     assert 'commands.add_parser("inspect")' in helper
@@ -1162,7 +1164,7 @@ def test_v37_inspection_is_fixed_commit_bounded_and_read_only():
 
 def test_v38_retains_secret_safe_evidence_and_conditional_python_reference():
     spec = text("docs/specs/dbsctr_v3_lifecycle/README.md")
-    helper = text("dot_local/bin/executable_dbsctrctl")
+    helper = text("dot_local/share/dotfiles-ai/dbsctrctl_core.py")
     dbsctr = text(SKILLS / "dbsctr/SKILL.md")
     python = text(SKILLS / "dbsctr/references/python.md")
     for term in ("schema version `3`", "record-evidence", "withheld", "no_content", "256 KiB"):

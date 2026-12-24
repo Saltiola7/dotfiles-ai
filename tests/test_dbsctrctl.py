@@ -1,12 +1,14 @@
 """Focused subprocess contracts for dbsctrctl."""
 
-import json
+import atexit
 import contextlib
 import fcntl
+import functools
 import hashlib
 import importlib.machinery
 import importlib.util
 import io
+import json
 import os
 import runpy
 import shutil
@@ -22,6 +24,27 @@ from pathlib import Path
 
 
 SCRIPT = Path(__file__).parents[1] / "dot_local/bin/executable_dbsctrctl"
+CORE_SCRIPT = Path(__file__).parents[1] / "dot_local/share/dotfiles-ai/dbsctrctl_core.py"
+
+
+@functools.lru_cache(maxsize=1)
+def _base_repo_template():
+    """Build one clean disposable Git repository per process; each test copies it."""
+    temp = tempfile.TemporaryDirectory(prefix="dbsctr-base-repo-")
+    atexit.register(temp.cleanup)
+    repo = Path(temp.name) / "repo"
+    repo.mkdir()
+    artifacts = repo / "docs/specs/test"
+    artifacts.mkdir(parents=True)
+    for args in (("init", "-b", "master"), ("config", "user.email", "test@example.com"),
+                 ("config", "user.name", "Test"), ("config", "commit.gpgsign", "false")):
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+    (repo / "tracked.txt").write_text("base\n")
+    for name in ("README.md", "BACKLOG.md", "CHANGELOG.md"):
+        (artifacts / name).write_text("base\n")
+    subprocess.run(["git", "add", "tracked.txt", "docs/specs/test"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "base"], cwd=repo, check=True, capture_output=True)
+    return repo
 
 
 class EvidenceTimeoutTest(unittest.TestCase):
@@ -48,6 +71,39 @@ class EvidenceTimeoutTest(unittest.TestCase):
             args = parse(["record-evidence", "domain", "--authority", "fixture", *options,
                           "--", sys.executable, "-V"])
             self.assertEqual(args.timeout, expected)
+
+    def test_thin_launcher_binds_cached_core_and_refuses_missing_or_symlinked_core(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            launcher = root / "bin/executable_dbsctrctl"
+            launcher.parent.mkdir(parents=True)
+            shutil.copyfile(SCRIPT, launcher)
+            launcher.chmod(0o755)
+            missing = subprocess.run([sys.executable, str(launcher), "--help"], capture_output=True, text=True)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("dbsctrctl core module unavailable", missing.stderr)
+
+            share = root / "share/dotfiles-ai"
+            share.mkdir(parents=True)
+            (share / "dbsctrctl_core.py").symlink_to(CORE_SCRIPT)
+            linked = subprocess.run([sys.executable, str(launcher), "--help"], capture_output=True, text=True)
+            self.assertNotEqual(linked.returncode, 0)
+            self.assertIn("dbsctrctl core module unavailable", linked.stderr)
+
+            (share / "dbsctrctl_core.py").unlink()
+            shutil.copyfile(CORE_SCRIPT, share / "dbsctrctl_core.py")
+            ok = subprocess.run([sys.executable, str(launcher), "--help"], capture_output=True, text=True)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            self.assertIn("usage: dbsctrctl", ok.stdout)
+            loaded = runpy.run_path(str(launcher))
+            self.assertEqual(Path(loaded["__file__"]).resolve(), launcher.resolve())
+
+        with tempfile.TemporaryDirectory() as td:
+            copy_a = Path(td) / "a"
+            copy_b = Path(td) / "b"
+            shutil.copytree(_base_repo_template(), copy_a)
+            shutil.copytree(_base_repo_template(), copy_b)
+            self.assertNotEqual((copy_a / ".git/HEAD").stat().st_ino, (copy_b / ".git/HEAD").stat().st_ino)
 
 
 class EvidenceBackendOwnershipTest(unittest.TestCase):
@@ -1487,21 +1543,7 @@ class DbsctrctlTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.repo = Path(self.temp.name) / "repo"
-        self.repo.mkdir()
-        artifacts = self.repo / "docs/specs/test"
-        artifacts.mkdir(parents=True)
-        for args in (("init", "-b", "master"), ("config", "user.email", "test@example.com"),
-                     ("config", "user.name", "Test"), ("config", "commit.gpgsign", "false")):
-            subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
-        (self.repo / "tracked.txt").write_text("base\n")
-        for name in ("README.md", "BACKLOG.md", "CHANGELOG.md"):
-            (artifacts / name).write_text("base\n")
-        subprocess.run(
-            ["git", "add", "tracked.txt", "docs/specs/test"],
-            cwd=self.repo, check=True,
-        )
-        subprocess.run(["git", "commit", "-m", "base"], cwd=self.repo, check=True,
-                       capture_output=True)
+        shutil.copytree(_base_repo_template(), self.repo)
 
     def tearDown(self):
         self.temp.cleanup()
@@ -1581,6 +1623,7 @@ class DbsctrctlTest(unittest.TestCase):
         # Native bootstrap/backend behavior is qualified by the separate DVC suite.
         fixture_core = commands / "executable_dbsctrctl"
         shutil.copyfile(SCRIPT, fixture_core)
+        shutil.copyfile(CORE_SCRIPT, commands / "dbsctrctl_core.py")
         shutil.copyfile(SCRIPT.with_name("executable_worktree-dvc-setup"),
                         commands / "executable_worktree-dvc-setup")
         (commands / "executable_managed-dvc").write_text(
@@ -2094,6 +2137,7 @@ class DbsctrctlTest(unittest.TestCase):
         managed.mkdir()
         controller = managed / "dbsctrctl"
         shutil.copy2(SCRIPT, controller)
+        shutil.copy2(CORE_SCRIPT, managed / "dbsctrctl_core.py")
         adapter = managed / "dbsctr-project-graphify"
         adapter.write_text(
             "#!/bin/sh\nset -eu\n"
@@ -11132,6 +11176,7 @@ os.execv({real_git!r}, [{real_git!r}, *args])
         managed.mkdir()
         controller = managed / "dbsctrctl"
         shutil.copy2(SCRIPT, controller)
+        shutil.copy2(CORE_SCRIPT, managed / "dbsctrctl_core.py")
         adapter = managed / "dbsctr-project-graphify"
         adapter.write_text(
             "#!/bin/sh\nset -eu\ntest \"$1\" = --output-dir\nmkdir -p \"$2\"\n"

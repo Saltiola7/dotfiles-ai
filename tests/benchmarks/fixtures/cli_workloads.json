@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
-  "helper_sha256": "a4f3eeacd158adfd0090b9a2cdd2688be87499578da9ad2d93c0387361554ce9",
+  "helper_sha256": "17c4f3af930945413deb1a34ac45358e7e30fa3df7ac87d10178e7cefa0fbbf8",
+  "core_sha256": "81c0595d8ffd12c6a62f1e6c86758888378cdc10898bc7a7157d7dff7b7293f1",
   "columns": 100,
   "runtime_help": {
     "3.14": {
