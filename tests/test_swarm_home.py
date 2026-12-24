@@ -105,6 +105,7 @@ class Home:
     def __init__(self, tmp_path, monkeypatch):
         self.root = tmp_path
         self.project = tmp_path / "project"
+        self.project_id = "fixture"
         self.project.mkdir(parents=True)
         fake = tmp_path / "herdr"
         fake.write_text(FAKE)
@@ -124,15 +125,18 @@ class Home:
                             "FAKE_ACK": "ok"}.items():
             monkeypatch.setenv(name, value)
         loader = importlib.machinery.SourceFileLoader("swarm_home", str(HELPER))
-        self.home = importlib.util.module_from_spec(importlib.util.spec_from_loader("swarm_home", loader))
+        spec = importlib.util.spec_from_loader("swarm_home", loader)
+        assert spec is not None
+        self.home = importlib.util.module_from_spec(spec)
         loader.exec_module(self.home)
         self.routes = {}
         self.reader = lambda session: dict(self.routes.get(session, {"service": "svc_1", "agent": "swarm",
-                                                                    "directory": str(self.project)}))
+                                                                    "directory": str(self.project),
+                                                                    "project": self.project_id}))
         monkeypatch.setattr(self.home, "service_route", lambda session: self.reader(session))
 
     def run(self, *arguments):
-        return self.home.main(["open", *arguments])
+        return self.home.main(["open", "--project", self.project_id, *arguments])
 
     def made(self):
         return json.loads(self.calls.read_text()) if self.calls.exists() else []
@@ -162,7 +166,8 @@ def kinds(calls):
 def test_absent_home_is_opened_once_with_a_verified_binding(home):
     code, report = home.run(str(home.project))
     assert code == 0 and report["status"] == "opened"
-    assert (report["session"], report["pane"], report["tab"], report["service"]) == ("ses_0001", "w1:p1", "w1:t1", "svc_1")
+    assert (report["session"], report["pane"], report["tab"], report["service"], report["project"]) == (
+        "ses_0001", "w1:p1", "w1:t1", "svc_1", "fixture")
     assert report["directory"] == str(home.project) and report["host"] == socket.gethostname()
     made = home.made()
     assert home.data()["created_with"] == [["workspace", "create", "--label", "Swarm", "--cwd", str(home.project), "--no-focus"]]
@@ -173,8 +178,9 @@ def test_absent_home_is_opened_once_with_a_verified_binding(home):
     assert saved["agent"] == starts[0][2] and saved["agent"].startswith("coordinator-")
     # The launch name is on record before anything starts, so a lost acknowledgement can be recognised.
     assert home.data()["record_at_start"]["agent"] == saved["agent"]
-    assert (saved["host"], saved["pane"], saved["session"], saved["service"], saved["directory"]) == (
-        socket.gethostname(), "w1:p1", "ses_0001", "svc_1", str(home.project))
+    assert home.data()["record_at_start"]["project"] == "fixture"
+    assert (saved["host"], saved["pane"], saved["session"], saved["service"], saved["directory"], saved["project"]) == (
+        socket.gethostname(), "w1:p1", "ses_0001", "svc_1", str(home.project), "fixture")
 
 
 def test_second_run_reuses_the_live_coordinator_and_creates_nothing(home):
@@ -228,11 +234,43 @@ def test_an_exact_recorded_session_live_again_is_reused(home):
 
 def test_existing_state_root_records_remain_readable(home):
     saved = ended(home)
+    saved.pop("project", None)
     saved["state_root"] = str(home.root / "legacy-owner-root")
     home.record.write_text(json.dumps(saved))
+    before = home.record.read_text()
     code, report = home.run()
     assert code == 3 and report["reason"] == "coordinator_missing"
+    assert home.record.read_text() == before
     assert home.saved()["state_root"] == str(home.root / "legacy-owner-root")
+    assert "project" not in home.saved()
+
+
+def test_legacy_record_without_project_reuses_after_readback_and_preserves_fields(home):
+    saved = home.started()
+    saved.pop("project", None)
+    saved["state_root"] = str(home.root / "legacy-owner-root")
+    saved["legacy_field"] = {"keep": True}
+    home.record.write_text(json.dumps(saved))
+    code, report = home.run()
+    assert code == 0 and report["status"] == "reused" and report["project"] == "fixture"
+    after = home.saved()
+    assert after["project"] == "fixture"
+    assert after["state_root"] == str(home.root / "legacy-owner-root")
+    assert after["legacy_field"] == {"keep": True}
+    assert not [call for call in home.made() if call[1] in ("create", "start", "rename", "run")]
+
+
+def test_legacy_record_project_mismatch_holds_without_writes(home):
+    saved = home.started()
+    saved.pop("project", None)
+    saved["state_root"] = str(home.root / "legacy-owner-root")
+    home.record.write_text(json.dumps(saved))
+    before = home.record.read_text()
+    home.reader = lambda session: {"service": "svc_1", "agent": "swarm", "directory": str(home.project),
+                                   "project": "other"}
+    code, report = home.run()
+    assert code == 3 and report == {"status": "held", "reason": "project_mismatch", "detail": None}
+    assert home.record.read_text() == before and home.made() == []
 
 
 def test_helper_has_no_restore_owner_dependency(home):
@@ -377,11 +415,13 @@ def test_a_concurrent_open_is_held_by_the_lock(home):
     ({"agent": "plan"}, "role_mismatch", "the session runs as plan"),
     ({"directory": "/elsewhere"}, "directory_mismatch", None),
     ({"service": "svc_2"}, "service_changed", None),
+    ({"project": "other"}, "project_mismatch", None),
 ])
 def test_a_binding_that_does_not_read_back_is_held(home, route, reason, detail):
     home.started()
     home.reader = lambda session: {**route, "service": route.get("service", "svc_1"), "agent": route.get("agent", "swarm"),
-                                   "directory": route.get("directory", str(home.project))}
+                                   "directory": route.get("directory", str(home.project)),
+                                   "project": route.get("project", "fixture")}
     code, report = home.run()
     assert code == 3 and (report["reason"], report["detail"]) == (reason, detail)
     assert not [call for call in home.made() if call[1] in ("start", "create", "run")]
@@ -395,7 +435,8 @@ def test_an_unreadable_service_holds_after_the_start_and_the_next_run_reuses(hom
     assert code == 3 and report["reason"] == "service_unavailable"
     assert len([call for call in home.made() if call[:2] == ["agent", "start"]]) == 1
     assert home.saved()["session"] == "ses_0001" and "service" not in home.saved()
-    home.reader = lambda session: {"service": "svc_1", "agent": "swarm", "directory": str(home.project)}
+    home.reader = lambda session: {"service": "svc_1", "agent": "swarm", "directory": str(home.project),
+                                   "project": "fixture"}
     code, report = home.run()
     assert code == 0 and report["status"] == "reused"
     assert len([call for call in home.made() if call[:2] == ["agent", "start"]]) == 1
@@ -433,15 +474,25 @@ def test_the_service_reader_is_the_relay_s_own(home, monkeypatch):
     relay = pytest.importorskip("integration_coordinator.relay_cli")
     reads = []
     fresh = unpatched()
+    project = "fixture"
+    row = {"location": {"directory": "/home/tis/Projects/x"}, "projectID": project}
 
     class Client:
         def _session(self, session):
             reads.append(session)
             route = type("Route", (), {"service": "svc_9", "agent": "swarm"})()
-            return route, {"location": {"directory": "/home/tis/Projects/x"}}
+            return route, row
     monkeypatch.setattr(relay, "_local_reader", lambda: type("Reader", (), {"client": Client()})())
-    assert fresh.service_route("ses_1") == {"service": "svc_9", "agent": "swarm", "directory": "/home/tis/Projects/x"}
+    assert fresh.service_route("ses_1") == {
+        "service": "svc_9", "agent": "swarm", "directory": "/home/tis/Projects/x", "project": project}
     assert reads == ["ses_1"]
+    for project in (None, "bad/project", "a" * 129):
+        reads.clear()
+        row.clear()
+        row.update({"location": {"directory": "/home/tis/Projects/x"}, "projectID": project})
+        with pytest.raises(fresh.Gap, match="project_invalid"):
+            fresh.service_route("ses_1")
+        assert reads == ["ses_1"]
 
     def broken():
         raise RuntimeError("native_service_unavailable")
@@ -451,9 +502,40 @@ def test_the_service_reader_is_the_relay_s_own(home, monkeypatch):
 
 
 def test_an_unusable_directory_is_a_held_report(home):
-    code, report = home.home.main(["open", str(home.root / "does-not-exist")])
+    code, report = home.home.main(["open", "--project", home.project_id, str(home.root / "does-not-exist")])
     assert code == 3 and report == {"status": "held", "reason": "directory_unusable", "detail": None}
     assert home.made() == [] and not home.record.exists()
+
+
+def test_missing_or_malformed_project_never_changes_host_state(home):
+    with pytest.raises(SystemExit) as stopped:
+        home.home.main(["open", str(home.project)])
+    assert stopped.value.code == 2
+    assert home.made() == [] and not home.record.exists()
+    for project in ("", "../bad", "bad/project", "a b", "a" * 129):
+        code, report = home.home.main(["open", "--project", project, str(home.project)])
+        assert code == 3 and report == {"status": "held", "reason": "project_invalid", "detail": None}
+        assert home.made() == [] and not home.record.exists()
+
+
+def test_existing_record_project_mismatch_holds_without_writes(home):
+    home.started()
+    saved = home.saved()
+    saved["state_root"] = str(home.root / "legacy-owner-root")
+    home.record.write_text(json.dumps(saved))
+    before = home.record.read_text()
+    code, report = home.home.main(["open", "--project", "other", str(home.project)])
+    assert code == 3 and report == {"status": "held", "reason": "project_mismatch", "detail": None}
+    assert home.record.read_text() == before and home.made() == []
+
+
+def test_first_open_project_mismatch_holds_after_start_without_success(home):
+    home.reader = lambda session: {"service": "svc_1", "agent": "swarm", "directory": str(home.project),
+                                   "project": "other"}
+    code, report = home.run(str(home.project))
+    assert code == 3 and report == {"status": "held", "reason": "project_mismatch", "detail": None}
+    assert home.saved()["project"] == "fixture" and "service" not in home.saved()
+    assert len([call for call in home.made() if call[:2] == ["agent", "start"]]) == 1
 
 
 def test_open_is_the_only_command(home):
@@ -465,9 +547,11 @@ def test_open_is_the_only_command(home):
 
 def unpatched():
     """A second copy of the helper module, with none of the fixture's replacements."""
-    fresh = importlib.util.module_from_spec(importlib.util.spec_from_loader(
-        "swarm_home_unpatched", importlib.machinery.SourceFileLoader("swarm_home_unpatched", str(HELPER))))
-    fresh.__loader__.exec_module(fresh)
+    loader = importlib.machinery.SourceFileLoader("swarm_home_unpatched", str(HELPER))
+    spec = importlib.util.spec_from_loader("swarm_home_unpatched", loader)
+    assert spec is not None
+    fresh = importlib.util.module_from_spec(spec)
+    loader.exec_module(fresh)
     return fresh
 
 
@@ -657,11 +741,14 @@ def test_a_copy_run_from_an_unmanaged_location_holds_before_any_change(home, tmp
     copy = tmp_path / "elsewhere/swarm-home"
     copy.parent.mkdir()
     shutil.copyfile(HELPER, copy)
-    fresh = importlib.util.module_from_spec(importlib.util.spec_from_loader(
-        "swarm_home_copy", importlib.machinery.SourceFileLoader("swarm_home_copy", str(copy))))
-    fresh.__loader__.exec_module(fresh)
+    loader = importlib.machinery.SourceFileLoader("swarm_home_copy", str(copy))
+    spec = importlib.util.spec_from_loader("swarm_home_copy", loader)
+    assert spec is not None
+    fresh = importlib.util.module_from_spec(spec)
+    loader.exec_module(fresh)
     monkeypatch.setattr(fresh, "service_route", home.reader)
-    assert fresh.main(["open", str(home.project)]) == (3, {"status": "held", "reason": "helper_location_unmanaged", "detail": None})
+    assert fresh.main(["open", "--project", "fixture", str(home.project)]) == (
+        3, {"status": "held", "reason": "helper_location_unmanaged", "detail": None})
     assert home.made() == [] and not home.record.exists()
     assert not home.record.with_suffix(".lock").exists()  # not even the lock file is made
 
@@ -669,17 +756,17 @@ def test_a_copy_run_from_an_unmanaged_location_holds_before_any_change(home, tmp
 def test_a_missing_relay_package_and_an_unexpected_error_are_held_reports(home, tmp_path, monkeypatch):
     fresh = unpatched()
     # A package that cannot be imported, first on the path: the test process may import the real one.
-    broken = tmp_path / "broken-package/integration_coordinator"
-    broken.mkdir(parents=True)
-    (broken / "__init__.py").write_text("raise ImportError('simulated absent package')\n")
-    monkeypatch.setattr(fresh, "relay_package", lambda: broken.parent)
+    broken_package = tmp_path / "broken-package/integration_coordinator"
+    broken_package.mkdir(parents=True)
+    (broken_package / "__init__.py").write_text("raise ImportError('simulated absent package')\n")
+    monkeypatch.setattr(fresh, "relay_package", lambda: broken_package.parent)
     for name in [name for name in sys.modules if name.split(".")[0] == "integration_coordinator"]:
         monkeypatch.delitem(sys.modules, name)
-    code, report = fresh.main(["open", str(home.project)])
+    code, report = fresh.main(["open", "--project", "fixture", str(home.project)])
     assert code == 3 and report["reason"] == "service_reader_unavailable" and home.saved()["session"] == "ses_0001"
 
-    def broken(session):
+    def unexpected(session):
         raise RuntimeError("unexpected")
-    monkeypatch.setattr(home.home, "service_route", broken)
+    monkeypatch.setattr(home.home, "service_route", unexpected)
     code, report = home.run()
     assert code == 3 and report == {"status": "held", "reason": "internal_error", "detail": "RuntimeError: unexpected"}

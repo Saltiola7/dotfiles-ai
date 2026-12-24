@@ -22,6 +22,7 @@ LABEL = "Swarm"
 TAB = "Coordinator"
 ROLE = "swarm"
 SESSION_ID = re.compile(r"ses_[A-Za-z0-9]{1,80}")
+PROJECT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 HERDR_TIMEOUT = 120.0
 READY_TIMEOUT_MS = 60000
 UNREADABLE = (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
@@ -175,20 +176,25 @@ def start(record: dict) -> str:
 
 
 def service_route(session: str) -> dict:
-    """The session's service identity, role and directory, read by the relay's own local reader."""
+    """The session's service identity, role, project and directory, read by the relay's own local reader."""
     package = relay_package()
     previous = sys.path[:]
     try:
         sys.path.insert(0, str(package))
-        from integration_coordinator import relay_cli
+        from integration_coordinator import initiative_opencode as wire, relay_cli
         route, row = relay_cli._local_reader().client._session(session)
+        try:
+            project = wire.project_id(row.get("projectID"))
+        except (TypeError, ValueError):
+            raise Gap("project_invalid") from None
+        directory = row["location"]["directory"]
     except ImportError:
         raise Gap("service_reader_unavailable") from None
     except UNREADABLE:
         raise Gap("service_unavailable") from None
     finally:
         sys.path[:] = previous
-    return {"service": route.service, "agent": route.agent, "directory": row["location"]["directory"]}
+    return {"service": route.service, "agent": route.agent, "directory": directory, "project": project}
 
 
 def process_owner(pid: int) -> int:
@@ -196,8 +202,10 @@ def process_owner(pid: int) -> int:
 
 
 def verify(record: dict) -> dict:
-    """Read the binding back: service identity, operator, role and directory. A mismatch is a gap."""
+    """Read the binding back: service identity, operator, role, project and directory. A mismatch is a gap."""
     route = service_route(record["session"])
+    if route["project"] != record.get("project"):
+        raise Gap("project_mismatch")
     if route["agent"] != ROLE:
         raise Gap("role_mismatch", f"the session runs as {route['agent']}")
     if Path(route["directory"]).resolve() != Path(record["directory"]).resolve():
@@ -213,15 +221,32 @@ def verify(record: dict) -> dict:
         raise Gap("operator_unreadable") from None
     if foreign:
         raise Gap("operator_mismatch")
-    return {**record, "service": route["service"]}
+    return {**record, "service": route["service"], "project": route["project"]}
 
 
-def open_home(directory: str) -> dict:
+def open_home(directory: str, project: str) -> dict:
     relay_package()  # An unmanaged copy must hold before it changes anything.
     host = socket.gethostname()
     record = load()
     if record.get("host") not in (None, host):
         raise Gap("record_of_another_host")
+    if record.get("project") not in (None, project):
+        raise Gap("project_mismatch")
+    if record and "project" not in record:
+        session = record.get("session")
+        if session is not None:
+            if not isinstance(session, str) or not SESSION_ID.fullmatch(session):
+                raise Gap("project_mismatch")
+            current = service_route(session)
+            if current["project"] != project:
+                raise Gap("project_mismatch")
+            if current["agent"] != ROLE:
+                raise Gap("role_mismatch", f"the session runs as {current['agent']}")
+            if (not isinstance(record.get("directory"), str)
+                    or Path(current["directory"]).resolve() != Path(record["directory"]).resolve()):
+                raise Gap("directory_mismatch")
+            if record.get("service") not in (None, current["service"]):
+                raise Gap("service_changed")
     if not shutil.which(herdr_bin()):
         if record.get("session"):
             return {"status": "references", "reason": "herdr_absent", "host": host,
@@ -250,7 +275,8 @@ def open_home(directory: str) -> dict:
                     homes = [made]
             if len(homes) != 1:
                 raise Gap("home_create_unreadable")
-        record = save({"host": host, "workspace": homes[0]["workspace_id"], "directory": directory})
+        record = save({"host": host, "workspace": homes[0]["workspace_id"], "directory": directory,
+                       "project": project})
     workspace = record["workspace"]
     named = [tab for tab in tabs(workspace) if tab.get("label") == TAB]
     if len(named) > 1:
@@ -265,13 +291,15 @@ def open_home(directory: str) -> dict:
             raise Gap("coordinator_tab_absent")
     if record.get("tab") not in (None, named[0]["tab_id"]):
         raise Gap("tab_changed")
-    record = save({**record, "tab": named[0]["tab_id"]})
+    if record.get("tab") != named[0]["tab_id"]:
+        record = save({**record, "tab": named[0]["tab_id"]})
     rows = [pane for pane in panes(workspace) if pane.get("tab_id") == record["tab"]]
     if len(rows) != 1:
         raise Gap("home_shape_unexpected")
     if record.get("pane") not in (None, rows[0]["pane_id"]):
         raise Gap("pane_changed")
-    record = save({**record, "pane": rows[0]["pane_id"]})
+    if record.get("pane") != rows[0]["pane_id"]:
+        record = save({**record, "pane": rows[0]["pane_id"]})
     live = pane_session(rows[0])
     launched = named_launch(record)
     if launched and record.get("session") not in (None, launched):
@@ -280,28 +308,31 @@ def open_home(directory: str) -> dict:
         if record.get("session") == live:
             status = "reused"
         elif launched == live:
-            status, record = "opened", save({**record, "session": live})  # the acknowledgement was lost
+            status, record = "opened", save({**record, "project": project, "session": live})  # the acknowledgement was lost
         else:
             raise Gap("occupant_mismatch")
     else:
         if record.get("session"):
             raise Gap("coordinator_missing")
-        record = save({**record, "agent": "coordinator-" + secrets.token_hex(4)})  # a name no earlier launch has
+        record = save({**record, "project": project, "agent": "coordinator-" + secrets.token_hex(4)})  # a name no earlier launch has
         record = save({**record, "session": start(record)})
         status = "opened"
-    record = save(verify(record))
+    record = save(verify({**record, "project": project}))
     return {"status": status, "host": host, "workspace": record["workspace"], "tab": record["tab"],
             "pane": record["pane"], "session": record["session"], "service": record["service"],
-            "directory": record["directory"]}
+            "directory": record["directory"], "project": record["project"]}
 
 
 def main(argv: list[str] | None = None) -> tuple[int, dict]:
     parser = argparse.ArgumentParser(prog="swarm-home")
     parser.add_argument("command", choices=("open",))
+    parser.add_argument("--project", required=True, help="the explicit project ID")
     parser.add_argument("directory", nargs="?", help="the coordinator's directory; default: this directory")
     args = parser.parse_args(argv)
     try:
         relay_package()  # An unmanaged copy holds before it makes a lock file or changes anything.
+        if PROJECT_ID.fullmatch(args.project) is None:
+            raise Gap("project_invalid")
         try:
             directory = Path(args.directory or os.getcwd()).resolve(strict=True)
         except OSError:
@@ -309,7 +340,7 @@ def main(argv: list[str] | None = None) -> tuple[int, dict]:
         if not directory.is_dir():
             raise Gap("directory_unusable")
         with home_lock():
-            return 0, open_home(str(directory))
+            return 0, open_home(str(directory), args.project)
     except Gap as gap:
         return 3, {"status": "held", "reason": str(gap), "detail": gap.detail}
     except Exception as error:  # The operator always gets one held report, never a traceback.

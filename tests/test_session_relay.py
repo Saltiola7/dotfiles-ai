@@ -1,4 +1,5 @@
 """OpenCode service doubles and the real, restartable Initiative journal."""
+import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict, replace
@@ -1458,22 +1459,31 @@ def test_native_inventory_route_stays_bounded_and_read_only():
 
 
 class RememberingService(Service):
-    """The service double, extended with the permissions an operator answered always for."""
+    """The service double, extended with permissions an operator answered always for."""
 
     def __init__(self, host="omarchy"):
         super().__init__(host)
-        self.saved, self.deletes = {}, []
+        self.saved, self.other_saved = {}, {}
+        self.deletes, self.saved_reads = [], []
 
     def request(self, method, path, payload=None):
-        if path == wire.SAVED_ROUTE or path.startswith(wire.SAVED_ROUTE + "/"):
+        if path.startswith(wire.SAVED_ROUTE):
             if method == "GET":
-                return wire.Response(200, {"data": list(self.saved.values())})
-            ident = path.rsplit("/", 1)[1]
-            self.deletes.append(ident)
-            if ident not in self.saved:
+                self.saved_reads.append(path)
+                if path == wire.SAVED_ROUTE + "?projectID=fixture":
+                    return wire.Response(200, {"data": list(self.saved.values())})
+                if path == wire.SAVED_ROUTE + "?projectID=other":
+                    return wire.Response(200, {"data": list(self.other_saved.values())})
+                return wire.Response(400, {"_tag": "InvalidRequest"})
+            if path.startswith(wire.SAVED_ROUTE + "/"):
+                ident = path.rsplit("/", 1)[1]
+                self.deletes.append(ident)
+                for bucket in (self.saved, self.other_saved):
+                    if ident in bucket:
+                        del bucket[ident]
+                        return wire.Response(200, {"data": {"id": ident}})
                 return wire.Response(404, {"_tag": "PermissionNotFoundError"})
-            del self.saved[ident]
-            return wire.Response(200, {"data": {"id": ident}})
+            return wire.Response(400, {"_tag": "InvalidRequest"})
         return super().request(method, path, payload)
 
 
@@ -1481,14 +1491,29 @@ def saved(ident, resource, action="shell"):
     return {"id": ident, "action": action, "resource": resource}
 
 
-def ordinary_send(monkeypatch, service, text, to=A, request="r1", purpose="review-request", sender=None):
+COORDINATOR = "ses_Coordinator"
+
+
+def coordinator(service, *, project="fixture", agent="swarm", directory="/private/checkout"):
+    service.sessions[COORDINATOR] = session(COORDINATOR, agent=agent, projectID=project,
+                                            location={"directory": directory})
+
+
+def write_home_record(monkeypatch, tmp_path, record):
+    path = tmp_path / "swarm-home.json"
+    path.write_text(json.dumps(record))
+    monkeypatch.setenv("SWARM_HOME_STATE", str(path))
+    return path
+
+
+def ordinary_send(monkeypatch, service, text, to=A, request="r1", purpose="review-request",
+                  sender=None, project="fixture"):
     import io
-    from types import SimpleNamespace
     from integration_coordinator import relay_cli, relay_view as view
 
-    args = SimpleNamespace(to=to, request=request, purpose=purpose, sender=sender)
+    args = argparse.Namespace(to=to, request=request, purpose=purpose, sender=sender)
     monkeypatch.setattr(relay_cli.sys, "stdin", type("Input", (), {"buffer": io.BytesIO(text.encode())})())
-    return relay_cli, relay_cli.send(args, view.Reader(service.client))
+    return relay_cli, relay_cli.send(args, view.Reader(service.client), project=project)
 
 
 def test_ordinary_send_posts_once_and_reads_it_back(monkeypatch):
@@ -1512,11 +1537,11 @@ def test_ordinary_send_refuses_a_busy_or_queued_recipient(monkeypatch):
     service.busy = {A: {"since": 1}}
     with pytest.raises(cli.Refused, match="relay_send_unavailable") as refused:
         ordinary_send(monkeypatch, service, "busy")
-    assert refused.value.detail["busy"] is True
+    assert refused.value.detail is not None and refused.value.detail["busy"] is True
     service.busy, service.inbox[A] = {}, [{"id": "msg_other"}]
     with pytest.raises(cli.Refused, match="relay_send_unavailable") as refused:
         ordinary_send(monkeypatch, service, "queued")
-    assert refused.value.detail["busy"] is False
+    assert refused.value.detail is not None and refused.value.detail["busy"] is False
     assert service.posts == []
 
 
@@ -1545,6 +1570,7 @@ def test_ordinary_send_refuses_a_fork_and_a_remembered_allow(monkeypatch):
         service.saved["s1"] = saved("s1", resource)
         with pytest.raises(cli.Refused, match="relay_send_remembered") as refused:
             ordinary_send(monkeypatch, service, "remembered")
+        assert refused.value.detail is not None
         assert [row["id"] for row in refused.value.detail["matched"]] == ["s1"]
         del service.saved["s1"]
     assert service.posts == []
@@ -1626,10 +1652,11 @@ def test_dispatch_allows_match_commands_and_report_unknown_shapes():
     })
     from integration_coordinator import relay_cli as cli
 
-    found = cli.dispatch_allows(view.Reader(service.client))
+    found = cli.dispatch_allows(view.Reader(service.client), project="fixture")
     assert [row["id"] for row in found["matched"]] == [
         "s1", "s2", "s6", "s11", "s12", "s14", "s15", "s16", "s17", "s19", "s20"]
     assert found["unrecognized"] == [service.saved["s5"], service.saved["s10"]]
+    assert service.saved_reads == [wire.SAVED_ROUTE + "?projectID=fixture"]
 
 
 def test_the_wrapper_list_is_pinned_by_a_literal_copy():
@@ -1657,8 +1684,10 @@ def test_every_listed_wrapper_is_recognised_by_its_remembered_pattern():
         service = RememberingService()
         service.saved["w"] = saved("w", wrapper.split(" ")[0] + " *")
         for commands in (cli.DISPATCH_COMMANDS, cli.SEND_COMMANDS):
-            found = cli._saved_allows(service.client, commands)
+            found = cli._saved_allows(service.client, "fixture", commands)
             assert [row["id"] for row in found["matched"]] == ["w"], (wrapper, commands)
+            assert service.saved_reads == [wire.SAVED_ROUTE + "?projectID=fixture"]
+            service.saved_reads.clear()
 
 
 def test_forget_dispatch_allows_removes_each_match_and_reports_failures(monkeypatch):
@@ -1672,6 +1701,7 @@ def test_forget_dispatch_allows_removes_each_match_and_reports_failures(monkeypa
         "s8": {"id": "s8", "action": "edit", "resource": "*"},
         "s11": saved("s11", "env *"),
     })
+    service.other_saved["o1"] = saved("o1", "dbsctrctl draft-worker-batch build *")
 
     original = RememberingService.request
 
@@ -1682,12 +1712,14 @@ def test_forget_dispatch_allows_removes_each_match_and_reports_failures(monkeypa
         return original(self, method, path, payload)
 
     monkeypatch.setattr(RememberingService, "request", failing)
-    report = cli.forget_dispatch_allows(view.Reader(service.client))
+    report = cli.forget_dispatch_allows(view.Reader(service.client), project="fixture")
     assert [row["id"] for row in report["removed"]] == ["s1", "s11"]
     assert [(row["id"], row["status"]) for row in report["failed"]] == [("s2", 500)]
     assert [row["id"] for row in report["remaining"]] == ["s2"]
-    # Another tool's permission is never removed.
-    assert sorted(service.saved) == ["s2", "s3", "s8"] and service.posts == []
+    # Another project's and another tool's permissions are never removed.
+    assert sorted(service.saved) == ["s2", "s3", "s8"] and sorted(service.other_saved) == ["o1"]
+    assert service.posts == [] and "o1" not in service.deletes
+    assert service.saved_reads and all(path == wire.SAVED_ROUTE + "?projectID=fixture" for path in service.saved_reads)
 
 
 def test_saved_permission_routes_are_list_and_remove_only(monkeypatch):
@@ -1705,14 +1737,177 @@ def test_saved_permission_routes_are_list_and_remove_only(monkeypatch):
             pass
 
     monkeypatch.setattr(wire.http.client, "HTTPConnection", Offline)
-    transport = wire.LoopbackTransport(wire.Qualification("http://127.0.0.1:8400", 4321, "2.3.2", "a" * 64), "fixture")
-    for method, path in (("GET", wire.SAVED_ROUTE), ("DELETE", wire.SAVED_ROUTE + "/perm_1")):
+    witness = wire.Qualification("http://127.0.0.1:8400", 4321, "2.3.2", "a" * 64)
+    transport = wire.LoopbackTransport(witness, "fixture", project="fixture")
+    exact = wire.SAVED_ROUTE + "?projectID=fixture"
+    for method, path in (("GET", exact), ("DELETE", wire.SAVED_ROUTE + "/perm_1")):
         with pytest.raises(core.Unavailable):
             transport.request(method, path)
-    assert attempted == [("GET", wire.SAVED_ROUTE), ("DELETE", wire.SAVED_ROUTE + "/perm_1")]
-    for method, path, payload in (("GET", wire.SAVED_ROUTE + "/perm_1", None), ("DELETE", wire.SAVED_ROUTE, None),
-                                  ("DELETE", wire.SAVED_ROUTE + "/../x", None),
-                                  ("DELETE", "/api/session/" + A, None), ("DELETE", wire.SAVED_ROUTE + "/p", {"x": 1})):
+    assert attempted == [("GET", exact), ("DELETE", wire.SAVED_ROUTE + "/perm_1")]
+    refused_routes: list[tuple[str, str, dict[str, object] | None]] = [
+        ("GET", wire.SAVED_ROUTE, None),
+        ("GET", exact + "&x=1", None),
+        ("GET", exact + "&projectID=fixture", None),
+        ("GET", wire.SAVED_ROUTE + "?projectID=", None),
+        ("GET", wire.SAVED_ROUTE + "?projectID=bad/project", None),
+        ("GET", wire.SAVED_ROUTE + "?projectID=fixture%20x", None),
+        ("GET", wire.SAVED_ROUTE + "?projectID=other", None),
+        ("GET", wire.SAVED_ROUTE + "/perm_1", None),
+        ("DELETE", wire.SAVED_ROUTE, None),
+        ("DELETE", exact, None),
+        ("DELETE", wire.SAVED_ROUTE + "/../x", None),
+        ("DELETE", "/api/session/" + A, None),
+        ("DELETE", wire.SAVED_ROUTE + "/p", {"x": 1}),
+    ]
+    for method, path, payload in refused_routes:
         with pytest.raises(core.Invalid, match="opencode_writer_route"):
             transport.request(method, path, payload)
     assert len(attempted) == 2
+    with pytest.raises(core.Invalid, match="opencode_writer_route"):
+        wire.LoopbackTransport(witness, "fixture").request("GET", exact)
+
+
+def test_saved_permission_delete_requires_a_bound_project(monkeypatch):
+    attempted = []
+
+    class Offline:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def request(self, method, path, body=None, headers=None):
+            attempted.append((method, path))
+            raise OSError("offline")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(wire.http.client, "HTTPConnection", Offline)
+    witness = wire.Qualification("http://127.0.0.1:8400", 4321, "2.3.2", "a" * 64)
+    path = wire.SAVED_ROUTE + "/perm_1"
+    transport = wire.LoopbackTransport(witness, "fixture", project=None)
+    with pytest.raises(core.Invalid, match="opencode_writer_route"):
+        transport.request("DELETE", path)
+    assert attempted == []
+    transport.bind_project("fixture")
+    with pytest.raises(core.Unavailable):
+        transport.request("DELETE", path)
+    assert attempted == [("DELETE", path)]
+
+
+@pytest.mark.parametrize("change, reason", [
+    ({"record": {"project": "other", "session": COORDINATOR, "directory": "/private/checkout"}},
+     "relay_project_mismatch"),
+    ({"record": {"project": "fixture", "session": COORDINATOR, "directory": "/elsewhere"}},
+     "relay_project_mismatch"),
+    ({"record": {"project": "bad/project", "session": COORDINATOR, "directory": "/private/checkout"}},
+     "opencode_project_id"),
+    ({"record": {"session": COORDINATOR, "directory": "/private/checkout"}},
+     "opencode_project_id"),
+    ({"session": {"projectID": "other"}}, "relay_project_mismatch"),
+    ({"session": {"projectID": None}}, "opencode_project_id"),
+    ({"session": {"projectID": "bad/project"}}, "opencode_project_id"),
+    ({"session": {"agent": "build"}}, "relay_project_mismatch"),
+])
+def test_dispatch_allows_requires_verified_project_binding(monkeypatch, tmp_path, change, reason):
+    from integration_coordinator import relay_cli as cli, relay_view as view
+
+    service = RememberingService()
+    coordinator(service)
+    service.saved["s1"] = saved("s1", "dbsctrctl initiative-auto start *")
+    record = {"project": "fixture", "session": COORDINATOR, "directory": "/private/checkout"}
+    if "session" in change:
+        service.sessions[COORDINATOR].update(change["session"])
+    write_home_record(monkeypatch, tmp_path, change.get("record", record))
+    with pytest.raises(core.Invalid, match=reason):
+        cli.dispatch_allows(view.Reader(service.client))
+    assert service.saved_reads == [] and service.deletes == []
+
+
+def test_dispatch_allows_refuses_missing_or_unreadable_project_binding(monkeypatch, tmp_path):
+    from integration_coordinator import relay_cli as cli, relay_view as view
+
+    service = RememberingService()
+    service.saved["s1"] = saved("s1", "dbsctrctl initiative-auto start *")
+    path = tmp_path / "swarm-home.json"
+    monkeypatch.setenv("SWARM_HOME_STATE", str(path))
+    with pytest.raises(core.Invalid, match="relay_project_unavailable"):
+        cli.dispatch_allows(view.Reader(service.client))
+    path.write_text("{not json")
+    with pytest.raises(core.Invalid, match="relay_project_invalid"):
+        cli.dispatch_allows(view.Reader(service.client))
+    assert service.saved_reads == [] and service.deletes == []
+
+
+def test_dispatch_allows_uses_verified_persisted_project_binding(monkeypatch, tmp_path):
+    from integration_coordinator import relay_cli as cli, relay_view as view
+
+    service = RememberingService()
+    coordinator(service)
+    service.saved["s1"] = saved("s1", "dbsctrctl initiative-auto start *")
+    service.other_saved["o1"] = saved("o1", "dbsctrctl initiative-auto start *")
+    write_home_record(monkeypatch, tmp_path, {
+        "project": "fixture", "session": COORDINATOR, "directory": "/private/checkout"})
+    found = cli.dispatch_allows(view.Reader(service.client))
+    assert [row["id"] for row in found["matched"]] == ["s1"]
+    assert service.saved_reads == [wire.SAVED_ROUTE + "?projectID=fixture"]
+    assert service.deletes == []
+
+
+def test_ordinary_send_uses_explicit_project_and_preserves_other_projects(monkeypatch):
+    from integration_coordinator import relay_cli as cli
+
+    service = RememberingService()
+    service.other_saved["o1"] = saved("o1", "dbsctrctl session-relay send *")
+    _, report = ordinary_send(monkeypatch, service, "other project allow is inert")
+    assert report["status"] == "sent"
+    assert service.saved_reads == [wire.SAVED_ROUTE + "?projectID=fixture"]
+    service.saved["s1"] = saved("s1", "dbsctrctl session-relay send *")
+    with pytest.raises(cli.Refused, match="relay_send_remembered") as refused:
+        ordinary_send(monkeypatch, service, "blocked", request="r2")
+    assert refused.value.detail is not None
+    assert [row["id"] for row in refused.value.detail["matched"]] == ["s1"]
+    assert sorted(service.other_saved) == ["o1"] and service.deletes == []
+
+
+def test_ordinary_send_refuses_recipient_project_mismatch_without_permission_read(monkeypatch):
+    from integration_coordinator import relay_cli as cli
+
+    service = RememberingService()
+    service.sessions[A]["projectID"] = "other"
+    service.saved["s1"] = saved("s1", "dbsctrctl *")
+    with pytest.raises(cli.Refused, match="relay_project_mismatch"):
+        ordinary_send(monkeypatch, service, "mismatch")
+    assert service.saved_reads == [] and service.deletes == [] and service.posts == []
+
+
+def test_ordinary_send_uses_verified_persisted_project_binding(monkeypatch, tmp_path):
+    service = RememberingService()
+    coordinator(service)
+    write_home_record(monkeypatch, tmp_path, {
+        "project": "fixture", "session": COORDINATOR, "directory": "/private/checkout"})
+    service.saved["s1"] = saved("s1", "dbsctrctl session-relay send *")
+    from integration_coordinator import relay_cli as cli
+
+    with pytest.raises(cli.Refused, match="relay_send_remembered"):
+        ordinary_send(monkeypatch, service, "remembered", project=None)
+    assert service.saved_reads == [wire.SAVED_ROUTE + "?projectID=fixture"]
+
+
+def test_ordinary_send_refuses_missing_project_binding_without_effects(monkeypatch, tmp_path):
+    monkeypatch.setenv("SWARM_HOME_STATE", str(tmp_path / "missing.json"))
+    service = RememberingService()
+    with pytest.raises(core.Invalid, match="relay_project_unavailable"):
+        ordinary_send(monkeypatch, service, "no binding", project=None)
+    assert service.saved_reads == [] and service.deletes == [] and service.posts == []
+
+
+def test_native_session_binding_requires_a_valid_project_id():
+    service = Service()
+    original = service.sessions[A]["projectID"]
+    try:
+        for project in (None, "", "bad/project", "a" * 129):
+            service.sessions[A]["projectID"] = project
+            with pytest.raises(core.Invalid, match="opencode_project_id"):
+                service.client.route(A)
+    finally:
+        service.sessions[A]["projectID"] = original

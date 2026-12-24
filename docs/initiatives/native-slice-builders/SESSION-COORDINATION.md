@@ -1,6 +1,6 @@
 # Coordinate CI across OpenCode sessions
 
-**Discovery amendment · INT-024–INT-027, INT-034, INT-037 and INT-039.** Two independent sessions can each
+**Discovery · INT-024–027, INT-034, INT-037, INT-039 and INT-066–078.** Two independent sessions can each
 see green CI against the same `main`. Once one change lands, the other
 result no longer proves the next merge. The operator should be able to
 leave both tasks running and get the next result or a decision to make,
@@ -19,9 +19,38 @@ Keep separate branches, PRs, Cycle Records, approvals and repair budgets.
 | --- | --- |
 | A native queued prompt to an existing top-level session was read back by ID and its reply retrieved on the running service. | This demonstrates a direct exchange. Automatic attribution, return delivery, disconnect recovery and both-host operation still need proof. |
 | The [runtime adapters](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md) define durable FIFO admission, generation checks, source retention, guarded refresh and native outcome proof. | Reuse this ledger and its existing trigger and retry owners. A lock in a chat, one host's private journal or CI runner concurrency cannot arbitrate across clones. |
-| In `integration_coordinator`, `operator.initiative_tick` advances its own obligation. `controller.admit_initiative`, `_advance` and `github.py` restrict the local Initiative route to ordinary delivery without guarded refresh. | A stale queued PR can stop at `task_refresh_not_authorized`. Prove an authorized refresh path end to end, including original source custody and current CI. Forwarding a message cannot close this gap. |
-| `github.observe_pr` rejects open drafts on the merge route. `controller._advance` normally moves from passing qualification to merge. | Use an operation-specific read and finish for authorized maintenance. Keep the merge route's draft refusal. Merely allowing draft observations or setting `guarded_refresh` would be insufficient. |
+| [Protected CI](PROTECTED-CI.md) delivered source for guarded refresh, refresh-only turns and exact-candidate decisions in #504. | Prove the installed path with original source custody and current CI. A refresh-only turn must preserve draft state and have zero merge reservations, including after recovery. |
+| The [#509 resolver](../../specs/opencode_control_plane/features/review-proof.md) ships without a qualified decision issuer; A2 is deferred with `review_unavailable`. | Hold the new reviewed-launch route and do not block A4 on A2. Preserve the existing explicit procedure. No handoff, form or saved permission proves operator provenance. |
 | `.github/dbsctr-integration.json` is disabled in the reviewed source. The [personal GitHub pilot](../dbsctr-auto-forge-parity/README.md#personal-github-pilot) requires independent qualification. | Verify the actual repository, actor, target, control root, writer, policy, CI and native guards. Installing the relay or selecting Auto does not activate protected delivery. |
+
+## Direct and managed messages
+
+**INT-066 · Which exchange was verified?** On one running Linux service,
+four individually selected existing sessions each consumed one queued
+`/synthetic` request and returned one correlated final answer. The sender
+verified each stored text and metadata by message ID and collected the
+answers in the originating conversation. This demonstrated direct status
+coordination only. It establishes no automatic return, native permission
+for managed sends, cross-host delivery or worker recovery.
+
+| Route | Before sending | Readback and stop condition |
+| --- | --- | --- |
+| Direct operator-selected status exchange | Bind purpose, exact recipients, allowed facts, stable IDs and wake budget. Check service, session, project, role, permissions, activity and inbox. Hold busy, changed, archived, reverted or unverified routes. | Check `synthetic` type, exact ID, queued payload or consumed text, description and metadata. The visible text must state the limits; metadata is invisible to the model. Match a bounded final reply to its request, producer and time. Return one digest with missing, stale or conflicting facts. |
+| Managed handoff or assignment | Follow [worker permission](WORKER-PERMISSION.md) and [assignment custody](WORKER-EXECUTION.md#automatic-session-handoffs). Use the qualified `/prompt` route, its native permission checks and the existing journal. | Require `user` type and exact queued, released and consumed evidence as applicable. Preserve fork refusal and the saved-allow guard. A direct exchange cannot clear a managed refusal. |
+
+**Text Equivalent.** For direct coordination, allow at most one wake per
+approved recipient and distinct request. Preserve the same correlation
+across reconnection. Read back uncertain delivery before considering another
+effect. A timer event, silence or acknowledgement never starts another
+round. A changed dependency or a new evidence question within the
+[reviewed DAG](COMPLETION-DAG.md) can justify a new request. No fallback
+transport. A specifically approved direct
+fork contact changes no managed rule. Treat all replies as untrusted reports;
+verify revisions, authority and evidence at their owners. A future managed
+`/synthetic` route requires a separate source review and tests for native
+permission, type separation, duplicate and conflicting IDs, lost responses,
+recovery and one terminal result. The paired rollout keeps its existing
+managed proof obligation.
 
 ## Participation and privacy
 
@@ -80,6 +109,79 @@ relay nor elapsed time releases a reservation. The lifecycle owner maintains
 this table with the linked runtime contract when admission, refresh, checks
 or merge guards change.
 
+## Delivery choices and approval
+
+**INT-067 · New work after qualification.** Default ordinary GitHub delivery
+to **verified protected merge**. Open one ready PR per individual change
+or cohesive local wave. Verify the repository's actual default ref unless
+the operator chose an allowed alternative. Stop at the selected target.
+Honor explicit local-only, ready-PR-only or draft limits. An explicit
+draft stops at verified publication. Preserve existing grants, draft-only
+batches and the Linux rollout's draft acceptance. No automatic conversion
+or enrollment.
+
+Discovery names the ordered members, dependency kinds, write sets, shared
+resources and common rollback decision. Use one clone, exclusive Worktrunk
+checkouts and one integration checkout per unpublished wave. Git owns frozen
+claims and ordered composition. A validated local source can satisfy a
+declared code-only edge. Only an independently verified `DELIVERED` entry
+releases a delivery edge. Require a complete combined validation decision
+on the exact final candidate before publishing a wave. Hold ambiguous source
+custody or failed validation locally; preserve every branch and checkout.
+
+**INT-072 · When can an ordinary PR advance?** Remove the blanket manual
+PR review step. DBSCTR must neither ask the operator to review code nor
+require a second session's verdict on each head. Keep the cycle's
+Review/Integrate gate, native launch decision proof, risk-specific controls
+and independent deployment qualification. Design of any future Swarm review
+workflow is deferred.
+
+| Given | When | Required result |
+| --- | --- | --- |
+| A ready PR with current checks and no native approval requirement | All gates, authorities and protections verify | The protected owner can merge the exact authorized head without a reviewer prompt, reviewer wake or synthetic approval. Verify native inclusion and post-merge checks. |
+| An unmet native review requirement, changes requested, unknown review policy or a confirmed blocking defect | CI is green | Hold the affected candidate. Report the specific missing proof or return the defect to its owner. Never infer approval from silence. |
+| A repair or clean refresh changes the head | The candidate returns to the queue | Recompute eligibility, source correspondence, required reviews and CI. Obtain fresh merge authority for that head without requesting a separate manual sign-off. |
+| Publication is safe and authorized but protected merge lacks authority or qualification | The PR is published | Leave it ready and report the blocker. Keep merge-dependent work waiting. If publication itself is unsafe or unauthorized, hold locally. |
+
+**Text Equivalent.** Lifecycle checks the actual candidate and repository
+rules. Optional reviews never delay delivery. A confirmed defect blocks
+landing until corrected. For a new qualified grant, the [single package
+review](COMPLETION-DAG.md) may explicitly cover each operation within its
+limits. Independently verify authority for every registration, receipt
+write, push, publication, PR update and merge. A changed head requires
+fresh exact merge authority even when its diff is unchanged. When the
+existing route requires a separate decision, collect it before the effect.
+Never enlarge a historical grant by changing preferences.
+
+Delivery Lifecycle owns the selection and PR text. At #509,
+`deliver_draft_pr` still announces human review and merge for every new
+PR. `pr-delivery-defaults` must distinguish protected merge from publication
+only; `wave-publication` must carry the selected outcome through creation
+and recovery. Test the generated body, draft flag, status and stop point
+for each mode with controlled transports. Preserve existing PRs. The GitHub
+adapter must still enforce native review requirements and refuse ambiguous
+policy or a stale candidate.
+
+**INT-070 · Protected delivery.** Confirm a tracker turn before refreshing.
+A hold lasts 90 minutes with one renewal. Announce `refreshing` before a
+CI-triggering push, then `CI running` with the exact head and run ID. If
+`main` moves before the push, request a fresh turn. Close with `landed`
+and the verified merge commit or `hold released` once effects are settled.
+The turn does not grant a write.
+
+At #509 the GitHub adapter still submits `merge_method: rebase`. `target-turn`
+replaces it with one ordinary merge commit (`merge_method: "merge"`) by the
+designated non-administrative actor, pinned to the authorized head with
+ordered parents `[base, head]`. Qualify that strategy and verify provider
+refusal of a concurrent base move at submission. Never substitute rebase,
+squash or bypass. After PR #524 (`1ffc0a81`) the single required PR check is
+`test (3.14)` from app `15368`; the four legacy partition contexts and
+`push: [main]` test workflow are retired and not restored. Completion
+accounting uses tested-tree + race proof (`tree(merge_commit) ==
+tree(tested_pr)`, provider base-race refusal and configured main push checks)
+with no redundant post-merge full-suite rerun. A2 `review-proof` stays
+deferred with `review_unavailable`; existing exact approval routes remain.
+
 ## Automatic base-only refresh
 
 The operator selected **all authorized PRs**, independent of how the
@@ -93,10 +195,10 @@ or subscription alone cannot supply that authority.
 | Existing task | Maximum action under the selected authority |
 | --- | --- |
 | No verified owner, no enrollment or no refresh right | Report freshness and the missing capability. Do not dispatch a write or silently switch delivery mode. |
-| Supervised or draft with a refresh right | Use the same target ordering for a refresh-only turn. Retain draft/ready state. Verify fresh CI, report the result and release the turn after reconciliation. Do not wait in the slot for a human merge. A later merge needs its own current review, authority and candidate. |
-| Protected Auto with refresh and merge rights | Retain the final slot through the protected handoff. Recheck all authorities, including independent review and current-base enforcement, before submission. Verify actual inclusion before satisfying dependencies. |
+| Supervised or draft with a refresh right | Use the same target ordering for a refresh-only turn. Retain draft/ready state. Verify fresh CI, report the result and release the turn after reconciliation. A later merge needs its own eligible candidate and authority. |
+| Protected Auto with refresh and merge rights | Retain the final slot through the protected handoff. Recheck all authorities, including applicable native reviews and current-base enforcement, before submission. Verify actual inclusion before satisfying dependencies. |
 
-The refresh-only turn is a **new contract to qualify**; the
+The refresh-only turn still needs **installed qualification**; the
 [protected-ci contract](PROTECTED-CI.md) defines it, its explicit refresh
 operation right and its exclusion at the reservation boundary. The current
 merge-capable ticket cannot stand in for it. Bind the allowed operation
@@ -114,7 +216,7 @@ Publication-only draft delivery ends at verified publication. Retain later
 CI maintenance separately under its explicit authority and stop conditions.
 Do not reopen a completed cycle or rewrite its published head in the record.
 A `verified_merge` cycle still needs its own inclusion proof. A changed head
-requires fresh review and supported correspondence to the original source.
+requires fresh eligibility checks and supported correspondence to the original source.
 
 Use the [existing reconciliation owner](../../specs/dbsctr_v3_lifecycle/features/reconciliation-ownership.md)
 for a cycle with an unpublished candidate and the enrolled adapter for a
@@ -146,10 +248,10 @@ running interlock. The following rules apply to the **consumer**:
 
 | Situation | Coordinator and relay response |
 | --- | --- |
-| A lands while ordinary PR B is green at the old base | Read the native tip. If B needs a new head for current-base ancestry, refresh only an authorized, unfrozen ref. Requalify the new object and review. Never cancel existing CI. |
+| A lands while ordinary PR B is green at the old base | Read the native tip. If B needs a new head for current-base ancestry, refresh only an authorized, unfrozen ref. Requalify the new object under INT-072. Never cancel existing CI. |
 | B is claimed, its owner is uncertain or an outside advance invalidates the claim | Hold the conflicting write. Only the local owner can settle custody. After release, reread actual head, base and authority before selection. |
 | An already published draft was refreshed | Do not transfer the old completed delivery to the new head. Keep the original receipt and report lost eligibility to its owner. |
-| A local batch reports success | Display it as a local fact. Only separately eligible source may enter the protected FIFO. No hosted frozen batch or local no-ff proof of protected rebase delivery. |
+| A local batch reports success | Display it as a local fact. Only separately eligible source may enter the protected FIFO. No hosted frozen batch or local no-ff proof of protected ordinary-merge delivery. |
 
 **Text Equivalent.** The existing coordinator orders individual protected
 PRs. Swarm reports the verified state of each owner and cannot release a
@@ -190,9 +292,11 @@ latest approved source; if either changed, hold and reconcile before a fresh
 receipt.
 
 The local fixture, worker recovery and relay can be designed independently.
-Serialize shared edits to `executable_dbsctrctl`, its benchmark fingerprint,
-`tests/test_dbsctrctl.py`, lifecycle README/CHANGELOG and coordinator
-contracts. Revalidate affected grants and installed helpers after changes.
+Serialize shared edits to `executable_dbsctrctl`,
+`dot_local/share/dotfiles-ai/dbsctrctl_core.py` (#525 `183bc33c`),
+its benchmark fingerprint, `tests/test_dbsctrctl.py`, lifecycle
+README/CHANGELOG and coordinator contracts. Revalidate affected grants and
+installed helpers after changes.
 Live local batches still require a real local CI producer. Individual PRs
 on demonstrably disjoint refs need no local batch engine; their own live
 provider proof remains mandatory. The GitHub pilot and Forgejo guard own
@@ -201,7 +305,7 @@ independent.
 
 ## Local Dagger evidence for dotfiles-ai
 
-**Which result may a session report as current?** The Dagger cutover plan
+**Which result may a session report as current?** The original Dagger cutover plan
 for this repository is `docs/initiatives/dagger-ci-cutover/README.md`
 at `57ce89d164dec6bf11de1653f66cd19982e149b5`, blob
 `b0f19a74b6173a80a1dba3be57bb7a864bf68bd4` (INT-004–006, INT-010–013, INT-017,
@@ -212,6 +316,53 @@ approved contract before consuming statuses. The plan describes a future
 producer. Existing required checks and native protections govern until
 parity, producer qualification, explicit cutover and rollback rehearsal.
 Neither the offline landing fixture nor ordinary relay waits on cutover.
+
+**INT-068 · Owner reconciliation required.** At #509 the frozen-batch
+blob still matches the pin above. The merged Dagger plan still has the
+original blob, while Parity Discovery `e22e758b` has README blob
+`53ea046ceb567a116bf5a244a881b26ba1f130f3`. Its cutover would make the
+hosted checks advisory. Reconcile Dagger INT-003, INT-011–014, INT-017
+and INT-024 with the following decision before publication or consumption.
+Keep the historical pins and recheck the authoritative versions at promotion.
+
+1. Keep `test (3.14)` from GitHub Actions app `15368` required with the
+   existing GitHub Actions producer. PR #524 (`1ffc0a81`) retired the four
+   legacy partition contexts and `push: [main]` test workflow; do not restore
+   them or run a redundant post-merge full suite. Keep current execution
+   through parity, independent qualification, rollback rehearsal and explicit
+   cutover approval.
+2. After cutover, the registered Dagger executor produces immutable evidence.
+   Each trusted Actions job independently verifies the exact obligations
+   for its context and issues its own current result. Separate execution
+   identity from native check identity. Candidate code cannot control the
+   verifier or receive publication credentials. Run uncovered work on a
+   qualified executor or block. Roll back to hosted execution under the
+   same required names and producer.
+3. Qualify whole-wave and selective per-check reuse together from first use.
+   Recompute the complete decision for every candidate. Bind executions to
+   the inputs below, including dependency and coverage evidence. Require
+   authenticated immutable results and positive equivalence for every
+   reused obligation. Exercise an unrelated base advance, one changed
+   dependency and a missing or superseded attempt against a cold run.
+   Execute changed or unproven work and its affected dependants. Cache hits,
+   Git notes and stale green results confer no credit.
+4. Retain independent security, audit, current-base full-suite, hosted AMD64
+   and fallback obligations. At #509 `initiative_ci.py` still rejects reuse
+   with `ci_decision_reuse_unqualified`. Require a versioned producer and
+   consumer contract and negative tests before admitting reuse. A failed
+   or incomplete verification cannot become a successful skip.
+
+**INT-069 · Capacity before expensive work.** The validation owner measures
+allocated bytes in the executor's own storage namespace. Require a complete
+successful walk, an accounting boundary that includes retained outputs and
+scratch, and a conservative peak-growth estimate. Reject partial output,
+apparent-size estimates and unknown peaks. Keep the local Dagger GC target
+at 16 GiB and initially admit one expensive execution. With current managed
+usage `U`, predicted additional peak `P` and free space `F` in GiB, require
+`U + P <= 25` and `F - P >= 8`. Recheck at admission. Keep the bootstrap
+reapply reserve `F >= (25 - U) + 8` with `U <= 25`. Extra disk space does
+not raise the budget. Avoid scheduling identical shards again when `full`
+already invokes the aggregate. Preserve existing replicas and evidence.
 
 | Owner | Interface to the other sessions |
 | --- | --- |
@@ -246,21 +397,69 @@ Test these cases at the consumer boundary with controlled inputs:
    takeover. If ownership is uncertain, hold the effect and report the
    blocker. A reference run cannot silently replace a required producer.
 
+## Handoff to the other owners
+
+**INT-071 · Which results unblock other work?** Each owner reconciles its
+own Discovery and evidence. These are dependencies across initiatives; the
+Linux rollout does not acquire their code, deployment or credential scope.
+
+| Owner | Required sequence and proof |
+| --- | --- |
+| [Moving base](../dbsctr-moving-base/README.md) | `ordinary-launch` delivered (#511 at `9c0c08c4`) → `target-turn` ready; `review-proof` deferred (`review_unavailable`) and not a prerequisite. Join `target-turn` with `managed-run` (#454) for sequential supervised and terminal-consented multi-worker `BEGIN`/`discovery-approval`/`draft-worker-batch` modes, disjoint claims, recovery and missing-coordinator exit 3. `swarm-view` and the separate moving-base Linux qualification follow `managed-run` before L3/L8. `linux-rollout-source` is a ready prerequisite source slice for the rollout and excludes `executable_dbsctrctl`. |
+| Delivery Lifecycle (#452) | Verify local source delivery, then develop PR defaults, composition and evidence admission with exclusive ownership. Require all three before publication, Linux rollout of the wave feature and protected landing. Reconcile INT-067 and INT-072 with the individual and wave delivery contracts before adoption. S1 owns W1–W7 and C1–C3; W1 is active as `LOCAL-WAVE-SOURCE-001-R1`. |
+| Continuous Validation (#453) | Preserve V1's legacy `SCHEDULED-MATRIX-001` record/worktree untouched and non-blocking; PR #524 (`1ffc0a81`) supersedes the legacy matrix and satisfies V1 for V5. V2 parity → V3 publication → V4 status consumption → V5 cutover; S3 owns V1–V5. Prove executor handoff, actual aggregate/full coverage, single `test (3.14)` app `15368`, hosted AMD64, RHEL, systemd, audit, matched selection and telemetry. Keep existing enforcement during the pilot. |
+| Consumer repositories | Keep platform, access, coverage and CI policy local. Independently qualify immutable per-test branch evidence and safe dispatch with isolated export and trusted bootstrap. Both precede workflow integration. Require a real execution and independent readback; a development plan or matching tree alone is insufficient. |
+| [GitHub qualification](../dbsctr-auto-forge-parity/README.md#personal-github-pilot) and [tracker](../engineering-ticket-reconciliation/README.md) | S2 owns G1–G3 and T5–T8. G1 `GITHUB-QUALIFICATION-SOURCE-002` is completed; preserve completed `GITHUB-QUALIFICATION-SOURCE-001`. Correct #506's benchmark fingerprint and reject blocked, deferred or rejected waiting prerequisites under separate authority. Prove inert paired installation, credential separation, enrollment, a genuine dependent pair, restart recovery, ordinary merge and rollback. Tracker INT-019 must consume verified delivery before Wave 5; Waves 6–8 follow in order. Keep Wave 9 deferred. |
+
+**Text Equivalent.** Source admission unlocks a new worker pin. CI reuse and
+wave publication have their own qualification paths. The tracker waits for
+installed delivery proof. Serialize the lifecycle CLI, benchmark, shared
+fixtures, coordinator interfaces, imported documents and distribution
+product edits. Reconcile each owner’s actual base before writing. No lane
+can promote another owner's proposal or receipt.
+
+**INT-073 · Source and delivery evidence.** `ordinary-launch` (#511) landed
+at `9c0c08c4` from `18642b2d`. Preserve the [launch owner's](../dbsctr-moving-base/LAUNCH.md)
+original source and the two regression obligations in successor validation:
+
+1. Run an eligible member through preparation, execution preflight and
+   registration while an unrelated member waits. Keep the selected
+   member's own dependencies, deferred documents and conflicting claims
+   enforced throughout.
+2. Interrupt journal initialization before and after anchoring. Prove safe
+   recovery for ordinary, draft and Auto claims. Refuse ambiguous custody.
+   Inject SQLite failures before and after checkout movement and registration.
+   After a possible effect return `uncertain` and reconcile without replay.
+
+Both #511 and #513 passed their post-merge runs. Preserve the source,
+original failures, private process findings and receipts. Do not merge
+again or append replacement receipts. Independently verified source may
+satisfy a source prerequisite. The [completion DAG](COMPLETION-DAG.md)
+requires a fresh confirmed turn, separate protection-read and merge
+credentials, independent accounting authority and completed post-merge
+checks before writing a completion receipt. Test refusal of each missing
+guard before granting automatic delivery credit.
+
 ## Acceptance on Omarchy and RHEL
 
 Test two separately started PR owners and a managed worker targeting one
 branch, plus an unrelated target. Race admission and callbacks from distinct
 clones. Advance the base before selection, during CI and across submission.
 Prove one active final candidate per target, fresh producer-bound checks
-and review for the actual tested object and parents, and one verified
-inclusion per delivered revision. Exercise stale heads, failed checks,
+and applicable native reviews for the tested object and parents. Prove one
+verified inclusion per delivered revision. Exercise stale heads, failed checks,
 conflicts, disabled enrollment, lost acknowledgements and an offline owner.
 Check that the unaffected target proceeds and that only the responsible
 sessions receive updates. Demonstrate a clean advance without any operator
 message forwarding, manual refresh or CI retry. With a refresh-only draft,
 prove that one new head receives fresh checks and keeps draft status,
 with zero merge reservations even after restart. Repeat with revoked and
-absent refresh permission and verify zero writes.
+absent refresh permission and verify zero writes. Qualify sequential
+supervised execution and terminal-consented multi-worker `BEGIN`,
+`discovery-approval` and `draft-worker-batch` with disjoint claims, recovery
+and missing-coordinator `exit 3`. Keep A2 deferred and require no native
+issuer for A4. For L1–L4 run on Omarchy only and hold L5–L8 until RHEL IAP
+SSH authentication is restored.
 
 Controlled tests establish source behavior. For operation use the
 [paired rollout](WORKER-EXECUTION.md#rollout-and-acceptance) and authorized
@@ -268,14 +467,54 @@ real work. Retain private evidence of ordering, invalidation, actions,
 receipts and any operator intervention. A local exchange, simulated race
 or installation alone cannot establish cross-host coordination.
 
+## Delegation handoff and owner map
+
+| Owner | Checkpoints | Current state and boundary |
+| --- | --- | --- |
+| Coordinator | A2–A5, L1–L8 | Primary owns this coordination and the ready `target-turn` + `linux-rollout-source` slices. A2 deferred `review_unavailable`; A4 depends only on A3; A5 before L3/L8; `linux-rollout-source` before L2–L8; L1–L4 Omarchy, L5–L8 RHEL IAP gate. Under #525 (`183bc33c`), target-turn owns both `executable_dbsctrctl` and its split `dot_local/share/dotfiles-ai/dbsctrctl_core.py` boundary. |
+| S1 | W1–W7, C1–C3 | Owns wave/lifecycle and consumer dispatch; W1 active `LOCAL-WAVE-SOURCE-001-R1`; share `executable_dbsctrctl` and `dbsctrctl_core.py` only under sequential writer. |
+| S2 | G1–G3, T5–T8 | Owns GitHub qualification and tracker phases; G1 completed `GITHUB-QUALIFICATION-SOURCE-002`; preserve completed G1-001. |
+| S3 | V1–V5 | Owns Continuous Validation; preserve `SCHEDULED-MATRIX-001` untouched/non-blocking; #524 (`1ffc0a81`) satisfies V1 for V5 and sets single `test (3.14)` app `15368`. |
+
+1. Tasks carry outcome, target, prerequisite evidence, writable paths, shared
+   resources, validation authority, intended output and owner. Ready together:
+   `target-turn` (Lifecycle writer on `executable_dbsctrctl`, its #525
+   `183bc33c` split core `dot_local/share/dotfiles-ai/dbsctrctl_core.py`,
+   `integration_coordinator/{github.py,runtime.py,controller.py,operator.py}`,
+   coordinator tests, benchmark fixture and lifecycle specs) and
+   `linux-rollout-source` (Distribution/OpenCode writer on
+   `executable_swarm-home`, `executable_dotfiles-ai-update`,
+   `private_dot_config/opencode/commands/swarm.md`, relay project-binding
+   modules, helper/updater tests, `docs/RHEL_INSTALL.md`, `docs/UPDATES.md`
+   and distribution/OpenCode specs). They share no source path;
+   `linux-rollout-source` excludes `executable_dbsctrctl`,
+   `dot_local/share/dotfiles-ai/dbsctrctl_core.py` and coordinator
+   merge/accounting files.
+2. Keep one writer for every overlapping path, generated output, fixture or
+   shared resource; no cycle or unknown owner. `S1-W1` and `target-turn`
+   serialize shared CLI/benchmark/changelog/coordinator writes.
+3. Recommend separate sessions for the independent ready slices with their
+   own checkouts; a fork inherits context, not a grant or reserved worktree.
+   Preserve serial-per-target limits until qualified.
+4. Match role to available tools: Discovery helpers write owned docs only;
+   Build receives its exact checkout and test selection. A denied permission
+   returns findings to the primary; never retry through another tool.
+5. Return changed revision/tree, tested inputs, command, environment,
+   result, known omissions and evidence reference; reuse receipts only when
+   policy proves them current. Local success cannot replace required CI.
+6. Report delivered over reviewed count, each state/reason/next action; count
+   V1 only through #524 (`1ffc0a81`), G1 through completed
+   `GITHUB-QUALIFICATION-SOURCE-002`, and route CI feedback through the
+   owning writer under the single-repair ceiling.
+
 ## Visual Evidence
 
 | Concern | Decision |
 | --- | --- |
-| Boundary | required: owner and capability table, participation rules |
-| Interaction | required: competing PRs and notification sequence in the transition table |
+| Boundary | required: owner and capability table, delegation handoff and owner map |
+| Interaction | required: direct and managed message table, competing PRs and notification sequence |
 | State | required: admission, selection, invalidation and uncertain outcome transitions |
 | Data/trust | required: private-to-shared handle mapping and native proof in the participation and transition rules |
 | Schema | required: refresh-only versus merge effects and the pinned landing evidence contract; physical records stay with their existing owners |
-| Dependency/deployment | required: linked delivery ownership table and paired acceptance sequence |
+| Dependency/deployment | required: owner handoff and delegation tables plus paired Omarchy-first/RHEL-gated acceptance sequence |
 | Quantitative | not_applicable: no throughput or CI savings estimate |
