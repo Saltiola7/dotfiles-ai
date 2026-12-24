@@ -251,11 +251,16 @@ class ForgejoTransportTest(unittest.TestCase):
             self.assertEqual(output.getvalue(), "")
 
     def credential(self, request, matches, account="fixture-user"):
+        read_fd, write_fd = os.pipe()
         self.last_output = io.StringIO()
-        with mock.patch.object(self.core, "_forgejo_security_lookup", return_value=matches) as lookup, \
-                mock.patch.object(self.core.sys, "stdin", io.StringIO(request)), \
-                contextlib.redirect_stdout(self.last_output):
-            self.core.forgejo_credential_helper("get", IDENTITY, account)
+        try:
+            with mock.patch.object(self.core, "_forgejo_security_lookup", return_value=matches) as lookup, \
+                    mock.patch.object(self.core.sys, "stdin", io.StringIO(request)):
+                self.core.forgejo_credential_helper("get", IDENTITY, account, reply_fd=write_fd)
+        finally:
+            os.close(write_fd)
+            with os.fdopen(read_fd, "r", encoding="utf-8") as stream:
+                self.last_output.write(stream.read())
         return self.last_output.getvalue(), lookup
 
     def native_match(self, **changes):

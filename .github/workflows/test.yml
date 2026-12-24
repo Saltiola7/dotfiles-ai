@@ -91,18 +91,30 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2.2.0
         with:
           bun-version: 1.4.4
+      - name: Cache verified CI tool archives and sandbox packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ~/.cache/dotfiles-ci-tools
+            ~/.cache/dotfiles-ci-debs
+            ~/.bun/install/global
+          key: ci-tools-ubuntu-24.04-${{ runner.arch }}-chezmoi-2.74.1-wt-${{ matrix.worktrunk-version }}-bun-1.4.4-opencode-1.19.4-v1
       - name: Install pinned chezmoi
         run: |
           set -euo pipefail
           version=2.74.1
           sha256=ae01c66b1a6dbf563667c63fbbd9986b3cfa3c98dd266ddee732f63e8af2e9d1
+          cache_dir="$HOME/.cache/dotfiles-ci-tools"
           install_dir="$RUNNER_TEMP/chezmoi-$version"
-          mkdir -p "$install_dir"
-          curl --fail --location --silent --show-error --retry 3 --proto '=https' --tlsv1.2 \
-            "https://github.com/twpayne/chezmoi/releases/download/v$version/chezmoi_${version}_linux_amd64.tar.gz" \
-            --output "$RUNNER_TEMP/chezmoi.tar.gz"
-          echo "$sha256  $RUNNER_TEMP/chezmoi.tar.gz" | sha256sum --check
-          tar -xzf "$RUNNER_TEMP/chezmoi.tar.gz" -C "$install_dir"
+          archive="$cache_dir/chezmoi_${version}_linux_amd64.tar.gz"
+          mkdir -p "$cache_dir" "$install_dir"
+          if ! { [ -f "$archive" ] && echo "$sha256  $archive" | sha256sum --check >/dev/null 2>&1; }; then
+            curl --fail --location --silent --show-error --retry 3 --proto '=https' --tlsv1.2 \
+              "https://github.com/twpayne/chezmoi/releases/download/v$version/chezmoi_${version}_linux_amd64.tar.gz" \
+              --output "$archive"
+          fi
+          echo "$sha256  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$install_dir"
           "$install_dir/chezmoi" --version | grep -q "chezmoi version v$version"
           echo "$install_dir" >> "$GITHUB_PATH"
       - name: Install qualified Worktrunk
@@ -122,21 +134,39 @@ jobs:
               ;;
             *) echo "Unsupported Worktrunk CI architecture" >&2; exit 1 ;;
           esac
+          cache_dir="$HOME/.cache/dotfiles-ci-tools"
           install_dir="$RUNNER_TEMP/worktrunk-$WORKTRUNK_VERSION"
-          mkdir -p "$install_dir"
-          archive="$install_dir/worktrunk.tar.xz"
-          curl --fail --location --silent --show-error --retry 3 --proto '=https' --tlsv1.2 \
-            "https://github.com/max-sixty/worktrunk/releases/download/v$WORKTRUNK_VERSION/worktrunk-$target.tar.xz" \
-            --output "$archive"
+          mkdir -p "$cache_dir" "$install_dir"
+          archive="$cache_dir/worktrunk-$WORKTRUNK_VERSION-$target.tar.xz"
+          if ! { [ -f "$archive" ] && echo "$sha256  $archive" | sha256sum --check >/dev/null 2>&1; }; then
+            curl --fail --location --silent --show-error --retry 3 --proto '=https' --tlsv1.2 \
+              "https://github.com/max-sixty/worktrunk/releases/download/v$WORKTRUNK_VERSION/worktrunk-$target.tar.xz" \
+              --output "$archive"
+          fi
           echo "$sha256  $archive" | sha256sum --check
           tar -xJf "$archive" -C "$install_dir" --strip-components=1
           test "$("$install_dir/wt" --version)" = "wt v$WORKTRUNK_VERSION"
           echo "$install_dir" >> "$GITHUB_PATH"
-      - run: bun install --global opencode-ai@1.19.4
+      - name: Install pinned OpenCode test fixture
+        run: |
+          set -euo pipefail
+          opencode_bin="$(bun pm bin -g)/opencode"
+          if ! { [ -x "$opencode_bin" ] && "$opencode_bin" --version 2>/dev/null | grep -Fq "1.19.4"; }; then
+            bun install --global opencode-ai@1.19.4
+          fi
       - name: Provision evidence isolation on the test runner
         run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y bubblewrap libseccomp2
+          set -euo pipefail
+          deb_cache="$HOME/.cache/dotfiles-ci-debs"
+          mkdir -p "$deb_cache"
+          if compgen -G "$deb_cache/*.deb" >/dev/null && sudo dpkg -i "$deb_cache"/*.deb; then
+            :
+          else
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y -o Dir::Cache::archives="$deb_cache" \
+              bubblewrap libseccomp2 apparmor-profiles apparmor-utils
+            sudo rm -rf "$deb_cache/lock" "$deb_cache/partial"
+          fi
           /usr/bin/bwrap --version
           probe() {
             /usr/bin/bwrap --unshare-user --disable-userns --unshare-pid \
@@ -145,12 +175,19 @@ jobs:
           }
           if ! probe; then
             # Use Ubuntu's confined profile on this ephemeral runner only.
-            sudo apt-get install --no-install-recommends -y apparmor-profiles apparmor-utils
             profile=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+            if [ ! -f "$profile" ]; then
+              sudo apt-get update
+              sudo apt-get install --no-install-recommends -y apparmor-profiles apparmor-utils
+            fi
             test -f "$profile"
             sudo apparmor_parser --add "$profile"
             probe
           fi
+      - name: Precompile bytecode-cached lifecycle helper
+        run: >-
+          uv run --frozen --python "${{ matrix.python-version }}" --group test
+          python -m py_compile dot_local/share/dotfiles-ai/dbsctrctl_core.py
       - name: Check full-suite partition
         env:
           CI_PYTHON_VERSION: ${{ matrix.python-version }}

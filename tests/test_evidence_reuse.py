@@ -678,6 +678,48 @@ def test_export_writes_new_private_manifest_only_from_a_clean_head(cycle, lifecy
     assert path.read_bytes() == before
 
 
+def test_precommit_gates_with_bound_unchanged_paths_survive_unrelated_gate_commit_and_fail_on_drift(
+        initiative, monkeypatch, capsys):
+    core, root, path, argv, _, _ = initiative
+    monkeypatch.chdir(root)
+
+    def invoke(*args):
+        monkeypatch.setattr(sys, "argv", [str(harness.SCRIPT), *args])
+        status = core.main()
+        output = capsys.readouterr()
+        assert status == 0, output.err
+        return output.out.strip()
+
+    invoke(*argv, "--approval", "agent-confirmed")
+    for name in ("README", "BACKLOG"):
+        invoke("review-artifact", name, "--result", "unchanged", "--reason", "fixture")
+    (root / SECOND_TRACKED).write_text("reviewed\n")
+    invoke("review-artifact", "CHANGELOG", "--result", "changed", "--reason", "entry", "--path", SECOND_TRACKED)
+    check = ("--", sys.executable, "-c", "pass")
+
+    # Record pre-commit gates with explicit bound input TRACKED (unrelated to SECOND_TRACKED).
+    for gate in ("domain", "behavior", "spec", "contract"):
+        invoke("record-evidence", gate, "--authority", "fixture", "--path", TRACKED, *check)
+    invoke("record-evidence", "test_driven_implementation", "--authority", "fixture",
+           "--path", SECOND_TRACKED, *check)
+    invoke("record-evidence", "refactor", "--authority", "fixture", "--path", SECOND_TRACKED, *check)
+    invoke("gate-commit", "--message", "Unrelated changelog commit",
+           "--gates", "test_driven_implementation", "refactor", "--paths", SECOND_TRACKED)
+    # Record post-commit gates at the new HEAD; pre-commit gates stay at the prior HEAD with unchanged TRACKED blob.
+    for gate in ("review_integrate", "deploy", "operate", "maintain_retire"):
+        invoke("record-evidence", gate, "--authority", "fixture", *check)
+    core.require_completion_source(root, read_record(path))
+
+    # Mutating the bound pre-commit input and committing it invalidates retention fail-closed.
+    (root / TRACKED).write_text("mutated bound input\n")
+    invoke("record-evidence", "refactor", "--authority", "fixture", "--path", TRACKED, *check)
+    invoke("gate-commit", "--message", "Mutate bound input", "--gates", "refactor", "--paths", TRACKED)
+    for gate in ("review_integrate", "deploy", "operate", "maintain_retire"):
+        invoke("record-evidence", gate, "--authority", "fixture", *check)
+    with pytest.raises(RuntimeError, match="uncommitted gate evidence HEAD is stale: behavior"):
+        core.require_completion_source(root, read_record(path))
+
+
 @pytest.mark.parametrize("changed", ["selection", "record"])
 def test_export_rejects_changed_selection_or_cycle_record(cycle, lifecycle_cli, tmp_path, changed):
     root, path = cycle

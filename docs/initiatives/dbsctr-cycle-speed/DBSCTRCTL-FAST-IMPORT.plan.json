@@ -1,0 +1,17 @@
+{
+  "profile": "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
+  "completion": {"schema_version": 1, "contract": "verified_merge"},
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {"applicability": "not_applicable", "reason": "This draft delivers repository CLI, fixture, and CI source without a separately versioned release."},
+    "deploy": {"applicability": "not_applicable", "reason": "Scoped host installation of the split launcher and core module occurs only after verified merge and separate host approval."},
+    "operate": {"applicability": "not_applicable", "reason": "Hosted PR validation runs during review and integration; no resident service is started or restarted."},
+    "maintain_retire": {"applicability": "required"}
+  }
+}

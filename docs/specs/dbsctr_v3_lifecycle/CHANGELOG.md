@@ -1,5 +1,53 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## HISTORY-V2-READER-PARITY-001 — Sidecar V2 detail, partial Incident summary, pre-commit reuse
+
+Route interactive `dbsctrctl review-history` detail pagination through an
+admitted ready V2 `history-source-index.sqlite3` generation first (falling back
+to bounded live V2 reading only when no ready sidecar exists), eliminating the
+25-second interactive timeout on multi-GiB V2 databases without reading native
+message or part payload bodies.
+
+Update `dbsctrctl incident-scan --summary-only` to report verified signal
+groups from clean sessions alongside explicit `coverage` (`complete`/`partial`),
+`verified_session_count`, and `opaque_session_count` fields rather than
+hard-failing (`rc=75`) when any session in scope contains opaque V2 tool rows.
+
+Retain read-only pre-commit gate evidence (`domain`, `behavior`, `spec`,
+`contract`) across unrelated `gate-commit` and disjoint `reconcile-target`
+advances when explicit `--path` input blobs are unchanged and no post-evidence
+amendment intervened; gates without declared paths or with any mutated input
+blob continue to fail closed.
+
+Qualify with SQLite-authorizer zero-body-read pagination tests, mixed
+clean/opaque Incident summary tests, pre-commit retention and drift-refusal
+tests, benchmark fixture verification, and hosted 15-worker CI. Scoped host
+installation of `dbsctrctl_core.py` follows separately.
+
+## DBSCTRCTL-FAST-IMPORT-001 — Bytecode-cached CLI core and fast CI fixtures
+
+Split `dot_local/bin/executable_dbsctrctl` into a thin CLI launcher and a
+bytecode-cached Python module at `dot_local/share/dotfiles-ai/dbsctrctl_core.py`
+so CPython reuses `__pycache__/dbsctrctl_core.cpython-314.pyc` across CLI
+subprocesses and `SourceFileLoader`/`runpy` fixtures while preserving identical
+`__file__` resolution, CLI help output, exit codes, and fail-closed refusal of
+missing or symlinked core files.
+
+Bind both `dot_local/bin/executable_dbsctrctl` and
+`dot_local/share/dotfiles-ai/dbsctrctl_core.py` in `cli_workloads.json`
+(`helper_sha256` and `core_sha256`), `tests/benchmarks/python_performance.py`,
+`running_identities`, inventory scope digests, `.github/validation-ownership.json`,
+and `.github/workflows/rhel-remote-user.yml`. Replace repeated six-command Git
+initialization in `DbsctrctlTest.setUp` with a per-process template copy and
+cache verified CI runner archives, global `opencode-ai@1.19.4`, and `.deb`
+packages in `.github/workflows/test.yml` alongside precompiled core bytecode.
+
+Qualify with cold/warm spawn measurements, dual-file benchmark drift checks,
+affected lifecycle/distribution/benchmark pytest suites, `ty` under CPython
+`3.14`, and hosted 15-worker PR CI. Atomic host rollout installs both
+`~/.local/bin/dbsctrctl` and `~/.local/share/dotfiles-ai/dbsctrctl_core.py`
+together after separate approval.
+
 ## HISTORY-V2-OPAQUE-FALLBACK-001 — Keep V2 History rebuilds available
 
 Treat unsupported and over-budget V2 payloads as opaque after structural

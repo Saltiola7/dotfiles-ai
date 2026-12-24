@@ -11,7 +11,7 @@ inputs=$(mktemp -d "${TMPDIR:-/tmp}/dbsctr-forgejo-fixture.XXXXXX")
 container=
 cleanup() {
     if [[ -n $container ]]; then podman rm -f "$container" >/dev/null; fi
-    rm -f -- "$inputs"/{machine-id,https.py,run.sh,dbsctrctl,dbsctr-forgejo@.socket,dbsctr-forgejo@.service}
+    rm -f -- "$inputs"/{machine-id,https.py,run.sh,dbsctrctl,dbsctrctl_core.py,dbsctr-forgejo@.socket,dbsctr-forgejo@.service}
     rmdir -- "$inputs"
 }
 trap cleanup EXIT
@@ -19,6 +19,7 @@ systemd-id128 new > "$inputs/machine-id"
 install -m 0644 tests/forgejo_broker_systemd/https-fixture.py "$inputs/https.py"
 install -m 0644 tests/forgejo_broker_systemd/in-container.sh "$inputs/run.sh"
 install -m 0644 dot_local/bin/executable_dbsctrctl "$inputs/dbsctrctl"
+install -m 0644 dot_local/share/dotfiles-ai/dbsctrctl_core.py "$inputs/dbsctrctl_core.py"
 install -m 0644 docs/specs/dotfiles_ai_distribution/fixtures/forgejo-broker/dbsctr-forgejo@.* "$inputs/"
 container=$(podman run -d --pull=never --network=none --systemd=always --cap-add=SYS_ADMIN \
     --mount=type=bind,src=/usr,dst=/usr,ro=true --tmpfs /usr/local:rw,exec \

@@ -16,6 +16,7 @@
       "id": "lifecycle-helper",
       "owned_path_patterns": [
         "dot_local/bin/executable_dbsctrctl",
+        "dot_local/share/dotfiles-ai/dbsctrctl_core.py",
         "tests/test_dbsctrctl.py",
         "tests/test_evidence_reuse.py"
       ],
