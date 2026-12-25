@@ -35,7 +35,24 @@ The turn owns `integration_coordinator/github.py`'s ordinary merge adapter:
 submit `merge_method: "merge"` with ordered `[base, head]` parents and verify
 provider base-race refusal at submission. Reserve at most one attributable
 post-publication repair per delivery across retries. Do not depend on A2
-`review-proof`, which stays deferred with `review_unavailable`.
+`review-proof`, which stays deferred with `review_unavailable`. The exact
+Given/When/Then contracts for D1–D12 and their truthful current-source gaps are
+in the [runtime adapter reconciliation
+contracts](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#target-turn-reconciliation-contracts):
+enrolled publication/repair ledger entry points and guard admission, owner
+authority binding, claim release, tracked-turn reservation enforcement, the
+real adapter's push-check observer and completion revisit, durable tested-tree
+proof, 405/disabled merge-settings refusal, merge-only enrollment, grant-derived
+repair ceiling, production-adapter tests and zero new `ty` diagnostics are
+required there and are not all present in the current source. Shared exclusion
+protects enrolled coordinator tasks (refresh and merge reservations and
+repair-ref claims), enrolled publication through the enrolled ledger client, and
+the freeze claim API. Ordinary local `final-push` of an unenrolled cycle is
+exempt by the operator's decision: it keeps local-only custody, writes no shared
+claim, needs no new credential and is explicitly not protected by shared
+exclusion as a known threat-model gap; a claim-only publication credential is a
+later GitHub pilot G2 qualification outside A3. No local-only marker is shared
+exclusion.
 
 At selection, read actual target and source. If already current, do nothing
 to the branch. Otherwise require the reviewed refresh right, preserved
@@ -69,11 +86,14 @@ contexts and `push: [main]` test workflow are not restored.
 
 | Given | When | Then |
 |---|---|---|
-| A qualified ordinary merge candidate | Merge preflight runs | Require the current default-branch ref head and observed PR base both equal `candidate.base`, `mergeStateStatus == "CLEAN"`, required `test (3.14)` app `15368` with current producer, run, job and attempt, and successful `observe_policy()`. Detect native merge queue or unsupported merge policy and fail closed before submission. |
-| A native merge request is submitted | Response status is 401, 403, 404, 409 or 422 | Record `NativeRejection` with definite no-effect semantics; retain the proof and do not retry. |
-| A native merge request is submitted | Response or outcome is unknown | Record `Ambiguous`; reconcile read-only and never submit a second merge request. |
-| Native merge reports `merged is true` | Proof is evaluated | Require response SHA equal to native merge OID, ordered parents exactly `(candidate.base, candidate.head)`, `tree(merge_oid) == candidate.tree == tree(tested PR merge candidate)`, default-branch ancestry/inclusion and PR introduction attribution. A base move, parent/tree mismatch, extra parent or rebase-shaped commit fails closed. Historical rebase-shaped delivery decoding remains available for prior records. |
-| A verified native merge completes | Post-merge accounting runs | Order: reserve/CAS → native merge → verify parents, tree, base-race and inclusion → durable `record_delivery` CAS settling the reservation, releasing the slot and marking `DELIVERED` → archive terminal ticket → observe configured main push checks (Semgrep, CodeQL and dependency checks; no retired `push: main` test rerun) → immutable local outcome/completion receipt. |
+| A qualified ordinary merge candidate | Merge preflight runs | Read repository merge settings and fail closed before submission when merge-commit merging is disabled, absent or inconsistent; require the current default-branch ref head and observed PR base both equal `candidate.base`, `mergeStateStatus == "CLEAN"`, required `test (3.14)` app `15368` with current producer, run, job and attempt, and successful `observe_policy()`. Detect native merge queue or unsupported merge policy and fail closed before submission. |
+| A native merge request is submitted | Response status is 401, 403, 404, 405, 409 or 422, or the merge method is disabled | Record `NativeRejection` with definite no-effect semantics; retain the proof, release any matching pre-effect claim, and do not retry. |
+| A native merge request is submitted | Response or outcome is unknown | Record `Ambiguous`; reconcile read-only and never submit a second merge request. Reconcile returns `NoEffect` only for a recorded definite no-effect refusal or authoritative proof the mutation was not applied; silence, timeout or an open unmerged PR without that proof stays ambiguous. |
+| Native merge reports `merged is true` | Proof is evaluated | Require response SHA equal to native merge OID, ordered parents exactly `(candidate.base, candidate.head)`, `tree(merge_oid) == candidate.tree` against durably recorded candidate tested OID/tree/parents, default-branch ancestry/inclusion and PR introduction attribution. Verify the landed merge commit from fetched source/projection objects; optionally cross-check the tested object only when locally present; never depend on the provider test-merge ref after merge. A base move, parent/tree mismatch, extra parent or rebase-shaped commit fails closed; historical rebase-shaped decoding remains for prior records only. |
+| A verified native merge completes | Post-merge accounting runs | Order: reserve/CAS → native merge → verify parents, tree, base-race and inclusion → durable `record_delivery` CAS settling the reservation, releasing the slot and marking `DELIVERED` → archive terminal ticket → real adapter observes configured main push checks on the merge commit (Semgrep, CodeQL and dependency checks; no retired `push: main` test rerun) → immutable local outcome/completion receipt. Coordinator completion validation requires the observed push-check digest bound to delivery and merge commit. |
+| A delivered ticket has pending push checks | A later tick runs | Revisit completion accounting instead of returning early at the terminal state; re-observe read-only and write the receipt once all required push checks succeed; never repeat delivery recording or merge. |
+| A required main push check fails or is canceled | Post-merge accounting observes it | Record durable failure evidence bound to delivery/merge with no successful completion receipt, report failure and do not retry as success; original-task or operator reconciliation is required. |
+| A new enrollment or delivery is created | Strategy or proof is evaluated | Merge-only: absent/rebase strategy refused, delivery planning emits merge, new delivery refuses rebase and single-parent rebase shape; historical rebase decoding remains for prior records only. |
 | A delivery-record append acknowledgement is lost | Recovery runs | Reconcile the same native merge read-only, record delivery once, and never issue a second merge. |
 | A completion write acknowledgement is lost | Recovery runs | Retry completion only; never replay delivery recording or the merge. |
 

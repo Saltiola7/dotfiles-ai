@@ -16,6 +16,12 @@ Its explicit v2 runtime/compatibility rules supersede the narrower proposed v1
 source assumptions below. The delivered v1 offline core retains its own semantics.
 The operator has subsequently authorized rollout to selected targets; no text
 here establishes actual enrollment, secret delegation or passing live qualification.
+The `target-turn` reconciliation contract (D1–D12) in the [runtime adapter
+amendment](integration-runtime-adapters.md#target-turn-reconciliation-contracts)
+is normative for the merge, completion, durable tested-tree proof, refusal,
+merge-only enrollment, claim binding/release, tracked-turn, repair-ceiling and
+source-verification requirements below; its current-source gaps are recorded
+there and are not claimed as production wiring here.
 
 V1 coordinates integration while existing GitHub Actions remain authoritative.
 Independent agents keep separate PRs, phase commits and concurrent coding/checks.
@@ -436,10 +442,14 @@ A local marker excludes cooperating writers in **one clone** only. Isolate
 the fixture from publication, repair and refresh. Any later overlapping use
 requires mutual exclusion at freeze **and** each writer's existing reservation
 boundary, including hosted refresh, or proven disjoint ref domains. Missing
-visibility blocks overlap. Real local candidates require a qualified producer
-for the actual local object. A fixture double or hosted green on another base
-does not qualify it. Local merges prove neither hosted native delivery correspondence
-nor protected inclusion.
+visibility blocks overlap. `batch_claim_freeze` and its release helpers are the
+shared claim API only: this tree contains no production freeze caller (separate
+slice), and the API is not production wiring. Target-turn publication and repair
+entry points must claim through the shared ledger as specified in D1–D10 of the
+runtime adapter reconciliation contract. Real local candidates require a
+qualified producer for the actual local object. A fixture double or hosted green
+on another base does not qualify it. Local merges prove neither hosted native
+delivery correspondence nor protected inclusion.
 
 Keep automatic live landing off. The [GitHub pilot](../../../initiatives/dbsctr-auto-forge-parity/README.md#personal-github-pilot)
 and [Forgejo guard](../../../initiatives/dbsctr-auto-forge-parity/INITIATIVE-AUTO.md#forgejo-first-qualification)
@@ -455,11 +465,11 @@ establish that property. There is no bypass or alternate merger.
 | Coordinator code | Pinned reviewed default-branch core/workflow and compatible policy; never checkout, import or execute PR/control-branch code |
 | Requester | Verified native actor and enrolled policy scope; request JSON, labels, roles or Git author strings alone authenticate nothing |
 | Source | Current same-repository PR head and SourceSeries authority; changed content invalidates qualification |
-| Candidate | Actual tested object and ordered parents bind current base/head; names, branch labels and tree similarity alone are insufficient |
+| Candidate | Actual tested object and ordered parents bind current base/head; names, branch labels and tree similarity alone are insufficient; candidate tested OID/tree/parents are also durably recorded in the control ledger before merge for post-merge proof without relying on the provider test-merge ref |
 | Required checks | Complete current native check/security plan, actual check App/provider, workflow/job/run/attempt and successful applicable outcomes |
 | Code scanning | Current required analysis categories/configuration and actual native analysis receipts for the candidate's accepted ref/SHA binding, not merely a green workflow or aggregate |
-| Merge request | Exact head guard plus native strict current-base enforcement across the request; immediate rereads and local fencing alone do not close the base race |
-| Native outcome | Query uncertain results read-only; verify actual merge strategy, exact ordered parents, tree equality, destination ancestry/inclusion and source introduction before declaring delivery; never retry an unknown mutation |
+| Merge request | Exact head guard plus native strict current-base enforcement across the request; preflight reads repository merge settings and fails closed when merge-commit merging is disabled; immediate rereads and local fencing alone do not close the base race |
+| Native outcome | Query uncertain results read-only; HTTP 401, 403, 404, 405, 409 and 422 and a disabled merge method are definite no-effect refusals; reconcile returns `NoEffect` only for definite proof and otherwise stays ambiguous; never retry an unknown mutation; verify actual merge strategy, exact ordered parents, tree equality using recorded candidate facts and the landed merge commit, destination ancestry/inclusion and source introduction before declaring delivery |
 
 Preserve every existing CI trigger and its event applicability. V1 may request
 only independently authorized native branch synchronization or CI continuation;
@@ -498,19 +508,27 @@ Credential enrollment, storage and revocation require separate runtime approval.
 
 | Given | When | Then |
 |---|---|---|
-| A qualified ordinary merge candidate | Native preflight runs | Submit `merge_method: "merge"` for the exact authorized `candidate.head`. Require the current default-branch ref head and the observed PR base to both equal `candidate.base`, `mergeStateStatus == "CLEAN"`, the required `test (3.14)` check from app `15368` with its current qualified producer, run, job and attempt, and `observe_policy()` success. Detect a native merge queue or unsupported merge policy and fail closed before any submission. |
-| A native merge request is submitted | The response status is 401, 403, 404, 409 or 422 | Return `NativeRejection` with definite no-effect semantics. Retain the rejection proof and do not retry the same merge request. |
-| A native merge request is submitted | The response or outcome is unknown | Return `Ambiguous`; reconcile the exact PR, head, base and native merge state read-only before any later action. Never submit a second merge request. |
-| The native merge reports `merged is true` | Merge-commit proof is verified | Require the response SHA to equal the observed native merge OID, ordered parents exactly `(candidate.base, candidate.head)`, `tree(merge_oid) == candidate.tree == tree(tested PR merge candidate)`, default-branch ancestry/inclusion and PR introduction attribution. A base move, parent or tree mismatch, extra parent, or rebase-shaped commit fails closed. Historical rebase-shaped delivery decoding remains available for prior records only. |
-| A verified native merge is recorded | Post-merge accounting completes | Enforce the order: reserve/CAS, native merge, verify parents/tree/base-race/inclusion, durable `record_delivery` CAS settling the reservation, releasing the slot and marking the ticket `DELIVERED`, archive the terminal ticket, observe configured main push checks (Semgrep, CodeQL and dependency checks; no retired `push: main` test rerun), then write the immutable local outcome/completion receipt. |
+| A qualified ordinary merge candidate | Native preflight runs | Require and read repository merge settings; fail closed before submission when merge-commit merging is disabled, absent or inconsistent with enrollment. Submit `merge_method: "merge"` for the exact authorized `candidate.head` only. Require the current default-branch ref head and the observed PR base to both equal `candidate.base`, `mergeStateStatus == "CLEAN"`, the required `test (3.14)` check from app `15368` with its current qualified producer, run, job and attempt, and `observe_policy()` success. Detect a native merge queue or unsupported merge policy and fail closed before any submission. |
+| A native merge request is submitted | The response status is 401, 403, 404, 405, 409 or 422, or the merge method is disabled | Return `NativeRejection` with definite no-effect semantics. Retain the rejection proof, release any matching pre-effect claim, and do not retry the same merge request. |
+| A native merge request is submitted | The response or outcome is unknown | Return `Ambiguous`; reconcile the exact PR, head, base and native merge state read-only before any later action. Never submit a second merge request. Reconciliation returns `NoEffect` only for a recorded definite no-effect refusal or other authoritative proof the mutation was not applied; mere silence, timeout or an open unmerged PR without such proof stays ambiguous. |
+| The native merge reports `merged is true` | Merge-commit proof is verified | Require the response SHA to equal the observed native merge OID, ordered parents exactly `(candidate.base, candidate.head)`, `tree(merge_oid) == candidate.tree` against the durably recorded candidate tested facts, default-branch ancestry/inclusion and PR introduction attribution. Verify the landed merge commit from fetched projection/source objects; optionally cross-check the tested object only when locally present and refuse any contradiction; never require or fetch the provider test-merge ref after merge. A base move, parent or tree mismatch, extra parent, or rebase-shaped commit fails closed. Historical rebase-shaped delivery decoding remains available for prior records only. |
+| A verified native merge is recorded | Post-merge accounting completes | Enforce the order: reserve/CAS, native merge, verify parents/tree/base-race/inclusion, durable `record_delivery` CAS settling the reservation, releasing the slot and marking the ticket `DELIVERED`, archive the terminal ticket, observe configured main push checks through the real `GitHub` `observe_push_checks` on the exact merge commit (Semgrep, CodeQL and dependency checks; no retired `push: main` test rerun), then write the immutable local outcome/completion receipt through `record_completion`. `validate_merge_completion` accepts the coordinator route only with an observed push-check digest bound to the delivery and merge commit. |
+| A delivered ticket has pending push checks | A later controller or Initiative tick runs | Re-enter completion accounting for the delivered ticket instead of returning early at the terminal state; re-observe the configured main push checks read-only, wait while pending, and write the completion receipt once when all are successful. Never repeat delivery recording or merge. |
+| A required main push check completes with failure or cancellation | Post-merge accounting observes it | Record durable failure evidence bound to the delivery and merge commit with no successful completion receipt, report failure, and do not retry the merge or convert the failed result to success. Original-task or operator reconciliation is required. |
+| A new enrollment or new delivery is created | Strategy or merge proof is evaluated | New enrollment and delivery are merge-only: absent or rebase strategy is refused, delivery planning emits merge, and a new delivery refuses rebase or single-parent rebase shape. Historical rebase-shaped delivery decoding remains available for prior records only. |
 | A durable delivery-record append acknowledgement is lost | Recovery runs | Reconcile the same native merge read-only and record the delivery once; never issue a second merge or replay the native request. |
 | An immutable completion write acknowledgement is lost | Recovery runs | Retry completion only; never repeat delivery recording, native merging or side-effecting proof operations. |
 
 Historical rebase-shaped delivery decoding remains available for previously
 recorded deliveries and is never accepted as new proof by this ordinary merge
-route. The configured main push checks are observed after delivery recording
-and terminal archival. After #524 the single required PR check remains
+route. The configured main push checks are observed through the real adapter
+after delivery recording and terminal archival, and pending observation is
+revisited by later ticks. After #524 the single required PR check remains
 `test (3.14)` app `15368`; no redundant post-merge full-suite rerun is needed.
+The source still lacks the production push-check observer/receipt writer,
+revisit path, repository merge-settings preflight, 405 no-effect mapping and
+`NoEffect` reconciliation described above; those are required D3–D6 contracts,
+not current behavior.
 
 ## SourceSeries, repairs and completion
 
@@ -526,8 +544,13 @@ qualified feedback route. Logs are untrusted diagnostics, not instructions or
 new write authority. Do not create another agent/session, repeatedly execute
 unchanged failures, reset repair accounting or invent a universal three-repair
 cap. Existing supervised repair approvals/budgets still apply unless an explicit
-qualified amendment changes that authority. Material semantic/scope/risk choices
-return to the operator for that ticket, while unrelated work remains eligible.
+qualified amendment changes that authority; for the shared ledger the obligation
+repair ceiling is derived from the reviewed grant `repair_limit` (zero or one),
+explicit zero refuses every repair reservation, and local per-fingerprint
+`ci-repair` consults the bound ceiling when an enrolled obligation exists while
+remaining local accounting, not cross-clone authority (D10). Material
+semantic/scope/risk choices return to the operator for that ticket, while
+unrelated work remains eligible.
 
 A remote delivery receipt records actual forge outcome and source correspondence;
 it waits for the original retained checkout's supported custody/completion route.
@@ -556,11 +579,17 @@ before enabling either repository. No existing shadow enrollment enables this.
 | Changed CodeQL requirements | Missing current category blocks despite earlier green checks |
 | Wrong App/attempt/policy or forged descriptor | No admission/pass; native and lifecycle authority remain distinct |
 | Failed ticket / unavailable task | Original failure and repair ownership retained; unrelated tickets continue |
-| Base-sync/empty wrappers and ordinary merge | All original phase attribution verified; wrappers accounted separately without forged gate/state changes |
+| Base-sync/empty wrappers and ordinary merge | All original phase attribution verified; wrappers accounted separately without forged gate/state changes; new enrollment/delivery merge-only and refuses rebase while historical decode stays readable |
 | Credential absent / operator resume | Same slot/core and fresh guards; degraded offline capability explicit |
-| Merge timeout / lost response | Read-only outcome reconciliation precedes retry; no guessed duplicate merge |
+| Merge timeout / lost response | Read-only outcome reconciliation precedes retry; no guessed duplicate merge; reconcile returns `NoEffect` only for recorded definite no-effect proof and remains ambiguous otherwise |
+| Merge settings disabled or HTTP 405 | Preflight or response is a definite no-effect refusal before submission, claim released on definite pre-effect refusal, no retry and no stranded uncertain loop |
+| Post-merge tested-tree proof | Candidate tested OID/tree/parents durably recorded before merge; post-merge proof uses landed merge commit and source/projection objects, optionally cross-checks locally present tested object, and never relies on the provider test-merge ref |
+| Push-check completion | Real `GitHub` observes configured main push checks on merge commit and writes receipt through `record_completion`; coordinator completion requires observed push-check digest; pending completion is revisited by later ticks; failed required check records durable failure without successful receipt or automatic success retry |
+| Shared exclusion entry points and authority | Shared exclusion protects enrolled coordinator tasks (refresh/merge reservations and repair-ref claims), enrolled publication through the enrolled ledger client, and the freeze claim API; no production freeze caller is claimed; owner digest binds enrollment/grant authority; definite pre-effect refusal releases claim, uncertainty retains, no elapsed-time release. Ordinary local `final-push` of an unenrolled cycle is exempt: local-only custody, no shared claim, no new credential, explicitly a known threat-model gap; a claim-only publication credential remains a later GitHub pilot G2 qualification outside A3 |
+| Tracked turn and repair ceiling | Refresh/merge reservations enforce open turn bound to current base and head; one renewal, fresh turn on base movement, expired hold not revived, replayable ledger path; obligation ceiling derived from grant repair limit, explicit zero refused, local `ci-repair` consults bound ceiling |
 | Ledger limits / corrupt state | Bounded refusal preserving accepted work; no history deletion or zero initialization |
 | Source-only delivery / rollback | No enrollment, CI-trigger change, cleanup, Dagger authority or runtime activation claimed |
+| Target-turn source verification | Tests use production `GitHub` adapter and production construction sites with exact guard/reason and zero-effect assertions; base-to-HEAD `ty` comparison over changed source/test files has zero new diagnostics without suppression |
 
 ## Visual Evidence
 
@@ -587,12 +616,34 @@ required. V1 does not promise throughput gains before comparable measurements.
 core admits eligible work, assigns one repository/default-branch candidate slot,
 and observes existing native CI. Fresh policy, producer, candidate and native
 base guards permit one reserved ordinary merge request with ordered parents
-`[base, head]`. A concurrent base move is refused by the provider; completion
-accounting checks `tree(merge_commit) == tree(tested_pr)` and the single
-required `test (3.14)` app `15368` plus configured main push checks after #524,
-without a redundant post-merge full-suite rerun. Verified outcomes release the
-slot; uncertainty retains custody, and original tasks retain repairs and local
-receipt reconciliation. Owner: lifecycle maintainer with
+`[base, head]`; new enrollment and delivery are merge-only and historical rebase
+decoding remains read-only for prior records. Preflight reads repository merge
+settings and fails closed on a disabled method; HTTP 405 and other definite
+refusals are no-effect and reconcile has a no-effect path only for definite
+proof. A concurrent base move is refused by the provider. Before merge the
+controller durably records candidate tested OID/tree/parents; after merge it
+proves the landed merge commit and source correspondence without requiring the
+provider test-merge ref, optionally cross-checking a locally present tested
+object. Completion accounting uses the observed merge commit and required
+`test (3.14)` app `15368`, observes configured main push checks through the real
+adapter after delivery recording and archival, revisits pending checks on later
+ticks, writes the receipt only with an observed push-check digest bound to the
+delivery, and records a failed push check without a successful receipt or
+automatic success retry; no redundant post-merge full-suite rerun is required.
+Shared exclusion claims bind the enrollment and grant authority; enrolled
+coordinator tasks, enrolled publication through the enrolled ledger client and
+the freeze claim API use the shared ledger while the freeze API has no
+production caller in this tree; definite pre-effect refusal releases a claim
+and uncertainty retains it without elapsed-time release. Ordinary local
+`final-push` of an unenrolled cycle is exempt with local-only custody, needs no
+new credential and is explicitly a known gap in the threat model; a claim-only
+publication credential remains a later GitHub pilot G2 qualification outside
+A3. Tracked turns are enforced at reservations and replay,
+with one renewal and a fresh turn after base movement; repair ceilings come from
+the grant repair limit and explicit zero is refused, with local `ci-repair`
+consulting the bound ceiling without cross-clone authority. Verified outcomes
+release the slot; uncertainty retains custody, and original tasks retain repairs
+and local receipt reconciliation. Owner: lifecycle maintainer with
 distribution/CI/control-plane owners at their existing boundaries. Update the
 tables and this text together when authority, persistence, state transitions,
 runtime or evidence changes.

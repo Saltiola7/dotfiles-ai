@@ -74,16 +74,37 @@ Discovery approval or subscription never supplies either.
   reservations are replayed through the ledger action log and the existing
   expected-head CAS. Local markers are never consulted. The claim transitions
   are the shared coordinator API for an external freeze/batch owner; this
-  tree contains no production freeze caller (separate slice).
+  tree contains no production freeze caller (separate slice). The shared ledger
+  protects enrolled coordinator tasks (refresh/merge reservations and repair-ref
+  claims), enrolled publication through the enrolled ledger client, and the
+  freeze claim API. Ordinary local `final-push` of an unenrolled cycle is exempt:
+  it keeps local-only custody, writes no shared claim and needs no new
+  credential; it is explicitly not protected by shared exclusion and is a known
+  threat-model gap, while a claim-only publication credential remains a later
+  GitHub pilot G2 qualification outside A3. Target-turn enrolled publication and
+  repair entry points, exact guard admission of the new transition kinds
+  (D1–D2), owner-digest binding to enrollment/grant authority (D7),
+  definite-refusal claim release (D8) and tracked-turn enforcement at
+  reservations (D9) are required by the [reconciliation
+  contracts](integration-runtime-adapters.md#target-turn-reconciliation-contracts);
+  this protected-ci source alone does not implement or claim them.
 - **Tested-tree/race-proof accounting.** After #524 (`1ffc0a81`) the single
   required protected check is `test (3.14)` from app `15368`; the four legacy
   partition contexts and `push: [main]` test workflow are retired. The
-  target-turn merge adapter submits `merge_method: "merge"` with ordered
-  `[base, head]` parents and requires provider refusal of concurrent base
-  movement. Completion verifies `tree(merge_commit) == tree(tested_pr)` and the
-  configured main push checks (Semgrep, CodeQL and dependency checks; no retired
-  `push: [main]` test rerun); it does not require a redundant post-merge
-  full-suite rerun. Those checks and protections are unchanged by this slice.
+  target-turn merge adapter must submit `merge_method: "merge"` with ordered
+  `[base, head]` parents, read repository merge settings and fail closed on a
+  disabled method, treat HTTP 405 and other definite refusals as no-effect,
+  refuse rebase for new delivery and require provider refusal of concurrent
+  base movement (D5–D6). Target-turn completion must verify
+  `tree(merge_commit) == tree(tested_pr)` from durably recorded pre-merge
+  candidate facts and the landed merge commit, and observe configured main push
+  checks through the real adapter (Semgrep, CodeQL and dependency checks; no
+  retired `push: [main]` test rerun), revisit pending checks and refuse a
+  successful receipt on failed checks; it does not require a redundant
+  post-merge full-suite rerun (D3–D4). This protected-ci source does not yet
+  implement the push-check observer/completion writer, revisit loop or durable
+  post-merge proof; those current gaps are recorded in the reconciliation
+  contract. Those checks and protections are unchanged by this slice.
 - **Exact-candidate CI decision.** `ExactCandidateExpectation` is built from
   the protected ticket, candidate and qualification (or a local claim identity)
   plus the trusted executor, producer and ref. `ExactCandidateDecision` carries
@@ -143,8 +164,16 @@ transports only:
    version are refused.
 
 Existing affected coordinator, Forgejo and Initiative suites keep passing.
-Host installation, live enrollment, a production freeze caller, a durable
-CI execution-owner store and the producer adapter are not proven here.
+Host installation, live enrollment, a production freeze caller, enrolled
+publication/repair shared-ledger wiring, a durable CI execution-owner store and
+the producer adapter are not proven here; ordinary local `final-push` of an
+unenrolled cycle has only the decided local-custody exemption and no shared
+exclusion protection. Target-turn verification additionally
+requires production `GitHub` and production construction-site tests that assert
+the exact guard or refusal reason and zero effects (D11), and a base-to-candidate
+`ty` comparison over changed source and test files with zero new diagnostics and
+no suppression (D12); the current-source gaps recorded in the reconciliation
+contract remain open.
 
 ## Visual Evidence
 

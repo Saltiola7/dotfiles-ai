@@ -85,12 +85,26 @@ check reuse/reruns, remaining repair budget, shared exclusion holder and exact
 ref domain, tracked turn state, hold expiry and next action. For shared
 exclusion show one owner per full-ref domain (freeze, refresh/merge turn,
 publication or repair) only from the pinned remote control-branch ledger; a
-local marker or unavailable readback is unobserved, never a free claim.
+local marker or unavailable readback is unobserved, never a free claim. The
+owner digest binds the enrollment and grant authority digest; it does not prove
+distinct human operators when competing clones share one operator's authority.
 Distinguish unobserved from zero, unknown/empty visibility from disjoint refs,
 stopped from delivered, and a draft from inclusion. Show the tracked turn as
 `refreshing`, `CI running` with exact head and run ID, or `landed` with the
 verified merge commit or `hold released` after settlement; its 90-minute hold
-allows at most one renewal.
+allows at most one renewal, base movement requires a fresh confirmed turn and
+an expired hold is not revived. Until `target-turn` implements the production
+ledger entry points, push-check completion and tracked-turn ledger replay
+required by the [reconciliation
+contract](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#target-turn-reconciliation-contracts),
+the view must report those fields as unobserved or unavailable rather than
+implying a holder, completed delivery or active turn exists. Shared exclusion
+covers enrolled coordinator tasks, enrolled publication through the enrolled
+ledger client and the freeze claim API; ordinary local `final-push` of an
+unenrolled cycle is exempt, keeps local-only custody, needs no new credential
+and is a known threat-model gap, so the view must not display it as
+shared-exclusion protected. A claim-only publication credential remains a later
+GitHub pilot G2 qualification outside A3.
 Retain the [attention budget](../native-slice-builders/HANDOFF-RELAY.md#context-and-attention-budget),
 pagination and private data boundaries. A view cannot dispatch, register,
 release a claim, mutate a ref or turn a status read into a controller tick.
@@ -124,4 +138,7 @@ owner updates both tables and their Text Equivalents here when the protocol,
 permission boundary, delivery budget or shared claim/turn view changes. A2
 remains deferred with `review_unavailable`; A5 remains a read-only view before
 L3 and `linux-qualification` and shows the pinned remote exclusion holder and
-tracked turn without becoming a writer.
+tracked turn without becoming a writer. The view never upgrades an unavailable
+claim, pending completion or non-replayable turn into an observed state; the
+authority binding limit and target-turn current gaps are stated in the
+reconciliation contract.

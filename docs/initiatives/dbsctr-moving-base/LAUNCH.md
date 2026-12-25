@@ -89,17 +89,24 @@ within its separately verified assignment. Never spend both authorities.
 | The base moves again after catch-up | No import or registration has begun | Return `waiting_base`, retain the verified head and approval, replace older pending observations and release the preparation turn. Retry only on a later explicit continue or independently authorized controller turn. No spin, model wake per commit or new approval for waiting. |
 | A write may have happened | A response is lost, the owner restarts, or the base changes during import | Return `uncertain`. Reconcile the reserved checkout, exact old/new objects, import commit and native active/cycle records before any new effect. A matching registration returns that same result. Ambiguity holds; no second import, reset, cleanup or guessed success. |
 | Two sessions, grants or retries collide | One owns a member, checkout, cycle, branch or overlapping resource | Observe the existing claim or wait. A different owner cannot refresh first and compete for registration afterwards. |
-| A launch or later effect meets a frozen batch, tracked turn, publication or repair claim in another clone or host | Full refs overlap or visibility is unknown | Serialize only through the remote control-branch exclusion ledger: one expected-head CAS winner or provably disjoint full refs, unknown/empty visibility holds, and duplicate freeze/turn claims across clones are refused. Local markers are intra-clone only and cannot supply this exclusion. |
+| A remote ref effect meets a frozen batch, tracked turn, publication or repair claim in another clone or host | Full refs overlap or visibility is unknown | Serialize only through the remote control-branch exclusion ledger: one expected-head CAS winner or provably disjoint full refs, unknown/empty visibility holds, and duplicate freeze/turn claims across clones are refused. Local markers are intra-clone only and cannot supply this exclusion. Launch preparation and registration remain local custody and do not write the remote ledger; target-turn enrolled publication/repair claims and tracked-turn enforcement are required contracts in the [runtime adapter reconciliation](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#target-turn-reconciliation-contracts). Ordinary local `final-push` of an unenrolled cycle is exempt: it keeps local-only custody, writes no shared claim, needs no new credential and is explicitly not protected by shared exclusion as a known threat-model gap; a claim-only publication credential remains a later GitHub pilot G2 qualification outside A3. |
 
 **Text Equivalent.** From approval, reserve once, prove a safe forward move,
 advance at most once per admitted attempt, recompute the exact launch and
 register once. The preparation and registration claim in this table is local
 custody; it grants no protected ref claim and does not replace the remote
-exclusion ledger required before freeze, refresh/merge turn, publication or
-repair. A second move waits. Before-effect refusals preserve local work;
-after a possible effect, recover evidence before retry. A remote may advance
-after the last observation. Record the actual verified object and leave later
-reconciliation to its owner; this is not a remote compare-and-swap.
+exclusion ledger required before freeze, refresh/merge turn, enrolled
+publication or repair. The required target-turn entry points, authority-bound
+owner digest, definite-refusal release and tracked-turn enforcement are stated
+in the linked reconciliation contract. Ordinary local `final-push` of an
+unenrolled cycle is exempt from shared exclusion by decision: it keeps
+local-only custody, needs no new credential and is a known gap in the threat
+model, so it is not represented as shared-exclusion protected; a claim-only
+publication credential remains a later GitHub pilot G2 qualification outside
+A3. A second move waits. Before-effect refusals preserve local
+work; after a possible effect, recover evidence before retry. A remote may
+advance after the last observation. Record the actual verified object and leave
+later reconciliation to its owner; this is not a remote compare-and-swap.
 
 ### What counts as unrelated?
 
@@ -121,9 +128,11 @@ reconciliation to its owner; this is not a remote compare-and-swap.
   returns `review_required` for affected work. Base movement alone spends
   neither approval nor a repair attempt; a clean refresh, evidence readback or
   observed in-progress run spends no repair. Repairs share one remote-ledger
-  reservation per delivery obligation across retries, clones and hosts, with a
-  default ceiling of one and explicit zero honored; the local per-fingerprint
-  `ci-repair` ledger is not cross-clone authority.
+  reservation per delivery obligation across retries, clones and hosts, with the
+  obligation ceiling derived from the reviewed grant `repair_limit` (default
+  one) and explicit zero refused; local `ci-repair` consults the bound ceiling
+  when an enrolled obligation exists, and the local per-fingerprint `ci-repair`
+  ledger is not cross-clone authority.
 - Compare the current source via `material_snapshot` and `same_material`
   for the selected slice and its transitive dependencies. Keep the original
   source commit for audit. A new manifest revision needs a new exact receipt

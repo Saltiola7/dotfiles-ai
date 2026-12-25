@@ -92,12 +92,12 @@ status without taking over the original writer.
 
 | Given | When | Then |
 | --- | --- | --- |
-| Two independent owners have eligible work | They publish for the same provider, origin, repository and full target ref | Serialize publication under the existing owner and claim the feature ref in the remote control-branch exclusion ledger before push, creation or ready transition. Deduplicate each obligation and immutable revision. Only durable authenticated admission assigns FIFO order. Different targets and disjoint implementation or early CI can progress independently. |
-| Both PRs are green on the old base | One reaches the front | Claim the existing final slot by expected ledger tip and generation **before** refresh. Every refresh or merge reservation carries the complete sorted full ref pair `{head_ref, base_ref}`; an overlapping freeze, publication or repair claim is refused in either order and unknown/empty visibility holds. Keep the slot through qualification and resolution of the permitted operation. Queued writers do not each synchronize, request reruns or attempt a merge. |
+| Two independent owners have eligible work | They publish for the same provider, origin, repository and full target ref | For target-turn, serialize enrolled publication under the existing owner and claim the feature ref in the remote control-branch exclusion ledger through the enrolled ledger client before push, creation or ready transition; the current source lacks that enrolled production port (D1). Ordinary local `final-push` of an unenrolled cycle is exempt by decision: it keeps local-only custody, writes no shared claim, needs no new credential and is explicitly not protected by shared exclusion as a known threat-model gap; a claim-only publication credential remains a later GitHub pilot G2 qualification outside A3. Deduplicate each obligation and immutable revision. Only durable authenticated admission assigns FIFO order. Different targets and disjoint implementation or early CI can progress independently. |
+| Both PRs are green on the old base | One reaches the front | Claim the existing final slot by expected ledger tip and generation **before** refresh. Every refresh or merge reservation carries the complete sorted full ref pair `{head_ref, base_ref}` and requires an open confirmed tracked turn bound to the current base and head; an overlapping freeze, publication or repair claim is refused in either order and unknown/empty visibility holds. Keep the slot through qualification and resolution of the permitted operation. Queued writers do not each synchronize, request reruns or attempt a merge. |
 | The first PR lands | The target advances | Verify inclusion, record its receipt and notify affected owners. Coalesce repeated base changes. The next owner rereads the actual target and PR head at its turn. Stale green checks cannot release it. |
 | The selected candidate is behind | A clean, scope-preserving refresh is authorized and its head is not frozen | Preserve original source, reserve one guarded refresh of the exact task head and verify the resulting projection and actual base. Recompute affected evidence, review requirements and native CI for the new candidate. A base-only refresh is not a failed-check repair. |
 | A direct merge advances the target during refresh, CI or merge | A callback fires late, or an old green result arrives | Invalidate the old generation. Reconcile any in-flight effect first. Requalify on the newest base under current authority; ignore stale events. Require strict native current-base protection across the exact-head merge request. A last-second local read is insufficient. |
-| A required check is red | The current producer and failure are verified | Claim the repair ref in the remote exclusion ledger before the repair reservation or effect, then route one finding to the original owner using the [existing repair rules](../dbsctr-auto-forge-parity/INITIATIVE-AUTO.md#reconcile-ci) and shared single-repair ceiling keyed to the delivery obligation across retries and clones. Explicit zero is honored; pending, missing, stale, advisory checks and clean refresh/evidence readback cannot spend it, and the local per-fingerprint `ci-repair` ledger is not cross-clone authority. Never retry unchanged failures in a loop. |
+| A required check is red | The current producer and failure are verified | For target-turn, claim the repair ref in the remote exclusion ledger through an admitted transition kind before the repair reservation or effect, then route one finding to the original owner using the [existing repair rules](../dbsctr-auto-forge-parity/INITIATIVE-AUTO.md#reconcile-ci) and shared single-repair ceiling keyed to the delivery obligation across retries and clones, derived from the reviewed grant `repair_limit`. Explicit zero is refused for every repair reservation; pending, missing, stale, advisory checks and clean refresh/evidence readback cannot spend it; local per-fingerprint `ci-repair` consults the bound ceiling for an enrolled obligation and is not cross-clone authority. Never retry unchanged failures in a loop. |
 | A conflict, new source, lost permission or disabled enrollment prevents the next effect | Progress would require a new decision | Report the precise blocker and next action. Preserve work and evidence. Release the slot only when outstanding mutations are resolved; unrelated eligible tickets can proceed. Never change strategy, reset a checkout or transfer ownership by timeout. |
 | A response or host disappears | Two controllers wake or the user says “continue” | Recover the same ticket, generation and reservation from native and durable evidence. Verify the outcome and previous writer's custody before any successor. Uncertainty retains the fence. Deliver one result to each intended recipient, with no second submission. |
 
@@ -105,9 +105,11 @@ status without taking over the original writer.
 active owner refreshes and tests one exact candidate while other work continues.
 A changed base invalidates that evidence. Native protections arbitrate a race
 at merge. The original owner gets verified results or a blocker; neither a
-relay nor elapsed time releases a reservation. The lifecycle owner maintains
-this table with the linked runtime contract when admission, refresh, checks
-or merge guards change.
+relay nor elapsed time releases a reservation. The required D1–D12 target-turn
+contracts and current-source gaps are in the [runtime adapter
+reconciliation](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#target-turn-reconciliation-contracts).
+The lifecycle owner maintains this table with the linked runtime contract when
+admission, refresh, checks or merge guards change.
 
 ## Delivery choices and approval
 
@@ -173,18 +175,32 @@ grant a write and preserves strict current-base checks and administrator
 enforcement.
 
 At #509 the GitHub adapter still submits `merge_method: rebase`. `target-turn`
-replaces it with one ordinary merge commit (`merge_method: "merge"`) by the
-designated non-administrative actor, pinned to the authorized head with
+must replace it with one ordinary merge commit (`merge_method: "merge"`) by
+the designated non-administrative actor, pinned to the authorized head with
 ordered parents `[base, head]`. Qualify that strategy and verify provider
 refusal of a concurrent base move at submission. Never substitute rebase,
-squash or bypass. After PR #524 (`1ffc0a81`) the five-check required set
-becomes the single required PR check `test (3.14)` from app `15368`; the four
-legacy partition contexts and `push: [main]` test workflow are retired and not
-restored. Completion accounting uses tested-tree + race proof
+squash or bypass; new enrollment and delivery are merge-only, absent/rebase
+strategy is refused and historical rebase decoding remains for prior records
+only (D6). Preflight reads repository merge settings and fails closed when
+merge-commit merging is disabled; HTTP 405 and disabled-method responses are
+definite no-effect refusals and reconcile has a `NoEffect` path only for
+definite proof (D5). Before merge the controller durably records candidate
+tested OID/tree/parents; post-merge proof uses the landed merge commit and
+source/projection objects, optionally cross-checks a locally present tested
+object and never depends on the provider test-merge ref after merge (D4).
+After PR #524 (`1ffc0a81`) the five-check required set becomes the single
+required PR check `test (3.14)` from app `15368`; the four legacy partition
+contexts and `push: [main]` test workflow are retired and not restored.
+Completion accounting uses durable tested-tree + race proof
 (`tree(merge_commit) == tree(tested_pr)`, provider base-race refusal and
-configured main push checks) with no redundant post-merge full-suite rerun.
-A2 `review-proof` stays deferred with `review_unavailable`; existing exact
-approval routes remain.
+configured main push checks observed through the real adapter), requires an
+observed push-check digest on coordinator completion, revisits pending
+completion on later ticks, writes no successful receipt for a failed required
+push check and performs no redundant post-merge full-suite rerun (D3). A
+tracked turn is enforced at refresh/merge reservations, supports deterministic
+ledger replay and requires a fresh confirmation on base movement rather than
+reviving or renewing an expired hold (D9). A2 `review-proof` stays deferred
+with `review_unavailable`; existing exact approval routes remain.
 
 ## Automatic base-only refresh
 
@@ -266,29 +282,43 @@ the pinned contract when either authority changes.
 
 The remote control-branch exclusion ledger (`Target.exclusions`) persisted
 over the existing expected-head compare-and-swap append path is the sole
-cross-clone and cross-host authority. Each claim binds one owner digest, exact
-repository and sorted unique full `refs/heads/...` refs. Claim and release run
-under current enrollment, policy, native-guard, expected-head and before-image
-validation; same owner and refs is idempotent, a changed owner/ref set
-conflicts, only the matching owner may release, and releasing an absent claim
-is idempotent. Unavailable, unexpected, ambiguous or credential-loss outcomes
-fail closed without fabricating or releasing a claim. No elapsed time releases
-a claim. Local markers remain intra-clone only. No new queue, global lock or
-server-side registry is added, and none belongs in Swarm.
+cross-clone and cross-host authority for the target-turn contracts. Each claim
+binds one owner digest, exact repository and sorted unique full
+`refs/heads/...` refs. The owner digest binds the enrollment, policy and
+grant/authorization authority that created the claim; a release requires the
+same binding, and competing clones of one operator sharing credentials and
+authority digest remain indistinguishable to the ledger and contend only
+through the expected-head CAS (D7). Claim and release run under current
+enrollment, policy, native-guard, expected-head and before-image validation;
+same owner and refs is idempotent, a changed owner/ref set conflicts, only the
+matching owner with the same authority binding may release, and releasing an
+absent claim is idempotent. A definite pre-effect refusal releases only that
+matching claim; an uncertain, ambiguous or unsettled effect retains it until
+reconciled; unavailable or credential-loss outcomes fail closed without
+fabricating or releasing a claim. No elapsed time releases a claim. Local
+markers remain intra-clone only. No new queue, global lock or server-side
+registry is added, and none belongs in Swarm.
 
 Every turn refresh or merge reservation carries the complete sorted unique
-full ref pair `{head_ref, base_ref}`; an empty, omitted or unknown ref set is
-unknown visibility and holds. The existing integration owner revalidates the
-shared exclusion reservation immediately before each native call and on the
-final fence for every eligible caller, including hosted refresh and the
-maintenance turn. A claim and a reservation overlap in either order is
-refused, including while either side is uncertain; only provably disjoint full
-refs may proceed in both orders. Production freeze claims every frozen member
-full ref plus the landing full ref before exposing local markers or a
-checkpoint and releases only after the closed generation and all effects
-settle. Publication claims the feature ref before push, creation or ready
-transition. Repair claims the repair ref before its reservation or effect. An
-uncertain effect retains its claim until reconciled.
+full ref pair `{head_ref, base_ref}` and requires an open confirmed tracked
+turn bound to the exact ticket, generation, head and current base; missing,
+closed, expired, mismatched or base-moved turns refuse before the reservation
+and native call (D9). An empty, omitted or unknown ref set is unknown
+visibility and holds. Target-turn requires the integration owner to
+revalidate the shared exclusion reservation immediately before each native
+call and on the final fence for every eligible caller, including hosted refresh
+and the maintenance turn. A
+claim and a reservation overlap in either order is refused, including while
+either side is uncertain; only provably disjoint full refs may proceed in both
+orders. The shared freeze claim API (this tree contains no production freeze
+caller; separate slice) requires every frozen member full ref plus the landing
+full ref before exposing local markers or a checkpoint and releases only after
+the closed generation and all effects settle. Target-turn enrolled publication
+claims the feature ref through the real client and credentials before push,
+creation or ready transition; target-turn repair claims the repair ref through
+admitted transition kinds before its reservation or effect (D1–D2). An
+uncertain effect retains its claim until reconciled; a definite pre-effect
+refusal releases it (D8).
 
 Across two clones, all four duplicate freeze/turn claim orderings and both
 orders of freeze against refresh, publication and repair must produce one
@@ -300,11 +330,27 @@ establish cross-host or provider proof.
 
 The shared ledger also carries the single repair reservation keyed to the
 delivery obligation and immutable authorization across retries, revisions,
-clones, hosts and restarts. Explicit zero is honored; clean refresh, evidence
-readback and observing an in-progress run spend none; a competing owner or
-second repair over the ceiling is refused. The local per-fingerprint
-`ci-repair` ledger is not cross-clone authority and cannot reset or replace
+clones, hosts and restarts, with the obligation ceiling derived from the
+reviewed grant `repair_limit` (D10). Explicit zero is refused for every repair
+reservation; clean refresh, evidence readback and observing an in-progress run
+spend none; a competing owner or second repair over the ceiling is refused.
+Local `ci-repair` consults the bound ceiling for an enrolled obligation and its
+per-fingerprint ledger is not cross-clone authority and cannot reset or replace
 that ceiling.
+
+The exact D1–D12 Given/When/Then contracts and their current-source gaps are in
+the [runtime adapter
+reconciliation](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#target-turn-reconciliation-contracts).
+At this source the enrolled production `final-push` publication path does not
+yet receive the enrolled shared-ledger client, there is no production freeze
+caller, the guard allowlists omit the new transition kinds, the real adapter
+lacks the push-check observer and completion writer, local completion still
+requires the test-merge object, HTTP 405 maps to ambiguous, tracked turns are
+inert and the repair ceiling is not grant-derived. These are required contracts
+and open gaps, not existing production wiring. Ordinary local `final-push` of
+an unenrolled cycle is exempt by decision: it keeps local-only custody, needs no
+new credential and is a known threat-model gap, and a claim-only publication
+credential remains a later GitHub pilot G2 qualification outside A3.
 
 ### Promotion checkpoint
 
@@ -466,8 +512,11 @@ again or append replacement receipts. Independently verified source may
 satisfy a source prerequisite. The [completion DAG](COMPLETION-DAG.md)
 requires a fresh confirmed turn, separate protection-read and merge
 credentials, independent accounting authority and completed post-merge
-checks before writing a completion receipt. Test refusal of each missing
-guard before granting automatic delivery credit.
+checks observed through the real adapter before writing a completion receipt;
+pending push checks are revisited, a failed required push check writes durable
+failure evidence and no successful receipt, and coordinator completion
+validation requires the observed push-check digest bound to the delivery. Test
+refusal of each missing guard before granting automatic delivery credit.
 
 ## Acceptance on Omarchy and RHEL
 
@@ -478,23 +527,41 @@ Prove one active final candidate per target, fresh producer-bound checks
 and applicable native reviews for the tested object and parents. Prove one
 verified inclusion per delivered revision. Race duplicate freeze/turn claims
 and freeze against refresh, publication and repair across two clones through
-the remote exclusion ledger; exercise the shared single-repair ceiling,
-explicit zero, clean refresh/readback non-spend and local `ci-repair`
-non-authority; verify tracked turn states, one-renewal 90-minute hold, fresh
-turn on base movement, strict current-base and administrator enforcement and
-the #524 single required check. Exercise stale heads, failed checks,
-conflicts, disabled enrollment, lost acknowledgements and an offline owner.
-Check that the unaffected target proceeds and that only the responsible
-sessions receive updates. Demonstrate a clean advance without any operator
-message forwarding, manual refresh or CI retry. With a refresh-only draft,
-prove that one new head receives fresh checks and keeps draft status,
-with zero merge reservations even after restart. Repeat with revoked and
-absent refresh permission and verify zero writes. Qualify sequential
-supervised execution and terminal-consented multi-worker `BEGIN`,
-`discovery-approval` and `draft-worker-batch` with disjoint claims, recovery
-and missing-coordinator `exit 3`. Keep A2 deferred and require no native
-issuer for A4. For L1–L4 run on Omarchy only and hold L5–L8 until RHEL IAP
-SSH authentication is restored.
+the remote exclusion ledger; exercise owner-digest enrollment/grant authority
+binding and same-binding release, definite pre-effect release, uncertain
+retention, non-owner refusal and no elapsed-time release. Prove exact local
+fence/transition-kind admission for the admitted action kinds, guard refusal
+of unknown/mismatched kinds, target-turn enrolled publication (`final-push`) and
+repair entry points through the enrolled ledger client with the production
+freeze caller still absent, the ordinary unenrolled `final-push` exemption
+keeping local-only custody with no shared claim or new credential and recorded
+as a known gap, and exercise the shared single-repair ceiling derived
+from the grant repair limit, explicit zero refusal, clean refresh/readback
+non-spend and local `ci-repair` consultation without cross-clone authority.
+Verify tracked turn states enforced at reservations, deterministic ledger
+replay after restart, one-renewal 90-minute hold, fresh confirmation on base
+movement, no expired-hold revival, strict current-base and administrator
+enforcement and the #524 single required check. Exercise merge-settings
+preflight, HTTP 405 and disabled-method definite no-effect refusal, reconcile
+`NoEffect`, durable candidate-facts proof after the test-merge ref disappears,
+observed main push-check completion, pending revisit and failed-check behavior,
+merge-only new enrollment/delivery with historical rebase decoding. Exercise
+stale heads, failed checks, conflicts, disabled enrollment, lost
+acknowledgements and an offline owner. Check that the unaffected target
+proceeds and that only the responsible sessions receive updates. Demonstrate a
+clean advance without any operator message forwarding, manual refresh or CI
+retry. With a refresh-only draft, prove that one new head receives fresh
+checks and keeps draft status, with zero merge reservations even after
+restart. Repeat with revoked and absent refresh permission and verify zero
+writes. Qualify sequential supervised execution and terminal-consented
+multi-worker `BEGIN`, `discovery-approval` and `draft-worker-batch` with
+disjoint claims, recovery and missing-coordinator `exit 3`. Keep A2 deferred
+and require no native issuer for A4. For L1–L4 run on Omarchy only and hold
+L5–L8 until RHEL IAP SSH authentication is restored. Source qualification
+requires production `GitHub`/production-construction-site tests with exact
+guard reasons and zero-effect assertions (D11), and identical base/HEAD `ty`
+comparison over changed source/test files with zero new diagnostics and no
+suppression (D12).
 
 Controlled tests establish source behavior. For operation use the
 [paired rollout](WORKER-EXECUTION.md#rollout-and-acceptance) and authorized
