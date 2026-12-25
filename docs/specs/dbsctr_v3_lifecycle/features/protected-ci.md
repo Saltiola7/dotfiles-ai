@@ -81,7 +81,8 @@ Discovery approval or subscription never supplies either.
   target-turn merge adapter submits `merge_method: "merge"` with ordered
   `[base, head]` parents and requires provider refusal of concurrent base
   movement. Completion verifies `tree(merge_commit) == tree(tested_pr)` and the
-  configured main push checks; it does not require a redundant post-merge
+  configured main push checks (Semgrep, CodeQL and dependency checks; no retired
+  `push: [main]` test rerun); it does not require a redundant post-merge
   full-suite rerun. Those checks and protections are unchanged by this slice.
 - **Exact-candidate CI decision.** `ExactCandidateExpectation` is built from
   the protected ticket, candidate and qualification (or a local claim identity)
@@ -191,7 +192,8 @@ fresh expectation and refuses stale, reused, reference, foreign-executor or
 unreadable input; durable execution-owner storage and the producer adapter are
 outside this slice. Post-#524, the required check is `test (3.14)` app `15368`
 and completion uses tested-tree equality plus provider base-race refusal with
-configured main push checks, not a redundant full-suite rerun. Owner: DBSCTR
+configured main push checks (Semgrep, CodeQL and dependency; no retired
+`push: main` test rerun), not a redundant full-suite rerun. Owner: DBSCTR
 Lifecycle coordinator maintainer. Change trigger: a change in reservation
 exclusion, the refresh operation right, the refresh-only finish rules, the CI
 consumer boundary or the linked integration contracts.

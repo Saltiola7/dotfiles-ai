@@ -19,7 +19,7 @@ the original task to resume; no new agent or conversation is launched.
 | Owner | Interface and boundary |
 |---|---|
 | Lifecycle producer | Validate private records, gates, ownership and custody; produce public-safe source descriptors and private delivery obligations |
-| Shared core | Closed schemas, FIFO, revisions, reservations, generation fencing, archive and complete append construction |
+| Shared core | Closed schemas, FIFO, revisions, reservations, shared ref exclusion claims, generation fencing, archive and complete append construction |
 | Native adapter | Authenticate admission, observe policy/checks/security, retain source, refresh enrolled heads, merge and reconcile native outcomes |
 | Distribution | One compatible installed generation and existing repository-policy owner; explicit credential and target enrollment |
 | Consumer CI | Existing workflows, conditional checks, production eligibility and producer definitions |
@@ -29,6 +29,14 @@ The shared source slice includes lifecycle, native and policy interfaces togethe
 because their version bindings must agree. It does not change existing expensive
 CI triggers, runner matrices, typing obligations or production promotion. This is
 coordination first, not a runner-capacity or test-result-reuse change.
+
+Cross-clone and cross-host serialization of turn refresh/merge, freeze,
+publication and repair uses only the remote control-branch exclusion ledger
+over the existing expected-head compare-and-swap append path. Each persisted
+claim binds one owner digest, exact repository and sorted unique full
+`refs/heads/...` refs. Local markers remain intra-clone only and never establish
+exclusive ownership across clones or hosts. No new queue, global lock or
+elapsed-time release is introduced.
 
 ## Versioned source, refresh and local outcomes
 
@@ -110,9 +118,18 @@ Routine corrections within approved intent inherit the grant. Material behavior,
 scope, risk or authority changes require the operator for that task. Diagnostics
 are untrusted data, never new instructions. Preserve cumulative failures/progress
 across children and revisions; waiting is not repair. Do not rerun unchanged
-failures without a concrete correction or impose an arbitrary fixed repair cap.
-An unchanged failure with no permitted correction becomes an explicit blocker.
-The separately scoped legacy supervised `ci-repair` policy remains unchanged.
+failures without a concrete correction. Base movement, a clean refresh,
+evidence readback or observing an in-progress run spends no repair. The
+single-repair ceiling is enforced by one shared-ledger repair reservation per
+delivery obligation, counted once across retries, revisions, clones, hosts and
+restarts; an explicitly reviewed zero is honored and permits no repair
+reservation. The reservation is
+keyed to the delivery obligation and immutable authorization digest, is
+idempotent for that same authorization and refuses a competing owner or any
+attempt beyond the ceiling. An unchanged failure with no permitted correction
+becomes an explicit blocker. The separately scoped legacy supervised `ci-repair`
+local per-fingerprint ledger keeps its own local route but is not cross-clone
+authority and cannot authorize or account for a protected delivery repair.
 
 ## Durable state, retention and revision lifecycle
 
@@ -159,6 +176,12 @@ branch. Its first-parent history owns the ledger; source parents preserve object
 | Failed candidate | Retain failure; repair-pending original task; release only with no unresolved mutator |
 | Repair completed | Supersede old revision with a qualified replacement at queue tail; preserve same obligation and cumulative accounting |
 | Native delivery | Durable ordered correspondence and native outcome; release slot while local acceptance/post-merge checks remain distinct |
+| Shared exclusion claim | Persisted in the remote control-branch ledger through the existing expected-head compare-and-swap append after enrollment, policy, native-guard and full-ref validation; one owner per ref domain; same owner/refs idempotent; refuses overlap with any claim or reserved/uncertain effect; unavailable/ambiguous/credential loss holds without local fallback |
+| Shared exclusion release | Owner-only and idempotent after absence; refused for a non-owner or unsettled/uncertain effect; elapsed time never releases a claim |
+| Freeze serialization | Production freeze claims every frozen member full ref plus the landing full ref before exposing local markers or a checkpoint; releases only after the generation closes and effects settle |
+| Turn reservation | Every refresh or merge reservation carries the complete sorted unique full `{head_ref, base_ref}` ref pair; empty, omitted or unknown visibility holds; any overlap with freeze, publication or repair is refused in either order |
+| Publication/repair serialization | Publication claims the feature ref before push, creation or ready transition; repair claims the repair ref before its reservation or effect; an uncertain effect retains its claim until reconciled |
+| Single-repair ceiling | One shared-ledger repair reservation per delivery obligation and authorization across retries, revisions, clones and hosts; explicit zero honored; clean refresh/readback spends none; local `ci-repair` ledger is not cross-clone authority |
 | Terminal archival | Atomically move delivered/rejected/superseded ticket bytes to immutable handle-keyed archive and free working capacity once |
 
 Archival is independent of an offline owner's acknowledgement. Lookup checks both
@@ -238,6 +261,64 @@ force-with-lease, it must use the exact enrolled ref and observed old OID; no ne
 expectation is substituted automatically. The default/control refs are never
 force updated or deleted. Conflicts and unsupported preservation return to the
 original task rather than being hidden by automatic conflict resolution.
+
+## Cross-clone turn, freeze, publication and repair serialization
+
+The remote control-branch exclusion ledger, persisted over the existing
+expected-head compare-and-swap append path, is the sole cross-clone and
+cross-host authority. A claim and its release are validated under current
+enrollment, policy, native-guard, expected-head and before-image guards before
+the single append transition. Same owner and exact sorted unique repository
+refs is idempotent; a different ref set for that owner conflicts; a different
+owner with any overlapping ref conflicts. Only the matching owner may release
+its claim, and releasing an absent claim is an idempotent no-op. Unavailable,
+unexpected, ambiguous or credential-lost outcomes fail closed: they neither
+fabricate nor release a claim and never fall back to a local marker. No elapsed
+time releases a claim. Local markers remain intra-clone only. No new queue,
+server-side registry or global lock is added.
+
+Every turn refresh or merge reservation carries the complete sorted unique full
+ref pair `{head_ref, base_ref}`. An empty, omitted or unknown reservation ref
+set is unknown visibility and holds; it is never treated as disjoint. A claim
+and a reservation overlap in either order is refused, including while either
+side is uncertain; only provably disjoint full ref sets may proceed in both
+orders. The production freeze caller claims every frozen member full ref and
+the landing full ref before exposing local markers or a checkpoint, and releases
+only after that generation closes and all effects settle. Publication claims
+the feature ref before push, creation or ready transition. Repair claims the
+repair ref before its reservation or effect. Claims and reservations are
+revalidated immediately before each native effect; an uncertain effect retains
+its claim until reconciled.
+
+| Given | When | Then |
+|---|---|---|
+| Enrollment, policy, native guard, expected head and before-images are validated | A claim or release is submitted | One expected-head CAS append records the transition; a stale tip, policy drift, credential loss or ambiguous response refuses or holds without a second path |
+| Same owner repeats a claim with identical repository and sorted full refs | Retry after an uncertain response | Read back the pinned ledger; return the same claim only when exact, otherwise hold; never create a duplicate owner entry |
+| A non-owner releases a claim, or the same owner changes its refs | Release or claim request | Owner-only release refuses a non-owner without mutation; changed refs for an existing owner conflict; absent owner release is idempotent |
+| Two clones attempt duplicate freeze/turn claims, or freeze against refresh, publication or repair | Any of the four duplicate freeze/turn orderings, or either order of an overlapping pair | Exactly one expected-head CAS winner or provably disjoint full refs; the loser is refused and exposes no local marker, checkpoint or native effect; no duplicate claim is accepted |
+| A turn refresh or merge reservation is constructed | Reservation requested | It must carry sorted full `{head_ref, base_ref}`; missing, empty or unknown visibility holds; overlap with any claim or reservation is refused in both orders |
+| A production freeze caller starts a generation | Before exposing local markers or checkpoint | Acquire the shared claim for all frozen member refs plus landing ref; partial failure rolls back or reconciles without exposure; release only after closed/settled generation |
+| Publication or repair starts a native or source effect | Push, create, ready transition, repair reservation or repair effect | Claim the feature or repair ref first through the shared ledger; unavailable, conflicting or credential-lost state holds before the effect; an uncertain effect retains its claim |
+| A confirmed failure repeats across retries, revisions, clones or restart | Repair reservation requested | At most the shared single repair ceiling keyed to delivery obligation and authorization; same authorization is idempotent; competing owner or second repair refused; explicit reviewed zero refuses all; clean refresh, evidence readback and observed in-progress runs spend none; local per-fingerprint `ci-repair` accounting is not authority |
+| A tracked turn is confirmed before refresh | Hold runs, base moves, renewal is requested or an effect is unsettled | A hold lasts 90 minutes with at most one renewal; base movement requires a fresh turn; `refreshing` precedes a CI-triggering push, `CI running` carries exact head and run ID, and closure is `landed` with verified merge commit or `hold released` only after effects settle; expiry never releases an unresolved effect |
+
+### Tracked turn and #524 accounting
+
+A confirmed tracker turn precedes refresh. A hold lasts 90 minutes and permits
+at most one renewal; no elapsed time grants a write or releases an unresolved
+reservation. Announce `refreshing` before a CI-triggering push, then announce
+`CI running` with the exact head and run ID once that native run is observed.
+Close with `landed` and the verified merge commit, or `hold released` once all
+effects are settled. If the target base moves before or during the turn,
+request a fresh turn and reread actual base and head; a stale turn cannot
+authorize a refresh or merge. The turn never grants a write and preserves
+strict current-base checks and administrator enforcement. After #524 the
+required PR check is the single `test (3.14)` from app 15368, replacing the
+four legacy partition contexts (five required checks to one); the retired
+partitions and main push test workflow stay retired. Completion accounting
+accepts `tree(merge_commit) == tree(tested_pr)` with ordered `[base, head]`
+parents, provider base-race refusal and configured main push checks, without a
+redundant post-merge full-suite rerun for that same tested tree.
 
 ## Policy, installation and enrollment
 
@@ -397,10 +478,14 @@ post-merge result and local acceptance separately; unavailable timing stays unkn
 | Inherited child | Fresh exact launch and pending gates; truthful integration_grant provenance; immutable parent |
 | Legacy completed source record | Separate verified outcome and custody; no opaque record edit |
 | Stale retention append or source containing control genesis | Native non-force refusal; no lost ledger update |
+| Two clones race duplicate freeze/turn claims or freeze against refresh, publication or repair in both orders | One shared-ledger expected-head CAS winner or provably disjoint full refs; duplicate freeze/turn claims in all four orderings refused; owner-only/idempotent claim and release; unavailable, ambiguous, credential-loss or unknown/empty visibility holds; local markers remain intra-clone only |
+| Production freeze, publication and repair callers | Freeze claims all frozen member refs plus landing ref before local markers/checkpoint and releases after closed/settled generation; publication claims feature ref before push/create/ready; repair claims repair ref before reservation/effect; uncertain effect retains claim |
+| Confirmed failure repeats across retries, revisions, clones or restart | Shared-ledger single repair reservation keyed to delivery obligation/authorization; explicit zero honored; idempotent retry and competing owner refused; clean refresh/readback spends none; local per-fingerprint `ci-repair` ledger is not cross-clone authority |
+| Tracked turn with base movement, hold renewal and effect uncertainty | 90-minute hold with at most one renewal; fresh turn on base movement; `refreshing` then `CI running` with head and run ID, closing `landed` with verified merge commit or `hold released` after settlement; strict current base, administrator enforcement and single `test (3.14)` app 15368 after #524 preserved |
 | Changed task head or missing original source | No refresh; no default/control rewrite |
 | Lost callback/unknown native effect | Durable reservation and read-only reconciliation, no duplicate mutator |
 | Beyond working-ticket lifetime count | Terminal archive permits continued work and same-handle offline lookup |
-| Two repairs with archived predecessors | Original obligation resolves latest ticket and all outcomes; duplicate/stale replacement or child authorization creates no competing successor/repair owner |
+| Repairs with archived predecessors | Original obligation resolves latest ticket and all outcomes; duplicate/stale replacement or child authorization creates no competing successor/repair owner, and the shared ceiling is not reset by archive or clone |
 | Missing category/App/attempt/current base | No merge even in review-exception mode |
 | Offline origin | Admitted green work may merge; repairs and local acceptance remain for original task |
 | Disabled or missing credential/enrollment | No implicit enablement; same-slot assisted path remains honest |
@@ -413,10 +498,10 @@ post-merge result and local acceptance separately; unavailable timing stays unkn
 | Boundary | required: ownership table; who validates source and who may mutate native state? |
 | Interaction | required: state/event and native-boundary tables; does retention precede exact-head refresh? |
 | State | required: durable-state transition table; what retains ownership during uncertainty? |
-| Data/trust | required: admission and native-boundary tables; which facts authenticate an attestation? |
-| Schema | required: versioned source/approval/outcome tables; how do immutable parent and new child relate? |
+| Data/trust | required: admission, native-boundary and serialization tables; which facts authenticate an attestation, and which remote ledger owns a cross-clone claim? |
+| Schema | required: versioned source/approval/outcome and shared exclusion-claim tables; how do immutable parent, new child and owner-keyed sorted full refs relate? |
 | Dependency/deployment | required: source-to-install-to-enrollment sequence; when is actual hosted capability proved? |
-| Quantitative | not_applicable: no measured throughput claim; finite bounds and archival are safety invariants |
+| Quantitative | not_applicable: no measured throughput claim; finite bounds, one-repair ceiling and 90-minute hold are safety invariants |
 
 **Text Equivalent:** The private lifecycle validates source and attests through an
 enrolled native requester. One shared core admits and coordinates immutable source
@@ -425,6 +510,24 @@ fresh native CI and nonbypassable freshness permit ordinary merge-commit deliver
 with ordered `[base, head]` parents and provider base-race refusal. After #524 the
 single required `test (3.14)` app `15368` result and `tree(merge_commit) ==
 tree(tested_pr)` close tested-tree accounting without a redundant full-suite rerun.
+Cross-clone and cross-host serialization uses only the remote control-branch
+exclusion ledger over the existing expected-head compare-and-swap append path.
+Every turn refresh or merge reservation names the sorted full pair
+`{head_ref, base_ref}`; a production freeze claims all frozen member refs plus
+the landing ref before exposing local markers or checkpoint, publication claims
+its feature ref before push/create/ready, and repair claims its repair ref before
+reservation or effect. Overlapping claims and reservations are refused in both
+orders; unavailable, ambiguous, credential-loss or unknown/empty visibility
+holds; local markers remain intra-clone only and no new queue or global lock is
+added. One shared repair reservation per delivery obligation enforces the
+default single ceiling across retries and clones, honors explicit zero, and
+spends nothing on clean refresh or evidence readback; the local per-fingerprint
+`ci-repair` ledger is not cross-clone authority. A tracked turn lasts 90 minutes
+with at most one renewal, requires a fresh turn on base movement, announces
+`refreshing` before a CI-triggering push and `CI running` with exact head and
+run ID, and closes `landed` with the verified merge commit or `hold released`
+only after effects settle; strict current-base checks, administrator enforcement
+and the single `test (3.14)` app `15368` check after #524 are preserved.
 Unknown effects retain custody. Original tasks own repair and local outcome
 acceptance, with honest inherited grants and unchanged parent records. Terminal
 archives preserve lookup without exhausting working state. Reviewed source precedes

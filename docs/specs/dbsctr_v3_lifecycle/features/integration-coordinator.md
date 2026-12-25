@@ -459,7 +459,7 @@ establish that property. There is no bypass or alternate merger.
 | Required checks | Complete current native check/security plan, actual check App/provider, workflow/job/run/attempt and successful applicable outcomes |
 | Code scanning | Current required analysis categories/configuration and actual native analysis receipts for the candidate's accepted ref/SHA binding, not merely a green workflow or aggregate |
 | Merge request | Exact head guard plus native strict current-base enforcement across the request; immediate rereads and local fencing alone do not close the base race |
-| Native outcome | Query uncertain results; verify actual merge strategy, destination ancestry and source correspondence before declaring delivery |
+| Native outcome | Query uncertain results read-only; verify actual merge strategy, exact ordered parents, tree equality, destination ancestry/inclusion and source introduction before declaring delivery; never retry an unknown mutation |
 
 Preserve every existing CI trigger and its event applicability. V1 may request
 only independently authorized native branch synchronization or CI continuation;
@@ -478,8 +478,9 @@ accounting verifies the exact tested tree equals the merged tree
 After PR #524 (`1ffc0a81`) the single required PR check is `test (3.14)` from
 app `15368`; the four legacy partition contexts and `push: [main]` test
 workflow are retired and no redundant post-merge full-suite rerun is required
-for the same tested tree. Rebase-and-squash is outside this capability.
-Historical merge-commit routes/readers retain their existing authority.
+for the same tested tree. Rebase-shaped single-parent landing commits and
+squash are refused by this ordinary merge route. Historical rebase-shaped
+delivery decoding remains available for previously recorded deliveries.
 Admin mode requires exact-repository policy and the enrolled human's existing
 review exception, as permitted by current native protections. It is not a CI,
 security, freshness or global protection waiver. Missing native enforcement
@@ -492,6 +493,24 @@ Do not suggest a separate direct merge command as a second route. If this requir
 an online operator, report degraded offline delivery honestly; no stored policy
 or source test proves that a sleeping machine can supply the needed credential.
 Credential enrollment, storage and revocation require separate runtime approval.
+
+### Ordinary merge commit and post-merge completion
+
+| Given | When | Then |
+|---|---|---|
+| A qualified ordinary merge candidate | Native preflight runs | Submit `merge_method: "merge"` for the exact authorized `candidate.head`. Require the current default-branch ref head and the observed PR base to both equal `candidate.base`, `mergeStateStatus == "CLEAN"`, the required `test (3.14)` check from app `15368` with its current qualified producer, run, job and attempt, and `observe_policy()` success. Detect a native merge queue or unsupported merge policy and fail closed before any submission. |
+| A native merge request is submitted | The response status is 401, 403, 404, 409 or 422 | Return `NativeRejection` with definite no-effect semantics. Retain the rejection proof and do not retry the same merge request. |
+| A native merge request is submitted | The response or outcome is unknown | Return `Ambiguous`; reconcile the exact PR, head, base and native merge state read-only before any later action. Never submit a second merge request. |
+| The native merge reports `merged is true` | Merge-commit proof is verified | Require the response SHA to equal the observed native merge OID, ordered parents exactly `(candidate.base, candidate.head)`, `tree(merge_oid) == candidate.tree == tree(tested PR merge candidate)`, default-branch ancestry/inclusion and PR introduction attribution. A base move, parent or tree mismatch, extra parent, or rebase-shaped commit fails closed. Historical rebase-shaped delivery decoding remains available for prior records only. |
+| A verified native merge is recorded | Post-merge accounting completes | Enforce the order: reserve/CAS, native merge, verify parents/tree/base-race/inclusion, durable `record_delivery` CAS settling the reservation, releasing the slot and marking the ticket `DELIVERED`, archive the terminal ticket, observe configured main push checks (Semgrep, CodeQL and dependency checks; no retired `push: main` test rerun), then write the immutable local outcome/completion receipt. |
+| A durable delivery-record append acknowledgement is lost | Recovery runs | Reconcile the same native merge read-only and record the delivery once; never issue a second merge or replay the native request. |
+| An immutable completion write acknowledgement is lost | Recovery runs | Retry completion only; never repeat delivery recording, native merging or side-effecting proof operations. |
+
+Historical rebase-shaped delivery decoding remains available for previously
+recorded deliveries and is never accepted as new proof by this ordinary merge
+route. The configured main push checks are observed after delivery recording
+and terminal archival. After #524 the single required PR check remains
+`test (3.14)` app `15368`; no redundant post-merge full-suite rerun is needed.
 
 ## SourceSeries, repairs and completion
 

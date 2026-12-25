@@ -81,8 +81,16 @@ produces a visible coverage gap and leaves ownership intact.
 `swarm-view` consumes the [controller projection](COORDINATION.md) through
 existing status and relay readers. Show the selected total, per-state counts,
 queue owner, observed generation and freshness, pending decisions, actual
-check reuse/reruns, remaining repair budget and next action. Distinguish
-unobserved from zero, stopped from delivered, and a draft from inclusion.
+check reuse/reruns, remaining repair budget, shared exclusion holder and exact
+ref domain, tracked turn state, hold expiry and next action. For shared
+exclusion show one owner per full-ref domain (freeze, refresh/merge turn,
+publication or repair) only from the pinned remote control-branch ledger; a
+local marker or unavailable readback is unobserved, never a free claim.
+Distinguish unobserved from zero, unknown/empty visibility from disjoint refs,
+stopped from delivered, and a draft from inclusion. Show the tracked turn as
+`refreshing`, `CI running` with exact head and run ID, or `landed` with the
+verified merge commit or `hold released` after settlement; its 90-minute hold
+allows at most one renewal.
 Retain the [attention budget](../native-slice-builders/HANDOFF-RELAY.md#context-and-attention-budget),
 pagination and private data boundaries. A view cannot dispatch, register,
 release a claim, mutate a ref or turn a status read into a controller tick.
@@ -113,6 +121,7 @@ table**. State is **required: delivery behavior table**. Dependency/deployment
 is **not_applicable: the paired proof is specified in [qualification](QUALIFICATION.md)**.
 Quantitative is **not_applicable: no performance comparison**. The OpenCode
 owner updates both tables and their Text Equivalents here when the protocol,
-permission boundary or delivery budget changes. A2 remains deferred with
-`review_unavailable`; A5 remains a read-only view before L3 and
-`linux-qualification`.
+permission boundary, delivery budget or shared claim/turn view changes. A2
+remains deferred with `review_unavailable`; A5 remains a read-only view before
+L3 and `linux-qualification` and shows the pinned remote exclusion holder and
+tracked turn without becoming a writer.

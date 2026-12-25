@@ -44,7 +44,7 @@ contracts. Do not infer new rights for older records.
 |---|---|
 | 1a · `review-proof` · `opencode_control_plane` | **Deferred (`review_unavailable`).** Establish whether an operator-only native issuer is available. The supported runtime cannot distinguish an operator from a programmatic reply, so preserve the delivered resolver, keep the new route disabled, and use existing exact approval routes. This slice does not block `target-turn`, `managed-run` or `swarm-view`. |
 | 1b · `ordinary-launch` · `dbsctr_v3_lifecycle` | [Launch recovery](LAUNCH.md). **Delivered in #511 (`9c0c08c4`).** Keep its source and regression evidence; assign the missing merge, exclusion, repair and accounting controls to `target-turn`. |
-| 2 · `target-turn` · `dbsctr_v3_lifecycle` | **Ready after 1b.** [Prove one refresh owner](COORDINATION.md) across local Git, publication and protected turns. Absorb the missing `github.py` ordinary merge (`merge_method: "merge"`) with ordered `[base, head]` parents, provider base-race refusal, cross-clone freeze/turn exclusion, single-repair reservation and #524 tested-tree/race-proof accounting on the single required `test (3.14)` (app `15368`) with no redundant post-merge full-suite rerun. |
+| 2 · `target-turn` · `dbsctr_v3_lifecycle` | **Ready after 1b.** [Prove one refresh owner](COORDINATION.md) across local Git, publication and protected turns. Absorb the missing `github.py` ordinary merge (`merge_method: "merge"`) with exact authorized head and preflight, ordered `[base, head]` parents, provider base-race refusal, merge-commit proof, post-merge accounting order, historical rebase decoding, cross-clone freeze/turn exclusion, single-repair reservation and #524 tested-tree/race-proof accounting on the single required `test (3.14)` (app `15368`) with no redundant post-merge full-suite rerun. |
 | 3 · `managed-run` · `dbsctr_v3_lifecycle` | **Captured; depends only on 2.** Connect the verified turn to the existing Initiative controller, disjoint worker admission, recovery, affected holds and safe merge. Qualify sequential supervised execution and terminal-consented multi-worker `BEGIN`, `discovery-approval` and `draft-worker-batch`, including missing-coordinator exit 3. |
 | 4 · `swarm-view` · `opencode_control_plane` | **Captured after 3.** Expose [one read-only projection and grouped decisions](OPENCODE.md) through existing session and relay interfaces before `linux-qualification`. Qualify permissions and message readback; no write, dispatch or approval rights. |
 | 5 · `linux-qualification` · `dotfiles_ai_distribution` | **Captured after 4.** [Qualify both hosts](QUALIFICATION.md) through the existing Linux rollout owner and its delivered `linux-rollout-source` prerequisite. Run L1–L4 on Omarchy only; hold L5–L8 until RHEL IAP authentication is restored. Each live operation needs its own applicable authority. |
@@ -60,6 +60,16 @@ follows it before `linux-qualification`. Separately,
 fixtures, skills, context README/CHANGELOG and coordinator contracts. Keep
 unmerged owners' work intact, recheck overlapping work before each promotion,
 and consume equivalent delivered proof instead of duplicating it.
+
+### Ordinary merge commit and completion
+
+| Given | When | Then |
+|---|---|---|
+| A qualified ordinary candidate | Preflight runs | Require `merge_method: "merge"` and the exact authorized `candidate.head`; the current default-branch ref head and observed PR base both equal `candidate.base`; `mergeStateStatus == "CLEAN"`; the required `test (3.14)` app `15368` check with current producer, run, job and attempt; and `observe_policy()` success. Fail closed on native merge queue or unsupported merge policy. |
+| A native merge request is submitted | Response is 401, 403, 404, 409 or 422 | Record definite no-effect `NativeRejection` and do not retry. |
+| A native merge request is submitted | Response or outcome is unknown | Record `Ambiguous`; reconcile read-only and never submit a second merge. |
+| Native merge reports `merged is true` | Merge-commit proof is checked | Require response SHA equal to native merge OID, ordered parents exactly `(candidate.base, candidate.head)`, `tree(merge_oid) == candidate.tree == tree(tested PR merge candidate)`, default-branch ancestry/inclusion and PR introduction attribution. Hold or fail closed on base movement, parent/tree mismatch, extra parent or rebase-shaped commit; historical rebase delivery decoding remains for prior records only. |
+| A verified native merge is recorded | Accounting completes | Order: reserve/CAS → native merge → verify parents, tree, base-race and inclusion → durable `record_delivery` CAS settling the reservation, releasing the slot and marking `DELIVERED` → archive terminal ticket → observe configured main push checks (Semgrep, CodeQL and dependency; no retired `push: main` test rerun) → immutable local outcome/completion receipt. Lost delivery append reconciles the same merge read-only and records once; a lost completion write retries completion only. |
 
 ## Readiness and gates
 

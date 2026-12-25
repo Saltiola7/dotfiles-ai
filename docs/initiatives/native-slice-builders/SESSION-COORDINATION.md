@@ -92,12 +92,12 @@ status without taking over the original writer.
 
 | Given | When | Then |
 | --- | --- | --- |
-| Two independent owners have eligible work | They publish for the same provider, origin, repository and full target ref | Serialize publication under the existing owner. Deduplicate each obligation and immutable revision. Only durable authenticated admission assigns FIFO order. Different targets and disjoint implementation or early CI can progress independently. |
-| Both PRs are green on the old base | One reaches the front | Claim the existing final slot by expected ledger tip and generation **before** refresh. Keep it through qualification and resolution of the permitted operation. Queued writers do not each synchronize, request reruns or attempt a merge. |
+| Two independent owners have eligible work | They publish for the same provider, origin, repository and full target ref | Serialize publication under the existing owner and claim the feature ref in the remote control-branch exclusion ledger before push, creation or ready transition. Deduplicate each obligation and immutable revision. Only durable authenticated admission assigns FIFO order. Different targets and disjoint implementation or early CI can progress independently. |
+| Both PRs are green on the old base | One reaches the front | Claim the existing final slot by expected ledger tip and generation **before** refresh. Every refresh or merge reservation carries the complete sorted full ref pair `{head_ref, base_ref}`; an overlapping freeze, publication or repair claim is refused in either order and unknown/empty visibility holds. Keep the slot through qualification and resolution of the permitted operation. Queued writers do not each synchronize, request reruns or attempt a merge. |
 | The first PR lands | The target advances | Verify inclusion, record its receipt and notify affected owners. Coalesce repeated base changes. The next owner rereads the actual target and PR head at its turn. Stale green checks cannot release it. |
 | The selected candidate is behind | A clean, scope-preserving refresh is authorized and its head is not frozen | Preserve original source, reserve one guarded refresh of the exact task head and verify the resulting projection and actual base. Recompute affected evidence, review requirements and native CI for the new candidate. A base-only refresh is not a failed-check repair. |
 | A direct merge advances the target during refresh, CI or merge | A callback fires late, or an old green result arrives | Invalidate the old generation. Reconcile any in-flight effect first. Requalify on the newest base under current authority; ignore stale events. Require strict native current-base protection across the exact-head merge request. A last-second local read is insufficient. |
-| A required check is red | The current producer and failure are verified | Route one finding to the original owner. Use the [existing repair rules](../dbsctr-auto-forge-parity/INITIATIVE-AUTO.md#reconcile-ci) and cumulative budget. Pending, missing, stale or advisory checks cannot spend it. Never retry unchanged failures in a loop. |
+| A required check is red | The current producer and failure are verified | Claim the repair ref in the remote exclusion ledger before the repair reservation or effect, then route one finding to the original owner using the [existing repair rules](../dbsctr-auto-forge-parity/INITIATIVE-AUTO.md#reconcile-ci) and shared single-repair ceiling keyed to the delivery obligation across retries and clones. Explicit zero is honored; pending, missing, stale, advisory checks and clean refresh/evidence readback cannot spend it, and the local per-fingerprint `ci-repair` ledger is not cross-clone authority. Never retry unchanged failures in a loop. |
 | A conflict, new source, lost permission or disabled enrollment prevents the next effect | Progress would require a new decision | Report the precise blocker and next action. Preserve work and evidence. Release the slot only when outstanding mutations are resolved; unrelated eligible tickets can proceed. Never change strategy, reset a checkout or transfer ownership by timeout. |
 | A response or host disappears | Two controllers wake or the user says “continue” | Recover the same ticket, generation and reservation from native and durable evidence. Verify the outcome and previous writer's custody before any successor. Uncertainty retains the fence. Deliver one result to each intended recipient, with no second submission. |
 
@@ -163,24 +163,28 @@ adapter must still enforce native review requirements and refuse ambiguous
 policy or a stale candidate.
 
 **INT-070 · Protected delivery.** Confirm a tracker turn before refreshing.
-A hold lasts 90 minutes with one renewal. Announce `refreshing` before a
-CI-triggering push, then `CI running` with the exact head and run ID. If
-`main` moves before the push, request a fresh turn. Close with `landed`
-and the verified merge commit or `hold released` once effects are settled.
-The turn does not grant a write.
+A hold lasts 90 minutes with at most one renewal; expiry never grants a write
+or releases an unresolved reservation or effect. Refresh the turn whenever
+the base moves; reread actual base and head and never use a stale turn.
+Announce `refreshing` before a CI-triggering push, then `CI running` with the
+exact head and observed run ID. Close with `landed` and the verified merge
+commit or `hold released` only once effects are settled. The turn does not
+grant a write and preserves strict current-base checks and administrator
+enforcement.
 
 At #509 the GitHub adapter still submits `merge_method: rebase`. `target-turn`
 replaces it with one ordinary merge commit (`merge_method: "merge"`) by the
 designated non-administrative actor, pinned to the authorized head with
 ordered parents `[base, head]`. Qualify that strategy and verify provider
 refusal of a concurrent base move at submission. Never substitute rebase,
-squash or bypass. After PR #524 (`1ffc0a81`) the single required PR check is
-`test (3.14)` from app `15368`; the four legacy partition contexts and
-`push: [main]` test workflow are retired and not restored. Completion
-accounting uses tested-tree + race proof (`tree(merge_commit) ==
-tree(tested_pr)`, provider base-race refusal and configured main push checks)
-with no redundant post-merge full-suite rerun. A2 `review-proof` stays
-deferred with `review_unavailable`; existing exact approval routes remain.
+squash or bypass. After PR #524 (`1ffc0a81`) the five-check required set
+becomes the single required PR check `test (3.14)` from app `15368`; the four
+legacy partition contexts and `push: [main]` test workflow are retired and not
+restored. Completion accounting uses tested-tree + race proof
+(`tree(merge_commit) == tree(tested_pr)`, provider base-race refusal and
+configured main push checks) with no redundant post-merge full-suite rerun.
+A2 `review-proof` stays deferred with `review_unavailable`; existing exact
+approval routes remain.
 
 ## Automatic base-only refresh
 
@@ -260,22 +264,47 @@ the pinned contract when either authority changes.
 
 ### Who excludes competing writers?
 
-The existing integration owner checks exclusion at the shared refresh
-reservation (`runtime.reserve_native`) and revalidates before the native
-call. Apply it to every eligible caller, including hosted refresh, not
-only the new maintenance turn. The publication and repair owners likewise
-guard pushes to the same ref. In the other direction, freeze must exclude
-already reserved effects. A read followed by two independent writes is
-insufficient. Require one atomic winner or provably disjoint ref domains.
-Across clones or hosts, a local marker cannot supply that guarantee. Keep
-the fixture isolated and the overlapping combination disabled until all
-mutators share enforceable exclusion. No new registry belongs in Swarm.
+The remote control-branch exclusion ledger (`Target.exclusions`) persisted
+over the existing expected-head compare-and-swap append path is the sole
+cross-clone and cross-host authority. Each claim binds one owner digest, exact
+repository and sorted unique full `refs/heads/...` refs. Claim and release run
+under current enrollment, policy, native-guard, expected-head and before-image
+validation; same owner and refs is idempotent, a changed owner/ref set
+conflicts, only the matching owner may release, and releasing an absent claim
+is idempotent. Unavailable, unexpected, ambiguous or credential-loss outcomes
+fail closed without fabricating or releasing a claim. No elapsed time releases
+a claim. Local markers remain intra-clone only. No new queue, global lock or
+server-side registry is added, and none belongs in Swarm.
 
-Race freeze against refresh, follow-up publication and repair in both
-orders, including a second clone, a stale generation and an uncertain
-outcome. Require one owner at most, no mutation on missing visibility,
-and no successor until that owner settles. Recheck head, base and authority
-after release. Local tests cannot establish cross-host or provider proof.
+Every turn refresh or merge reservation carries the complete sorted unique
+full ref pair `{head_ref, base_ref}`; an empty, omitted or unknown ref set is
+unknown visibility and holds. The existing integration owner revalidates the
+shared exclusion reservation immediately before each native call and on the
+final fence for every eligible caller, including hosted refresh and the
+maintenance turn. A claim and a reservation overlap in either order is
+refused, including while either side is uncertain; only provably disjoint full
+refs may proceed in both orders. Production freeze claims every frozen member
+full ref plus the landing full ref before exposing local markers or a
+checkpoint and releases only after the closed generation and all effects
+settle. Publication claims the feature ref before push, creation or ready
+transition. Repair claims the repair ref before its reservation or effect. An
+uncertain effect retains its claim until reconciled.
+
+Across two clones, all four duplicate freeze/turn claim orderings and both
+orders of freeze against refresh, publication and repair must produce one
+expected-head CAS winner or provably disjoint refs; duplicate/overlapping
+claims are refused and the loser exposes no local marker, checkpoint or native
+effect. Missing visibility holds, no successor starts until the owner settles,
+and head, base and authority are rechecked after release. Local tests cannot
+establish cross-host or provider proof.
+
+The shared ledger also carries the single repair reservation keyed to the
+delivery obligation and immutable authorization across retries, revisions,
+clones, hosts and restarts. Explicit zero is honored; clean refresh, evidence
+readback and observing an in-progress run spend none; a competing owner or
+second repair over the ceiling is refused. The local per-fingerprint
+`ci-repair` ledger is not cross-clone authority and cannot reset or replace
+that ceiling.
 
 ### Promotion checkpoint
 
@@ -447,7 +476,13 @@ branch, plus an unrelated target. Race admission and callbacks from distinct
 clones. Advance the base before selection, during CI and across submission.
 Prove one active final candidate per target, fresh producer-bound checks
 and applicable native reviews for the tested object and parents. Prove one
-verified inclusion per delivered revision. Exercise stale heads, failed checks,
+verified inclusion per delivered revision. Race duplicate freeze/turn claims
+and freeze against refresh, publication and repair across two clones through
+the remote exclusion ledger; exercise the shared single-repair ceiling,
+explicit zero, clean refresh/readback non-spend and local `ci-repair`
+non-authority; verify tracked turn states, one-renewal 90-minute hold, fresh
+turn on base movement, strict current-base and administrator enforcement and
+the #524 single required check. Exercise stale heads, failed checks,
 conflicts, disabled enrollment, lost acknowledgements and an offline owner.
 Check that the unaffected target proceeds and that only the responsible
 sessions receive updates. Demonstrate a clean advance without any operator
@@ -513,9 +548,9 @@ or installation alone cannot establish cross-host coordination.
 | Concern | Decision |
 | --- | --- |
 | Boundary | required: owner and capability table, delegation handoff and owner map |
-| Interaction | required: direct and managed message table, competing PRs and notification sequence |
-| State | required: admission, selection, invalidation and uncertain outcome transitions |
-| Data/trust | required: private-to-shared handle mapping and native proof in the participation and transition rules |
+| Interaction | required: direct and managed message table, competing PRs, tracked turn and notification sequence |
+| State | required: admission, selection, freeze/turn/publication/repair exclusion, single repair reservation, invalidation and uncertain outcome transitions |
+| Data/trust | required: private-to-shared handle mapping, remote exclusion ledger ownership and native proof in the participation and transition rules |
 | Schema | required: refresh-only versus merge effects and the pinned landing evidence contract; physical records stay with their existing owners |
 | Dependency/deployment | required: owner handoff and delegation tables plus paired Omarchy-first/RHEL-gated acceptance sequence |
 | Quantitative | not_applicable: no throughput or CI savings estimate |

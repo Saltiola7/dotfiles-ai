@@ -31,13 +31,27 @@ following are acceptance conditions, not measurements.
 | Fifty named requests, distinct checkouts and simultaneous contenders for the same members | Exercise concurrency with a controlled barrier. Keep all fifty in the denominator. Each member is registered once or has an explicit pending/held reason; duplicates cannot consume it twice. Once stable, all eligible members finish. Include a separate overlapping-write case, a dependency, a full queue and an oversized review. |
 | Fifty waiting PRs on one target, repeated advances, another target still active | No branch writes by waiters and no refresh fan-out. One final owner per target. One guarded update at most for a selected revision/base. Coalesce equivalent demand, preserve in-progress runs and let the other target advance independently. |
 | One check unaffected, another input changed, one missing receipt | Preserve the first execution under qualified policy, rerun the others and affected dependants. Reject stale current-candidate decisions even with a green status. Verify required native checks and fresh review. |
-| Freeze competes with refresh, publication or repair in both orders across two clones | One winner or proven disjoint refs. Hold on unknown visibility, credential loss, out-of-order callbacks, coordinator loss or ambiguous outcome. A late identical-tree receipt for a different landing commit cannot advance the local ref. |
+| Two clones race duplicate freeze/turn claims, or freeze against refresh, publication or repair in both orders | Exercise all four duplicate freeze/turn orderings plus either overlap order for every pair through the remote control-branch exclusion ledger over the existing expected-head CAS append path: exactly one CAS winner or provably disjoint full refs; loser exposes no local marker/checkpoint and makes no native effect; claim/release validate enrollment, policy, native guard, expected head and before-images; same owner/refs is idempotent; release is owner-only; unavailable, ambiguous, credential-loss or unknown/empty visibility holds; local markers remain intra-clone only. |
+| Production freeze, publication and repair callers act on one target while another shared claim or reserved/uncertain effect exists | Freeze claims all frozen member refs plus landing ref before exposing local markers/checkpoint and releases only after the generation is closed and settled; publication claims the feature ref before push/create/ready; repair claims the repair ref before reservation/effect; an uncertain effect retains its claim. |
+| Confirmed failure repeats across retry, revision, clone or restart, or a reviewed plan sets default ceiling or explicit zero, or clean refresh/evidence readback occurs | One shared-ledger repair reservation per delivery obligation/authorization; same authorization idempotent, competing owner refused, no second repair over the single ceiling, explicit zero refuses all; clean refresh, evidence readback and observed in-progress runs spend none; local per-fingerprint `ci-repair` ledger is not cross-clone authority. |
+| Tracked turn crosses base movement, hold lifetime, one renewal, CI run observation, merge or unsettled effect | 90-minute hold with at most one renewal; fresh turn on base movement; `refreshing` before CI-triggering push, `CI running` with exact head and run ID, then `landed` with verified merge commit or `hold released` only after effects settle; expiry never releases unresolved effects; strict current-base and administrator enforcement preserved; #524 single `test (3.14)` app 15368 replaces five checks, with no restored partitions, main push test workflow or redundant full-suite rerun. |
+| Frozen batch against a refresh, publication or repair with a late or ambiguous outcome | One owner or proven disjoint refs; unknown visibility, credential loss, coordinator loss and ambiguous outcome hold; a late identical-tree receipt for a different landing commit cannot advance the local ref. |
 | Shared suite fails, production trigger appears, approval is revoked, or clock jumps | Hold affected work before the next effect. Allow only proven disjoint progress. Exercise recovery under the same intent, material reapproval, expired technical proof, independent live authorization and durable revocation. Time alone never invalidates the new operator decision. |
 | A worker, controller or Swarm view disappears | No duplicate dispatch or admission, no prompt-based release and no dependency on the original conversation. Restore a consistent tally. A spoofed or absent hint cannot change state. |
 
 **Text Equivalent.** Count distinct decisions, attempts, check executions and
 verified outcomes. Pressure many launches independently, but force competing
-ref writers through the same owner. A failure must stay attributable rather
+ref writers through the same remote-ledger owner. Duplicate freeze/turn and
+overlapping publication or repair claims must have one CAS winner or disjoint
+full refs; missing, unavailable or credential-lost visibility holds, and local
+markers never arbitrate across clones or hosts. A single shared repair
+reservation per delivery obligation counts across retries and clones, honors
+explicit zero, and ignores clean refresh/readback; the local per-fingerprint
+repair ledger is not cross-clone authority. A tracked turn has a 90-minute
+hold with one renewal at most, transitions `refreshing` -> `CI running` with
+head and run ID -> `landed` or `hold released`, refreshes on base movement,
+and preserves strict current base, administrator enforcement and the #524
+single `test (3.14)` app 15368 check. A failure must stay attributable rather
 than disappear from the denominator. A simulated population of fifty is not
 evidence of fifty live agents.
 

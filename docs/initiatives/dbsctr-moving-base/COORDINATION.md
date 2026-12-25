@@ -60,14 +60,25 @@ of those paths, including `executable_dbsctrctl` and `dbsctrctl_core.py`, so
 both slices can begin in independent checkouts; after A3, `managed-run`
 follows only this slice.
 
+### Ordinary merge and completion accounting
+
+`target-turn` uses `merge_method: "merge"` with the exact authorized head.
 After #524 (`1ffc0a81`) the protected target keeps the single required
 `test (3.14)` check from GitHub Actions app `15368`; the retired partition
-contexts and `push: [main]` test workflow are not restored. Completion
-accounting uses the tested-tree + race proof: `tree(merge_commit)` equals
-`tree(tested_pr)`, the merge has ordered parents `[base, head]`, the provider
-refuses a concurrent base move, and the configured main push checks are
-observed. A passing PR tree and base-race proof require no redundant
-post-merge full-suite rerun.
+contexts and `push: [main]` test workflow are not restored.
+
+| Given | When | Then |
+|---|---|---|
+| A qualified ordinary merge candidate | Merge preflight runs | Require the current default-branch ref head and observed PR base both equal `candidate.base`, `mergeStateStatus == "CLEAN"`, required `test (3.14)` app `15368` with current producer, run, job and attempt, and successful `observe_policy()`. Detect native merge queue or unsupported merge policy and fail closed before submission. |
+| A native merge request is submitted | Response status is 401, 403, 404, 409 or 422 | Record `NativeRejection` with definite no-effect semantics; retain the proof and do not retry. |
+| A native merge request is submitted | Response or outcome is unknown | Record `Ambiguous`; reconcile read-only and never submit a second merge request. |
+| Native merge reports `merged is true` | Proof is evaluated | Require response SHA equal to native merge OID, ordered parents exactly `(candidate.base, candidate.head)`, `tree(merge_oid) == candidate.tree == tree(tested PR merge candidate)`, default-branch ancestry/inclusion and PR introduction attribution. A base move, parent/tree mismatch, extra parent or rebase-shaped commit fails closed. Historical rebase-shaped delivery decoding remains available for prior records. |
+| A verified native merge completes | Post-merge accounting runs | Order: reserve/CAS → native merge → verify parents, tree, base-race and inclusion → durable `record_delivery` CAS settling the reservation, releasing the slot and marking `DELIVERED` → archive terminal ticket → observe configured main push checks (Semgrep, CodeQL and dependency checks; no retired `push: main` test rerun) → immutable local outcome/completion receipt. |
+| A delivery-record append acknowledgement is lost | Recovery runs | Reconcile the same native merge read-only, record delivery once, and never issue a second merge. |
+| A completion write acknowledgement is lost | Recovery runs | Retry completion only; never replay delivery recording or the merge. |
+
+A passing PR tree and base-race proof require no redundant post-merge full-suite
+rerun for the same tested tree.
 
 ## Reuse work, issue a fresh decision
 
