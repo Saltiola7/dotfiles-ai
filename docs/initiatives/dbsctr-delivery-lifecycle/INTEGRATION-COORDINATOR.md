@@ -28,6 +28,15 @@ shadow pilot. A shared candidate contract lets that owner observe the same
 source/base/plan while preserving its compute budgets; it confers no native
 status, merge or lifecycle-gate authority.
 
+For Dotfiles AI, [Dagger CI status consumption](../../specs/dbsctr_v3_lifecycle/features/dagger-ci-cutover.md)
+qualifies the registered publisher and independent candidate verification
+under the hosted requirements. Only the owner transition in
+[Dagger CI cutover](../dagger-ci-cutover/README.md) supersedes hosted test
+authority and the hosted placement above. Preserve one protected FIFO,
+ledger and writer through any move. The coordinator uses a separate OS
+identity on the executor and retains its own merge credential. Neither a
+status name nor a head-only success proves a current candidate.
+
 Shared automation remains off by default. Personal repository/task delivery
 selection preserves draft PR, ready PR, ordinary merge and explicitly allowed
 review-exception merge. New cycles may inherit enrolled policy; existing pull
