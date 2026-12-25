@@ -725,10 +725,77 @@ def test_the_evidence_sandbox_opens_for_an_ordinary_user_here(toolchain):
     assert done.stdout.splitlines() == ["lane gate: the evidence sandbox opens for the lane user"], done.stdout
 
 
+_USERNS_SKIP_REASON = (
+    "unprivileged user namespaces are restricted on this host "
+    "(verified in the Dagger lane and by lane-isolation)"
+)
+
+
+def _require_unprivileged_userns(run=subprocess.run) -> None:
+    """Skip only when unshare is absent or unprivileged user namespaces are denied; fail on any other error."""
+    try:
+        probe = run(
+            ["unshare", "-U", "--map-current-user", "--", "true"],
+            text=True,
+            capture_output=True,
+        )
+    except FileNotFoundError:
+        pytest.skip(f"unshare is absent; {_USERNS_SKIP_REASON}")
+    if probe.returncode == 0:
+        return
+    stderr = probe.stderr or ""
+    if "Operation not permitted" in stderr or "Permission denied" in stderr:
+        pytest.skip(_USERNS_SKIP_REASON)
+    pytest.fail(
+        f"unprivileged user-namespace probe failed unexpectedly (exit {probe.returncode}): {stderr.strip()}"
+    )
+
+
+def test_unprivileged_userns_precondition_classification():
+    """Denied or absent unshare skips with an explicit reason; granted proceeds; any other error fails."""
+    def missing(*args, **kwargs):
+        raise FileNotFoundError("unshare")
+
+    with pytest.raises(pytest.skip.Exception) as skipped_missing:
+        _require_unprivileged_userns(run=missing)
+    assert "unprivileged user namespaces are restricted" in str(skipped_missing.value)
+    assert "lane-isolation" in str(skipped_missing.value)
+
+    for denied_stderr in (
+        "unshare: write failed /proc/self/uid_map: Operation not permitted\n",
+        "unshare: unshare failed: Permission denied\n",
+    ):
+        with pytest.raises(pytest.skip.Exception) as skipped_denied:
+            _require_unprivileged_userns(
+                run=lambda *a, **kw: types.SimpleNamespace(returncode=1, stdout="", stderr=denied_stderr),
+            )
+        msg = str(skipped_denied.value)
+        assert "unprivileged user namespaces are restricted" in msg
+        assert "Dagger lane" in msg and "lane-isolation" in msg
+
+    # Granted probe returns normally so the real assertions execute.
+    probe_calls = []
+
+    def granted(cmd, **kwargs):
+        probe_calls.append(cmd)
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    _require_unprivileged_userns(run=granted)
+    assert probe_calls == [["unshare", "-U", "--map-current-user", "--", "true"]]
+
+    # Any unrelated probe error must fail, never skip.
+    for rc, err in ((1, "unshare: unrecognized option\n"), (2, "")):
+        with pytest.raises(pytest.fail.Exception):
+            _require_unprivileged_userns(
+                run=lambda *a, **kw: types.SimpleNamespace(returncode=rc, stdout="", stderr=err),
+            )
+
+
 @pytest.mark.skipif(not Path("/usr/bin/bwrap").is_file(), reason="the evidence sandbox's backend is not installed here")
 def test_the_evidence_sandbox_opens_with_an_empty_bounding_set_here(toolchain):
     """Owner decision of 2026-12-25: an empty bounding set must not stop the evidence sandbox
     from opening, because the kernel resets CapBnd inside the new user namespace."""
+    _require_unprivileged_userns()
     script = toolchain.LANE_GATE + "\n" + toolchain.SANDBOX_GATE
     done = subprocess.run(
         [
