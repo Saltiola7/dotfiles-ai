@@ -5,8 +5,9 @@ required before the cutover slice launches. Scope: the workstation executor that
 runs the repository's Dagger module. The control that verifies this plan is the
 `lane-isolation` check, specified
 [here](../../specs/continuous_validation/features/dagger-ci-lane-isolation.md).
-Each section names its evidence. An item marked *pending* is completed by the
-`ci-lane-isolation` slice and must not be read as verified until it is.
+Each section names its evidence. All `ci-lane-isolation` controls are verified
+on the managed executor at commit `9e332517`; residual risks and explicit
+exceptions for the owner protection review are listed in sections 6 and 7.
 
 ## 1. Privilege each step needs
 
@@ -16,7 +17,7 @@ Each section names its evidence. An item marked *pending* is completed by the
 | Admit one run and start the engine | `ci-executor` | An unprivileged account; rootless Podman | No step of the executor runs as root | Same |
 | Build the toolchain image | The engine, as `ci-executor` | None beyond the account | The image is pinned by digest in the lockfile | [Parity contract](../../specs/continuous_validation/features/dagger-ci-cutover.md) |
 | Prepare, sweep and run a privileged check's exec | Container root | The full capability set inside the container's user namespace | The evidence sandbox needs a user namespace | Escalation records in the Parity contract |
-| Run the tests | `runner` | None: no capability in any set, no sudo, a locked account | The tests run as an ordinary user | Module, proof-script and empty-bounding-set sandbox tests verified (`tests/test_dagger_ci_module.py`); *pending:* live `lane-isolation` run on the managed executor |
+| Run the tests | `runner` | None: no capability in any set, no sudo, a locked account | The tests run as an ordinary user | Managed executor runs `2026122505` (`lane-isolation`, digest `73e53505cdeb62306d7d3450d59d71c2b3fbe2e78bc6653eef5ba9e096d02f38`) and `2026122506` (`full`, 10/10 lanes passed lane and sandbox gates under empty `CapBnd`, 11,228 passed, 94 skipped, 0 failed) at `9e332517`, plus `tests/test_dagger_ci_module.py` |
 | Hosted fallback and the advisory nightly | GitHub-hosted runners | The runner's own account | Forks, other actors and an unavailable workstation | `test.yml`, `dagger-x86-nightly.yml` |
 
 ## 2. Who may run each
@@ -33,12 +34,28 @@ Each section names its evidence. An item marked *pending* is completed by the
 
 The verifier refuses any policy whose executor, publisher and coordinator share
 an identity. None of those identities, and no credential, exists inside a check's
-container. What the container's root and its lane user can reach is recorded fact
-by fact:
+container. What the container's root and its lane user can reach is verified on
+the managed executor (engine `0.21.10`, `linux/arm64`, commit `9e332517`,
+2026-12-25):
 
-- *Pending:* the first `workstation`-profile record from the managed executor.
-- Until the record exists, the boundary is established only by the module's
-  tests and by the lane gate lines in earlier qualification logs.
+- **Standalone proof (run `2026122505`, `lane-isolation`, `workstation` profile,
+  13.1 s):** executor status `completed`, exit `0`, all 13 facts `ok: true`,
+  canonical proof exported and its SHA-256 digest verified by the coordinator
+  (`73e53505cdeb62306d7d3450d59d71c2b3fbe2e78bc6653eef5ba9e096d02f38`).
+- **Full suite (run `2026122506`, `full`, 1016.8 s):** executor status
+  `completed`, exit `0`; `lane-isolation` passed inside `full` with all 13
+  facts `ok: true` (digest
+  `6c1c86b3ad27a6f1627fe38270212f5fd079f87e22b2cf9db79e90394ff4ffab`); the lane
+  gate passed and the evidence sandbox opened across all ten lanes (eight
+  shards, `contracts`, `lane-isolation`) with an empty bounding set; the
+  dependency audit reported no duplicate pins; the eight shards plus `contracts`
+  totalling 11,228 passed, 94 skipped, 0 failed.
+- **What remains a residual risk (not closed by the isolation proof):** the
+  shared host kernel, outbound network from the lane, publisher and coordinator
+  identities and the publisher's credential not yet provisioned, the proof
+  still reaching the publisher and verifiers as a supplied value until the
+  follow-on slice, and the staged lane's named history-dependent skip (section
+  6).
 
 ## 4. Resource limits
 
@@ -75,7 +92,10 @@ storage for a full run.
 
 ### Live-run observations
 
-- **2026-12-25 (runs `2026122501` and `2026122502`, head `2e950fa7`):** the first live managed-executor run of `lane-isolation` failed closed on `mounts_are_the_staged_set` because the Dagger/BuildKit engine bind-mounts its own init binary read-only at `/.init` in every exec (`total=21 staged=4 unexpected=1 targets=/.init`); `full` failed fast in 22 s with sibling cancellation as designed. `/.init` (read-only) is now admitted as its own named engine-init mount class, and every `lane-isolation` run prints one bounded line per fact to stdout for single-run diagnosis. The first full passing `workstation`-profile record remains *pending* the next live run.
+- **2026-12-25 (runs `2026122501` and `2026122502`, head `2e950fa7`):** the first live managed-executor run of `lane-isolation` failed closed on `mounts_are_the_staged_set` because the Dagger/BuildKit engine bind-mounts its own init binary read-only at `/.init` in every exec (`total=21 staged=4 unexpected=1 targets=/.init`); `full` failed fast in 22 s with sibling cancellation as designed. `/.init` (read-only) was admitted as its own named `engine_init` mount class, and every `lane-isolation` run emits one bounded line per fact to stdout for single-run diagnosis (`43f162b0`).
+- **2026-12-25 (run `2026122504`, head `43f162b0`):** `full` exposed a non-hermetic test fixture in `tests/test_dagger_ci_module.py` (`rpm_mode="absent"` fell through to UBI's `/usr/bin/rpm`), fixed with deterministic exit-127 stubs in `9e332517`.
+- **2026-12-25 (runs `2026122505` and `2026122506`, head `9e332517`):** both `lane-isolation` (13.1 s, all 13 facts ok, coordinator-verified digest `73e53505cdeb62306d7d3450d59d71c2b3fbe2e78bc6653eef5ba9e096d02f38`) and `full` (1016.8 s, `lane-isolation` digest `6c1c86b3ad27a6f1627fe38270212f5fd079f87e22b2cf9db79e90394ff4ffab`, 10/10 lanes passed lane and sandbox gates under empty `CapBnd`, dependency audit clean, 11,228 passed, 94 skipped, 0 failed) passed on the managed executor (`0.21.10`, `linux/arm64`). Slice memory peaked at 3.41 GiB during `full` (1.81 GiB during `lane-isolation`), managed CI home was 8.69 GiB after, and runtime tmpfs free space stayed identical before and after in both runs (1,641,725,952 bytes).
+- **Interactive headroom observation (for the owner):** host available memory fell to about 0.52 GiB at its minimum during `full` (run `2026122506`, over 509 samples; 2.68 GiB minimum during run `2026122505`) even while the executor slice stayed well inside its configured `MemoryHigh` (7 GiB) and `MemoryMax` (9 GiB) limits. On this class of host, concurrent interactive workloads share remaining host RAM during a full 8-shard run.
 
 ## 7. Explicit exceptions
 
