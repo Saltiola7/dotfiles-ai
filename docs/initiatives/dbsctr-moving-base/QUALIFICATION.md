@@ -1,12 +1,18 @@
 # Prove launch recovery and coordinated delivery
 
-**Discovery acceptance contract · `dotfiles_ai_distribution` owns paired
+**Captured acceptance contract · `dotfiles_ai_distribution` owns paired
 qualification.** Follow the existing [Product Intent](../../specs/dotfiles_ai_distribution/PRODUCT.md),
 [Linux rollout](../native-slice-builders/WORKER-EXECUTION.md#rollout-and-acceptance)
 and [integration rollout](../../specs/dotfiles_ai_distribution/features/integration-coordinator-rollout.md).
 Use the existing test, policy, installer, credential and deployment owners.
 No installation, live worker run, remote enrollment or protected write is
-authorized by this plan.
+authorized by this plan. Status: `linux-rollout-source` must deliver first;
+L1–L4 run on Omarchy only; L5–L8 are gated on restored RHEL IAP SSH
+authentication (currently offline, exit 255). A2 `review-proof` is deferred
+with `review_unavailable`; A3 `target-turn` is ready and A4 `managed-run`
+qualifies sequential supervised and terminal-consented multi-worker
+`BEGIN`/`discovery-approval`/`draft-worker-batch` modes before A5
+`swarm-view` and this qualification.
 
 ## Controlled acceptance before rollout
 
@@ -19,6 +25,9 @@ following are acceptance conditions, not measurements.
 |---|---|
 | Three ordinary launches reviewed at A; target becomes B then C | One verified review. Each clean eligible checkout advances directly to C at most once in its attempt. Exact current proofs, one cycle per member, zero terminal confirmations and zero publication or CI calls at launch. |
 | A further move during final check; repeated notifications and two resumptions | One waiting reason per affected group, no busy retry, no extra approval. A later authorized turn uses the newest eligible tip. Lost replies and crashes at every mutation boundary recover the existing effects or hold. |
+| A3 ordinary merge and #524 completion proof | Prove `merge_method: "merge"` with ordered `[base, head]` parents, provider base-race refusal, `tree(merge_commit) == tree(tested_pr)`, single required `test (3.14)` app `15368` and configured main push checks. Accept no redundant post-merge full-suite rerun; hold unknown or mismatched tree/base. Reject a rebase-only or stale-shaped submission. |
+| A4 sequential and terminal-consented batch modes | Qualify supervised sequential execution and terminal-consented multi-worker `BEGIN`, `discovery-approval` and `draft-worker-batch` with disjoint claims, recovery and one terminal result per dispatch. Exercise missing coordinator `exit 3`; do not require deferred A2 review proof. |
+| Linux rollout source prerequisite | Deliver `linux-rollout-source` on Omarchy before L2–L8: explicit `--project` selection, scoped RHEL updater and preview-safe state-database guard. Rehearse from one fresh pin; preserve D8 and leave `executable_dbsctrctl` outside this slice. |
 | Fifty named requests, distinct checkouts and simultaneous contenders for the same members | Exercise concurrency with a controlled barrier. Keep all fifty in the denominator. Each member is registered once or has an explicit pending/held reason; duplicates cannot consume it twice. Once stable, all eligible members finish. Include a separate overlapping-write case, a dependency, a full queue and an oversized review. |
 | Fifty waiting PRs on one target, repeated advances, another target still active | No branch writes by waiters and no refresh fan-out. One final owner per target. One guarded update at most for a selected revision/base. Coalesce equivalent demand, preserve in-progress runs and let the other target advance independently. |
 | One check unaffected, another input changed, one missing receipt | Preserve the first execution under qualified policy, rerun the others and affected dependants. Reject stale current-candidate decisions even with a green status. Verify required native checks and fresh review. |
@@ -58,17 +67,20 @@ behavioral cases to the existing owners:
 
 | Stage → next owner | Evidence required before proceeding |
 |---|---|
-| Reviewed source → distribution | Reconcile with `linux-worker-rollout`, the current Auto pilot and local Git owners. Require delivered source, accepted interfaces, exact review-proof capability and current rollout pins. Reuse compatible evidence; do not create another updater. |
-| One pinned generation → Omarchy and RHEL | With separate rollout approval, preview both managed targets, preserve local edits, preimages and worktrees. Verify installed bytes, activated policy, served model routes, permissions and session readback separately on each host. Never force an apply or restart an active service. A pending restart is inactive. |
-| Inert native proof → authorized pilot | Prove real operator attribution, grant isolation, revocation and rejection of programmatic approval. Test explicit false settings, missing enrollment and mixed versions. A missing reader is partial coverage. Runtime, credential, provider and target approvals are independent. |
+| Reviewed source → distribution | Reconcile with `linux-worker-rollout`, the current Auto pilot and local Git owners. Require `linux-rollout-source` delivered on Omarchy with explicit project selection, scoped RHEL updater and preview-safe state database, plus accepted interfaces, current rollout pins and #524 tested-tree/race-proof policy. Reuse compatible evidence; do not create another updater or restore retired partition checks. |
+| One pinned generation → Omarchy first, then RHEL | With separate rollout approval, preview both managed targets, preserve local edits, preimages and worktrees. Apply and verify Omarchy first (L1–L4); hold L5–L8 until RHEL IAP SSH authentication is restored. Verify installed bytes, activated policy, served model routes, permissions and session readback separately on each host. Never force an apply or restart an active service. A pending restart is inactive. |
+| Inert native proof → authorized pilot | Prove real operator attribution only if a qualified issuer exists; A2 is deferred with `review_unavailable` and existing exact approval routes continue. Test explicit false settings, missing enrollment and mixed versions. A missing reader is partial coverage. Runtime, credential, provider and target approvals are independent. |
 | Qualified pilot → bounded overlap | Use an expressly authorized non-production target. Observe two genuinely working, disjoint native writers, then controller restart with chat closed and a dependent launching exactly once on the verified predecessor. Exercise independent sessions, two hosts, offline recovery and the shared target fence. Keep serial operation until proof exists. |
 | Demonstrated capacity → further concurrency | Increase only within a reviewed resource budget. Retain the lower proven limit for each host and target. Claim fifty live workers only after observing fifty useful simultaneous assignments, exclusive ownership, recovery and accounted outcomes under an explicitly approved test. |
 | Verified delivery → maintenance | Read back native inclusion and permissions. Retain private counters for decisions, coalesced events, waits, fast-forwards, executed/reused checks, repair spend, wakes and uncertain outcomes by generation. Requalify on authority, service, protocol, policy or producer change. |
 
-**Text Equivalent.** Promote the same compatible source through both managed
-hosts. Qualify native decisions and a real protected pilot separately. Prove
-small overlap and restart before scaling. A partial installation, failed
-guard or incompatible reader stops affected launches and shared writes.
+**Text Equivalent.** Promote one compatible source through `linux-rollout-source`
+and the rollout first on Omarchy (L1–L4), and only after restored RHEL IAP
+authentication on RHEL (L5–L8). Qualify native decisions when an issuer exists
+and a real protected pilot separately; A2 is deferred and existing exact
+approval routes remain. Prove small overlap and restart before scaling. A
+partial installation, failed guard or incompatible reader stops affected
+launches and shared writes.
 
 On rollback, stop admission, preserve reservations, settle uncertain effects
 and restore only verified preimages through the existing owner. Older readers
@@ -83,4 +95,5 @@ Boundary, interaction, state, data/trust and dependency/deployment are
 no separate rollout record**. Quantitative is **not_applicable: fixture sizes
 are test inputs; no observed performance or capacity comparison**. Distribution
 maintains these tables and Text Equivalents with Lifecycle and OpenCode when
-the target set, acceptance boundary or recovery procedure changes.
+the target set, acceptance boundary, source prerequisite or recovery
+procedure changes.

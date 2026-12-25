@@ -75,6 +75,14 @@ Discovery approval or subscription never supplies either.
   expected-head CAS. Local markers are never consulted. The claim transitions
   are the shared coordinator API for an external freeze/batch owner; this
   tree contains no production freeze caller (separate slice).
+- **Tested-tree/race-proof accounting.** After #524 (`1ffc0a81`) the single
+  required protected check is `test (3.14)` from app `15368`; the four legacy
+  partition contexts and `push: [main]` test workflow are retired. The
+  target-turn merge adapter submits `merge_method: "merge"` with ordered
+  `[base, head]` parents and requires provider refusal of concurrent base
+  movement. Completion verifies `tree(merge_commit) == tree(tested_pr)` and the
+  configured main push checks; it does not require a redundant post-merge
+  full-suite rerun. Those checks and protections are unchanged by this slice.
 - **Exact-candidate CI decision.** `ExactCandidateExpectation` is built from
   the protected ticket, candidate and qualification (or a local claim identity)
   plus the trusted executor, producer and ref. `ExactCandidateDecision` carries
@@ -181,7 +189,9 @@ merges under the native guard and reports inclusion; the merge route keeps its
 open-draft refusal. The typed exact-candidate CI decision consumer matches the
 fresh expectation and refuses stale, reused, reference, foreign-executor or
 unreadable input; durable execution-owner storage and the producer adapter are
-outside this slice. Owner: DBSCTR Lifecycle coordinator maintainer. Change
-trigger: a change in reservation exclusion, the refresh operation right, the
-refresh-only finish rules, the CI consumer boundary or the linked integration
-contracts.
+outside this slice. Post-#524, the required check is `test (3.14)` app `15368`
+and completion uses tested-tree equality plus provider base-race refusal with
+configured main push checks, not a redundant full-suite rerun. Owner: DBSCTR
+Lifecycle coordinator maintainer. Change trigger: a change in reservation
+exclusion, the refresh operation right, the refresh-only finish rules, the CI
+consumer boundary or the linked integration contracts.

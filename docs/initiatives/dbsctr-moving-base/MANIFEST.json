@@ -30,49 +30,51 @@
     {"id":"INT-018","kind":"idea","text":"Permit a qualified synthetic hint only as optional, non-authoritative data. Keep the native queued assignment and readback protocol for work.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-moving-base/OPENCODE.md"]},
     {"id":"INT-019","kind":"requirement","text":"Exercise three-way launch drift, fifty-way controlled contention, overlapping claims, repeated base movement, missing evidence, failure isolation, revocation and lost responses.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-moving-base/QUALIFICATION.md"]},
     {"id":"INT-020","kind":"risk","text":"Source, installed files, selectable agents and live overlap are different claims. Verify the paired Linux generation and real bounded overlap before increasing capacity; never infer fifty live workers from a fixture.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-moving-base/QUALIFICATION.md"]},
-    {"id":"INT-021","kind":"constraint","text":"Separate source delivery from approved rollout, enrollment and live qualification. Preserve evidence, active work and revocation through partial rollout or rollback.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-moving-base/QUALIFICATION.md"]}
+    {"id":"INT-021","kind":"constraint","text":"Separate source delivery from approved rollout, enrollment and live qualification. Preserve evidence, active work and revocation through partial rollout or rollback.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-moving-base/QUALIFICATION.md"]},
+    {"id":"INT-022","kind":"decision","text":"Deliver ordinary-launch at #511; defer review-proof with review_unavailable; target-turn absorbs missing ordinary merge-commit, base-race, cross-clone turn/freeze exclusion, single-repair reservation and #524 tested-tree/race-proof accounting; only target-turn precedes managed-run.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-moving-base/COORDINATION.md","docs/initiatives/dbsctr-moving-base/OPENCODE.md","docs/specs/dbsctr_v3_lifecycle/features/integration-coordinator.md","docs/specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md","docs/specs/dbsctr_v3_lifecycle/features/protected-ci.md"]},
+    {"id":"INT-023","kind":"decision","text":"Qualify managed-run sequentially and for terminal-consented multi-worker BEGIN, discovery-approval and draft-worker-batch with disjoint claims, recovery and coordinator_missing exit 3; keep read-only swarm-view before linux-qualification; run L1-L4 on Omarchy and hold L5-L8 until RHEL IAP auth is restored.","disposition":"ready","artifacts":["docs/initiatives/dbsctr-moving-base/QUALIFICATION.md","docs/initiatives/native-slice-builders/WORKER-EXECUTION.md","docs/initiatives/native-slice-builders/LINUX-WORKER-ROLLOUT.md","docs/specs/dbsctr_v3_lifecycle/features/worker-continuation.md","docs/specs/dotfiles_ai_distribution/features/integration-coordinator-rollout.md"]}
   ],
   "slices": [
     {
-      "id": "review-proof", "context": "opencode_control_plane", "state": "ready", "execution_owner": "build",
-      "requirements": ["INT-001","INT-002","INT-003","INT-004","INT-014","INT-016","INT-021"],
+      "id": "review-proof", "context": "opencode_control_plane", "state": "deferred", "execution_owner": "build",
+      "requirements": ["INT-001","INT-002","INT-003","INT-004","INT-014","INT-016","INT-021","INT-022"],
       "depends_on": [],
-      "artifacts": ["docs/initiatives/dbsctr-moving-base/OPENCODE.md","docs/initiatives/dbsctr-moving-base/OPENCODE.plan.json","docs/specs/opencode_control_plane/PROFILE.md","docs/specs/opencode_control_plane/features/worker-permission.md"],
+      "artifacts": ["docs/initiatives/dbsctr-moving-base/OPENCODE.md","docs/initiatives/dbsctr-moving-base/OPENCODE.plan.json","docs/specs/opencode_control_plane/PROFILE.md","docs/specs/opencode_control_plane/features/worker-permission.md","docs/specs/opencode_control_plane/features/review-proof.md"],
       "release_group": "reviewed-launch"
     },
     {
-      "id": "ordinary-launch", "context": "dbsctr_v3_lifecycle", "state": "ready", "execution_owner": "build",
+      "id": "ordinary-launch", "context": "dbsctr_v3_lifecycle", "state": "delivered", "execution_owner": "build",
       "requirements": ["INT-001","INT-002","INT-003","INT-004","INT-005","INT-006","INT-007","INT-008","INT-009","INT-011","INT-019","INT-021"],
       "depends_on": [],
       "artifacts": ["docs/initiatives/dbsctr-moving-base/LAUNCH.md","docs/initiatives/dbsctr-moving-base/LIFECYCLE.plan.json","docs/specs/dbsctr_v3_lifecycle/PROFILE.md","docs/initiatives/dbsctr-auto-forge-parity/DISCOVERY-APPROVAL-REUSE.md","docs/specs/dbsctr_v3_lifecycle/features/worktrunk-native-workspaces.md"],
       "release_group": "reviewed-launch"
     },
     {
-      "id": "target-turn", "context": "dbsctr_v3_lifecycle", "state": "discovering", "execution_owner": "build",
-      "requirements": ["INT-001","INT-007","INT-009","INT-011","INT-012","INT-013","INT-014","INT-019"],
+      "id": "target-turn", "context": "dbsctr_v3_lifecycle", "state": "ready", "execution_owner": "build",
+      "requirements": ["INT-001","INT-007","INT-009","INT-011","INT-012","INT-013","INT-014","INT-019","INT-022"],
       "depends_on": ["ordinary-launch"],
-      "artifacts": ["docs/initiatives/dbsctr-moving-base/COORDINATION.md","docs/initiatives/dbsctr-moving-base/LIFECYCLE.plan.json","docs/specs/dbsctr_v3_lifecycle/PROFILE.md","docs/specs/dbsctr_v3_lifecycle/features/integration-coordinator.md","docs/specs/dbsctr_v3_lifecycle/features/protected-ci.md","docs/initiatives/native-slice-builders/SESSION-COORDINATION.md"],
+      "artifacts": ["docs/initiatives/dbsctr-moving-base/COORDINATION.md","docs/initiatives/dbsctr-moving-base/LIFECYCLE.plan.json","docs/specs/dbsctr_v3_lifecycle/PROFILE.md","docs/specs/dbsctr_v3_lifecycle/features/integration-coordinator.md","docs/specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md","docs/specs/dbsctr_v3_lifecycle/features/protected-ci.md","docs/specs/dotfiles_ai_distribution/features/py314-only-fast-ci.md","docs/initiatives/native-slice-builders/SESSION-COORDINATION.md"],
       "release_group": "coordinated-delivery"
     },
     {
-      "id": "managed-run", "context": "dbsctr_v3_lifecycle", "state": "discovering", "execution_owner": "build",
-      "requirements": ["INT-002","INT-003","INT-004","INT-005","INT-006","INT-007","INT-008","INT-009","INT-010","INT-011","INT-012","INT-013","INT-015","INT-016","INT-019","INT-020"],
-      "depends_on": ["review-proof","target-turn"],
-      "artifacts": ["docs/initiatives/dbsctr-moving-base/COORDINATION.md","docs/initiatives/dbsctr-moving-base/LIFECYCLE.plan.json","docs/specs/dbsctr_v3_lifecycle/PROFILE.md","docs/initiatives/dbsctr-auto-forge-parity/INITIATIVE-AUTO.md","docs/specs/dbsctr_v3_lifecycle/features/worker-continuation.md"],
+      "id": "managed-run", "context": "dbsctr_v3_lifecycle", "state": "captured", "execution_owner": "build",
+      "requirements": ["INT-002","INT-003","INT-004","INT-005","INT-006","INT-007","INT-008","INT-009","INT-010","INT-011","INT-012","INT-013","INT-015","INT-016","INT-019","INT-020","INT-023"],
+      "depends_on": ["target-turn"],
+      "artifacts": ["docs/initiatives/dbsctr-moving-base/COORDINATION.md","docs/initiatives/dbsctr-moving-base/LIFECYCLE.plan.json","docs/specs/dbsctr_v3_lifecycle/PROFILE.md","docs/initiatives/dbsctr-auto-forge-parity/INITIATIVE-AUTO.md","docs/initiatives/dbsctr-auto-forge-parity/DISCOVERY-APPROVAL-REUSE.md","docs/specs/dbsctr_v3_lifecycle/features/worker-continuation.md","docs/specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md","docs/initiatives/native-slice-builders/DRAFT-WORKER-BATCH.md","docs/initiatives/native-slice-builders/COMPLETION-DAG.md"],
       "release_group": "coordinated-delivery"
     },
     {
-      "id": "swarm-view", "context": "opencode_control_plane", "state": "discovering", "execution_owner": "build",
-      "requirements": ["INT-003","INT-009","INT-014","INT-015","INT-016","INT-017","INT-018","INT-019"],
+      "id": "swarm-view", "context": "opencode_control_plane", "state": "captured", "execution_owner": "build",
+      "requirements": ["INT-003","INT-009","INT-014","INT-015","INT-016","INT-017","INT-018","INT-019","INT-022","INT-023"],
       "depends_on": ["managed-run"],
-      "artifacts": ["docs/initiatives/dbsctr-moving-base/OPENCODE.md","docs/initiatives/dbsctr-moving-base/OPENCODE.plan.json","docs/specs/opencode_control_plane/PROFILE.md","docs/specs/opencode_control_plane/features/swarm-primary.md","docs/specs/dbsctr_v3_lifecycle/features/session-relay.md"],
+      "artifacts": ["docs/initiatives/dbsctr-moving-base/OPENCODE.md","docs/initiatives/dbsctr-moving-base/OPENCODE.plan.json","docs/specs/opencode_control_plane/PROFILE.md","docs/specs/opencode_control_plane/features/swarm-primary.md","docs/specs/dbsctr_v3_lifecycle/features/session-relay.md","docs/initiatives/native-slice-builders/SESSION-COORDINATION.md"],
       "release_group": "coordinated-delivery"
     },
     {
-      "id": "linux-qualification", "context": "dotfiles_ai_distribution", "state": "discovering", "execution_owner": "build",
-      "requirements": ["INT-001","INT-003","INT-004","INT-009","INT-010","INT-011","INT-012","INT-013","INT-015","INT-016","INT-017","INT-019","INT-020","INT-021"],
+      "id": "linux-qualification", "context": "dotfiles_ai_distribution", "state": "captured", "execution_owner": "build",
+      "requirements": ["INT-001","INT-003","INT-004","INT-009","INT-010","INT-011","INT-012","INT-013","INT-015","INT-016","INT-017","INT-019","INT-020","INT-021","INT-023"],
       "depends_on": ["swarm-view"],
-      "artifacts": ["docs/initiatives/dbsctr-moving-base/QUALIFICATION.md","docs/initiatives/dbsctr-moving-base/QUALIFICATION.plan.json","docs/specs/dotfiles_ai_distribution/PROFILE.md","docs/specs/dotfiles_ai_distribution/PRODUCT.md","docs/initiatives/native-slice-builders/WORKER-EXECUTION.md","docs/specs/dotfiles_ai_distribution/features/integration-coordinator-rollout.md"],
+      "artifacts": ["docs/initiatives/dbsctr-moving-base/QUALIFICATION.md","docs/initiatives/dbsctr-moving-base/QUALIFICATION.plan.json","docs/specs/dotfiles_ai_distribution/PROFILE.md","docs/specs/dotfiles_ai_distribution/PRODUCT.md","docs/initiatives/native-slice-builders/WORKER-EXECUTION.md","docs/initiatives/native-slice-builders/LINUX-WORKER-ROLLOUT.md","docs/initiatives/native-slice-builders/LINUX-ROLLOUT-SOURCE.md","docs/specs/dotfiles_ai_distribution/features/integration-coordinator-rollout.md"],
       "release_group": "paired-proof"
     }
   ],

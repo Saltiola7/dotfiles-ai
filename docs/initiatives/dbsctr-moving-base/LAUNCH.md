@@ -1,7 +1,10 @@
 # One review, fresh ordinary launches
 
-**Proposed contract · `dbsctr_v3_lifecycle` · `ordinary-launch`.** Remove the
-race between reviewing a selected Initiative and starting its named cycles.
+**Delivered contract · `dbsctr_v3_lifecycle` · `ordinary-launch`.** Delivered
+in PR #511 at `9c0c08c4`; its missing merge, exclusion, repair and accounting
+controls are assigned to [`target-turn`](COORDINATION.md). This contract
+removes the race between reviewing a selected Initiative and starting its
+named cycles.
 The operator approves the work and the allowed forward movement. Begin still
 proves the exact base, checkout and import it actually uses. No test suite,
 PR update or publication is a side effect of this preparation.

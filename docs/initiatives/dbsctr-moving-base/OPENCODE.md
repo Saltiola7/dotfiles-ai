@@ -1,10 +1,15 @@
 # One verified chat review and one shared status view
 
-**Proposed contract · `opencode_control_plane` · `review-proof` and
-`swarm-view`.** The operator makes decisions in the originating conversation.
-Build prepares the proposal. Only the qualified native owner can attest the
-decision. Swarm explains progress and outstanding decisions without owning a
-writer, approval store or queue.
+**Deferred decision proof and captured view · `opencode_control_plane` ·
+`review-proof` and `swarm-view`.** `review-proof` is deferred with
+`review_unavailable`: the supported native runtime has no qualified
+operator-only issuer, so it does not block `target-turn`, `managed-run` or
+`swarm-view`. Existing exact approval procedures remain available. The
+operator makes decisions in the originating conversation. Build prepares the
+proposal. Only a separately qualified native owner can attest the decision.
+Swarm explains progress and outstanding decisions without owning a writer,
+approval store or queue; `swarm-view` is captured after `managed-run` and
+before L3/`linux-qualification`.
 
 ## Prove the decision boundary first
 
@@ -45,7 +50,10 @@ are indistinguishable, report `review_unavailable` and reopen the issuer
 design. A passing fixture or negative capability report is not successful
 live qualification. Introducing another identity provider, listener or
 approval service is a new decision. The current exact consent paths remain
-available on their existing terms.
+available on their existing terms. Because A2 is deferred, `managed-run`
+depends only on `target-turn` and qualifies sequential supervised execution
+plus terminal-consented multi-worker `BEGIN`, `discovery-approval` and
+`draft-worker-batch` routes; no native review proof or issuer is assumed.
 
 ## Coordinate without broadcasts
 
@@ -78,6 +86,8 @@ unobserved from zero, stopped from delivered, and a draft from inclusion.
 Retain the [attention budget](../native-slice-builders/HANDOFF-RELAY.md#context-and-attention-budget),
 pagination and private data boundaries. A view cannot dispatch, register,
 release a claim, mutate a ref or turn a status read into a controller tick.
+Keep it before L3 and `linux-qualification` so no rollout step depends on an
+unproven view.
 
 Preserve the native permission prompt for actual dispatch. One verified
 Discovery review is not a saved shell allow. `yolo` may use eligible native
@@ -103,4 +113,6 @@ table**. State is **required: delivery behavior table**. Dependency/deployment
 is **not_applicable: the paired proof is specified in [qualification](QUALIFICATION.md)**.
 Quantitative is **not_applicable: no performance comparison**. The OpenCode
 owner updates both tables and their Text Equivalents here when the protocol,
-permission boundary or delivery budget changes.
+permission boundary or delivery budget changes. A2 remains deferred with
+`review_unavailable`; A5 remains a read-only view before L3 and
+`linux-qualification`.

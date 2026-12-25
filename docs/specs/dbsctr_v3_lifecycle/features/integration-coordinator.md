@@ -438,7 +438,7 @@ requires mutual exclusion at freeze **and** each writer's existing reservation
 boundary, including hosted refresh, or proven disjoint ref domains. Missing
 visibility blocks overlap. Real local candidates require a qualified producer
 for the actual local object. A fixture double or hosted green on another base
-does not qualify it. Local merges prove neither hosted rebase correspondence
+does not qualify it. Local merges prove neither hosted native delivery correspondence
 nor protected inclusion.
 
 Keep automatic live landing off. The [GitHub pilot](../../../initiatives/dbsctr-auto-forge-parity/README.md#personal-github-pilot)
@@ -470,8 +470,15 @@ Unknown/missing/skipped/neutral/canceled/failed required evidence never passes.
 A missing category after a security-configuration change remains uncovered.
 
 Normal and admin modes use the same engine and every qualification guard.
-The selected v1 strategy is rebase-and-merge, preserving each original phase
-commit through verified correspondence; squash is outside this capability.
+The selected `target-turn` strategy is an ordinary merge commit
+(`merge_method: "merge"`) with ordered parents `[base, head]`; the provider
+must refuse a concurrent base movement at submission, and completion
+accounting verifies the exact tested tree equals the merged tree
+(`tree(merge_commit) == tree(tested_pr)`) plus the configured main push checks.
+After PR #524 (`1ffc0a81`) the single required PR check is `test (3.14)` from
+app `15368`; the four legacy partition contexts and `push: [main]` test
+workflow are retired and no redundant post-merge full-suite rerun is required
+for the same tested tree. Rebase-and-squash is outside this capability.
 Historical merge-commit routes/readers retain their existing authority.
 Admin mode requires exact-repository policy and the enrolled human's existing
 review exception, as permitted by current native protections. It is not a CI,
@@ -530,7 +537,7 @@ before enabling either repository. No existing shadow enrollment enables this.
 | Changed CodeQL requirements | Missing current category blocks despite earlier green checks |
 | Wrong App/attempt/policy or forged descriptor | No admission/pass; native and lifecycle authority remain distinct |
 | Failed ticket / unavailable task | Original failure and repair ownership retained; unrelated tickets continue |
-| Base-sync/empty wrappers and rebase | All original phase attribution verified; wrappers accounted separately without forged gate/state changes |
+| Base-sync/empty wrappers and ordinary merge | All original phase attribution verified; wrappers accounted separately without forged gate/state changes |
 | Credential absent / operator resume | Same slot/core and fresh guards; degraded offline capability explicit |
 | Merge timeout / lost response | Read-only outcome reconciliation precedes retry; no guessed duplicate merge |
 | Ledger limits / corrupt state | Bounded refusal preserving accepted work; no history deletion or zero initialization |
@@ -560,11 +567,16 @@ required. V1 does not promise throughput gains before comparable measurements.
 **Text Equivalent:** A trusted client durably requests integration. The shared
 core admits eligible work, assigns one repository/default-branch candidate slot,
 and observes existing native CI. Fresh policy, producer, candidate and native
-base guards permit one reserved merge request. Verified outcomes release the slot;
-uncertainty retains custody, and original tasks retain repairs and local receipt
-reconciliation. Owner: lifecycle maintainer with distribution/CI/control-plane
-owners at their existing boundaries. Update the tables and this text together
-when authority, persistence, state transitions, runtime or evidence changes.
+base guards permit one reserved ordinary merge request with ordered parents
+`[base, head]`. A concurrent base move is refused by the provider; completion
+accounting checks `tree(merge_commit) == tree(tested_pr)` and the single
+required `test (3.14)` app `15368` plus configured main push checks after #524,
+without a redundant post-merge full-suite rerun. Verified outcomes release the
+slot; uncertainty retains custody, and original tasks retain repairs and local
+receipt reconciliation. Owner: lifecycle maintainer with
+distribution/CI/control-plane owners at their existing boundaries. Update the
+tables and this text together when authority, persistence, state transitions,
+runtime or evidence changes.
 
 ## Offline core source foundation
 

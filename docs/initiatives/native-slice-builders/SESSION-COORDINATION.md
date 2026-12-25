@@ -405,9 +405,9 @@ Linux rollout does not acquire their code, deployment or credential scope.
 
 | Owner | Required sequence and proof |
 | --- | --- |
-| [Moving base](../dbsctr-moving-base/README.md) | `ordinary-launch` delivered (#511 at `9c0c08c4`) → `target-turn` ready; `review-proof` deferred (`review_unavailable`) and not a prerequisite. Join `target-turn` with `managed-run` (#454) for sequential supervised and terminal-consented multi-worker `BEGIN`/`discovery-approval`/`draft-worker-batch` modes, disjoint claims, recovery and missing-coordinator exit 3. `swarm-view` and the separate moving-base Linux qualification follow `managed-run` before L3/L8. `linux-rollout-source` is a ready prerequisite source slice for the rollout and excludes `executable_dbsctrctl`. |
+| [Moving base](../dbsctr-moving-base/README.md) | `ordinary-launch` delivered (#511 at `9c0c08c4`) → `target-turn` ready; `review-proof` deferred (`review_unavailable`) and not a prerequisite. Join `target-turn` with `managed-run` (#454) for sequential supervised and terminal-consented multi-worker `BEGIN`/`discovery-approval`/`draft-worker-batch` modes, disjoint claims, recovery and missing-coordinator exit 3. `swarm-view` and the separate moving-base Linux qualification follow `managed-run` before L3/L8. `linux-rollout-source` is a delivered prerequisite source slice (#533 at `476e47e1`) for the rollout and excludes `executable_dbsctrctl`. |
 | Delivery Lifecycle (#452) | Verify local source delivery, then develop PR defaults, composition and evidence admission with exclusive ownership. Require all three before publication, Linux rollout of the wave feature and protected landing. Reconcile INT-067 and INT-072 with the individual and wave delivery contracts before adoption. S1 owns W1–W7 and C1–C3; W1 is active as `LOCAL-WAVE-SOURCE-001-R1`. |
-| Continuous Validation (#453) | Preserve V1's legacy `SCHEDULED-MATRIX-001` record/worktree untouched and non-blocking; PR #524 (`1ffc0a81`) supersedes the legacy matrix and satisfies V1 for V5. V2 parity → V3 publication → V4 status consumption → V5 cutover; S3 owns V1–V5. Prove executor handoff, actual aggregate/full coverage, single `test (3.14)` app `15368`, hosted AMD64, RHEL, systemd, audit, matched selection and telemetry. Keep existing enforcement during the pilot. |
+| Continuous Validation (#453) | Preserve V1's legacy `SCHEDULED-MATRIX-001` record/worktree untouched and non-blocking; PR #524 (`1ffc0a81`) supersedes the legacy matrix and satisfies V1 for V5. V2 parity delivered (merged in #534 at `c089cb2d`, included in S3 `d7b06718`) → V3 publication → V4 status consumption → V5 cutover; S3 owns V1–V5. Prove executor handoff, actual aggregate/full coverage, single `test (3.14)` app `15368`, hosted AMD64, RHEL, systemd, audit, matched selection and telemetry. Keep existing enforcement during the pilot. |
 | Consumer repositories | Keep platform, access, coverage and CI policy local. Independently qualify immutable per-test branch evidence and safe dispatch with isolated export and trusted bootstrap. Both precede workflow integration. Require a real execution and independent readback; a development plan or matching tree alone is insufficient. |
 | [GitHub qualification](../dbsctr-auto-forge-parity/README.md#personal-github-pilot) and [tracker](../engineering-ticket-reconciliation/README.md) | S2 owns G1–G3 and T5–T8. G1 `GITHUB-QUALIFICATION-SOURCE-002` is completed; preserve completed `GITHUB-QUALIFICATION-SOURCE-001`. Correct #506's benchmark fingerprint and reject blocked, deferred or rejected waiting prerequisites under separate authority. Prove inert paired installation, credential separation, enrollment, a genuine dependent pair, restart recovery, ordinary merge and rollback. Tracker INT-019 must consume verified delivery before Wave 5; Waves 6–8 follow in order. Keep Wave 9 deferred. |
 
@@ -471,23 +471,24 @@ or installation alone cannot establish cross-host coordination.
 
 | Owner | Checkpoints | Current state and boundary |
 | --- | --- | --- |
-| Coordinator | A2–A5, L1–L8 | Primary owns this coordination and the ready `target-turn` + `linux-rollout-source` slices. A2 deferred `review_unavailable`; A4 depends only on A3; A5 before L3/L8; `linux-rollout-source` before L2–L8; L1–L4 Omarchy, L5–L8 RHEL IAP gate. Under #525 (`183bc33c`), target-turn owns both `executable_dbsctrctl` and its split `dot_local/share/dotfiles-ai/dbsctrctl_core.py` boundary. |
+| Coordinator | A2–A5, L1–L8 | Primary owns this coordination and the ready `target-turn` slice; `linux-rollout-source` is delivered (#533 at `476e47e1`). A2 deferred `review_unavailable`; A4 depends only on A3; A5 before L3/L8; delivered `linux-rollout-source` before L2–L8; L1–L4 Omarchy, L5–L8 RHEL IAP gate. Under #525 (`183bc33c`), target-turn owns both `executable_dbsctrctl` and its split `dot_local/share/dotfiles-ai/dbsctrctl_core.py` boundary. |
 | S1 | W1–W7, C1–C3 | Owns wave/lifecycle and consumer dispatch; W1 active `LOCAL-WAVE-SOURCE-001-R1`; share `executable_dbsctrctl` and `dbsctrctl_core.py` only under sequential writer. |
 | S2 | G1–G3, T5–T8 | Owns GitHub qualification and tracker phases; G1 completed `GITHUB-QUALIFICATION-SOURCE-002`; preserve completed G1-001. |
-| S3 | V1–V5 | Owns Continuous Validation; preserve `SCHEDULED-MATRIX-001` untouched/non-blocking; #524 (`1ffc0a81`) satisfies V1 for V5 and sets single `test (3.14)` app `15368`. |
+| S3 | V1–V5 | Owns Continuous Validation; V2 parity delivered via S3 `d7b06718` (merged in #534 at `c089cb2d`); preserve `SCHEDULED-MATRIX-001` untouched/non-blocking; #524 (`1ffc0a81`) satisfies V1 for V5 and sets single `test (3.14)` app `15368`. |
 
 1. Tasks carry outcome, target, prerequisite evidence, writable paths, shared
-   resources, validation authority, intended output and owner. Ready together:
+   resources, validation authority, intended output and owner. Ready now:
    `target-turn` (Lifecycle writer on `executable_dbsctrctl`, its #525
    `183bc33c` split core `dot_local/share/dotfiles-ai/dbsctrctl_core.py`,
-   `integration_coordinator/{github.py,runtime.py,controller.py,operator.py}`,
-   coordinator tests, benchmark fixture and lifecycle specs) and
-   `linux-rollout-source` (Distribution/OpenCode writer on
+   `integration_coordinator/{github.py,runtime.py,controller.py,operator.py,client.py,lifecycle.py,gitproof.py}`
+   for ordinary merge-commit proof decoding and completion accounting,
+   coordinator tests, benchmark fixture and lifecycle specs). The delivered
+   `linux-rollout-source` (#533 at `476e47e1`; Distribution/OpenCode writer on
    `executable_swarm-home`, `executable_dotfiles-ai-update`,
    `private_dot_config/opencode/commands/swarm.md`, relay project-binding
    modules, helper/updater tests, `docs/RHEL_INSTALL.md`, `docs/UPDATES.md`
-   and distribution/OpenCode specs). They share no source path;
-   `linux-rollout-source` excludes `executable_dbsctrctl`,
+   and distribution/OpenCode specs) had no shared source path with
+   `target-turn` and excluded `executable_dbsctrctl`,
    `dot_local/share/dotfiles-ai/dbsctrctl_core.py` and coordinator
    merge/accounting files.
 2. Keep one writer for every overlapping path, generated output, fixture or

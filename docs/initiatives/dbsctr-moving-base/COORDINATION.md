@@ -1,9 +1,11 @@
 # Coordinate work across an advancing target
 
-**Proposed contract · `dbsctr_v3_lifecycle` · `target-turn` and `managed-run`.**
-Many sessions can prepare changes. Only one owner may change a given source,
-and one final candidate per protected target may be qualified for landing.
-No need to keep every checkout at the latest tip.
+**Ready contract · `dbsctr_v3_lifecycle` · `target-turn`; captured larger
+run for `managed-run`.** `target-turn` is ready after delivered
+`ordinary-launch`; `review-proof` is deferred with `review_unavailable` and is
+not a prerequisite. Many sessions can prepare changes. Only one owner may
+change a given source, and one final candidate per protected target may be
+qualified for landing. No need to keep every checkout at the latest tip.
 
 ## Who may move a ref?
 
@@ -29,6 +31,11 @@ same exclusion domain before allowing overlap. Require atomic exclusion in
 both orders or provably disjoint refs. Local locks cover one common Git
 directory only. Without shared visibility across clones or hosts, block the
 overlapping writes. No additional queue, global chat lock or per-host merger.
+The turn owns `integration_coordinator/github.py`'s ordinary merge adapter:
+submit `merge_method: "merge"` with ordered `[base, head]` parents and verify
+provider base-race refusal at submission. Reserve at most one attributable
+post-publication repair per delivery across retries. Do not depend on A2
+`review-proof`, which stays deferred with `review_unavailable`.
 
 At selection, read actual target and source. If already current, do nothing
 to the branch. Otherwise require the reviewed refresh right, preserved
@@ -38,6 +45,29 @@ parents, projection and draft/ready state. A second advance invalidates the
 generation; settle outstanding effects, then wait for a fresh turn. An
 authorized refresh-only turn never acquires merge rights. Existing PRs need
 explicit adoption. No cancellation of running CI or blind retry.
+
+The `target-turn` source write set is
+`dot_local/bin/executable_dbsctrctl`,
+`dot_local/share/dotfiles-ai/dbsctrctl_core.py` (the #525
+`183bc33c` split core), `private_dot_config/dotfiles-ai/integration_coordinator/{github.py,runtime.py,controller.py,operator.py,client.py,lifecycle.py,gitproof.py}`
+(including the proof decoders for ordinary merge-commit verification and
+completion accounting), `tests/test_dbsctrctl.py`,
+`tests/benchmarks/fixtures/cli_workloads.json`, the coordinator/protected-delivery
+tests and the linked lifecycle specs.
+Treat the wrapper and split core as one shared-CLI boundary with their
+benchmark/test fixtures. The ready `linux-rollout-source` slice excludes all
+of those paths, including `executable_dbsctrctl` and `dbsctrctl_core.py`, so
+both slices can begin in independent checkouts; after A3, `managed-run`
+follows only this slice.
+
+After #524 (`1ffc0a81`) the protected target keeps the single required
+`test (3.14)` check from GitHub Actions app `15368`; the retired partition
+contexts and `push: [main]` test workflow are not restored. Completion
+accounting uses the tested-tree + race proof: `tree(merge_commit)` equals
+`tree(tested_pr)`, the merge has ordered parents `[base, head]`, the provider
+refuses a concurrent base move, and the configured main push checks are
+observed. A passing PR tree and base-race proof require no redundant
+post-merge full-suite rerun.
 
 ## Reuse work, issue a fresh decision
 
@@ -50,11 +80,14 @@ explicit adoption. No cancellation of running CI or blind retry.
 | Missing, changed, untrusted or incomplete input → validation owner | Rerun the affected check and dependants under the repository policy. Fall back to required full validation when impact is unknown. Preserve failures. A fresh reconciliation review, runtime observation or base-specific suite remains required where specified. |
 | Current obligations → CI decision | Coalesce identical demand behind one execution owner. Bind a fresh complete decision to the exact repository, ref, actual base, source, tested commit/tree, ordered parents, plan, producer and attempt, plus the active claim or ticket generation. A late result remains on its original candidate. |
 | Decision → protected owner | Verify current native checks, review, strategy, actor and protections at the effect boundary. Require native current-base enforcement, then read back inclusion. Never transfer a green verdict to a different candidate or use a local receipt as an independent required hosted status. |
+| Tested tree and merge proof → completion accounting | Bind the tested commit and tree, merged commit and ordered parents `[base, head]`. Accept `tree(merge_commit) == tree(tested_pr)` with provider base-race refusal, the single required `test (3.14)` app `15368` result and configured main push checks; do not run a redundant post-merge full-suite rerun for that same tested tree. |
 
 **Text Equivalent.** Reuse proven individual executions, not a previous
 candidate's verdict. If all reusable inputs match, a fresh decision may need
 no repeated executions for those checks. Changed or unknown inputs require
 new evidence. Only the qualified provider can release a protected candidate.
+Tested-tree equality plus provider base-race proof closes completion accounting
+on the configured main checks.
 
 Preserve [input-bound gates](../../specs/dbsctr_v3_lifecycle/features/workflow-evidence-bindings.md)
 and the [Dagger handoff](../native-slice-builders/SESSION-COORDINATION.md#local-dagger-evidence-for-dotfiles-ai).
@@ -66,9 +99,15 @@ qualification means use existing required checks, not inferred savings.
 
 ## Continue one approved run
 
-`managed-run` composes the [verified decision](OPENCODE.md), existing
+**Captured · `managed-run` depends only on ready `target-turn`.** It does not
+wait for deferred `review-proof`; `swarm-view` follows it before L3 and
+`linux-qualification`. It composes the verified turn, existing
 [Initiative Auto](../dbsctr-auto-forge-parity/INITIATIVE-AUTO.md) and
 [worker controller](../../specs/dbsctr_v3_lifecycle/features/worker-continuation.md).
+Qualify sequential supervised execution and terminal-consented multi-worker
+`BEGIN`, `discovery-approval` and `draft-worker-batch` modes. A native
+multi-session prompt is not assumed while A2 is deferred. Preserve
+missing-coordinator `exit 3` and the draft acceptance route.
 Select a new version explicitly. Bind the reviewed graph, actor, native
 service, capabilities, controller, worker routes, delivery policy and target.
 No expiry on the **operator's decision**. Keep technical expiry, revocation,

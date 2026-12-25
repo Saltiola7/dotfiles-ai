@@ -11,7 +11,7 @@ and actual target qualification; this document establishes neither.
 
 Keep independent PRs, concurrent coding and all individual phase commits. One
 durable coordinator per enrolled repository holds the final-candidate slot across
-base refresh, existing native CI and verified rebase-and-merge. The original task
+base refresh, existing native CI and verified ordinary merge-commit delivery. The original task
 retains delivery and repair responsibility until the target contains its change.
 Queued work can progress independently of its computer. Code repair waits for
 the original task to resume; no new agent or conversation is launched.
@@ -73,7 +73,7 @@ they do not independently prove gate execution or human identity. This release
 does not require a new signing infrastructure.
 
 A completed source-delivery Cycle Record remains immutable. `accept-outcome`
-validates native rebase proof, original record binding and original-object custody,
+validates native merge proof, original record binding and original-object custody,
 then writes a separate outcome through the supported lifecycle API. It neither
 reopens the parent nor fabricates a legacy external-completion receipt. Extend
 the existing preservation/retirement verifier to consume this qualified outcome;
@@ -226,7 +226,8 @@ run termination and native object/ref state before retry or operator takeover.
 | Required checks | Discover complete effective policy; bind App/provider, configured workflow/job, event, tested object, head/base and current attempt |
 | Conditional CI | Respect native selected/none applicability; a skipped required obligation is never inferred green |
 | Native security | Require actual current configured analysis categories/receipts; green scanner workflow alone is insufficient |
-| Merge | Exact-head rebase-and-merge plus strict native current-base checks that the selected identity cannot bypass across the request |
+| Merge | Ordinary merge commit (`merge_method: "merge"`) with ordered `[base, head]` parents; the provider refuses a concurrent base movement at submission and exact-head/base guards cannot be bypassed |
+| Completion proof | Accept `tree(merge_commit) == tree(tested_pr)` with provider base-race refusal and configured main push checks; after #524 the single required PR check is `test (3.14)` app `15368`, with no redundant post-merge full-suite rerun |
 | Review exception | Exact enrolled repository/identity mode; retain independent nonbypassable CI/security/freshness rules |
 | Unknown refresh/merge | Read-only native reconciliation first; no blind retry, timeout takeover or guessed receipt |
 
@@ -242,7 +243,8 @@ original task rather than being hidden by automatic conflict resolution.
 
 Extend the existing exact-repository delivery table with explicit schema 2;
 schema 1 retains unchanged behavior. Add a closed coordinator configuration
-binding enabled/default-off state, rebase strategy, target/control refs, reviewed
+binding enabled/default-off state, merge strategy with ordinary `[base, head]`
+parents, target/control refs, reviewed
 remote policy/root/source pin and guarded-refresh permission. Preserve draft PR,
 ready PR, ordinary merge and exact-repository review-exception modes. No global
 automatic enablement, environment override or implicit migration. New cycles may
@@ -256,7 +258,7 @@ That closed nested table has the following fields; absence means disabled:
 | schema_version | integer 1 for this nested table |
 | enabled | boolean, default false |
 | protocol_version | integer 2; incompatible helpers refuse |
-| strategy | rebase only |
+| strategy | merge only; ordinary merge commit with ordered `[base, head]` parents |
 | remote_repository | exact native owner/name, matched to the selected remote |
 | target_ref | one exact refs/heads target listed in delivery.targets and equal to the native default |
 | control_ref | distinct exact refs/heads control branch |
@@ -301,8 +303,12 @@ Reviewed coordinator code verifies exact workflow/job/source/run identity; stron
 job-only isolation is not claimed. Never copy local credentials automatically or
 reuse a production-promotion key. An installation token does not inherit a human
 review exception; qualify the actual delegated identity. Source refresh must cause
-unattended native PR CI and genuine merge pushes must cause existing post-merge CI.
-GITHUB_TOKEN event behavior is not assumed to satisfy these requirements.
+unattended native PR CI and genuine merge pushes must cause existing post-merge
+CI. PR #524 (`1ffc0a81`) removed the `push: [main]` test workflow, so main push
+checks are the configured dependency/analysis/security workflows; merge
+completion uses tested-tree + provider race proof rather than a redundant
+full-suite rerun. GITHUB_TOKEN event behavior is not assumed to satisfy these
+requirements.
 
 If hosted exception identity is unavailable, preserve awaiting-operator in the
 same slot/protocol. `operator-resume` uses fresh guards after hosted custody is
@@ -328,10 +334,15 @@ failure contracts live in [the reader feature](github-protection-reader.md).
 | Evaluate | Combine those responses with current effective branch rules, bypass actors, control writers and existing CodeQL requirements. Require strict current-base checks and administrator enforcement on main, applicable reviews, and enforced control restrictions excluding force pushes and deletion. No weakening of other requirements. |
 | Act or hold | At Start, admission, refresh and merge, repeat the reads before the effect under the existing reservation. Compare normalized `native_guard_digest` with the enrolled value. Bind the decision to current policy, actor, refs, predecessor and exact candidate; invalidate on any change. Native protection still arbitrates the final race. |
 
-Require `test (3.14)` and `Full suite (3.14, partition N)` for each
-N = 0, 1, 2, 3 from GitHub Actions (app 15368), the enrolled workflow
-and current run/attempt. A matching guard digest is not a CI result.
-Keep the current required producer until a separately approved cutover.
+Require the single `test (3.14)` check from GitHub Actions (app 15368),
+the enrolled workflow and current run/attempt after PR #524 (`1ffc0a81`).
+The four retired `Full suite (3.14, partition N)` contexts and the `push:
+[main]` test workflow are not restored. Accept completion accounting when
+`tree(merge_commit) == tree(tested_pr)`, the provider refused any concurrent
+base movement at submission, and the configured main push checks are observed;
+no redundant post-merge full-suite rerun is required for that same tested tree.
+A matching guard digest is not a CI result. Keep the current required producer
+until a separately approved cutover.
 
 Verify writer refusal against a known protected branch at qualification
 and guard checks. Unexpected success, an ambiguous denial, incomplete
@@ -410,11 +421,15 @@ post-merge result and local acceptance separately; unavailable timing stays unkn
 **Text Equivalent:** The private lifecycle validates source and attests through an
 enrolled native requester. One shared core admits and coordinates immutable source
 revisions. Protected control history retains source before exact-head task refresh;
-fresh native CI and nonbypassable freshness permit rebase delivery. Unknown effects
-retain custody. Original tasks own repair and local outcome acceptance, with honest
-inherited grants and unchanged parent records. Terminal archives preserve lookup
-without exhausting working state. Reviewed source precedes compatible installation,
-credential qualification and target activation. Canonical source: this amendment
-and linked lifecycle/distribution contracts. Owners: lifecycle, distribution and
-native CI maintainers. Update tables/text together when interfaces, authority,
-versions, custody, transitions or rollout dependencies change.
+fresh native CI and nonbypassable freshness permit ordinary merge-commit delivery
+with ordered `[base, head]` parents and provider base-race refusal. After #524 the
+single required `test (3.14)` app `15368` result and `tree(merge_commit) ==
+tree(tested_pr)` close tested-tree accounting without a redundant full-suite rerun.
+Unknown effects retain custody. Original tasks own repair and local outcome
+acceptance, with honest inherited grants and unchanged parent records. Terminal
+archives preserve lookup without exhausting working state. Reviewed source precedes
+compatible installation, credential qualification and target activation. Canonical
+source: this amendment and linked lifecycle/distribution contracts. Owners:
+lifecycle, distribution and native CI maintainers. Update tables/text together when
+interfaces, authority, versions, custody, transitions or rollout dependencies
+change.
