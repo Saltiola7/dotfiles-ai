@@ -27149,10 +27149,43 @@ def publication_custody(root):
     return store
 
 
+def _shared_exclusion_call(root, port, action, owner, repository, refs):
+    """Invoke the remote control-branch exclusion ledger port, failing closed."""
+    if not isinstance(owner, str) or not re.fullmatch(r"[0-9a-f]{64}", owner):
+        fail("shared exclusion owner is invalid")
+    if not isinstance(repository, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+        fail("shared exclusion repository is invalid")
+    selected = tuple(refs)
+    if not selected or any(not isinstance(ref, str) or not ref.startswith("refs/heads/") for ref in selected):
+        fail("shared exclusion refs are invalid")
+    if tuple(selected) != tuple(sorted(set(selected))):
+        fail("shared exclusion refs are invalid")
+    if port is None:
+        # Legacy local publication/freeze callers without an enrolled remote ledger
+        # port retain their existing local-only custody; an injected port must
+        # succeed or fail closed.
+        return False
+    method = getattr(port, action, None)
+    if not callable(method):
+        fail("shared exclusion ledger unavailable")
+    method(owner=owner, repository=repository, refs=selected)
+    return True
+
+
+def _batch_shared_identity(checkpoint):
+    refs = tuple(sorted({*(member["ref"] for member in checkpoint["members"]), checkpoint["landing_ref"]}))
+    return continuation_digest(checkpoint), checkpoint["repository"], refs
+
+
+def _batch_shared_call(root, port, action, checkpoint):
+    owner, repository, refs = _batch_shared_identity(checkpoint)
+    return _shared_exclusion_call(root, port, action, owner, repository, refs)
+
+
 class FeaturePublication:
     """Private immutable effect claims. The caller holds both publication locks."""
 
-    def __init__(self, root, record, mode, *, observe_only=False):
+    def __init__(self, root, record, mode, *, observe_only=False, shared_exclusion=None):
         self.root, self.record, self.mode = root, record, mode
         self.owner = integration_lifecycle_owner()
         self.custody = publication_custody(root)
@@ -27163,10 +27196,20 @@ class FeaturePublication:
         self.identity = self.owner.digest({"schema_version": 1, "cycle": record["cycle_id"], "mode": mode,
                                           "head": self.head, "frozen": publication_identity(record)})
         self.observe_only = observe_only
+        self.shared_exclusion = shared_exclusion
         self.managed = record.get("initiative_approval", {}).get("method") == "initiative_auto"
         if record["state"] == "finalizing" and not self.retained("prepared"):
             # Pre-claim generations may already have sent either request.
             self.observe_only = True
+
+    def _shared(self, action):
+        if self.shared_exclusion is None:
+            return False
+        delivery = self.record["delivery"]
+        repository = delivery["github"]["repository"]
+        refs = (f"refs/heads/{delivery['branch']}",)
+        return _shared_exclusion_call(self.root, self.shared_exclusion, action, self.identity,
+                                      repository, refs)
 
     def retained(self, operation):
         try:
@@ -27234,20 +27277,28 @@ class FeaturePublication:
                     or branch(self.root) != self.record["delivery"]["branch"]
                     or not self.retained("prepared") or self.retained(operation)):
                 fail("publication source or claim changed before issue")
-            if "tree_proof" in self.record:
-                def checked_issue():
+            shared = self._shared("claim")
+            try:
+                if "tree_proof" in self.record:
+                    def checked_issue():
+                        self.check_proof(operation)
+                        if before_issue is not None:
+                            before_issue()
+                        self.record_step(operation)
+                        if before_issue is not None:
+                            before_issue()
+                    yield checked_issue
+                else:
                     self.check_proof(operation)
-                    if before_issue is not None:
-                        before_issue()
                     self.record_step(operation)
-                    if before_issue is not None:
-                        before_issue()
-                yield checked_issue
-                return
-            self.check_proof(operation)
-            self.record_step(operation)
-            # The effect owner checks after its last Git or provider read, still under this lock.
-            yield before_issue
+                    # The effect owner checks after its last Git or provider read, still under this lock.
+                    yield before_issue
+            except BaseException:
+                # An uncertain publication retains its shared claim until reconciled.
+                raise
+            else:
+                if shared:
+                    self._shared("release")
 
 
 def deliver_draft_pr(root, record, env=None, publication=None):
@@ -28412,7 +28463,7 @@ def batch_claim_selection(root, claims, claim, members):
                        check=False).returncode != 2 for position in range(members))
 
 
-def batch_claim_unwind(root, value):
+def batch_claim_unwind(root, value, *, shared_exclusion=None):
     """Release markers of a newer generation that was never exposed or issued any effect."""
     claims = batch_claim_root(root, value["batch_id"])
     directory = claims / "checkpoints"
@@ -28435,6 +28486,7 @@ def batch_claim_unwind(root, value):
                 for record in batch_claim_records(root, claims / kind, rule, kind[:-1])):
             fail("unexposed claim has effect records")
         batch_claim_release_all(root, checkpoint, exposed=False)
+        _batch_shared_call(root, shared_exclusion, "release", checkpoint)
 
 
 def batch_claim_integrated(root):
@@ -28531,7 +28583,7 @@ def batch_claim_plan(plan, policy):
     return digests
 
 
-def batch_claim_freeze_in_view(root, identifier, members, policy, plan):
+def batch_claim_freeze_in_view(root, identifier, members, policy, plan, *, shared_exclusion=None):
     """Freeze one ordered selection after a clean full trial; later work waits for the next claim."""
     plan_digest, policy_digest = batch_claim_plan(plan, policy)
     if not claim_valid(members, (1, 32, {"ref": claim_source, "head": claim_oid})) or len(
@@ -28547,8 +28599,11 @@ def batch_claim_freeze_in_view(root, identifier, members, policy, plan):
             checkpoint = batch_claim_checkpoint(root, value)
             if batch_claim_state(root, value, checkpoint)["status"] != "closed":
                 fail("batch already has an open frozen claim")
+            if batch_claim_unsettled(root, path, value):
+                fail("previous claim generation effects are unsettled")
             batch_claim_release_all(root, checkpoint)
-        batch_claim_unwind(root, value)
+            _batch_shared_call(root, shared_exclusion, "release", checkpoint)
+        batch_claim_unwind(root, value, shared_exclusion=shared_exclusion)
         if value.get("state", "open") != "open":
             fail("batch source admission is closed")
         if not worktree.is_dir() or branch(worktree) != value["branch"] or status_paths(worktree):
@@ -28582,33 +28637,46 @@ def batch_claim_freeze_in_view(root, identifier, members, policy, plan):
             "preview_digest": batch_claim_preview(root, value, value["base"], tip,
                                                    [[name, sha] for name, sha, _ in source_heads]),
         }
-        batch_claim_store(root, directory / f"{checkpoint['generation']}.json", checkpoint)
+        shared = _batch_shared_call(root, shared_exclusion, "claim", checkpoint)
         acquired = []
-        # Deterministic ref order makes admission across batch IDs atomic per source.
-        for member in sorted(members, key=lambda item: item["ref"]):
-            marker = batch_claim_marker(checkpoint, member)
-            if not batch_claim_acquire(
-                    root, batch_claim_marker_path(root, checkpoint["repository"], member["ref"]), marker):
-                for held in reversed(acquired):
-                    batch_claim_release(root, checkpoint, held)
-                fail("batch source is frozen by another claim")
-            acquired.append(marker)
-        # Only a complete exclusive set exposes the claim to any member.
-        value.update({"schema_version": 3, "generation": checkpoint["generation"],
-                      "claim_digest": continuation_digest(checkpoint), "updated_at": now()})
-        private_json(path, value, strict=True)
+        try:
+            batch_claim_store(root, directory / f"{checkpoint['generation']}.json", checkpoint)
+            # Deterministic ref order makes admission across batch IDs atomic per source.
+            for member in sorted(members, key=lambda item: item["ref"]):
+                marker = batch_claim_marker(checkpoint, member)
+                if not batch_claim_acquire(
+                        root, batch_claim_marker_path(root, checkpoint["repository"], member["ref"]), marker):
+                    for held in reversed(acquired):
+                        batch_claim_release(root, checkpoint, held)
+                    if shared:
+                        _batch_shared_call(root, shared_exclusion, "release", checkpoint)
+                        shared = False
+                    fail("batch source is frozen by another claim")
+                acquired.append(marker)
+            # Only a complete exclusive set exposes the claim to any member.
+            value.update({"schema_version": 3, "generation": checkpoint["generation"],
+                          "claim_digest": continuation_digest(checkpoint), "updated_at": now()})
+            private_json(path, value, strict=True)
+        except BaseException:
+            if shared:
+                try:
+                    _batch_shared_call(root, shared_exclusion, "release", checkpoint)
+                except BaseException:
+                    pass
+            raise
         return {"batch_id": identifier, "generation": checkpoint["generation"],
                 "claim_digest": value["claim_digest"], "initial_tip": tip, "members": members,
                 "preview_digest": checkpoint["preview_digest"]}
 
 
-def batch_claim_freeze(root, identifier, members, policy, plan):
+def batch_claim_freeze(root, identifier, members, policy, plan, *, shared_exclusion=None):
     """Freeze under the raw Git view that later polls, the writer and recovery all use."""
     with batch_claim_git_context():
-        return batch_claim_freeze_in_view(root, identifier, members, policy, plan)
+        return batch_claim_freeze_in_view(root, identifier, members, policy, plan,
+                                          shared_exclusion=shared_exclusion)
 
 
-def batch_claim_close(root, checkpoint, position, outcome, reason, tip):
+def batch_claim_close(root, checkpoint, position, outcome, reason, tip, *, shared_exclusion=None):
     """Close an open claim before any further effect and release its sources after settlement."""
     resolution = {"schema_version": 1, "claim_digest": continuation_digest(checkpoint),
                   "generation": checkpoint["generation"], "position": position, "outcome": outcome,
@@ -28616,6 +28684,7 @@ def batch_claim_close(root, checkpoint, position, outcome, reason, tip):
     batch_claim_store(root, batch_claim_root(root, checkpoint["batch_id"]) / "resolutions"
                       / f"{continuation_digest(resolution)}.json", resolution)
     batch_claim_release_all(root, checkpoint)
+    _batch_shared_call(root, shared_exclusion, "release", checkpoint)
     return {"batch_id": checkpoint["batch_id"], "generation": checkpoint["generation"], "status": "closed",
             "outcome": outcome, "reason": reason, "position": position}
 
@@ -28914,7 +28983,7 @@ def batch_claim_position(root, value):
     return len(value["sources"]) - checkpoint["start_count"]
 
 
-def batch_claim_land(root, identifier, policy, plan, gate):
+def batch_claim_land(root, identifier, policy, plan, gate, *, shared_exclusion=None):
     """Settle any outstanding member, then land at most one exact tested merge.
 
     Every Git call runs under one raw view. An origin remote that cannot be read is an
@@ -28922,10 +28991,11 @@ def batch_claim_land(root, identifier, policy, plan, gate):
     and the answer names that member like every fetch-outage answer.
     """
     with batch_claim_git_context():
-        return batch_claim_land_in_view(root, identifier, policy, plan, gate)
+        return batch_claim_land_in_view(root, identifier, policy, plan, gate,
+                                        shared_exclusion=shared_exclusion)
 
 
-def batch_claim_land_in_view(root, identifier, policy, plan, gate):
+def batch_claim_land_in_view(root, identifier, policy, plan, gate, *, shared_exclusion=None):
     """One landing attempt under the claim's raw Git view.
 
     An origin remote that cannot be read is answered while the batch lock is still held, from the batch
@@ -28949,14 +29019,17 @@ def batch_claim_land_in_view(root, identifier, policy, plan, gate):
             if recovery is not None:
                 value = load_batch(root, identifier)[1]
                 state = batch_claim_state(root, value, checkpoint)
-                if state["status"] == "closed":
+                if state["status"] == "closed" and not batch_claim_unsettled(root, path, value):
                     batch_claim_release_all(root, checkpoint)
+                    _batch_shared_call(root, shared_exclusion, "release", checkpoint)
                 return {"batch_id": identifier, "generation": value["generation"], "status": "recovered",
                         "recovery": recovery, "claim": state["status"]}
             state = batch_claim_state(root, value, checkpoint)
             position = state["position"]
             if state["status"] == "closed":
-                batch_claim_release_all(root, checkpoint)
+                if not batch_claim_unsettled(root, path, value):
+                    batch_claim_release_all(root, checkpoint)
+                    _batch_shared_call(root, shared_exclusion, "release", checkpoint)
                 return {"batch_id": identifier, "generation": value["generation"], **state}
             if checkpoint["schema_version"] == 2:
                 # Every landed position keeps a complete pair for exactly the merge that landed.
@@ -28980,7 +29053,8 @@ def batch_claim_land_in_view(root, identifier, policy, plan, gate):
                 if reason == "fetch_failed":
                     return batch_claim_hold(identifier, position)
                 # Reconcile first, then close: an outside advance is never an owned result.
-                return batch_claim_close(root, checkpoint, position, "invalidated", reason, tip)
+                return batch_claim_close(root, checkpoint, position, "invalidated", reason, tip,
+                                         shared_exclusion=shared_exclusion)
             validate_batch_tip(worktree, value)
             source = member["ref"].removeprefix("refs/heads/")
             heads = [(source, member["head"], record)]
@@ -28988,7 +29062,8 @@ def batch_claim_land_in_view(root, identifier, policy, plan, gate):
             try:
                 request, preview = batch_claim_candidate(root, value, checkpoint, position, trial_heads=heads)
             except BatchTrialConflict:
-                return batch_claim_close(root, checkpoint, position, "failed", "conflict", tip)
+                return batch_claim_close(root, checkpoint, position, "failed", "conflict", tip,
+                                         shared_exclusion=shared_exclusion)
             candidate = request["tested_oid"]
             try:
                 reply = gate(json.loads(json.dumps(request)), json.loads(json.dumps(plan)))
@@ -29011,11 +29086,13 @@ def batch_claim_land_in_view(root, identifier, policy, plan, gate):
             if reason == "fetch_failed":
                 return batch_claim_hold(identifier, position)
             if reason is not None:
-                return batch_claim_close(root, checkpoint, position, "invalidated", reason, tip)
+                return batch_claim_close(root, checkpoint, position, "invalidated", reason, tip,
+                                         shared_exclusion=shared_exclusion)
             if batch_graphify_admission(root, value, [(source, member["head"], current)]) != incoming:
                 fail("batch Graphify selection changed")
             if decision == "failed":
-                return batch_claim_close(root, checkpoint, position, "failed", "check_failed", tip)
+                return batch_claim_close(root, checkpoint, position, "failed", "check_failed", tip,
+                                         shared_exclusion=shared_exclusion)
             batch_claim_store(root, claims / "qualifications" / f"{continuation_digest(qualification)}.json",
                               qualification)
             entry = {"branch": source, "sha": member["head"], "merge": candidate}
@@ -29050,8 +29127,9 @@ def batch_claim_land_in_view(root, identifier, policy, plan, gate):
             if recovery != "reconciled":
                 fail(writer.stderr.strip() or "batch ref writer failed; a retry needs fresh evidence")
             state = batch_claim_state(root, load_batch(root, identifier)[1], checkpoint)
-            if state["status"] == "closed":
+            if state["status"] == "closed" and not batch_claim_unsettled(root, path, value):
                 batch_claim_release_all(root, checkpoint)
+                _batch_shared_call(root, shared_exclusion, "release", checkpoint)
             return {"batch_id": identifier, "generation": value["generation"], "status": "landed",
                     "position": position, "tip": candidate, "claim": state["status"]}
         except ClaimSourceUnavailable:
@@ -31986,6 +32064,9 @@ def integration_validation_repair_snapshot(root: Path, status: "IntegrationClien
             or status.ticket.reservation is not None or status.obligation.repair_owner is not None
             or status.obligation.current_ticket != status.ticket.handle or status.ticket.failure_digest is None):
         raise RuntimeError("integration validation repair requires an unreserved CI failure")
+    if (status.obligation.repair_ceiling == 0
+            or status.obligation.repair_count >= status.obligation.repair_ceiling):
+        raise RuntimeError("integration validation repair ceiling exhausted")
     ticket, remote = status.ticket, status.obligation
     candidate, projection = ticket.candidate, ticket.projection
     if candidate is None or projection is None:

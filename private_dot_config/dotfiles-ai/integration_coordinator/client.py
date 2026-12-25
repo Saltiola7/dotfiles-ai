@@ -14,6 +14,7 @@ from pathlib import PurePosixPath
 import urllib.parse
 
 from . import core as c
+from . import gitproof
 from . import runtime as r
 from . import github as g
 from . import controller as h
@@ -274,13 +275,34 @@ class LocalClient:
             raise c.Unavailable("local_delivery_correspondence_changed")
         prior = ticket.candidate.base
         introductions: list[str] = []
-        for pair in mapping:
-            commit = native.git_commit(pair.landed)
-            if commit.parents != (prior,):
-                raise c.Unavailable("local_landed_interval_changed")
-            introductions.append(g.verify_introduction(native.pages("commits/" + pair.landed + "/pulls", limit=100),
-                                                       self.repository, ticket.source.pr_number, observed.merged_at))
-            prior = pair.landed
+        merge_commit = native.git_commit(ticket.delivery.merge_oid)
+        if merge_commit.parents == (ticket.candidate.base, ticket.candidate.head):
+            # New ordinary merge commit proof: exact tree, ordered parents and
+            # exact tested merge-tree equality. Historical rebase shapes decode below.
+            if merge_commit.oid != ticket.delivery.merge_oid or ticket.candidate.tested_parents != (
+                    ticket.candidate.base, ticket.candidate.head):
+                raise c.Unavailable("local_merge_candidate_changed")
+            tested_commit = native.git_commit(ticket.candidate.tested_oid)
+            if (merge_commit.tree != ticket.candidate.tree
+                    or tested_commit.tree != ticket.candidate.tree
+                    or tested_commit.parents != (ticket.candidate.base, ticket.candidate.head)):
+                raise c.Unavailable("local_merge_tree_changed")
+            expected = gitproof.merge_delivery_mapping(
+                tuple(pair.landed for pair in ticket.projection.mapping), ticket.delivery.merge_oid)
+            if mapping != expected or ticket.delivery.mapping != expected:
+                raise c.Unavailable("local_merge_mapping_changed")
+            for pair in mapping:
+                introductions.append(g.verify_introduction(
+                    native.pages("commits/" + pair.landed + "/pulls", limit=100),
+                    self.repository, ticket.source.pr_number, observed.merged_at))
+        else:
+            for pair in mapping:
+                commit = native.git_commit(pair.landed)
+                if commit.parents != (prior,):
+                    raise c.Unavailable("local_landed_interval_changed")
+                introductions.append(g.verify_introduction(native.pages("commits/" + pair.landed + "/pulls", limit=100),
+                                                           self.repository, ticket.source.pr_number, observed.merged_at))
+                prior = pair.landed
         if native.observe_pr(ticket.source.pr_number) != observed:
             raise c.Unavailable("local_native_delivery_changed")
         evidence = hashlib.sha256(c._canonical({"ledger_head": status.ledger_head,

@@ -382,6 +382,126 @@ def _persist(adapter: Adapter, config: HostedConfig, host: Authority, head: str,
 Dispatch: TypeAlias = tuple[r.Ticket | r.ValidationRepair, r.Obligation, c.Admission | None]
 
 
+def _turn_refs(head_ref: str, base_ref: str) -> tuple[str, str]:
+    try:
+        return r.turn_exclusion_refs(head_ref, base_ref)
+    except (c.Invalid, TypeError):
+        raise c.Conflict("exclusion_visibility_missing") from None
+
+
+def _claim_refs(refs: object) -> tuple[str, ...]:
+    try:
+        selected = r._reservation_refs(tuple(refs) if isinstance(refs, (tuple, list)) else refs)
+    except (c.Invalid, TypeError):
+        raise c.Conflict("exclusion_refs_required") from None
+    if not selected:
+        raise c.Conflict("exclusion_refs_required")
+    return selected
+
+
+def claim_exclusion(config: HostedConfig, authority: Authority, adapter: Adapter,
+                    owner: str, repository: str, refs: tuple[str, ...]) -> Report:
+    """Persist one shared exclusion claim through the expected-head CAS append."""
+    if not config.enabled:
+        raise c.Unavailable("coordinator_disabled")
+    _policy_identity(config)
+    if not isinstance(authority, (VerifiedHost, OperatorAuthority)):
+        raise c.Invalid("authority_binding")
+    c._digest(owner)
+    c._repository(repository)
+    selected = _claim_refs(refs)
+    head, before = _read(adapter, config)
+    if repository != before.target.repository:
+        raise c.Conflict("exclusion_repository")
+    after = r.claim_exclusion(before, owner, repository, selected)
+    if after == before:
+        return Report("claimed", control_head=head)
+    try:
+        head = _persist(adapter, config, authority, head, before, after,
+                        "claim_exclusion", None)
+    except c.Ambiguous:
+        reread_head, reread = _read(adapter, config)
+        held = next((claim for claim in reread.target.exclusions if claim.owner == owner), None)
+        if (held is not None and held.repository == repository
+                and tuple(held.refs) == selected):
+            return Report("claimed", control_head=reread_head)
+        raise
+    return Report("claimed", control_head=head)
+
+
+def release_exclusion(config: HostedConfig, authority: Authority, adapter: Adapter,
+                      owner: str, repository: str | None = None,
+                      refs: tuple[str, ...] | None = None) -> Report:
+    """Release only the matching owner's persisted claim; absence is idempotent."""
+    if not config.enabled:
+        raise c.Unavailable("coordinator_disabled")
+    _policy_identity(config)
+    if not isinstance(authority, (VerifiedHost, OperatorAuthority)):
+        raise c.Invalid("authority_binding")
+    c._digest(owner)
+    selected = None if refs is None else _claim_refs(refs)
+    if repository is not None:
+        c._repository(repository)
+    head, before = _read(adapter, config)
+    after = r.release_exclusion(before, owner, repository, selected)
+    if after == before:
+        return Report("released", control_head=head)
+    try:
+        head = _persist(adapter, config, authority, head, before, after,
+                        "release_exclusion", None)
+    except c.Ambiguous:
+        reread_head, reread = _read(adapter, config)
+        held = next((claim for claim in reread.target.exclusions if claim.owner == owner), None)
+        if held is None:
+            return Report("released", control_head=reread_head)
+        if (repository is None or held.repository == repository) and (
+                selected is None or tuple(held.refs) == selected):
+            raise
+        return Report("released", control_head=reread_head)
+    return Report("released", control_head=head)
+
+
+def reserve_repair(config: HostedConfig, authority: Authority, adapter: Adapter,
+                   obligation_handle: str, expected_current_ticket: str,
+                   authorization_digest: str, owner: str, refs: tuple[str, ...]) -> Report:
+    """Claim the repair ref before reserving the single shared obligation repair."""
+    if not config.enabled:
+        raise c.Unavailable("coordinator_disabled")
+    _policy_identity(config)
+    if not isinstance(authority, (VerifiedHost, OperatorAuthority)):
+        raise c.Invalid("authority_binding")
+    c._handle(obligation_handle)
+    c._handle(expected_current_ticket)
+    c._digest(authorization_digest)
+    c._digest(owner)
+    selected = _claim_refs(refs)
+    head, before = _read(adapter, config, (expected_current_ticket, obligation_handle))
+    # Preview the reservation before acquiring the ref claim: zero/ceiling and
+    # owner conflicts refuse without leaving a claim behind.
+    intended = r.reserve_repair(before, obligation_handle, expected_current_ticket, authorization_digest)
+    after = r.claim_exclusion(before, owner, before.target.repository, selected)
+    claimed_here = after != before
+    if claimed_here:
+        head = _persist(adapter, config, authority, head, before, after,
+                        "claim_exclusion", expected_current_ticket)
+        head, before = _read(adapter, config, (expected_current_ticket, obligation_handle))
+        try:
+            intended = r.reserve_repair(before, obligation_handle, expected_current_ticket, authorization_digest)
+        except (c.Conflict, c.Invalid, c.Unavailable):
+            try:
+                rolled = r.release_exclusion(before, owner, before.target.repository, selected)
+                if rolled != before:
+                    head = _persist(adapter, config, authority, head, before, rolled,
+                                    "release_exclusion", expected_current_ticket)
+            except (c.Conflict, c.Invalid, c.Unavailable, c.Ambiguous):
+                pass
+            raise
+    if intended != before:
+        head = _persist(adapter, config, authority, head, before, intended,
+                        "repair_owner", expected_current_ticket)
+    return Report("reserved", expected_current_ticket, head)
+
+
 def _dispatch(raw: bytes, config: HostedConfig, host: VerifiedHost) -> Dispatch:
     if type(raw) is not bytes or len(raw) > DISPATCH_LIMIT:
         raise c.Invalid("dispatch_envelope_size")
@@ -488,6 +608,26 @@ def run(config: HostedConfig, context_loader: Callable[[], HostContext], host_fa
             handles = tuple(dict.fromkeys((item.handle, expected.handle,
                 *((item.predecessor,) if item.predecessor is not None else ()))))
     head, state = _read(adapter, config, handles)
+
+    def release_repair_claim(head: str, owner: str) -> tuple[str, r.RuntimeSnapshot]:
+        current_head, current = _read(adapter, config, handles)
+        after = r.release_exclusion(current, owner)
+        if after == current:
+            return current_head, current
+        current_head = _persist(adapter, config, host, current_head, current, after,
+                                "release_exclusion", None)
+        return _read(adapter, config, handles)
+
+    def claim_repair_ref(head: str, current: r.RuntimeSnapshot, owner: str,
+                         ref: str) -> tuple[str, r.RuntimeSnapshot, bool]:
+        after = r.claim_exclusion(current, owner, current.target.repository, (ref,))
+        if after == current:
+            return head, current, False
+        head = _persist(adapter, config, host, head, current, after,
+                        "claim_exclusion", None)
+        reread_head, reread = _read(adapter, config, handles)
+        return reread_head, reread, True
+
     if incoming is not None:
         item, expected, admission = incoming
         if isinstance(item, r.ValidationRepair):
@@ -511,10 +651,16 @@ def run(config: HostedConfig, context_loader: Callable[[], HostContext], host_fa
             head, state = _read(adapter, config, handles)
         assert admission is not None
         handle = r.validation_repair_handle(item) if isinstance(item, r.ValidationRepair) else item.handle
+        repair_owner = (c.identity(item)
+                        if isinstance(item, r.ValidationRepair) or item.predecessor is not None else None)
         # A verified archived duplicate remains idempotent even though its PR is closed.
         existing = next((value for value in (*state.tickets, *(entry.ticket for entry in state.archives))
                          if value.handle == handle), None)
+        if existing is not None and repair_owner is not None:
+            head, state = release_repair_claim(head, repair_owner)
         subject = state.lookup_ticket(item.original_handle) if isinstance(item, r.ValidationRepair) else item
+        repair_ref = None
+        claimed_here = False
         if existing is None:
             assert config.enrollment is not None
             if isinstance(item, r.Ticket) and item.operation == "refresh_only":
@@ -539,20 +685,59 @@ def run(config: HostedConfig, context_loader: Callable[[], HostContext], host_fa
                 if (pr.merged or pr.head != subject.current_head or pr.base_ref != config.enrollment.default_branch
                         or pr.head_ref in {config.enrollment.default_branch, "main", "master", config.enrollment.control_branch}):
                     raise c.Unavailable("dispatch_source_changed")
+                if repair_owner is not None:
+                    repair_ref = r.full_ref(pr.head_ref)
+            if repair_owner is not None:
+                if repair_ref is None:
+                    raise c.Conflict("exclusion_visibility_missing")
+                head, state, claimed_here = claim_repair_ref(head, state, repair_owner, repair_ref)
         if isinstance(item, r.ValidationRepair):
-            admitted = r.validation_repair(state, item, expected, admission)
-            if admitted != state:
-                head = _persist(adapter, config, host, head, state, admitted, "validation_repair", handle)
-            elif admitted.obligation(expected.handle).current_ticket != handle:
-                return Report("accepted", handle, head, "historical_validation_repair")
+            try:
+                admitted = r.validation_repair(state, item, expected, admission)
+                if admitted != state:
+                    head = _persist(adapter, config, host, head, state, admitted, "validation_repair", handle)
+                elif admitted.obligation(expected.handle).current_ticket != handle:
+                    if repair_owner is not None:
+                        head, state = release_repair_claim(head, repair_owner)
+                    return Report("accepted", handle, head, "historical_validation_repair")
+            except BaseException:
+                if claimed_here and repair_owner is not None:
+                    try:
+                        _, reread = _read(adapter, config, handles)
+                        if any(value.handle == handle for value in
+                               (*reread.tickets, *(entry.ticket for entry in reread.archives))):
+                            release_repair_claim(head, repair_owner)
+                    except BaseException:
+                        pass
+                raise
+            else:
+                if repair_owner is not None:
+                    head, state = release_repair_claim(head, repair_owner)
         elif item.predecessor is None:
             admitted = r.admit_authenticated(state, item, expected, admission)
             if admitted != state:
                 head = _persist(adapter, config, host, head, state, admitted, "admit", handle)
         else:
-            head, admitted = _repair_admission(adapter, config, host, head, state, item, expected, admission)
+            try:
+                head, admitted = _repair_admission(adapter, config, host, head, state, item, expected, admission)
+            except BaseException:
+                if claimed_here and repair_owner is not None:
+                    try:
+                        _, reread = _read(adapter, config, handles)
+                        if any(value.handle == handle for value in
+                               (*reread.tickets, *(entry.ticket for entry in reread.archives))):
+                            release_repair_claim(head, repair_owner)
+                    except BaseException:
+                        pass
+                raise
+            else:
+                if repair_owner is not None:
+                    head, state = release_repair_claim(head, repair_owner)
         if existing is not None and existing.state == r.State.DELIVERED:
-            return Report("delivered", handle, head)
+            pending_completion = any(entry.ticket_handle == handle and entry.receipt_digest is None
+                                     for entry in state.target.completions)
+            if not pending_completion:
+                return Report("delivered", handle, head)
     return advance(config, host, host_port, adapter, handles)
 
 
@@ -695,10 +880,45 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
             after = r.record_failure(state, ticket.handle, ticket.generation, failure_digest)
         updated = commit(head, state, after, "source_block", ticket.handle)
         return Report("repair_pending", ticket.handle, updated, detail)
+
+    def complete_delivery(head: str, state: r.RuntimeSnapshot, ticket: r.Ticket,
+                          delivery: r.Delivery) -> tuple[str, r.RuntimeSnapshot]:
+        entry = next((row for row in state.target.completions
+                      if row.ticket_handle == ticket.handle), None)
+        observer = getattr(adapter, "observe_push_checks", None)
+        if entry is None or entry.push_checks_digest is None:
+            if observer is None:
+                return head, state
+            checks = observer(ticket, delivery)
+            c._digest(checks)
+            after = r.record_push_checks(state, ticket.handle, c.identity(delivery), checks)
+            head = commit(head, state, after, "push_checks", ticket.handle)
+            head, state = _read(adapter, config, handles)
+            entry = next((row for row in state.target.completions
+                          if row.ticket_handle == ticket.handle), None)
+            assert entry is not None
+        writer = getattr(adapter, "record_completion", None)
+        if writer is None or entry.receipt_digest is not None:
+            return head, state
+        assert entry.push_checks_digest is not None
+        receipt = writer(ticket, delivery, entry.push_checks_digest)
+        c._digest(receipt)
+        after = r.record_completion(state, ticket.handle, c.identity(delivery),
+                                    entry.push_checks_digest, receipt)
+        if after != state:
+            head = commit(head, state, after, "completion", ticket.handle)
+        return head, after
     # Each iteration rereads the pinned native view and effective policy. Provider
     # concurrency is merely an optimization; native expected-head CAS owns state.
     for _ in range(MAX_STEPS):
         head, state = _read(adapter, config, handles)
+        pending = next((row for row in state.target.completions if row.receipt_digest is None), None)
+        if pending is not None:
+            archived = state.lookup_ticket(pending.ticket_handle)
+            if archived.delivery is None:
+                raise c.Conflict("completion_binding")
+            head, _ = complete_delivery(head, state, archived, archived.delivery)
+            return Report("delivered", pending.ticket_handle, head)
         if isinstance(host, OperatorAuthority):
             if initiative_obligation is None and (state.target.generation != generation_fence
                     or first_view and state.target.active != host.expected_handle):
@@ -727,10 +947,13 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
             terminal = next((ticket for ticket in state.tickets if ticket.state in r.TERMINAL), None)
         first_view = False
         if terminal is not None:
+            archived_state = state
             if any(row.handle == terminal.handle for row in state.tickets):
-                after = r.archive(state, terminal.handle)
-                head = commit(head, state, after, "archive", terminal.handle)
+                archived_state = r.archive(state, terminal.handle)
+                head = commit(head, state, archived_state, "archive", terminal.handle)
             if terminal.state == r.State.DELIVERED:
+                if terminal.delivery is not None:
+                    head, _ = complete_delivery(head, archived_state, terminal, terminal.delivery)
                 return Report("delivered", terminal.handle, head)
             if terminal.state == r.State.FRESH:
                 return Report("fresh", terminal.handle, head)
@@ -750,6 +973,7 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
                 pr = _observe_ticket_pr(adapter, ticket)
             except g.SourceChanged as changed:
                 return block(head, state, ticket, changed.failure_digest, "native_source_not_admissible")
+            _turn_refs(pr.head_ref, pr.base_ref)
             if pr.merged or pr.head != ticket.current_head:
                 detail = "native_delivery_requires_reconciliation" if pr.merged else "native_source_changed_without_projection"
                 failure = _hash({"kind": detail, "ticket": c.identity(ticket), "native": asdict(pr)})
@@ -782,6 +1006,7 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
             pr = _observe_ticket_pr(adapter, ticket)
         except g.SourceChanged as changed:
             return block(head, state, ticket, changed.failure_digest, "native_source_not_admissible")
+        turn_refs = _turn_refs(pr.head_ref, pr.base_ref)
         if ticket.operation == "refresh_only" and ticket.refresh_adoption is not None:
             observed_state = "draft" if pr.draft else "ready"
             if ticket.refresh_adoption.reviewed_state != observed_state:
@@ -931,9 +1156,9 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
                 return terminal_failure(head, state, ticket, failure, "refresh_adoption_changed")
         operation_id = _operation(host, state, kind, ticket.handle)
         retained = _hash({"source_head": ticket.source.head, "current_head": ticket.current_head}) if kind == "refresh" else None
-        refs = tuple(sorted({f"refs/heads/{pr.head_ref}", f"refs/heads/{pr.base_ref}"}))
         after = r.reserve_native(state, ticket.handle, ticket.generation, kind, operation_id, host.invocation,
-                                 qualification=qualification, retention_digest=retained, exclusion_refs=refs)
+                                 qualification=qualification, retention_digest=retained,
+                                 exclusion_refs=turn_refs)
         commit(head, state, after, "reserve", ticket.handle)
         # Reobserve the persisted reservation and invocation before the native call.
         head, fenced = _read(adapter, config, handles)

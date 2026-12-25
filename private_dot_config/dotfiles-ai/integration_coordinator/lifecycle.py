@@ -23,7 +23,8 @@ if TYPE_CHECKING:
     from .initiative_ci import Policy
 
 from . import core, runtime
-from .gitproof import GitObjects, Proof, prove_series
+from .gitproof import (GitObjects, Proof, commit_fields, merge_delivery_mapping, prove_merge_commit,
+                       prove_merge_delivery, prove_series)
 
 MAX_PRIVATE_BYTES = 512 * 1024
 
@@ -749,9 +750,25 @@ def accept_verified_outcome(store: Custody, verified: VerifiedOutcome, objects: 
             or store.read("obligation", chain.obligation_digest)["handle"] != verified.obligation.handle):
         raise ValueError("integration_native_outcome_source_changed")
     qualify_projection(objects, chain.source, ticket.projection)
-    proof = prove_series(objects, ticket.projection.base, tuple(pair.landed for pair in ticket.projection.mapping),
-                         verified.merge_oid, verified.landed_base)
-    if proof.pairs != ticket.delivery.mapping or not objects.ancestor(verified.merge_oid, verified.target_head):
+    candidate = ticket.candidate
+    assert candidate is not None
+    _merge_tree, merge_parents = commit_fields(objects, verified.merge_oid)
+    if len(merge_parents) == 2:
+        if (merge_parents != (candidate.base, candidate.head)
+                or verified.landed_base != candidate.base
+                or candidate.tested_parents != (candidate.base, candidate.head)):
+            raise ValueError("integration_native_outcome_proof_changed")
+        delivery_mapping = prove_merge_delivery(
+            objects, candidate.base, candidate.head, candidate.tested_oid,
+            verified.merge_oid, candidate.tree,
+            tuple(pair.landed for pair in ticket.projection.mapping))
+    elif len(merge_parents) == 1:
+        proof = prove_series(objects, ticket.projection.base, tuple(pair.landed for pair in ticket.projection.mapping),
+                             verified.merge_oid, verified.landed_base)
+        delivery_mapping = proof.pairs
+    else:
+        raise ValueError("integration_native_outcome_proof_changed")
+    if delivery_mapping != ticket.delivery.mapping or not objects.ancestor(verified.merge_oid, verified.target_head):
         raise ValueError("integration_native_outcome_proof_changed")
     final = {pair.original: pair.landed for pair in verified.mapping}
     if any(pair.landed not in final for pair in chain.aliases):
@@ -803,10 +820,23 @@ def verify_outcome(store: Custody, outcome_identity: str, objects: GitObjects,
         raise ValueError("integration_retained_outcome_custody_changed")
     refreshed = prove_series(objects, chain.source.base, tuple(e.oid for e in chain.source.entries),
         hex_value(value["published_head"], (40, 64)), hex_value(value["published_base"], (40, 64)))
-    landed = prove_series(objects, refreshed.base, tuple(p.landed for p in refreshed.pairs),
-        hex_value(value["merge"], (40, 64)), hex_value(value["landed_base"], (40, 64)))
+    merge_oid = hex_value(value["merge"], (40, 64))
+    landed_base = hex_value(value["landed_base"], (40, 64))
+    _merge_tree, merge_parents = commit_fields(objects, merge_oid)
+    delivery_originals = tuple(pair.landed for pair in refreshed.pairs)
+    if len(merge_parents) == 2:
+        if (merge_parents != (landed_base, refreshed.head)
+                or landed_base != refreshed.base or value["published_base"] != refreshed.base):
+            raise ValueError("integration_retained_outcome_merge_changed")
+        prove_merge_commit(objects, landed_base, refreshed.head, merge_oid)
+        merged_pairs = merge_delivery_mapping(delivery_originals, merge_oid)
+    elif len(merge_parents) == 1:
+        landed = prove_series(objects, refreshed.base, delivery_originals, merge_oid, landed_base)
+        merged_pairs = landed.pairs
+    else:
+        raise ValueError("integration_retained_outcome_merge_changed")
     current_to_published = {p.original: p.landed for p in refreshed.pairs}
-    published_to_landed = {p.original: p.landed for p in landed.pairs}
+    published_to_landed = {p.original: p.landed for p in merged_pairs}
     mapping = tuple(core.CommitPair(pair.original, published_to_landed[current_to_published[pair.landed]])
                     for pair in chain.aliases)
     if value["mapping"] != [{"original": p.original, "landed": p.landed} for p in mapping]:

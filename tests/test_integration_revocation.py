@@ -1,6 +1,7 @@
 """Missing revocation links differ from damaged existing authority custody."""
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 import sys
 
@@ -53,3 +54,28 @@ def test_corrupt_existing_revocation_link_refuses(grant_store: tuple[l.Custody, 
     link = store.directory / "links/revocation" / (identity + ".json")
     link.write_bytes(b'{"digest":false}')
     with pytest.raises(ValueError): store.revoked(identity)
+
+
+def test_shared_exclusion_claim_and_release_refuse_revoked_enrollment_without_mutation() -> None:
+    from integration_coordinator import controller as h, core as c
+    from test_integration_controller import ClusterAdapter, SharedControl, config, digest, host_for, oid
+    selected = config()
+    assert selected.enrollment is not None
+    refs = ("refs/heads/main", "refs/heads/task")
+    remote = SharedControl(selected)
+    adapter = ClusterAdapter(remote, selected)
+    adapter.enrollment = replace(selected.enrollment, enabled=False)
+    with pytest.raises(c.Unavailable):
+        h.claim_exclusion(selected, host_for(selected), adapter, digest(50), "example/repo", refs)
+    assert remote.state.target.exclusions == () and remote.tip == oid(10000)
+    assert adapter.local_writes == []
+
+    held = SharedControl(selected)
+    owner = ClusterAdapter(held, selected)
+    host = host_for(selected)
+    assert h.claim_exclusion(selected, host, owner, digest(50), "example/repo", refs).status == "claimed"
+    owner.enrollment = replace(selected.enrollment, enabled=False)
+    with pytest.raises(c.Unavailable):
+        h.release_exclusion(selected, host, owner, digest(50), "example/repo", refs)
+    assert len(held.state.target.exclusions) == 1
+    assert held.state.target.exclusions[0].owner == digest(50)

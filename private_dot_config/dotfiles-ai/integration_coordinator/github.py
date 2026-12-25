@@ -246,6 +246,9 @@ class CheckRequirement:
         _integer(self.app_id)
 
 
+REQUIRED_ORDINARY_MERGE_CHECK = CheckRequirement("test (3.14)", 15368)
+
+
 @dataclass(frozen=True, slots=True)
 class TargetGuards:
     checks: tuple[CheckRequirement, ...]
@@ -1688,12 +1691,13 @@ class GitHub:
         return False
 
     def _delivery_authority(self, ticket: r.Ticket, candidate: r.Candidate) -> None:
-        if ticket.delivery_mode == "admin":
+        admin = ticket.delivery_mode == "admin"
+        if admin:
             if not self.enrollment.review_exception: raise c.Unavailable("review_exception_not_enrolled")
-            return
-        approval_required = self._approval_required()
-        if approval_required and self._review_bypass_capable():
-            raise c.Unavailable("ordinary_review_guard_not_atomic")
+        else:
+            approval_required = self._approval_required()
+            if approval_required and self._review_bypass_capable():
+                raise c.Unavailable("ordinary_review_guard_not_atomic")
         owner, name = self.enrollment.repository.split("/")
         try:
             raw = self.transport.request("POST", "graphql", {
@@ -1708,6 +1712,8 @@ class GitHub:
         if (review.get("id") != native.node_id or review.get("headRefOid") != candidate.head
                 or review.get("baseRefOid") != candidate.base or review.get("mergeStateStatus") != "CLEAN"):
             raise c.Unavailable("ordinary_merge_native_requirements_unsatisfied")
+        if admin:
+            return
         decision = review.get("reviewDecision")
         if decision != "APPROVED" and not (decision is None and not approval_required):
             raise c.Unavailable("ordinary_merge_review_unsatisfied")
@@ -1764,6 +1770,8 @@ class GitHub:
                     adoption = ticket.refresh_adoption
                     if adoption is None:
                         raise c.Unavailable("refresh_adoption_required")
+                    if not isinstance(native, MaintenanceFacts):
+                        raise c.Unavailable("native_refresh_observation_unqualified")
                     if adoption.reviewed_state != ("draft" if native.draft else "ready"):
                         raise NativeRejection(_hash({"reservation": c.identity(reservation),
                             "reason": "refresh_adoption_review_state_changed"}))
@@ -1824,14 +1832,23 @@ class GitHub:
         native = self.observe_pr(ticket.source.pr_number)
         if not native.merged or native.head != reservation.expected_head or native.merge_oid is None or native.merged_at is None:
             raise c.Ambiguous("native_merge_outcome_uncertain")
+        if (candidate.head != projection.head or candidate.base != projection.base
+                or candidate.tested_parents != (candidate.base, candidate.head)):
+            raise c.Unavailable("native_delivery_candidate_unbound")
+        tested = self.git_commit(candidate.tested_oid)
+        merged = self.git_commit(native.merge_oid)
+        if tested.parents != (candidate.base, candidate.head) or tested.tree != candidate.tree:
+            raise c.Unavailable("native_delivery_tested_merge_unbound")
+        if merged.parents != (candidate.base, candidate.head) or merged.tree != candidate.tree:
+            raise c.Unavailable("native_delivery_merge_commit_unbound")
         if not self._ancestor(native.merge_oid, self.ref(self.enrollment.default_branch)):
             raise c.Unavailable("native_merge_not_on_default")
         mapping = self._proof().prove_delivery(ticket.source, projection, native.merge_oid)
-        if tuple(pair.original for pair in mapping) != tuple(pair.landed for pair in projection.mapping):
+        sources = tuple(pair.landed for pair in projection.mapping)
+        expected = tuple(c.CommitPair(source, source) for source in sources[:-1]) + (
+            c.CommitPair(sources[-1], native.merge_oid),)
+        if tuple(pair.original for pair in mapping) != sources or mapping != expected:
             raise c.Unavailable("native_delivery_mapping_unbound")
-        interval = self._interval(native.merge_oid, candidate.base, len(mapping))
-        if tuple(pair.landed for pair in mapping) != interval:
-            raise c.Unavailable("native_delivery_interval_unbound")
         introductions = tuple(verify_introduction(self.pages("commits/" + pair.landed + "/pulls", limit=100),
             self.enrollment.repository, ticket.source.pr_number, native.merged_at) for pair in mapping)
         if self.observe_pr(ticket.source.pr_number) != native:
@@ -1840,12 +1857,31 @@ class GitHub:
             ticket.source.pr_number, native.merge_oid, mapping,
             _hash({"reservation": c.identity(reservation), "native": asdict(native), "mapping": [asdict(pair) for pair in mapping], "introductions": introductions}))
 
+    def _merge_preflight(self, ticket: r.Ticket, candidate: r.Candidate, qualification: c.Qualification) -> None:
+        if self.plan is None: raise c.Unavailable("native_check_plan_missing")
+        guards = self.observe_policy()
+        if guards.checks != (REQUIRED_ORDINARY_MERGE_CHECK,):
+            raise c.Unavailable("native_ordinary_merge_required_check_unsupported")
+        if not any((producer.binding.context, producer.binding.app_id) == (
+                REQUIRED_ORDINARY_MERGE_CHECK.context, REQUIRED_ORDINARY_MERGE_CHECK.app_id)
+                for producer in self.plan.producers):
+            raise c.Unavailable("native_required_producer_not_enrolled")
+        if (type(qualification) is not c.Qualification
+                or qualification.candidate_digest != c.identity(candidate)
+                or qualification.plan_digest != candidate.plan_digest
+                or qualification.policy_digest != candidate.policy_digest):
+            raise c.Unavailable("native_qualification_unbound")
+        if self.ref(self.enrollment.default_branch) != candidate.base:
+            raise c.Unavailable("native_merge_base_moved")
+        native = self.observe_pr(ticket.source.pr_number)
+        if native.merged or native.head != candidate.head or native.base != candidate.base:
+            raise c.Unavailable("native_merge_candidate_changed")
+
     def merge(self, ticket: r.Ticket, reservation: r.NativeReservation) -> r.Delivery:
         if reservation.uncertain: raise c.Ambiguous("native_prior_effect_unresolved")
         if reservation.kind != "merge" or ticket.candidate is None: raise c.Conflict("native_mutation_kind")
         if ticket.operation != "merge": raise c.Conflict("refresh_only_never_merges")
         candidate = ticket.candidate
-        response: dict[str, object] | None = None
         with ExitStack() as stack:
             try:
                 _, local = self._fence(ticket, reservation, mutation=True)
@@ -1858,10 +1894,11 @@ class GitHub:
                 if ticket.projection is None or self.projection(ticket.source, candidate.head, candidate.base) != ticket.projection:
                     raise c.Unavailable("native_merge_projection_changed")
                 # GitHub strict checks also enforce the currently protected base during the request.
-                self.qualify(candidate, ticket.source.pr_number)
+                qualification = self.qualify(candidate, ticket.source.pr_number)
                 self._delivery_authority(ticket, candidate)
                 head, _ = self._fence(ticket, reservation, mutation=True)
                 self._candidate_facts(candidate, ticket.source.pr_number)
+                self._merge_preflight(ticket, candidate, qualification)
                 if guard is not None:
                     payload = self.file_at(head, "integration/v2/obligations/" + ticket.obligation_handle + ".json")
                     obligation = None if payload is None else r.decode("obligation", payload)
@@ -1872,14 +1909,24 @@ class GitHub:
                     stack.enter_context(guard("merge", ticket, obligation, reservation))
             except (c.Unavailable, c.Conflict, c.Invalid, OSError) as error:
                 raise NativeRejection(_hash({"reservation": c.identity(reservation), "no_call": type(error).__name__})) from None
-            response = _object(self._write("PUT", f"pulls/{ticket.source.pr_number}/merge",
-                                           {"sha": candidate.head, "merge_method": "rebase"}))
-        if response is None: raise c.Ambiguous("native_merge_outcome_uncertain")
+            try:
+                response = _object(self._write("PUT", f"pulls/{ticket.source.pr_number}/merge",
+                                               {"sha": candidate.head, "merge_method": "merge"}))
+            except NativeRejection:
+                raise
+            except c.Ambiguous:
+                raise
+            except (c.Unavailable, c.Conflict, c.Invalid, OSError) as error:
+                raise c.Ambiguous("native_merge_outcome_uncertain") from None
         if response.get("merged") is False:
             raise NativeRejection(_hash({"reservation": c.identity(reservation), "response": response}))
         if response.get("merged") is not True: raise c.Ambiguous("native_merge_outcome_uncertain")
+        try:
+            response_sha = _oid(response.get("sha"))
+        except c.Invalid:
+            raise c.Ambiguous("native_merge_outcome_uncertain") from None
         proof = self._delivery_proof(ticket, reservation)
-        if response.get("sha") != proof.merge_oid: raise c.Ambiguous("native_merge_outcome_uncertain")
+        if response_sha != proof.merge_oid: raise c.Ambiguous("native_merge_outcome_uncertain")
         self._fence(ticket, reservation, mutation=False)
         return proof
 

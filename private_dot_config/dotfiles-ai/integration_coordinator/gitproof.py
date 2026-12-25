@@ -117,6 +117,77 @@ class GitObjects:
                         raise core.Invalid("git_proof_attributes")
 
 
+def commit_fields(objects: GitObjects, commit: str) -> tuple[str, tuple[str, ...]]:
+    core._oid(commit)
+    fields = objects.read("show", "-s", "--format=%T %P", commit).split()
+    if not fields:
+        raise core.Invalid("git_proof_commit_invalid")
+    tree = fields[0]
+    core._oid(tree)
+    parents = tuple(fields[1:])
+    for parent in parents:
+        core._oid(parent)
+    return tree, parents
+
+
+def merge_delivery_mapping(sources: tuple[str, ...], merge_oid: str) -> tuple[core.CommitPair, ...]:
+    core._oids(sources, 1024, 1)
+    core._oid(merge_oid)
+    if len({len(value) for value in (*sources, merge_oid)}) != 1:
+        raise core.Invalid("mixed_oid_formats")
+    if merge_oid in sources:
+        raise core.Invalid("git_proof_merge_mapping")
+    return tuple(core.CommitPair(source, source) for source in sources[:-1]) + (
+        core.CommitPair(sources[-1], merge_oid),)
+
+
+def prove_merge_commit(objects: GitObjects, base: str, head: str, merge_oid: str, *,
+                       expected_tree: str | None = None) -> str:
+    """Verify one ordinary merge commit: ordered [base, head] parents and exact merge tree."""
+    for value in (base, head, merge_oid):
+        core._oid(value)
+    if len({len(value) for value in (base, head, merge_oid)}) != 1:
+        raise core.Invalid("mixed_oid_formats")
+    if expected_tree is not None:
+        core._oid(expected_tree)
+        if len(expected_tree) != len(head):
+            raise core.Invalid("mixed_oid_formats")
+    objects.safety()
+    tree, parents = commit_fields(objects, merge_oid)
+    if parents != (base, head):
+        raise core.Invalid("git_proof_merge_parents")
+    lines = objects.read("merge-tree", "--write-tree", "--merge-base=" + base, base, head).splitlines()
+    if len(lines) != 1 or tree != lines[0] or expected_tree is not None and tree != expected_tree:
+        raise core.Invalid("git_proof_merge_tree")
+    return tree
+
+
+def prove_merge_delivery(objects: GitObjects, base: str, head: str, tested_oid: str,
+                         merge_oid: str, tree: str, sources: tuple[str, ...]) -> tuple[core.CommitPair, ...]:
+    """Prove an ordinary merge candidate, tested tree and ordered correspondence."""
+    for value in (base, head, tested_oid, merge_oid, tree):
+        core._oid(value)
+    if len({len(value) for value in (base, head, tested_oid, merge_oid, tree)}) != 1:
+        raise core.Invalid("mixed_oid_formats")
+    core._oids(sources, 1024, 1)
+    if sources[-1] != head:
+        raise core.Invalid("git_proof_merge_sources")
+    if len({len(value) for value in sources}) != 1 or len(sources[-1]) != len(head):
+        raise core.Invalid("mixed_oid_formats")
+    objects.safety()
+    tested_tree, tested_parents = commit_fields(objects, tested_oid)
+    if tested_parents != (base, head) or tested_tree != tree:
+        raise core.Invalid("git_proof_merge_candidate")
+    prove_merge_commit(objects, base, head, merge_oid, expected_tree=tree)
+    prior = base
+    for source in sources:
+        _source_tree, parents = commit_fields(objects, source)
+        if parents != (prior,):
+            raise core.Invalid("git_proof_merge_sources")
+        prior = source
+    return merge_delivery_mapping(sources, merge_oid)
+
+
 def prove_series(objects: GitObjects, source_base: str, sources: tuple[str, ...],
                  head: str, expected_base: str) -> Proof:
     """Replay each original delta and check author/message plus the exact new base.
@@ -183,10 +254,29 @@ class ProofPort:
         verified = self.prove_refresh(source, projection.head, projection.base)
         if projection != verified:
             raise core.Invalid("git_proof_projection_changed")
-        ids = tuple(dict.fromkeys((projection.base, projection.head, merge_oid)))
-        proof = prove_series(self._supply(ids), projection.base,
-                             tuple(pair.landed for pair in projection.mapping), merge_oid, projection.base)
-        return proof.pairs
+        sources = tuple(pair.landed for pair in projection.mapping)
+        ids = tuple(dict.fromkeys((projection.base, projection.head, merge_oid, *sources)))
+        objects = self._supply(ids)
+        objects.safety()
+        _tree, parents = commit_fields(objects, merge_oid)
+        if len(parents) == 2:
+            if parents != (projection.base, projection.head):
+                raise core.Invalid("git_proof_merge_parents")
+            prove_merge_commit(objects, projection.base, projection.head, merge_oid)
+            prior = projection.base
+            for item in sources:
+                _item_tree, item_parents = commit_fields(objects, item)
+                if item_parents != (prior,):
+                    raise core.Invalid("git_proof_merge_sources")
+                prior = item
+            if sources[-1] != projection.head:
+                raise core.Invalid("git_proof_merge_sources")
+            return merge_delivery_mapping(sources, merge_oid)
+        if len(parents) == 1:
+            # Historical rebase-shaped delivery decoding remains readable.
+            proof = prove_series(objects, projection.base, sources, merge_oid, projection.base)
+            return proof.pairs
+        raise core.Invalid("git_proof_merge_parents")
 
     def excludes_root(self, root: str, heads: tuple[str, ...]) -> bool:
         ids = tuple(dict.fromkeys((root, *heads)))

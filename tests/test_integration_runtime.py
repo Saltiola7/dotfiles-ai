@@ -191,6 +191,7 @@ def test_delivery_requires_fresh_qualification_and_maps_every_original_entry() -
 
 def test_two_repairs_archive_unique_predecessors_and_keep_one_obligation() -> None:
     state = r.record_failure(qualified(2), handle(1), 1, digest(99))
+    state = replace(state, obligations=tuple(replace(row, repair_ceiling=2) for row in state.obligations))
     obligation_handle = requested().obligation_handle
     for revision in (3, 4):
         old = state.obligation(obligation_handle).current_ticket
@@ -532,6 +533,7 @@ def test_validation_repair_copies_only_server_source_projection_and_queues_after
 
 def test_validation_repair_duplicate_survives_archives_and_newer_code_repair_without_reset() -> None:
     before = r.record_failure(qualified(), handle(1), 1, digest(90))
+    before = replace(before, obligations=tuple(replace(row, repair_ceiling=2) for row in before.obligations))
     request = validation_request(before)
     old = before.ticket(handle(1))
     expected = before.obligation(old.obligation_handle)
@@ -626,7 +628,8 @@ def test_validation_repair_never_clears_unknown_reservation_or_imposes_lifetime_
         r.validation_repair(unknown, request, unknown.obligation(old.obligation_handle), admission(old))
     assert unknown.target.active == old.handle and unknown.ticket(old.handle).reservation is not None
     failed = r.record_failure(qualified(), handle(1), 1, digest(90))
-    index = replace(failed.obligation(old.obligation_handle), repair_count=10000, revision_count=10001)
+    index = replace(failed.obligation(old.obligation_handle), repair_count=10000,
+                    revision_count=10001, repair_ceiling=10001)
     failed = replace(failed, obligations=(index,))
     after = r.validation_repair(failed, validation_request(failed), index, admission(failed.ticket(handle(1))))
     assert (after.obligation(old.obligation_handle).repair_count, after.obligation(old.obligation_handle).revision_count) == (10001, 10002)
@@ -716,7 +719,7 @@ def test_refresh_only_turn_completes_fresh_without_merge_reservation_or_delivery
 
 def test_shared_exclusion_at_reservation_boundary_both_orders_and_disjoint_refs(tmp_path) -> None:
     refs = ("refs/heads/main", "refs/heads/task")
-    other = ("refs/heads/other",)
+    other = ("refs/heads/other", "refs/heads/other-two")
     claim_state = r.claim_exclusion(empty(), digest(50), "example/repo", refs)
     ticket = requested()
     queued_state = r.admit_authenticated(claim_state, ticket,
@@ -793,9 +796,9 @@ def test_refresh_operation_right_defaults_off_and_existing_pr_needs_source_bound
                                 handle(2), oid(900), digest(7))
         with pytest.raises(c.Conflict, match="refresh_adoption_changed"):
             r.reserve_native(altered_state, handle(2), 1, "refresh", "a" * 32, invocation(1),
-                             retention_digest=digest(30), exclusion_refs=("refs/heads/task",))
+                             retention_digest=digest(30), exclusion_refs=TURN_REFS)
     reserved = r.reserve_native(claimed, handle(2), 1, "refresh", "a" * 32, invocation(1),
-                                retention_digest=digest(30), exclusion_refs=("refs/heads/task",))
+                                retention_digest=digest(30), exclusion_refs=TURN_REFS)
     assert reserved.ticket(handle(2)).reservation is not None and reserved.ticket(handle(2)).reservation.kind == "refresh"
 
 
@@ -845,7 +848,7 @@ def test_refresh_only_failure_is_terminal_and_archivable() -> None:
 def test_maintenance_rejection_clears_reservation_and_terminates_failed() -> None:
     preparing = refresh_only_preparing()
     reserved = r.reserve_native(preparing, handle(1), 1, "refresh", "a" * 32, invocation(1),
-                                retention_digest=digest(30), exclusion_refs=("refs/heads/task",))
+                                retention_digest=digest(30), exclusion_refs=TURN_REFS)
     reservation = reserved.ticket(handle(1)).reservation
     assert reservation is not None
     proof = r.NoEffect("a" * 32, invocation(1), reservation.subject_digest, digest(95))
@@ -857,3 +860,127 @@ def test_maintenance_rejection_clears_reservation_and_terminates_failed() -> Non
     with pytest.raises(c.Conflict, match="mutation_unresolved"):
         r.fail_maintenance(reserved, handle(1), digest(97))
     assert r.archive(failed, handle(1)).lookup_ticket(handle(1)).state is r.State.FAILED
+
+
+TURN_REFS = ("refs/heads/main", "refs/heads/task")
+
+
+def test_exclusion_claim_release_owner_idempotence_and_owner_only() -> None:
+    other = ("refs/heads/base", "refs/heads/other")
+    state = r.claim_exclusion(empty(), digest(50), "example/repo", TURN_REFS)
+    assert r.claim_exclusion(state, digest(50), "example/repo", TURN_REFS) == state
+    with pytest.raises(c.Conflict, match="exclusion_owner_exists"):
+        r.claim_exclusion(state, digest(50), "example/repo", other)
+    with pytest.raises(c.Conflict, match="exclusion_overlap"):
+        r.claim_exclusion(state, digest(51), "example/repo", TURN_REFS)
+    with pytest.raises(c.Conflict, match="exclusion_owner_mismatch"):
+        r.release_exclusion(state, digest(51), "example/repo", TURN_REFS)
+    assert r.release_exclusion(state, digest(52), "example/repo", other) == state
+    released = r.release_exclusion(state, digest(50), "example/repo", TURN_REFS)
+    assert released.target.exclusions == ()
+    assert r.release_exclusion(released, digest(50), "example/repo", TURN_REFS) == released
+
+
+def test_turn_reservations_require_full_sorted_pair_and_unknown_holds() -> None:
+    with pytest.raises(c.Conflict, match="exclusion_visibility_missing"):
+        r.reserve_native(preparing(), handle(1), 1, "refresh", "a" * 32, invocation(1),
+                         retention_digest=digest(30), exclusion_refs=("refs/heads/task",))
+    with pytest.raises(c.Invalid, match="exclusion_refs_order"):
+        r.reserve_native(preparing(), handle(1), 1, "refresh", "a" * 32, invocation(1),
+                         retention_digest=digest(30), exclusion_refs=("refs/heads/task", "refs/heads/main"))
+    reserved = r.reserve_native(preparing(), handle(1), 1, "refresh", "a" * 32, invocation(1),
+                               retention_digest=digest(30), exclusion_refs=TURN_REFS)
+    reservation = reserved.ticket(handle(1)).reservation
+    assert reservation is not None and tuple(reservation.refs) == TURN_REFS
+    legacy = r.reserve_native(preparing(), handle(1), 1, "refresh", "b" * 32, invocation(1),
+                              retention_digest=digest(30))
+    legacy_reservation = legacy.ticket(handle(1)).reservation
+    assert legacy_reservation is not None and legacy_reservation.refs == []
+    with pytest.raises(c.Conflict, match="exclusion_reserved_effect"):
+        r.claim_exclusion(legacy, digest(51), "example/repo", ("refs/heads/other", "refs/heads/zzz"))
+    claim = r.ExclusionClaim(digest(50), "example/repo", ("refs/heads/freeze", "refs/heads/other"))
+    with pytest.raises(c.Invalid):
+        replace(legacy, target=replace(legacy.target, exclusions=(claim,)))
+    disjoint = replace(reserved, target=replace(reserved.target, exclusions=(claim,)))
+    assert r.exclusion_conflict(disjoint, reservation) is None
+    assert r.turn_exclusion_refs("task", "main") == TURN_REFS
+    with pytest.raises(c.Invalid, match="exclusion_visibility_missing"):
+        r.turn_exclusion_refs("main", "main")
+
+
+@pytest.mark.parametrize("kind", ["refresh", "merge"])
+@pytest.mark.parametrize("claim_refs", [
+    ("refs/heads/main", "refs/heads/other"),
+    ("refs/heads/other", "refs/heads/task"),
+    TURN_REFS,
+])
+def test_turn_reservation_and_shared_claim_overlap_refused_both_orders(kind: str, claim_refs: tuple[str, str]) -> None:
+    state = qualified() if kind == "merge" else preparing()
+    qualification_value = qualification(state) if kind == "merge" else None
+    owner = digest(60)
+    claimed = r.claim_exclusion(state, owner, "example/repo", claim_refs)
+    with pytest.raises(c.Conflict, match="exclusion_claim_overlaps|exclusion_visibility_missing"):
+        r.reserve_native(claimed, handle(1), 1, kind, "a" * 32, invocation(1),
+                         qualification=qualification_value,
+                         retention_digest=digest(30) if kind == "refresh" else None,
+                         exclusion_refs=TURN_REFS)
+    reserved = r.reserve_native(state, handle(1), 1, kind, "b" * 32, invocation(1),
+                                qualification=qualification_value,
+                                retention_digest=digest(30) if kind == "refresh" else None,
+                                exclusion_refs=TURN_REFS)
+    with pytest.raises(c.Conflict, match="exclusion_reserved_effect"):
+        r.claim_exclusion(reserved, owner, "example/repo", claim_refs)
+
+
+def test_shared_single_repair_ceiling_is_keyed_to_obligation_and_zero_is_honored() -> None:
+    state = r.record_failure(qualified(), handle(1), 1, digest(90))
+    obligation_handle = requested().obligation_handle
+    owned = r.reserve_repair(state, obligation_handle, handle(1), digest(700))
+    assert r.reserve_repair(owned, obligation_handle, handle(1), digest(700)) == owned
+    with pytest.raises(c.Conflict, match="repair_owner_exists"):
+        r.reserve_repair(owned, obligation_handle, handle(1), digest(701))
+    successor = replace(requested(3, obligation_handle, handle(1)), source=replace(source(3), pr_number=1))
+    superseded = r.supersede(owned, obligation_handle, handle(1), successor, admission(successor), digest(700))
+    failed_again = r.record_failure(r.claim(superseded, successor.handle, oid(900), digest(7)),
+                                    successor.handle, 2, digest(91))
+    with pytest.raises(c.Conflict, match="repair_ceiling_exhausted"):
+        r.reserve_repair(failed_again, obligation_handle, successor.handle, digest(702))
+    zero_ticket = requested()
+    zero_obligation = r.Obligation(zero_ticket.obligation_handle, zero_ticket.handle, digest(6), repair_ceiling=0)
+    state = r.admit_authenticated(empty(), zero_ticket, zero_obligation, admission(zero_ticket))
+    state = r.claim(state, handle(1), oid(900), digest(7))
+    state = r.bind_projection(state, handle(1), 1, projection(state.ticket(handle(1))))
+    ticket = state.ticket(handle(1))
+    assert ticket.projection is not None
+    candidate = r.Candidate(ticket.generation, c.identity(ticket.source), c.identity(ticket.projection),
+                            ticket.projection.head, oid(900), oid(901), (oid(900), ticket.projection.head),
+                            oid(902), digest(7), digest(2))
+    state = r.record_failure(r.bind_candidate(state, handle(1), 1, candidate), handle(1), 1, digest(92))
+    with pytest.raises(c.Conflict, match="repair_ceiling_exhausted"):
+        r.reserve_repair(state, zero_ticket.obligation_handle, handle(1), digest(703))
+    assert state.obligation(zero_ticket.obligation_handle).repair_count == 0
+
+
+def test_tracked_turn_hold_renewal_base_movement_and_settlement() -> None:
+    turn = r.begin_tracked_turn(handle(1), 1, digest(50), "task", "main", oid(14), oid(900), now=1000)
+    assert turn.expires_at == 1000 + r.TRACKED_TURN_HOLD_SECONDS == 6400
+    assert turn.state == "refreshing" and tuple(turn.refs) == TURN_REFS
+    renewed = r.renew_tracked_turn(turn, now=2000)
+    assert renewed.renewals == 1 and renewed.expires_at == 6400 + r.TRACKED_TURN_HOLD_SECONDS
+    with pytest.raises(c.Conflict, match="turn_renewal_exhausted"):
+        r.renew_tracked_turn(renewed, now=3000)
+    with pytest.raises(c.Conflict, match="turn_hold_expired"):
+        r.renew_tracked_turn(turn, now=6400)
+    fresh = r.refresh_tracked_turn_base(renewed, observed_base=oid(901), now=9000)
+    assert fresh.base == oid(901) and fresh.renewals == 0 and fresh.state == "refreshing"
+    assert fresh.expires_at == 9000 + r.TRACKED_TURN_HOLD_SECONDS
+    stale = r.refresh_tracked_turn_base(fresh, observed_base=oid(901), now=9100)
+    assert stale == fresh
+    ci = r.announce_tracked_ci(fresh, head=oid(14), run_id=77, now=9200)
+    assert ci.state == "CI running" and ci.head == oid(14) and ci.run_id == 77
+    with pytest.raises(c.Conflict, match="turn_effect_unsettled"):
+        r.close_tracked_turn(ci, outcome="hold released", settled=False, now=9300)
+    landed = r.close_tracked_turn(ci, outcome="landed", merge_oid=oid(503), settled=True, now=9300)
+    assert landed.state == "landed" and landed.merge_oid == oid(503)
+    released = r.close_tracked_turn(ci, outcome="hold released", settled=True, now=9300)
+    assert released.state == "hold released"

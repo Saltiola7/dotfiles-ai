@@ -1,9 +1,13 @@
 """Hosted orchestration fixtures use injected native facts, never credentials."""
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, replace
 import hashlib
+import importlib.machinery
+import importlib.util
 import json
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 from typing import Never
 
 import pytest
@@ -848,6 +852,9 @@ def test_validation_repair_archived_duplicate_does_not_resurrect_after_newer_chi
     adapter = PinnedLookups()
     adapter.fail = True
     assert run(adapter).status == "repair_pending"
+    adapter.state = replace(adapter.state, obligations=tuple(
+        replace(row, repair_ceiling=2) if row.handle == handle(101) else row
+        for row in adapter.state.obligations))
     raw = validation_envelope(adapter)
     request = r.decode("validation_repair", c._canonical(json.loads(raw)["ticket"]))
     assert isinstance(request, r.ValidationRepair)
@@ -941,3 +948,537 @@ def test_shared_exclusion_revalidation_refuses_native_call_after_reservation() -
     with pytest.raises((c.Conflict, c.Invalid, c.Unavailable)):
         run(adapter)
     assert adapter.merges == 0 and adapter.refreshes == 0
+
+
+class SharedControl:
+    def __init__(self, selected: h.HostedConfig) -> None:
+        assert selected.enrollment is not None
+        self.tip = oid(10000)
+        self.state = r.RuntimeSnapshot(
+            r.Target("example/repo", "main", oid(999), selected.enrollment.policy_digest), (), ())
+
+
+class ClusterAdapter(FakeAdapter):
+    def __init__(self, remote: SharedControl, selected: h.HostedConfig | None = None) -> None:
+        super().__init__()
+        self.remote = remote
+        if selected is not None:
+            assert selected.enrollment is not None and selected.check_plan is not None
+            self.enrollment = selected.enrollment
+            self.plan = selected.check_plan
+        self.local_writes: list[r.AppendRequest] = []
+
+    def read_control(self, lookup_handles: tuple[str, ...] = ()) -> tuple[str, dict[str, bytes]]:
+        rows = {"integration/v2/target.json": r.encode(self.remote.state.target)}
+        rows.update({f"integration/v2/tickets/{v.handle}.json": r.encode(v) for v in self.remote.state.tickets})
+        rows.update({f"integration/v2/obligations/{v.handle}.json": r.encode(v) for v in self.remote.state.obligations})
+        rows.update({f"integration/v2/archive/tickets/{v.ticket.handle}.json": r.encode(v) for v in self.remote.state.archives})
+        return self.remote.tip, rows
+
+    def append(self, request: r.AppendRequest) -> str:
+        if request.expected_head != self.remote.tip:
+            raise c.Conflict("control_head_changed")
+        self.local_writes.append(request)
+        self.remote.state = request.state
+        self.remote.tip = oid(int(self.remote.tip, 16) + 1)
+        return self.remote.tip
+
+
+def host_for(selected: h.HostedConfig) -> h.VerifiedHost:
+    return FakeHost().verify(selected, context())
+
+
+def test_shared_exclusion_ledger_validation_idempotence_and_owner_only_release() -> None:
+    selected = config()
+    host = host_for(selected)
+    remote = SharedControl(selected)
+    clone = ClusterAdapter(remote, selected)
+    refs = ("refs/heads/main", "refs/heads/task")
+    report = h.claim_exclusion(selected, host, clone, digest(50), "example/repo", refs)
+    assert report.status == "claimed" and report.control_head == remote.tip
+    assert len(remote.state.target.exclusions) == 1
+    claim = remote.state.target.exclusions[0]
+    assert claim.owner == digest(50) and claim.repository == "example/repo" and tuple(claim.refs) == refs
+    before, tip = len(clone.local_writes), remote.tip
+    assert h.claim_exclusion(selected, host, clone, digest(50), "example/repo", refs).control_head == tip
+    assert len(clone.local_writes) == before and remote.tip == tip
+    with pytest.raises(c.Conflict, match="exclusion_overlap"):
+        h.claim_exclusion(selected, host, clone, digest(51), "example/repo", refs)
+    clone.bad_rules = True
+    with pytest.raises(c.Unavailable):
+        h.claim_exclusion(selected, host, clone, digest(52), "example/repo", ("refs/heads/other", "refs/heads/x"))
+    clone.bad_rules = False
+    with pytest.raises(c.Conflict, match="exclusion_owner_mismatch"):
+        h.release_exclusion(selected, host, clone, digest(51), "example/repo", refs)
+    absent = ("refs/heads/base", "refs/heads/other")
+    before = len(clone.local_writes)
+    assert h.release_exclusion(selected, host, clone, digest(53), "example/repo", absent).status == "released"
+    assert len(clone.local_writes) == before
+    released = h.release_exclusion(selected, host, clone, digest(50), "example/repo", refs)
+    assert released.status == "released" and remote.state.target.exclusions == ()
+    before = len(clone.local_writes)
+    assert h.release_exclusion(selected, host, clone, digest(50), "example/repo", refs).status == "released"
+    assert len(clone.local_writes) == before
+
+
+def test_shared_exclusion_fails_closed_on_unavailable_ambiguous_and_credential_loss() -> None:
+    selected = config()
+    host = host_for(selected)
+    refs = ("refs/heads/main", "refs/heads/task")
+
+    class Lost(ClusterAdapter):
+        def __init__(self, remote: SharedControl, mode: str) -> None:
+            super().__init__(remote, selected)
+            self.mode = mode
+
+        def append(self, request: r.AppendRequest) -> str:
+            kind = request.state.action.kind if request.state.action is not None else None
+            if self.mode == "claim_before" and kind == "claim_exclusion":
+                self.mode = ""
+                raise c.Ambiguous("lost_claim_response")
+            if self.mode == "claim_after" and kind == "claim_exclusion":
+                self.mode = ""
+                super().append(request)
+                raise c.Ambiguous("lost_claim_response")
+            if self.mode == "credential" and kind == "claim_exclusion":
+                raise c.Unavailable("credential_lost")
+            if self.mode == "release_before" and kind == "release_exclusion":
+                self.mode = ""
+                raise c.Ambiguous("lost_release_response")
+            if self.mode == "release_after" and kind == "release_exclusion":
+                self.mode = ""
+                super().append(request)
+                raise c.Ambiguous("lost_release_response")
+            return super().append(request)
+
+    remote = SharedControl(selected)
+    clone = Lost(remote, "claim_before")
+    with pytest.raises(c.Ambiguous):
+        h.claim_exclusion(selected, host, clone, digest(50), "example/repo", refs)
+    assert remote.state.target.exclusions == ()
+    assert h.claim_exclusion(selected, host, clone, digest(50), "example/repo", refs).status == "claimed"
+    assert len(remote.state.target.exclusions) == 1
+
+    remote_after = SharedControl(selected)
+    clone_after = Lost(remote_after, "claim_after")
+    assert h.claim_exclusion(selected, host, clone_after, digest(50), "example/repo", refs).status == "claimed"
+    assert len(remote_after.state.target.exclusions) == 1
+    before = len(clone_after.local_writes)
+    assert h.claim_exclusion(selected, host, clone_after, digest(50), "example/repo", refs).status == "claimed"
+    assert len(clone_after.local_writes) == before
+
+    remote_cred = SharedControl(selected)
+    clone_cred = Lost(remote_cred, "credential")
+    with pytest.raises(c.Unavailable, match="credential_lost"):
+        h.claim_exclusion(selected, host, clone_cred, digest(50), "example/repo", refs)
+    assert remote_cred.state.target.exclusions == () and remote_cred.tip == oid(10000)
+
+    remote_release = SharedControl(selected)
+    clone_release = Lost(remote_release, "")
+    assert h.claim_exclusion(selected, host, clone_release, digest(50), "example/repo", refs).status == "claimed"
+    clone_release.mode = "release_before"
+    with pytest.raises(c.Ambiguous):
+        h.release_exclusion(selected, host, clone_release, digest(50), "example/repo", refs)
+    assert len(remote_release.state.target.exclusions) == 1
+    clone_release.mode = "release_after"
+    assert h.release_exclusion(selected, host, clone_release, digest(50), "example/repo", refs).status == "released"
+    assert remote_release.state.target.exclusions == ()
+
+    class Unreadable(ClusterAdapter):
+        def read_control(self, lookup_handles: tuple[str, ...] = ()) -> tuple[str, dict[str, bytes]]:
+            raise c.Unavailable("control_unreadable")
+
+    remote_unreadable = SharedControl(selected)
+    with pytest.raises(c.Unavailable, match="control_unreadable"):
+        h.claim_exclusion(selected, host, Unreadable(remote_unreadable, selected),
+                          digest(50), "example/repo", refs)
+    assert remote_unreadable.state.target.exclusions == () and remote_unreadable.tip == oid(10000)
+
+    revoked = ClusterAdapter(SharedControl(selected), selected)
+    assert selected.enrollment is not None
+    revoked.enrollment = replace(selected.enrollment, enabled=False)
+    with pytest.raises(c.Unavailable):
+        h.claim_exclusion(selected, host, revoked, digest(50), "example/repo", refs)
+    disabled = h.HostedConfig()
+    with pytest.raises(c.Unavailable):
+        h.claim_exclusion(disabled, host, ClusterAdapter(SharedControl(selected), selected),
+                          digest(50), "example/repo", refs)
+
+
+@pytest.mark.parametrize("kind", ["freeze", "turn"])
+@pytest.mark.parametrize("direction", [0, 1])
+def test_four_clone_duplicate_freeze_turn_claim_orderings_are_refused(kind: str, direction: int) -> None:
+    selected = config()
+    remote = SharedControl(selected)
+    first = ClusterAdapter(remote, selected)
+    second = ClusterAdapter(remote, selected)
+    if kind == "freeze":
+        refs = ("refs/heads/dbsctr/test/a", "refs/heads/main", "refs/heads/rnd/batch/batch-1")
+        owners = (digest(31), digest(32))
+    else:
+        refs = ("refs/heads/main", "refs/heads/task")
+        owners = (digest(33), digest(34))
+    chosen = (first, owners[0], second, owners[1])
+    if direction:
+        chosen = (second, owners[1], first, owners[0])
+    winner, winner_owner, loser, loser_owner = chosen
+    host = host_for(selected)
+    assert h.claim_exclusion(selected, host, winner, winner_owner, "example/repo", refs).status == "claimed"
+    local_before = list(loser.local_writes)
+    tip_before, exclusions_before = remote.tip, remote.state.target.exclusions
+    with pytest.raises(c.Conflict, match="exclusion_overlap"):
+        h.claim_exclusion(selected, host, loser, loser_owner, "example/repo", refs)
+    assert loser.local_writes == local_before and remote.tip == tip_before
+    assert remote.state.target.exclusions == exclusions_before
+    assert len(remote.state.target.exclusions) == 1
+    assert remote.state.target.exclusions[0].owner == winner_owner
+
+
+def test_controller_turn_reservation_unknown_visibility_holds_before_native_effect() -> None:
+    for change in ("", "main"):
+        class UnknownRefs(FakeAdapter):
+            def observe_pr(self, number: int) -> g.PullFacts:
+                return replace(super().observe_pr(number), head_ref=change)
+        selected = config()
+        adapter = UnknownRefs()
+        assert selected.enrollment is not None
+        adapter.enrollment = selected.enrollment
+        adapter.state = replace(adapter.state, target=replace(adapter.state.target,
+                                                             policy_digest=selected.enrollment.policy_digest))
+        ticket = requested()
+        adapter.state = r.admit_authenticated(
+            adapter.state, ticket,
+            r.Obligation(ticket.obligation_handle, ticket.handle, digest(6)),
+            c.Admission(c.identity(ticket.source), ticket.requester_digest,
+                        selected.enrollment.policy_digest, digest(4)))
+        with pytest.raises((c.Conflict, c.Invalid), match="exclusion_visibility_missing"):
+            run(adapter, selected=selected)
+        assert adapter.refreshes == adapter.merges == 0
+        assert not any(w.state.action is not None and w.state.action.kind == "reserve_native"
+                       for w in adapter.writes)
+
+
+def test_controller_shared_claim_and_reservation_overlap_both_orders() -> None:
+    selected = config()
+    host = host_for(selected)
+    refs = ("refs/heads/main", "refs/heads/task")
+    adapter = FakeAdapter()
+    adapter.stale_base = True
+    adapter.unknown = True
+    assert run(adapter, selected=selected).status == "uncertain"
+    reservation = adapter.state.ticket(handle(1)).reservation
+    assert reservation is not None and tuple(reservation.refs) == refs
+    before, tip = len(adapter.writes), adapter.tip
+    with pytest.raises(c.Conflict, match="exclusion_reserved_effect"):
+        h.claim_exclusion(selected, host, adapter, digest(61), "example/repo", refs)
+    assert len(adapter.writes) == before and adapter.tip == tip
+
+    blocked = FakeAdapter()
+    blocked.stale_base = True
+    claim = r.ExclusionClaim(digest(62), "example/repo", refs)
+    blocked.state = replace(blocked.state, target=replace(blocked.state.target, exclusions=(claim,)))
+    with pytest.raises(c.Conflict, match="exclusion_claim_overlaps"):
+        run(blocked, selected=selected)
+    assert blocked.refreshes == blocked.merges == 0
+
+
+def test_controller_repair_claims_ref_before_reservation_and_honors_shared_ceiling() -> None:
+    selected = config()
+    host = host_for(selected)
+    adapter = FakeAdapter()
+    adapter.fail = True
+    assert run(adapter).status == "repair_pending"
+    ticket = adapter.state.ticket(handle(1))
+    obligation_handle = ticket.obligation_handle
+    refs = ("refs/heads/task",)
+    owner = digest(80)
+    before = len(adapter.writes)
+    report = h.reserve_repair(selected, host, adapter, obligation_handle, ticket.handle,
+                              digest(70), owner, refs)
+    assert report.status == "reserved"
+    actions = [w.state.action.kind for w in adapter.writes[before:] if w.state.action is not None]
+    assert "claim_exclusion" in actions and action_index(actions, "repair_owner") > actions.index("claim_exclusion")
+    obligation = adapter.state.obligation(obligation_handle)
+    assert obligation.repair_count == 1 and obligation.repair_owner == digest(70)
+    assert any(claim.owner == owner and tuple(claim.refs) == refs for claim in adapter.state.target.exclusions)
+    after = len(adapter.writes)
+    assert h.reserve_repair(selected, host, adapter, obligation_handle, ticket.handle,
+                            digest(70), owner, refs).status == "reserved"
+    assert len(adapter.writes) == after and adapter.state.obligation(obligation_handle).repair_count == 1
+    with pytest.raises(c.Conflict):
+        h.reserve_repair(selected, host, adapter, obligation_handle, ticket.handle,
+                         digest(71), digest(81), ("refs/heads/main",))
+    assert adapter.state.obligation(obligation_handle).repair_count == 1
+
+    zero = FakeAdapter()
+    zero.fail = True
+    assert run(zero).status == "repair_pending"
+    zero_ticket = zero.state.ticket(handle(1))
+    zero.state = replace(zero.state, obligations=tuple(
+        replace(row, repair_ceiling=0) if row.handle == zero_ticket.obligation_handle else row
+        for row in zero.state.obligations))
+    before = len(zero.writes)
+    with pytest.raises(c.Conflict, match="repair_ceiling"):
+        h.reserve_repair(selected, host, zero, zero_ticket.obligation_handle, zero_ticket.handle,
+                         digest(72), digest(82), ("refs/heads/task",))
+    assert len(zero.writes) == before and zero.state.obligation(zero_ticket.obligation_handle).repair_count == 0
+    assert zero.state.target.exclusions == ()
+
+
+def action_index(actions: list[str], name: str) -> int:
+    return actions.index(name)
+
+
+def test_post_merge_accounting_order_and_lost_completion_retries_completion_only() -> None:
+    class Accounting(FakeAdapter):
+        def __init__(self) -> None:
+            super().__init__()
+            self.events: list[str] = []
+            self.lose_completion = False
+            self.observe_calls = 0
+            self.completion_calls = 0
+
+        def append(self, request: r.AppendRequest) -> str:
+            if request.state.action is not None:
+                self.events.append("cas:" + request.state.action.kind)
+            return super().append(request)
+
+        def merge(self, ticket: r.Ticket, reservation: r.NativeReservation) -> r.Delivery:
+            self.events.append("merge")
+            return super().merge(ticket, reservation)
+
+        def observe_push_checks(self, ticket: r.Ticket, delivery: r.Delivery) -> str:
+            self.observe_calls += 1
+            self.events.append("observe_push_checks")
+            return digest(71)
+
+        def record_completion(self, ticket: r.Ticket, delivery: r.Delivery, checks_digest: str) -> str:
+            self.completion_calls += 1
+            self.events.append("record_completion")
+            if self.lose_completion:
+                self.lose_completion = False
+                raise c.Ambiguous("lost_completion_write")
+            assert checks_digest == digest(71)
+            return digest(72)
+
+    adapter = Accounting()
+    report = run(adapter)
+    assert report.status == "delivered"
+    order = ["cas:reserve_native", "merge", "cas:delivery", "cas:archive",
+             "observe_push_checks", "record_completion"]
+    positions = [adapter.events.index(item) for item in order]
+    assert positions == sorted(positions)
+    assert adapter.merges == 1 and adapter.observe_calls == 1 and adapter.completion_calls == 1
+
+    lost = Accounting()
+    lost.lose_completion = True
+    with pytest.raises(c.Ambiguous, match="lost_completion_write"):
+        run(lost)
+    assert lost.merges == 1 and lost.completion_calls == 1
+    merge_writes = sum(1 for w in lost.writes if w.state.action is not None and w.state.action.kind == "reserve_native")
+    delivery_writes = sum(1 for w in lost.writes if w.state.action is not None and w.state.action.kind == "delivery")
+    archive_writes = sum(1 for w in lost.writes if w.state.action is not None and w.state.action.kind == "archive")
+    assert run(lost).status == "delivered"
+    assert lost.merges == 1 and lost.observe_calls == 1 and lost.completion_calls == 2
+    assert sum(1 for w in lost.writes if w.state.action is not None and w.state.action.kind == "reserve_native") == merge_writes
+    assert sum(1 for w in lost.writes if w.state.action is not None and w.state.action.kind == "delivery") == delivery_writes
+    assert sum(1 for w in lost.writes if w.state.action is not None and w.state.action.kind == "archive") == archive_writes
+
+
+def test_lost_delivery_append_reconciles_read_only_without_second_merge() -> None:
+    class DroppedDelivery(FakeAdapter):
+        def __init__(self) -> None:
+            super().__init__()
+            self.drop = True
+            self.last_delivery: r.Delivery | None = None
+            self.reconciles = 0
+
+        def merge(self, ticket: r.Ticket, reservation: r.NativeReservation) -> r.Delivery:
+            self.last_delivery = super().merge(ticket, reservation)
+            return self.last_delivery
+
+        def append(self, request: r.AppendRequest) -> str:
+            if (self.drop and request.state.action is not None
+                    and request.state.action.kind == "delivery"):
+                self.drop = False
+                raise c.Ambiguous("lost_delivery_append")
+            return super().append(request)
+
+        def reconcile(self, ticket: r.Ticket, reservation: r.NativeReservation) -> r.Delivery:
+            self.reconciles += 1
+            assert self.last_delivery is not None
+            return self.last_delivery
+
+    adapter = DroppedDelivery()
+    with pytest.raises(c.Ambiguous, match="lost_delivery_append"):
+        run(adapter)
+    assert adapter.merges == 1
+    assert run(adapter).status == "delivered"
+    assert adapter.merges == 1 and adapter.reconciles == 1
+    assert adapter.state.lookup_ticket(handle(1)).state is r.State.DELIVERED
+
+
+CORE_SCRIPT = ROOT / "dot_local/bin/executable_dbsctrctl"
+
+
+def load_core():
+    loader = importlib.machinery.SourceFileLoader("integration_controller_core", str(CORE_SCRIPT))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec is not None
+    core = importlib.util.module_from_spec(spec)
+    sys.modules[loader.name] = core
+    loader.exec_module(core)
+    return core
+
+
+class FakeSharedExclusion:
+    def __init__(self, events: list[tuple[object, ...]]) -> None:
+        self.events = events
+
+    def claim(self, *, owner: str, repository: str, refs: tuple[str, ...]) -> None:
+        self.events.append(("shared_claim", owner, repository, tuple(refs)))
+
+    def release(self, *, owner: str, repository: str, refs: tuple[str, ...]) -> None:
+        self.events.append(("shared_release", owner, repository, tuple(refs)))
+
+
+def test_production_freeze_claims_all_refs_before_local_markers_or_checkpoint_and_releases_on_close(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    core = load_core()
+    root = tmp_path / "repo"
+    root.mkdir()
+    worktree = tmp_path / "worktree"
+    worktree.mkdir()
+    identifier = "batch-1"
+    refs = ("refs/heads/dbsctr/test/a", "refs/heads/dbsctr/test/b")
+    landing = f"refs/heads/rnd/batch/{identifier}"
+    value = {"schema_version": 2, "batch_id": identifier, "branch": f"rnd/batch/{identifier}",
+             "base": oid(900), "worktree": str(worktree), "sources": [], "state": "open",
+             "graphify": None, "graphify_policy_set": False,
+             "github": {"host": "github.com", "account": "owner", "repository": "owner/repo"},
+             "created_at": "2026-01-01T00:00:00Z"}
+    events: list[tuple[object, ...]] = []
+    ledger = FakeSharedExclusion(events)
+    checkpoint_holder: list[dict[str, object]] = []
+    monkeypatch.setattr(core, "batch_lock", lambda *a: nullcontext())
+    monkeypatch.setattr(core, "batch_claim_git_context", lambda: nullcontext())
+    monkeypatch.setattr(core, "load_batch", lambda *a: (tmp_path / "batch.json", value))
+    monkeypatch.setattr(core, "batch_claimed", lambda *a: False)
+    monkeypatch.setattr(core, "batch_claim_unwind", lambda *a, **k: None)
+    monkeypatch.setattr(core, "branch", lambda *a: value["branch"])
+    monkeypatch.setattr(core, "status_paths", lambda *a: [])
+    monkeypatch.setattr(core, "git", lambda *a, **k: SimpleNamespace(
+        stdout=value["base"] if "rev-parse" in a else "", returncode=0))
+    monkeypatch.setattr(core, "validate_batch_tip", lambda *a: None)
+    monkeypatch.setattr(core, "batch_claim_integrated", lambda *a: set())
+    monkeypatch.setattr(core, "batch_claim_source", lambda *a: ("dbsctr/test/a", oid(11), {}))
+    monkeypatch.setattr(core, "batch_source_tip", lambda *a: oid(900))
+    monkeypatch.setattr(core, "preview_batch_merges", lambda *a: (oid(950), []))
+    monkeypatch.setattr(core, "batch_graphify_admission", lambda *a: None)
+    monkeypatch.setattr(core, "batch_claim_names", lambda *a: [])
+    monkeypatch.setattr(core, "batch_claim_preview", lambda *a: digest(55))
+    monkeypatch.setattr(core, "batch_claim_marker", lambda cp, m: {"ref": m["ref"]})
+
+    def store(*args):
+        if args[1].name == "1.json":
+            checkpoint_holder.append(args[2])
+        events.append(("checkpoint", args[1].name))
+
+    def acquire(*args):
+        events.append(("marker", args[2]["ref"]))
+        return True
+
+    monkeypatch.setattr(core, "batch_claim_store", store)
+    monkeypatch.setattr(core, "batch_claim_acquire", acquire)
+    monkeypatch.setattr(core, "batch_claim_release", lambda *a: events.append(("local_release",)))
+    monkeypatch.setattr(core, "private_json", lambda *a, **k: events.append(("expose", a[0].name)))
+    members = [{"ref": refs[0], "head": oid(11)}, {"ref": refs[1], "head": oid(12)}]
+    plan = [{"check_id": "linux/test", "definition_digest": digest(1), "producer": "producer"}]
+    core.batch_claim_freeze(root, identifier, members, {"landing": "local"}, plan, shared_exclusion=ledger)
+    claim_event = next(e for e in events if e[0] == "shared_claim")
+    assert isinstance(claim_event[1], str) and len(claim_event[1]) == 64
+    assert claim_event[2] == "owner/repo"
+    assert claim_event[3] == tuple(sorted((*refs, landing)))
+    assert events.index(claim_event) < events.index(next(e for e in events if e[0] == "checkpoint"))
+    assert events.index(claim_event) < events.index(next(e for e in events if e[0] == "marker"))
+    assert events.index(claim_event) < events.index(next(e for e in events if e[0] == "expose"))
+    checkpoint = checkpoint_holder[0]
+    events.clear()
+
+    def resolution_store(*args):
+        events.append(("resolution", args[1].name))
+
+    monkeypatch.setattr(core, "batch_claim_store", resolution_store)
+    monkeypatch.setattr(core, "batch_claim_release_all", lambda *a: events.append(("local_release",)))
+    core.batch_claim_close(root, checkpoint, 0, "failed", "conflict", oid(900), shared_exclusion=ledger)
+    release_event = next(e for e in events if e[0] == "shared_release")
+    assert release_event[1:] == claim_event[1:]
+    assert events.index(release_event) > events.index(next(e for e in events if e[0] == "resolution"))
+    assert events.index(release_event) > events.index(next(e for e in events if e[0] == "local_release"))
+
+
+def test_publication_claims_feature_ref_before_effect_and_retains_on_uncertain_outcome(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    core = load_core()
+    events: list[tuple[object, ...]] = []
+    ledger = FakeSharedExclusion(events)
+    directory = tmp_path / "publication"
+    directory.mkdir()
+    files: dict[Path, bytes] = {}
+
+    class Owner:
+        @staticmethod
+        def digest(value: object) -> str:
+            return hashlib.sha256(c._canonical(value)).hexdigest()
+
+        @staticmethod
+        def canonical(value: object) -> bytes:
+            return c._canonical(value)
+
+    class Custody:
+        def __init__(self) -> None:
+            self.directory = directory
+
+        def _read(self, path: Path) -> bytes:
+            if path not in files:
+                raise FileNotFoundError(path)
+            return files[path]
+
+        def _write(self, path: Path, raw: bytes) -> None:
+            events.append(("local_step", path.name))
+            files[path] = raw
+
+    monkeypatch.setattr(core, "integration_lifecycle_owner", lambda: Owner())
+    monkeypatch.setattr(core, "publication_custody", lambda root: Custody())
+    monkeypatch.setattr(core, "publication_identity", lambda record: digest(9))
+    monkeypatch.setattr(core, "initiative_publication_fence", lambda *a: nullcontext(lambda: None))
+    monkeypatch.setattr(core, "tree_proof_policy", lambda *a: None)
+    monkeypatch.setattr(core, "branch", lambda root: "feature")
+    head = oid(14)
+    monkeypatch.setattr(core, "git", lambda *a, **k: SimpleNamespace(stdout=head))
+    record = {"cycle_id": "cycle-1", "state": "active", "commits": [{"id": head}],
+              "delivery": {"branch": "feature", "github": {"repository": "owner/repo"}}}
+    publication = core.FeaturePublication(tmp_path, record, "draft_pr", shared_exclusion=ledger)
+    files[publication.directory / "prepared"] = Owner.canonical(
+        {"publication": publication.identity, "operation": "prepared"})
+    with publication.claim("create") as before_issue:
+        events.append(("effect", "create"))
+        if before_issue is not None:
+            before_issue()
+    claim_event = next(e for e in events if e[0] == "shared_claim")
+    assert claim_event[2] == "owner/repo" and claim_event[3] == ("refs/heads/feature",)
+    assert events.index(claim_event) < events.index(("local_step", "create"))
+    assert events.index(claim_event) < events.index(("effect", "create"))
+    assert any(e[0] == "shared_release" and e[1:] == claim_event[1:] for e in events)
+    assert events.index(next(e for e in events if e[0] == "shared_release")) > events.index(("effect", "create"))
+
+    events.clear()
+    files.clear()
+    publication = core.FeaturePublication(tmp_path, record, "draft_pr", shared_exclusion=ledger)
+    files[publication.directory / "prepared"] = Owner.canonical(
+        {"publication": publication.identity, "operation": "prepared"})
+    with pytest.raises(RuntimeError):
+        with publication.claim("create"):
+            raise c.Ambiguous("native_publish_uncertain")
+    assert any(e[0] == "shared_claim" for e in events)
+    assert not any(e[0] == "shared_release" for e in events)
