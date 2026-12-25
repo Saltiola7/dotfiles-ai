@@ -975,43 +975,48 @@ def test_lane_isolation_scripts_pass_bash_syntax_and_embed_all_thirteen_facts(to
 def _make_fake_bin(bin_dir: Path, *, rpm_mode: str = "ok", rpm_modified_path: str = "",
                    sudo_mode: str = "fail", bwrap_ok: bool = True, passwd_lines: list[str] | None = None) -> None:
     bin_dir.mkdir(parents=True, exist_ok=True)
-    # Provide controlled stubs for tools whose host state differs from a UBI container.
+    # Provide controlled stubs for every host-dependent tool, including "absent" modes
+    # (exit 127 + "command not found"), so the fixture never falls through to /usr/bin on UBI.
     (bin_dir / "id").write_text(
         "#!/usr/bin/env bash\n"
         'if [ "${1:-}" = "-u" ]; then echo 1001; elif [ "${1:-}" = "-un" ]; then echo runner; else echo "uid=1001(runner)"; fi\n'
     )
     (bin_dir / "id").chmod(0o755)
-    if sudo_mode != "absent":
-        (bin_dir / "sudo").write_text(
-            "#!/usr/bin/env bash\n" + ("exit 0\n" if sudo_mode == "pass" else "exit 1\n")
+    if sudo_mode == "absent":
+        sudo_body = '#!/usr/bin/env bash\necho "sudo: command not found" >&2\nexit 127\n'
+    elif sudo_mode == "pass":
+        sudo_body = "#!/usr/bin/env bash\nexit 0\n"
+    else:
+        sudo_body = "#!/usr/bin/env bash\nexit 1\n"
+    (bin_dir / "sudo").write_text(sudo_body)
+    (bin_dir / "sudo").chmod(0o755)
+    if rpm_mode == "absent":
+        rpm_body = '#!/usr/bin/env bash\necho "rpm: command not found" >&2\nexit 127\n'
+    elif rpm_mode == "ok":
+        rpm_body = (
+            "#!/usr/bin/env bash\n"
+            'if [ "${1:-}" = "--version" ]; then echo "RPM version 4.19.1"; exit 0; fi\n'
+            'if [ "${1:-}" = "-qf" ]; then echo "sudo-1.9.15-1.el10"; exit 0; fi\n'
+            'if [ "${1:-}" = "-V" ]; then exit 0; fi\n'
+            "exit 0\n"
         )
-        (bin_dir / "sudo").chmod(0o755)
-    if rpm_mode != "absent":
-        if rpm_mode == "ok":
-            rpm_body = (
-                "#!/usr/bin/env bash\n"
-                'if [ "${1:-}" = "--version" ]; then echo "RPM version 4.19.1"; exit 0; fi\n'
-                'if [ "${1:-}" = "-qf" ]; then echo "sudo-1.9.15-1.el10"; exit 0; fi\n'
-                'if [ "${1:-}" = "-V" ]; then exit 0; fi\n'
-                "exit 0\n"
-            )
-        elif rpm_mode == "unowned":
-            rpm_body = (
-                "#!/usr/bin/env bash\n"
-                'if [ "${1:-}" = "--version" ]; then echo "RPM version 4.19.1"; exit 0; fi\n'
-                'if [ "${1:-}" = "-qf" ]; then echo "file is not owned by any package" >&2; exit 1; fi\n'
-                "exit 1\n"
-            )
-        else:  # modified
-            rpm_body = (
-                "#!/usr/bin/env bash\n"
-                'if [ "${1:-}" = "--version" ]; then echo "RPM version 4.19.1"; exit 0; fi\n'
-                'if [ "${1:-}" = "-qf" ]; then echo "sudo-1.9.15-1.el10"; exit 0; fi\n'
-                f'if [ "${{1:-}}" = "-V" ]; then printf "S.5....T.    %s\\n" {shlex.quote(rpm_modified_path)}; exit 1; fi\n'
-                "exit 0\n"
-            )
-        (bin_dir / "rpm").write_text(rpm_body)
-        (bin_dir / "rpm").chmod(0o755)
+    elif rpm_mode == "unowned":
+        rpm_body = (
+            "#!/usr/bin/env bash\n"
+            'if [ "${1:-}" = "--version" ]; then echo "RPM version 4.19.1"; exit 0; fi\n'
+            'if [ "${1:-}" = "-qf" ]; then echo "file is not owned by any package" >&2; exit 1; fi\n'
+            "exit 1\n"
+        )
+    else:  # modified
+        rpm_body = (
+            "#!/usr/bin/env bash\n"
+            'if [ "${1:-}" = "--version" ]; then echo "RPM version 4.19.1"; exit 0; fi\n'
+            'if [ "${1:-}" = "-qf" ]; then echo "sudo-1.9.15-1.el10"; exit 0; fi\n'
+            f'if [ "${{1:-}}" = "-V" ]; then printf "S.5....T.    %s\\n" {shlex.quote(rpm_modified_path)}; exit 1; fi\n'
+            "exit 0\n"
+        )
+    (bin_dir / "rpm").write_text(rpm_body)
+    (bin_dir / "rpm").chmod(0o755)
     entries = passwd_lines if passwd_lines is not None else [
         "root:x:0:0:root:/root:/bin/bash",
         "bin:x:1:1:bin:/bin:/sbin/nologin",
@@ -1090,6 +1095,7 @@ def _run_proof_fixture(toolchain, tmp_path, *, profile="workstation", uid_map=No
 
     def rewrite_paths(script: str) -> str:
         paths = sorted((
+            "/dev/null",
             "/proc/self/uid_map", "/proc/self/mountinfo", "/proc/self/status",
             "/etc/sudoers.d/runner", "/etc/shadow", "/etc/netrc",
             "/home/runner", "/home", "/var/home", "/Users",
@@ -1097,21 +1103,23 @@ def _run_proof_fixture(toolchain, tmp_path, *, profile="workstation", uid_map=No
             "/src", "/snapshot", "/opt/uv-cache", "/opt",
         ), key=len, reverse=True)
         pattern = re.compile(r"(?<![A-Za-z0-9_./-])(" + "|".join(re.escape(p) for p in paths) + r")(?![A-Za-z0-9_.-])")
-        # Keep mountinfo target literals intact inside the awk mount-table check.
+        # Keep mountinfo target literals and real /dev/null redirects intact.
         lines = []
         for line in script.splitlines(keepends=True):
             if any(tok in line for tok in ('-v snap="', 'index(target,', 'target == "/')):
                 lines.append(line)
             else:
-                lines.append(pattern.sub(lambda m: str(root) + m.group(1), line))
+                lines.append(pattern.sub(lambda m: m.group(1) if m.group(1) == "/dev/null" else str(root) + m.group(1), line))
         out = "".join(lines)
         out = out.replace("/usr/bin/bwrap", str(bin_dir / "bwrap"))
         if break_gate:
             out = out.replace("exit 3", "exit 0")
         return out
 
+    import os
     root_tsv = tmp_path / "root.tsv"
-    clean_env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": str(root / "home/runner")}
+    host_path = os.environ.get("PATH", "/usr/bin:/bin")
+    clean_env = {"PATH": f"{bin_dir}:{host_path}", "LANG": "C.UTF-8", "HOME": str(root / "home/runner")}
     if env_extra:
         clean_env.update(env_extra)
 
@@ -1290,3 +1298,23 @@ def test_lane_isolation_setuid_rpm_verification_checks_ownership_and_integrity(t
         assert "setuid_count=1 unowned=0 modified=0" in record["facts"]["lane_user_cannot_become_root"]["detail"]
     else:
         assert "lane_user_cannot_become_root" in res.stderr
+
+
+def test_lane_isolation_absent_tool_modes_do_not_fall_through_to_host_path(toolchain, tmp_path, monkeypatch):
+    """Stubs for absent modes must shadow real host tools (such as /usr/bin/rpm on UBI)."""
+    import os
+    host_stub_dir = tmp_path / "host-tools"
+    host_stub_dir.mkdir()
+    (host_stub_dir / "rpm").write_text("#!/usr/bin/env bash\nexit 0\n")
+    (host_stub_dir / "rpm").chmod(0o755)
+    (host_stub_dir / "sudo").write_text("#!/usr/bin/env bash\nexit 0\n")
+    (host_stub_dir / "sudo").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{host_stub_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}")
+
+    res_rpm, rec_rpm, _ = _run_proof_fixture(toolchain, tmp_path / "rpm_absent", rpm_mode="absent")
+    assert res_rpm.returncode != 0 and "lane_user_cannot_become_root" in res_rpm.stderr
+    assert rec_rpm is not None and rec_rpm["facts"]["lane_user_cannot_become_root"]["ok"] is False
+
+    res_sudo, rec_sudo, _ = _run_proof_fixture(toolchain, tmp_path / "sudo_absent", sudo_mode="absent")
+    assert res_sudo.returncode == 0, res_sudo.stdout + res_sudo.stderr
+    assert rec_sudo is not None and rec_sudo["facts"]["lane_user_cannot_become_root"]["ok"] is True
