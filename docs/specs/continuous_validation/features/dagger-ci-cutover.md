@@ -139,7 +139,7 @@ python3 -I <checkout>/private_dot_config/dotfiles-ai/continuous_validation/ci_ex
 | Stage | Reasons |
 |---|---|
 | Prove the checkout | `checkout_unreadable`, `commit_unresolved`, `checkout_head_differs`, `checkout_not_clean`, `origin_is_not_github`, `invalid_run_identity`, `output_exists` |
-| Export and compose | `snapshot_failed`, `module_missing_from_commit`, `module_files_differ_from_commit`, `ci_phase_refused` |
+| Export and compose | `snapshot_failed`, `module_missing_from_commit`, `module_files_differ_from_commit`, `ci_credential_required`, `ci_sudo_refused`, `ci_phase_refused` |
 | Accept the handoff | `not_ci_user`, `invalid_request`, `stage_id_reused`, `stage_digest_required`, `stage_digest_mismatch`, `stage_too_large`, `stage_destination_exists`, `unsafe_stage_path`, `unsafe_stage_member`, `stage_inventory_not_ordered`, `stage_layout_invalid`, `stage_contains_link`, `stage_contains_special_file` |
 | Admit and prove the executor | `executor_busy`, `admission_unavailable`, `insufficient_free_space`, `engine_socket_missing`, `engine_socket_exposed`, `cli_identity_mismatch`, `cli_platform_mismatch`, `engine_identity_mismatch` |
 | Run | `check_not_discovered`, `check_timed_out`, `evidence_too_large` |
@@ -214,7 +214,8 @@ the run is observed. What the switch does, measured on the pinned engine
 can create a user namespace, root included; and it grants the whole
 capability set, as ambient capabilities, to whichever id the engine starts.
 The lane therefore enters as root and becomes the ordinary user itself,
-clearing permitted, effective, ambient and inheritable capabilities, and its
+clearing permitted, effective, ambient, inheritable and bounding capabilities
+(owner decision of 2026-12-25: no passwordless sudo for the lane user), and its
 gate refuses to run until the user holds none and the evidence sandbox
 opens. A user that arrives with a capability cannot open the sandbox at all.
 The results below are the real module in a real engine, the pinned image
@@ -232,6 +233,8 @@ slice, and the executor's own runs complete the rows.
 | 6 | The same failure across `record-evidence` tests assigned by the 8-shard method-split LPT map. | The same switch | The same class and decision (owner 2026-12-24 Parity rebalance). | Qualified by `LANE_GATE` + `SANDBOX_GATE` and verified through `aggregate` / `full`. |
 | 7 | The same failure across `record-evidence` tests assigned by the 8-shard method-split LPT map. | The same switch | The same class and decision (owner 2026-12-24 Parity rebalance). | Qualified by `LANE_GATE` + `SANDBOX_GATE` and verified through `aggregate` / `full`. |
 | contracts | The set includes the evidence-isolation tests, which need the sandbox. | The same switch | The same class and decision. | On the executor, `run-10` (at `ab583c7e`): 102 passed, 1 skipped in 6.12s. Real lane in the engine, head `545f2c11`: 102 passed, 1 skipped in 7.23s. |
+| lane-isolation | Must run in the same capability mode and lane entry as the partitions so it proves root uid mapping, mounts, devices, sockets, locked lane user, empty bounding set and evidence-sandbox entry under the `workstation` profile. | The same switch, for the same reason | Owner material only; root facts run before `LANE_ENTRY` and lane facts run as locked `runner` with empty bounding set and no sudo; engine stays rootless Podman. Owner decision of 2026-12-25. | Pending live run on the managed executor (`CI-LANE-ISOLATION-001`). |
+| lane-isolation-hosted | Must run in the same capability mode and lane entry on the hosted advisory x86 lane (`dagger-x86-nightly.yml`), enforcing the `hosted` profile and recording workstation-only root facts for adjudication. | The same switch, for the same reason | Hosted advisory x86 lane only; lane facts run as locked `runner` with empty bounding set and no sudo. Owner decision of 2026-12-25. | Pending advisory hosted x86 run (`CI-LANE-ISOLATION-001`). |
 
 ### F3 — committed snapshot and shard contract
 
@@ -309,24 +312,29 @@ invisible on a VM and structural in a container.
   The evidence export reads the results from it (`run-07`, 2026-12-17: the
   sweep had been chained on the container from before the lane; the check
   passed and the export found nothing).
-- The tests run as an ordinary user, `runner` (uid 1001, passwordless sudo),
-  as on the hosted image. Root is kept for the toolchain and the sweeps; as
-  root, two tests of partition 3 never see the refusal they expect. **Finding,
-  2026-12-16 (`run-06`).** The lane exec carries the capability mode because
-  its mode lifts the engine's syscall filter, under which no id can create a
-  user namespace, so the evidence sandbox cannot mount `/proc`. The same mode
-  grants the whole capability set to whichever id the engine starts: started
-  through the runtime's user switch, `runner` reached the sandbox with every
-  capability, and bwrap, not setuid, refused it. The exec now starts as root
-  and becomes the user itself, clearing permitted, effective, ambient and
-  inheritable capabilities and keeping the bounding set for the user's sudo.
+- The tests run as an ordinary user, `runner` (uid 1001, locked account, no
+  passwordless sudo — owner decision of 2026-12-25: no test invokes sudo, and
+  a test that needs root now fails where it runs instead of silently running
+  as root). Root is kept for the toolchain, root isolation probes and the
+  sweeps; as root, two tests of partition 3 never see the refusal they expect.
+  **Finding, 2026-12-16 (`run-06`).** The lane exec carries the capability mode
+  because its mode lifts the engine's syscall filter, under which no id can
+  create a user namespace, so the evidence sandbox cannot mount `/proc`. The
+  same mode grants the whole capability set to whichever id the engine starts:
+  started through the runtime's user switch, `runner` reached the sandbox with
+  every capability, and bwrap, not setuid, refused it. The exec starts as root
+  and becomes the user itself, clearing permitted, effective, ambient,
+  inheritable and bounding capabilities (`--bounding-set=-all`; the kernel
+  resets the bounding set inside the child user namespace opened by the
+  evidence sandbox, so emptying `CapBnd` removes the lane's path to root
+  without blocking `bwrap`).
   A gate before the first test refuses the lane, naming the reason, if the
-  user holds a capability or the sandbox does not open; a passed gate prints
-  both facts, so every check log carries the lane's state. The lane user owns
-  a copy of the verified tree on the scratch volume, as the hosted runner
-  owns its checkout: the lifecycle helper refuses an adapter or a runtime
-  file owned by another user. The committed tree itself stays a read-only
-  mount owned by root.
+  user holds a capability in any set (including `CapBnd`) or the sandbox does
+  not open; a passed gate prints both facts, so every check log carries the
+  lane's state. The lane user owns a copy of the verified tree on the scratch
+  volume, as the hosted runner owns its checkout: the lifecycle helper refuses
+  an adapter or a runtime file owned by another user. The committed tree itself
+  stays a read-only mount owned by root.
 - The image gets a machine ID, as every real system has, because nine tests
   of partition 1 read it through evidence bindings; `jq`; and Podman, whose
   Quadlet generator one test of partition 1 dry-runs against the executor's
@@ -377,7 +385,7 @@ eventual protected context names.
 
 | Workstream | Deliverable and proof |
 |---|---|
-| P1 — complete coverage & 8-shard LPT concurrency | Run `shard-0` through `shard-7` (`shard-0`, `shard-1`, `shard-2`, `shard-3`, `shard-4`, `shard-5`, `shard-6`, `shard-7`), `aggregate`, `contracts`, `dependency-audit` and `full` through the actual engine on CPython `3.14` (#524/#525), plus `rhel-smoke` (`linux/amd64` UBI 10 + `uv` Python `3.14`). Weight `tests/ci_shard_allocation.json` across 8 method-split LPT partitions from complete same-attempt hosted JUnit receipts (`SPLIT_MODULES` method-level splitting matching `--hosted`, eliminating single-module stragglers) and run independent checks/partitions concurrently across disjoint per-check `/tmp` scratch `CacheVolume`s with fail-fast sibling cancellation. Stage `/tmp/source` and precompile Python bytecode (`compileall -q`) in one root `PREPARE` exec, keep `TMPDIR=/tmp` on the scratch volume, and leave `PYTHONPYCACHEPREFIX` unset so `continuous_validation.generation`'s `PYTHON*` import-environment boundary holds. Record the evidenced rootless-vs-privileged systemd PID-1 and `systemd-creds` boundary retaining `remote-opencode-service.yml` on hosted Actions, harden hosted workflow permissions/concurrency/timeouts/image pins (`gha-security-review`: zero external-attacker exploit findings), and reconcile exact collected and executed test node-ID union, outcomes and skips against hosted `test.yml`'s 16-partition (`0..15`) `3.14` union on the same tested tree. |
+| P1 — complete coverage & 8-shard LPT concurrency | Run `shard-0` through `shard-7` (`shard-0`, `shard-1`, `shard-2`, `shard-3`, `shard-4`, `shard-5`, `shard-6`, `shard-7`), `aggregate`, `contracts`, `dependency-audit`, `lane-isolation` (`workstation` profile), `lane-isolation-hosted` (`hosted` advisory profile), `full` (includes `lane-isolation` alongside `contracts`, `dependency-audit` and `aggregate`) and `full-hosted` (uses `lane-isolation-hosted` for the hosted advisory x86 lane) through the actual engine on CPython `3.14` (#524/#525), plus `rhel-smoke` (`linux/amd64` UBI 10 + `uv` Python `3.14`). Weight `tests/ci_shard_allocation.json` across 8 method-split LPT partitions from complete same-attempt hosted JUnit receipts (`SPLIT_MODULES` method-level splitting matching `--hosted`, eliminating single-module stragglers) and run independent checks/partitions concurrently across disjoint per-check `/tmp` scratch `CacheVolume`s with fail-fast sibling cancellation. Stage `/tmp/source` and precompile Python bytecode (`compileall -q`) in one root `PREPARE` exec, keep `TMPDIR=/tmp` on the scratch volume, and leave `PYTHONPYCACHEPREFIX` unset so `continuous_validation.generation`'s `PYTHON*` import-environment boundary holds. Record the evidenced rootless-vs-privileged systemd PID-1 and `systemd-creds` boundary retaining `remote-opencode-service.yml` on hosted Actions, harden hosted workflow permissions/concurrency/timeouts/image pins (`gha-security-review`: zero external-attacker exploit findings), and reconcile exact collected and executed test node-ID union, outcomes and skips against hosted `test.yml`'s 16-partition (`0..15`) `3.14` union on the same tested tree. |
 | P2 — affected selection | Expand [existing ownership](../../../../.github/validation-ownership.json) and [selector](shift-left-affected-validation.md) across `docs-governance`, `portable-skills`, `dagger-ci-module`, `opencode-control-plane`, `codex-control-plane`, `integration-coordinator` and `workstation-distribution` alongside `validation-adapter`, `lifecycle-helper` and `continuous-validation-runtime` using reverse-dependency verification so docs-only and focused domain commits run targeted checks in seconds without coverage loss. A local commit immediately requests its affected set (`trigger: commit`). Compare selections to P1 full results directly; `validation-shadow.yml` is retired (#521). `ALWAYS_BROAD` paths, unknown inputs, incomplete dependency coverage or misses fall back to broad validation. |
 | P3 — scheduling & cgroup fairness | Route committed demand through the existing runner and dedicated CI user without granting developers the private engine socket. The runner and Foundation's executor command share one admission owner before either can start work, and `user-<ci-uid>.slice` cgroup fairness (`CPUWeight`, `IOWeight`, `MemoryHigh`, `MemoryMax`) bounds concurrent shard CPU/memory pressure without OOM or foreground lag. Equivalent commit, PR and session demand joins by exact candidate, check, validated inputs and lane. Queue different work; give interactive requests priority at admission, never by cancelling an admitted run. Committed CI is separate from edit supersession. Keep `test.yml` and companion workflows `cancel-in-progress: false` while preserving the single required `test (3.14)` context. Inside an unprivileged user namespace without uid-0 mapping (such as Lifecycle `record-evidence`), `runner.private_dir` permits the kernel overflow uid (`65534`) only on sticky (`01777`) or read-only mount ancestors (`/` and `/tmp`), keeping strict uid and mode checks on the private directory and every owned parent. Keep late results attached to the original attempt. |
 | P4 — hosted execution | Qualify native Linux amd64 with independently verified image/tool digests and a frozen lock, then run the same module nightly and on manual dispatch on hosted x86 (`dagger-x86-nightly.yml`) as an advisory lane. Forks and other actors use hosted Dagger without local privilege or access to publisher or merge credentials. Retry invalid owner evidence locally first. If local execution is unavailable, settle its ownership before hosted takeover. Real failures remain failures. ARM64 cannot satisfy an amd64-pinned target. |
@@ -433,7 +441,8 @@ clear a blocking failure. Qualify this policy in shadow before enforcement.
 Start with **one expensive execution** at the host-wide admission `Budget`.
 Inside an admitted `aggregate` or `full` execution, Dagger evaluates the 8
 method-split LPT partitions (`shard-0..7`) and fast checks (`contracts`,
-`dependency-audit`) concurrently across disjoint per-check scratch
+`dependency-audit`, `lane-isolation` in `full` and `lane-isolation-hosted` in
+`full-hosted`) concurrently across disjoint per-check scratch
 `CacheVolume`s (`dotfiles-ci-scratch-<platform>-<check>`) with fail-fast sibling
 cancellation, bounded by the dedicated CI user's systemd slice (`CPUWeight`,
 `IOWeight`, `MemoryHigh`, `MemoryMax`). Use **02:00–06:00 UTC** as the proposed

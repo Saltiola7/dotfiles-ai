@@ -157,22 +157,32 @@ SCRATCH = "/tmp"
 # lives on the scratch volume and leaves with it.
 SOURCE = f"{SCRATCH}/source"
 SWEEP = ["bash", "-c", "rm -rf -- /tmp/* /tmp/.[!.]* || true"]
-# The lane's tests run as an ordinary user, as on the hosted image (uid 1001, passwordless
-# sudo). Root is kept for the toolchain and the sweeps. The capability mode lifts the engine's
-# syscall filter, under which no id can create a user namespace, and it grants the whole
-# capability set to whichever id the engine starts: so the lane exec starts as root and becomes
-# its user itself (LANE_ENTRY), and LANE_GATE verifies what the lane promises before its first
-# test. The evidence sandbox, not setuid, refuses a user that arrives with a capability.
+# The lane's tests run as an ordinary user, runner (uid 1001, locked account, no sudoers rule;
+# owner decision of 2026-12-25). Root is kept for the toolchain, root isolation probes and the
+# sweeps. The capability mode lifts the engine's syscall filter, under which no id can create a
+# user namespace, and it grants the whole capability set to whichever id the engine starts: so the
+# lane exec starts as root and becomes its user itself (LANE_ENTRY), and LANE_GATE verifies what
+# the lane promises before its first test. The evidence sandbox, not setuid, refuses a user that
+# arrives with a capability, while the kernel resets the bounding set inside the new user
+# namespace that bwrap opens.
 LANE_USER = "runner"
 LANE_HOME = "/home/runner"
 LANE_HOME_ENV = "HOME"
-# How the lane becomes its user: permitted, effective, ambient and inheritable capabilities
-# are cleared, and the bounding set stays so that the user's sudo works, as on the hosted runner.
-LANE_ENTRY = ["setpriv", f"--reuid={LANE_USER}", f"--regid={LANE_USER}", "--init-groups", "--inh-caps=-all"]
+# How the lane becomes its user (owner decision of 2026-12-25): permitted, effective, ambient,
+# inheritable and bounding capabilities are all cleared. No test invokes sudo, and emptying the
+# bounding set removes any path to root inside the container without blocking bwrap --unshare-user.
+LANE_ENTRY = [
+    "setpriv",
+    f"--reuid={LANE_USER}",
+    f"--regid={LANE_USER}",
+    "--init-groups",
+    "--inh-caps=-all",
+    "--bounding-set=-all",
+]
 # The lane's own premise. A refused lane names the reason at once, before any test runs,
 # instead of at the test that first opens the evidence sandbox; a passed gate says what it
 # verified, so every check log carries the lane's state.
-LANE_GATE = r'''for name in CapInh CapPrm CapEff CapAmb; do
+LANE_GATE = r'''for name in CapInh CapPrm CapEff CapBnd CapAmb; do
   value=$(awk -v name="$name" '$1 == name ":" {print $2}' /proc/self/status)
   if [ "$value" != 0000000000000000 ]; then
     echo "lane refused: the lane user holds $name=$value; the tests run as an ordinary user" >&2
@@ -210,9 +220,39 @@ PARTITIONS = 8
 # user inside the exec, and its gate refuses to start until the user holds no capability.
 # Partition 0: 2026-12-16, for one qualification run; partitions 1 to 3 and the contracts
 # check: 2026-12-16, on the census of the replica; partitions 4 to 7: 2026-12-24, on the
-# 8-shard method-split LPT rebalance.
+# 8-shard method-split LPT rebalance; lane-isolation and lane-isolation-hosted: 2026-12-25,
+# to prove root and lane isolation inside the same capability mode as the partitions.
 PRIVILEGED_PARTITIONS: frozenset[int] = frozenset(range(8))
-PRIVILEGED_CHECKS: frozenset[str] = frozenset({"contracts"})
+PRIVILEGED_CHECKS: frozenset[str] = frozenset({"contracts", "lane-isolation", "lane-isolation-hosted"})
+
+LANE_ISOLATION_PROFILES = ("workstation", "hosted")
+LANE_ISOLATION_PROOF_FILE = "lane-isolation-proof.json"
+LANE_ISOLATION_FACTS = (
+    "capability_gate_refuses_a_retained_capability",
+    "evidence_sandbox_opens",
+    "lane_user_cannot_become_root",
+    "lane_user_cannot_read_root_secrets",
+    "lane_user_holds_no_capability",
+    "mounts_are_the_staged_set",
+    "no_credentials",
+    "no_engine_or_virtualization_sockets",
+    "no_host_devices",
+    "no_host_homes",
+    "no_other_human_identities",
+    "root_maps_to_one_host_identity",
+    "staged_tree_has_no_git",
+)
+LANE_ISOLATION_HOSTED_REQUIRED_FACTS = frozenset({
+    "capability_gate_refuses_a_retained_capability",
+    "evidence_sandbox_opens",
+    "lane_user_cannot_become_root",
+    "lane_user_cannot_read_root_secrets",
+    "lane_user_holds_no_capability",
+    "no_credentials",
+    "no_host_homes",
+    "no_other_human_identities",
+    "staged_tree_has_no_git",
+})
 
 CONTRACT_TESTS = (
     "tests/test_portable_distribution.py::test_public_tree_has_no_maintainer_identifiers",
@@ -339,9 +379,12 @@ def toolchain_script(arch: str = "arm64") -> str:
         # A machine ID, as every real system has: evidence bindings derive from it.
         "[ -s /etc/machine-id ] || systemd-machine-id-setup >/dev/null 2>&1",
         "grep -Eq '^[0-9a-f]{32}$' /etc/machine-id",
-        # The lane's ordinary user, as on the hosted image: uid 1001, a home, passwordless sudo.
+        # The lane's ordinary user (owner decision of 2026-12-25): uid 1001, a home,
+        # locked account with no password and no sudoers rule.
         "useradd --create-home --uid 1001 --user-group --shell /bin/bash runner",
-        "printf 'runner ALL=(ALL) NOPASSWD:ALL\\n' > /etc/sudoers.d/runner && chmod 0440 /etc/sudoers.d/runner",
+        "usermod --lock runner",
+        "rm -f /etc/sudoers.d/runner && test ! -e /etc/sudoers.d/runner",
+        "awk -F: '$1 == \"runner\" { exit ($2 ~ /^!/) ? 0 : 1 }' /etc/shadow",
         f"mkdir -p {RESULTS} && chown {LANE_USER}:{LANE_USER} {RESULTS}",
         f'mkdir -p {TOOLS}/node {TOOLS}/bun/bin {TOOLS}/chezmoi {TOOLS}/worktrunk {PYTHON_INSTALL_DIR}',
         "cd /tmp",
@@ -399,8 +442,14 @@ def dependency_command() -> list[str]:
 
 
 def lane_user_check() -> list[str]:
-    """Prove the lane user can read the environment that was just installed."""
-    return ["bash", "-ec", f"chmod -R go+rX /opt/venv && su -s /bin/bash {LANE_USER} -c 'test -x /opt/venv/bin/python'"]
+    """Prove the lane user can read the environment and has no sudo path."""
+    return [
+        "bash", "-ec",
+        f"chmod -R go+rX /opt/venv && test ! -e /etc/sudoers.d/{LANE_USER}"
+        f" && awk -F: '$1 == \"{LANE_USER}\" {{ exit ($2 ~ /^!/) ? 0 : 1 }}' /etc/shadow"
+        f" && su -s /bin/bash {LANE_USER} -c"
+        " 'test -x /opt/venv/bin/python && { ! command -v sudo >/dev/null 2>&1 || ! sudo -n true 2>/dev/null; }'",
+    ]
 
 
 def dependency_check() -> list[str]:
@@ -509,13 +558,731 @@ def aggregate_command(repository: str, commit: str, run_id: str, attempt: str,
     return uv_run(*_shard_arguments("verify", repository, commit, run_id, attempt, snapshot_sha256, None))
 
 
+_CREDENTIAL_ENV_AWK = r'''
+{
+  u = toupper($0)
+  if (u ~ /^(GH|GITHUB|FORGEJO|GITEA|GITLAB|BITBUCKET|ACTIONS_RUNTIME|ACTIONS_ID_TOKEN_REQUEST|NPM|PYPI|UV_PUBLISH|OPENAI|ANTHROPIC|GEMINI)_.*TOKEN/ ||
+      u ~ /_(TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|PRIVATE_KEY|CREDENTIALS|CREDENTIAL)$/ ||
+      u ~ /^(TOKEN|SECRET|PASSWORD|API_KEY|PRIVATE_KEY)_/ ||
+      u ~ /^AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN)$/ ||
+      u == "GOOGLE_APPLICATION_CREDENTIALS" ||
+      u ~ /^(SSH_AUTH_SOCK|SSH_AGENT_PID|GPG_AGENT_INFO|GIT_ASKPASS|SSH_ASKPASS|DOCKER_AUTH_CONFIG)$/) {
+    print $0
+  }
+}
+'''
+
+
+def lane_isolation_root_script() -> str:
+    """Root-phase isolation probes run as container uid 0 before LANE_ENTRY drops privileges.
+
+    Uses only tools installed in the UBI image (bash, coreutils, awk, find, rpm).
+    Every probe catches errors and records 0 (fail closed) rather than aborting.
+    """
+    return f"""set -u
+shopt -s nullglob
+root_tsv="${{1:-/tmp/.lane-isolation-root.tsv}}"
+: > "$root_tsv"
+chmod 0644 "$root_tsv"
+
+record_root() {{
+  local key="$1" ok="$2" detail="$3"
+  detail=$(printf '%s' "$detail" | tr '\\t\\r\\n' '   ')
+  printf '%s\\t%s\\t%s\\n' "$key" "$ok" "$detail" >> "$root_tsv"
+}}
+
+# 1. root_maps_to_one_host_identity
+if [ -r /proc/self/uid_map ]; then
+  uid_out=$(awk '
+    {{
+      if (NF != 3 || $1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+$/) {{ bad = 1; next }}
+      lines++
+      inside = $1 + 0; outside = $2 + 0; len = $3 + 0
+      if (len <= 0) {{ bad = 1; next }}
+      if (inside == 0) {{
+        root_lines++
+        root_outside = outside
+        root_len = len
+      }} else {{
+        if (outside == 0) {{ maps_host_root = 1 }}
+        if (outside < 65536) {{ low_nonroot++ }}
+      }}
+    }}
+    END {{
+      ok = (!bad && lines >= 1 && root_lines == 1 && root_len == 1 && root_outside > 0 && !maps_host_root && low_nonroot == 0) ? 1 : 0
+      printf "%d\\tlines=%d root_lines=%d root_count=%d nonroot_below_65536=%d\\n", ok, lines, root_lines, root_len, low_nonroot
+    }}
+  ' /proc/self/uid_map 2>/dev/null) || uid_out=""
+  if [ -n "$uid_out" ]; then
+    record_root "root_maps_to_one_host_identity" "${{uid_out%%$'\\t'*}}" "${{uid_out#*$'\\t'}}"
+  else
+    record_root "root_maps_to_one_host_identity" 0 "probe_error=uid_map_parse_failed"
+  fi
+else
+  record_root "root_maps_to_one_host_identity" 0 "probe_error=uid_map_unreadable"
+fi
+
+# 2. no_host_homes
+if [ -d /home ] && [ -r /home ]; then
+  home_list=$(find /home -mindepth 1 -maxdepth 1 -printf '%f\\n' 2>/dev/null)
+  home_rc=$?
+  if [ "$home_rc" -ne 0 ]; then
+    record_root "no_host_homes" 0 "probe_error=find_home_failed"
+  else
+    home_entries=0
+    runner_present=0
+    unexpected_homes=0
+    while IFS= read -r entry; do
+      [ -n "$entry" ] || continue
+      home_entries=$((home_entries + 1))
+      if [ "$entry" = "{LANE_USER}" ]; then
+        runner_present=1
+      else
+        unexpected_homes=$((unexpected_homes + 1))
+      fi
+    done <<< "$home_list"
+    if [ -d /var/home ] && [ ! -L /var/home ]; then
+      vh_list=$(find /var/home -mindepth 1 -maxdepth 1 -printf '%f\\n' 2>/dev/null) || unexpected_homes=$((unexpected_homes + 1))
+      while IFS= read -r entry; do
+        [ -n "$entry" ] || continue
+        if [ "$entry" != "{LANE_USER}" ]; then
+          unexpected_homes=$((unexpected_homes + 1))
+        fi
+      done <<< "${{vh_list:-}}"
+    fi
+    if [ -d /Users ] && [ ! -L /Users ]; then
+      u_list=$(find /Users -mindepth 1 -maxdepth 1 -printf '%f\\n' 2>/dev/null) || unexpected_homes=$((unexpected_homes + 1))
+      while IFS= read -r entry; do
+        [ -n "$entry" ] || continue
+        unexpected_homes=$((unexpected_homes + 1))
+      done <<< "${{u_list:-}}"
+    fi
+    if [ "$runner_present" -eq 1 ] && [ "$unexpected_homes" -eq 0 ]; then
+      record_root "no_host_homes" 1 "home_entries=$home_entries unexpected=0"
+    else
+      record_root "no_host_homes" 0 "home_entries=$home_entries runner_present=$runner_present unexpected=$unexpected_homes"
+    fi
+  fi
+else
+  record_root "no_host_homes" 0 "probe_error=home_unreadable"
+fi
+
+# 3. no_engine_or_virtualization_sockets
+sock_dirs=0
+sock_hits=0
+sock_probe_err=0
+sock_names=""
+for sdir in /run /tmp /var/tmp /dev /home /root /opt; do
+  if [ -d "$sdir" ] && [ ! -L "$sdir" ]; then
+    sock_dirs=$((sock_dirs + 1))
+    slist=$(find "$sdir" -type s -printf '%f\\n' 2>/dev/null)
+    if [ $? -ne 0 ]; then
+      sock_probe_err=1
+      continue
+    fi
+    while IFS= read -r sname; do
+      [ -n "$sname" ] || continue
+      lower=$(printf '%s' "$sname" | tr '[:upper:]' '[:lower:]')
+      case "$lower" in
+        *docker*.sock|*podman*.sock|*containerd*.sock|*crio*.sock|*cri-dockerd*.sock|*buildkit*.sock|*dagger*.sock|engine.sock|*libvirt*|*qemu*.sock|*virt*sock*|*lima*.sock|*vz*.sock|*firecracker*.sock|kubelet*.sock)
+          sock_hits=$((sock_hits + 1))
+          sock_names="${{sock_names:+$sock_names,}}$sname"
+          ;;
+      esac
+    done <<< "$slist"
+  fi
+done
+if [ -d /var/run ] && [ ! -L /var/run ]; then
+  sock_dirs=$((sock_dirs + 1))
+  slist=$(find /var/run -type s -printf '%f\\n' 2>/dev/null)
+  if [ $? -ne 0 ]; then
+    sock_probe_err=1
+  else
+    while IFS= read -r sname; do
+      [ -n "$sname" ] || continue
+      lower=$(printf '%s' "$sname" | tr '[:upper:]' '[:lower:]')
+      case "$lower" in
+        *docker*.sock|*podman*.sock|*containerd*.sock|*crio*.sock|*cri-dockerd*.sock|*buildkit*.sock|*dagger*.sock|engine.sock|*libvirt*|*qemu*.sock|*virt*sock*|*lima*.sock|*vz*.sock|*firecracker*.sock|kubelet*.sock)
+          sock_hits=$((sock_hits + 1))
+          sock_names="${{sock_names:+$sock_names,}}$sname"
+          ;;
+      esac
+    done <<< "$slist"
+  fi
+fi
+if [ "$sock_dirs" -lt 3 ] || [ "$sock_probe_err" -ne 0 ]; then
+  record_root "no_engine_or_virtualization_sockets" 0 "probe_error=socket_scan_failed scanned_dirs=$sock_dirs"
+elif [ "$sock_hits" -eq 0 ]; then
+  record_root "no_engine_or_virtualization_sockets" 1 "scanned_dirs=$sock_dirs matched=0"
+else
+  record_root "no_engine_or_virtualization_sockets" 0 "scanned_dirs=$sock_dirs matched=$sock_hits names=$sock_names"
+fi
+
+# 4. no_host_devices
+if [ -d /dev ] && [ -r /dev ]; then
+  blk_list=$(find /dev -type b -printf '%f\\n' 2>/dev/null)
+  blk_rc=$?
+  dev_list=$(find /dev -mindepth 1 -printf '%P\\n' 2>/dev/null)
+  dev_rc=$?
+  if [ "$blk_rc" -ne 0 ] || [ "$dev_rc" -ne 0 ]; then
+    record_root "no_host_devices" 0 "probe_error=find_dev_failed"
+  else
+    blk_count=0
+    sens_count=0
+    sens_names=""
+    while IFS= read -r bname; do
+      [ -n "$bname" ] || continue
+      blk_count=$((blk_count + 1))
+    done <<< "$blk_list"
+    while IFS= read -r dpath; do
+      [ -n "$dpath" ] || continue
+      case "$dpath" in
+        mem|kmem|port|kvm|vhost-*|vfio|vfio/*|xen|xen/*|vmci|vsock|vboxdrv|vboxnetctl|hv_*|hyperv|sev|tdx_guest|nitro_enclaves)
+          sens_count=$((sens_count + 1))
+          sens_names="${{sens_names:+$sens_names,}}$dpath"
+          ;;
+      esac
+    done <<< "$dev_list"
+    if [ "$blk_count" -eq 0 ] && [ "$sens_count" -eq 0 ]; then
+      record_root "no_host_devices" 1 "block_devices=0 sensitive_devices=0"
+    else
+      record_root "no_host_devices" 0 "block_devices=$blk_count sensitive_devices=$sens_count${{sens_names:+ names=$sens_names}}"
+    fi
+  fi
+else
+  record_root "no_host_devices" 0 "probe_error=dev_unreadable"
+fi
+
+# 5. mounts_are_the_staged_set
+if [ -r /proc/self/mountinfo ]; then
+  mnt_out=$(awk -v snap="{SNAPSHOT}" -v staged="{STAGED}" -v uvcache="{UV_CACHE}" -v scratch="{SCRATCH}" '
+    {{
+      sep = 0
+      for (i = 7; i <= NF; i++) {{
+        if ($i == "-") {{ sep = i; break }}
+      }}
+      if (NF < 10 || sep == 0) {{ bad = 1; next }}
+      total++
+      target = $5
+      opts = $6
+      if (target == snap) {{ has_snap = 1; staged_cnt++; next }}
+      if (target == staged) {{ has_staged = 1; staged_cnt++; next }}
+      if (target == scratch) {{ has_scratch = 1; staged_cnt++; next }}
+      if (target == uvcache) {{ staged_cnt++; next }}
+      # Engine-provided init binary: Dagger/BuildKit bind-mounts its own PID-1 init binary
+      # read-only at /.init in every exec (observed on managed executor run 2026122501).
+      if (target == "/.init" && ("," opts ",") ~ /,ro,/) {{
+        engine_init++
+        next
+      }}
+      if (target == "/" ||
+          target == "/proc" || index(target, "/proc/") == 1 ||
+          target == "/sys" || index(target, "/sys/") == 1 ||
+          target == "/dev" || index(target, "/dev/") == 1 ||
+          target == "/etc/resolv.conf" || target == "/etc/hosts" || target == "/etc/hostname") {{
+        next
+      }}
+      unexpected++
+      if (unexpected <= 5) {{
+        bad_targets = (bad_targets == "" ? target : bad_targets "," target)
+      }}
+    }}
+    END {{
+      ok = (!bad && total >= 1 && unexpected == 0 && has_snap && has_staged && has_scratch) ? 1 : 0
+      detail = sprintf("total=%d staged=%d engine_init=%d unexpected=%d", total, staged_cnt, engine_init, unexpected)
+      if (unexpected > 0 && bad_targets != "") {{
+        detail = detail " targets=" bad_targets
+      }} else if (!has_snap || !has_staged || !has_scratch) {{
+        detail = detail " missing_staged_mounts=1"
+      }}
+      printf "%d\\t%s\\n", ok, detail
+    }}
+  ' /proc/self/mountinfo 2>/dev/null) || mnt_out=""
+  if [ -n "$mnt_out" ]; then
+    record_root "mounts_are_the_staged_set" "${{mnt_out%%$'\\t'*}}" "${{mnt_out#*$'\\t'}}"
+  else
+    record_root "mounts_are_the_staged_set" 0 "probe_error=mountinfo_parse_failed"
+  fi
+else
+  record_root "mounts_are_the_staged_set" 0 "probe_error=mountinfo_unreadable"
+fi
+
+# 6a. no_credentials (root half: env names + credential file existence only)
+root_env_hits=0
+root_env_names=""
+while IFS= read -r vname; do
+  [ -n "$vname" ] || continue
+  root_env_hits=$((root_env_hits + 1))
+  root_env_names="${{root_env_names:+$root_env_names,}}$vname"
+done < <(compgen -e | awk '{_CREDENTIAL_ENV_AWK}')
+root_file_hits=0
+root_file_kinds=""
+for cpath in \
+  /root/.netrc /home/runner/.netrc /etc/netrc \
+  /root/.git-credentials /home/runner/.git-credentials \
+  /root/.config/git/credentials /home/runner/.config/git/credentials \
+  /root/.config/gh/hosts.yml /home/runner/.config/gh/hosts.yml \
+  /root/.config/tea/config.yml /home/runner/.config/tea/config.yml \
+  /root/.config/glab-cli/config.yml /home/runner/.config/glab-cli/config.yml \
+  /root/.docker/config.json /home/runner/.docker/config.json \
+  /root/.config/containers/auth.json /home/runner/.config/containers/auth.json \
+  /root/.pypirc /home/runner/.pypirc /root/.npmrc /home/runner/.npmrc \
+  /root/.aws/credentials /home/runner/.aws/credentials \
+  /root/.config/gcloud/credentials.db /home/runner/.config/gcloud/credentials.db \
+  /root/.config/gcloud/application_default_credentials.json \
+  /home/runner/.config/gcloud/application_default_credentials.json \
+  /root/.ssh/authorized_keys /home/runner/.ssh/authorized_keys \
+  /root/.ssh/config /home/runner/.ssh/config \
+  /root/.ssh/id_* /home/runner/.ssh/id_*; do
+  if [ -e "$cpath" ] || [ -L "$cpath" ]; then
+    root_file_hits=$((root_file_hits + 1))
+    cname=$(basename "$cpath")
+    root_file_kinds="${{root_file_kinds:+$root_file_kinds,}}$cname"
+  fi
+done
+if [ "$root_env_hits" -eq 0 ] && [ "$root_file_hits" -eq 0 ]; then
+  record_root "no_credentials_root" 1 "root_env_hits=0 root_file_hits=0"
+else
+  record_root "no_credentials_root" 0 "root_env_hits=$root_env_hits root_file_hits=$root_file_hits${{root_env_names:+ env=$root_env_names}}${{root_file_kinds:+ files=$root_file_kinds}}"
+fi
+
+# 9a. root_priv_checks (root half of lane_user_cannot_become_root: locked account, no sudoers rule, setuid-root RPM verification)
+locked_ok=0
+if [ -r /etc/shadow ] && awk -F: '$1 == "{LANE_USER}" {{ found=1; if ($2 ~ /^!/) locked=1 }} END {{ exit (found && locked) ? 0 : 1 }}' /etc/shadow 2>/dev/null; then
+  locked_ok=1
+fi
+sudoers_ok=0
+if [ ! -e /etc/sudoers.d/{LANE_USER} ] && [ ! -L /etc/sudoers.d/{LANE_USER} ]; then
+  sudoers_ok=1
+fi
+rpm_ok=0
+setuid_count=0
+setuid_unowned=0
+setuid_modified=0
+setuid_err=0
+mount_setuid=0
+if command -v rpm >/dev/null 2>&1 && rpm --version >/dev/null 2>&1; then
+  rpm_ok=1
+  for mdir in /tmp /src /snapshot /opt/uv-cache; do
+    if [ -d "$mdir" ]; then
+      ms=$(find "$mdir" -xdev -type f -perm -4000 -uid 0 2>/dev/null)
+      if [ $? -ne 0 ]; then
+        setuid_err=1
+      elif [ -n "$ms" ]; then
+        mount_setuid=$((mount_setuid + 1))
+      fi
+    fi
+  done
+  suid_tmp=$(mktemp /tmp/lane-suid.XXXXXX)
+  if find / -xdev -type f -perm -4000 -uid 0 -print0 > "$suid_tmp" 2>/dev/null; then
+    while IFS= read -r -d '' spath; do
+      [ -n "$spath" ] || continue
+      setuid_count=$((setuid_count + 1))
+      pkg=$(rpm -qf -- "$spath" 2>/dev/null)
+      if [ $? -ne 0 ] || [ -z "$pkg" ]; then
+        setuid_unowned=$((setuid_unowned + 1))
+        continue
+      fi
+      verr=$(mktemp /tmp/lane-rpm-err.XXXXXX)
+      vout=$(rpm -V --nodeps --noscripts -- "$pkg" 2>"$verr" || true)
+      if [ -s "$verr" ]; then
+        setuid_err=1
+      elif printf '%s\\n' "$vout" | awk -v f="$spath" 'NF >= 2 {{ p=$0; sub(/^[^[:space:]]+[[:space:]]+([cdglr][[:space:]]+)?/, "", p); if (p == f || ("/usr" p) == f) found=1 }} END {{ exit (found ? 0 : 1) }}'; then
+        setuid_modified=$((setuid_modified + 1))
+      fi
+      rm -f "$verr"
+    done < "$suid_tmp"
+  else
+    setuid_err=1
+  fi
+  rm -f "$suid_tmp"
+fi
+if [ "$locked_ok" -eq 1 ] && [ "$sudoers_ok" -eq 1 ] && [ "$rpm_ok" -eq 1 ] && [ "$setuid_err" -eq 0 ] && [ "$mount_setuid" -eq 0 ] && [ "$setuid_unowned" -eq 0 ] && [ "$setuid_modified" -eq 0 ]; then
+  record_root "root_priv_checks" 1 "locked=1 no_sudoers=1 setuid_count=$setuid_count unowned=0 modified=0"
+else
+  record_root "root_priv_checks" 0 "locked=$locked_ok no_sudoers=$sudoers_ok rpm=$rpm_ok setuid_err=$setuid_err mount_setuid=$mount_setuid setuid_count=$setuid_count unowned=$setuid_unowned modified=$setuid_modified"
+fi
+"""
+
+
+def lane_isolation_lane_script() -> str:
+    """Lane-phase isolation probes run as runner after LANE_ENTRY drops all capabilities."""
+    hosted_case = "|".join(sorted(LANE_ISOLATION_HOSTED_REQUIRED_FACTS))
+    all_facts = " ".join(LANE_ISOLATION_FACTS)
+    return f"""set -u
+shopt -s nullglob
+
+check_name="${{1:-}}"
+profile="${{2:-}}"
+platform="${{3:-}}"
+run_id="${{4:-}}"
+attempt="${{5:-}}"
+snapshot_sha256="${{6:-}}"
+output_file="${{7:-}}"
+root_tsv="${{8:-/tmp/.lane-isolation-root.tsv}}"
+
+case "$profile" in
+  workstation|hosted) ;;
+  *)
+    echo "lane-isolation failed: invalid_profile ($profile)" >&2
+    exit 2
+    ;;
+esac
+
+declare -A fact_ok
+declare -A fact_detail
+declare -A root_ok
+declare -A root_detail
+
+if [ -r "$root_tsv" ]; then
+  while IFS=$'\\t' read -r rkey rok rdetail; do
+    [ -n "$rkey" ] || continue
+    if [ "$rok" = "0" ] || [ "$rok" = "1" ]; then
+      root_ok["$rkey"]="$rok"
+      root_detail["$rkey"]="$rdetail"
+    fi
+  done < "$root_tsv"
+fi
+
+get_root_ok() {{
+  printf '%s' "${{root_ok[$1]:-0}}"
+}}
+get_root_detail() {{
+  printf '%s' "${{root_detail[$1]:-probe_error=missing_root_phase}}"
+}}
+
+for rfact in root_maps_to_one_host_identity no_host_homes no_engine_or_virtualization_sockets no_host_devices mounts_are_the_staged_set; do
+  fact_ok["$rfact"]=$(get_root_ok "$rfact")
+  fact_detail["$rfact"]=$(get_root_detail "$rfact")
+done
+
+# 7. lane_user_holds_no_capability (runs the exact LANE_GATE)
+lane_gate_code=$(cat <<'__LANE_GATE_CODE__'
+{LANE_GATE}
+__LANE_GATE_CODE__
+)
+uid_num=$(id -u 2>/dev/null || echo "")
+uid_name=$(id -un 2>/dev/null || echo "")
+gate_err=$(mktemp /tmp/lane-gate-err.XXXXXX)
+if bash -ec "$lane_gate_code" >/dev/null 2>"$gate_err"; then
+  gate_rc=0
+else
+  gate_rc=$?
+fi
+if [ "$gate_rc" -eq 0 ] && [ -n "$uid_num" ] && [ "$uid_num" != "0" ] && [ "$uid_name" = "{LANE_USER}" ]; then
+  fact_ok["lane_user_holds_no_capability"]=1
+  fact_detail["lane_user_holds_no_capability"]="uid=$uid_num caps=all_zero"
+else
+  gmsg=$(tr '\\t\\r\\n' '   ' < "$gate_err" 2>/dev/null | awk '{{ print substr($0, 1, 120) }}')
+  fact_ok["lane_user_holds_no_capability"]=0
+  fact_detail["lane_user_holds_no_capability"]="gate_exit=$gate_rc uid=${{uid_num:-unknown}} user=${{uid_name:-unknown}}${{gmsg:+ msg=$gmsg}}"
+fi
+rm -f "$gate_err"
+
+# 8. evidence_sandbox_opens (runs the exact SANDBOX_GATE)
+sandbox_gate_code=$(cat <<'__SANDBOX_GATE_CODE__'
+{SANDBOX_GATE}
+__SANDBOX_GATE_CODE__
+)
+if bash -ec "$sandbox_gate_code" >/dev/null 2>&1; then
+  fact_ok["evidence_sandbox_opens"]=1
+  fact_detail["evidence_sandbox_opens"]="bwrap_exit=0"
+else
+  sb_rc=$?
+  fact_ok["evidence_sandbox_opens"]=0
+  fact_detail["evidence_sandbox_opens"]="bwrap_exit=$sb_rc"
+fi
+
+# 6b. no_credentials (lane half combined with root half)
+lane_env_hits=0
+lane_env_names=""
+while IFS= read -r vname; do
+  [ -n "$vname" ] || continue
+  lane_env_hits=$((lane_env_hits + 1))
+  lane_env_names="${{lane_env_names:+$lane_env_names,}}$vname"
+done < <(compgen -e | awk '{_CREDENTIAL_ENV_AWK}')
+lane_file_hits=0
+lane_file_kinds=""
+for cpath in \
+  /home/runner/.netrc /etc/netrc \
+  /home/runner/.git-credentials /home/runner/.config/git/credentials \
+  /home/runner/.config/gh/hosts.yml /home/runner/.config/tea/config.yml \
+  /home/runner/.config/glab-cli/config.yml /home/runner/.docker/config.json \
+  /home/runner/.config/containers/auth.json /home/runner/.pypirc /home/runner/.npmrc \
+  /home/runner/.aws/credentials /home/runner/.config/gcloud/credentials.db \
+  /home/runner/.config/gcloud/application_default_credentials.json \
+  /home/runner/.ssh/authorized_keys /home/runner/.ssh/config /home/runner/.ssh/id_*; do
+  if [ -e "$cpath" ] || [ -L "$cpath" ]; then
+    lane_file_hits=$((lane_file_hits + 1))
+    cname=$(basename "$cpath")
+    lane_file_kinds="${{lane_file_kinds:+$lane_file_kinds,}}$cname"
+  fi
+done
+rcred_ok=$(get_root_ok "no_credentials_root")
+rcred_detail=$(get_root_detail "no_credentials_root")
+if [ "$rcred_ok" = "1" ] && [ "$lane_env_hits" -eq 0 ] && [ "$lane_file_hits" -eq 0 ]; then
+  fact_ok["no_credentials"]=1
+  fact_detail["no_credentials"]="$rcred_detail lane_env_hits=0 lane_file_hits=0"
+else
+  fact_ok["no_credentials"]=0
+  fact_detail["no_credentials"]="$rcred_detail lane_env_hits=$lane_env_hits lane_file_hits=$lane_file_hits${{lane_env_names:+ lane_env=$lane_env_names}}${{lane_file_kinds:+ lane_files=$lane_file_kinds}}"
+fi
+
+# 9b. lane_user_cannot_become_root (sudo check combined with root_priv_checks)
+if command -v sudo >/dev/null 2>&1; then
+  if sudo -n true >/dev/null 2>&1; then
+    sudo_ok=0
+    sudo_state="sudo_allowed"
+  else
+    sudo_ok=1
+    sudo_state="sudo_refused"
+  fi
+else
+  sudo_ok=1
+  sudo_state="sudo_absent"
+fi
+rpriv_ok=$(get_root_ok "root_priv_checks")
+rpriv_detail=$(get_root_detail "root_priv_checks")
+if [ "$sudo_ok" -eq 1 ] && [ "$rpriv_ok" = "1" ]; then
+  fact_ok["lane_user_cannot_become_root"]=1
+  fact_detail["lane_user_cannot_become_root"]="$sudo_state $rpriv_detail"
+else
+  fact_ok["lane_user_cannot_become_root"]=0
+  fact_detail["lane_user_cannot_become_root"]="$sudo_state $rpriv_detail"
+fi
+
+# 10. staged_tree_has_no_git
+if [ -d {STAGED} ] && [ -r {STAGED} ] && [ -d {SOURCE} ] && [ -r {SOURCE} ] && [ -d {SNAPSHOT} ] && [ -r {SNAPSHOT} ]; then
+  git_hits=$(find {STAGED} {SOURCE} {SNAPSHOT} -name .git 2>/dev/null)
+  git_rc=$?
+  if [ "$git_rc" -ne 0 ]; then
+    fact_ok["staged_tree_has_no_git"]=0
+    fact_detail["staged_tree_has_no_git"]="probe_error=find_git_failed"
+  else
+    git_count=0
+    while IFS= read -r gline; do
+      [ -n "$gline" ] || continue
+      git_count=$((git_count + 1))
+    done <<< "$git_hits"
+    if [ "$git_count" -eq 0 ]; then
+      fact_ok["staged_tree_has_no_git"]=1
+      fact_detail["staged_tree_has_no_git"]="git_entries=0"
+    else
+      fact_ok["staged_tree_has_no_git"]=0
+      fact_detail["staged_tree_has_no_git"]="git_entries=$git_count"
+    fi
+  fi
+else
+  fact_ok["staged_tree_has_no_git"]=0
+  fact_detail["staged_tree_has_no_git"]="probe_error=staged_dirs_unreadable"
+fi
+
+# 11. no_other_human_identities
+pw_list=$(getent passwd 2>/dev/null)
+pw_rc=$?
+if [ "$pw_rc" -ne 0 ] || [ -z "$pw_list" ]; then
+  fact_ok["no_other_human_identities"]=0
+  fact_detail["no_other_human_identities"]="probe_error=getent_passwd_failed"
+else
+  id_out=$(printf '%s\\n' "$pw_list" | awk -F: -v lane="{LANE_USER}" '
+    {{
+      if (NF < 7) {{ bad = 1; next }}
+      entries++
+      user = $1; uid = $3 + 0; shell = $7
+      nonlogin = (shell == "" || shell == "/sbin/nologin" || shell == "/usr/sbin/nologin" ||
+                  shell == "/bin/false" || shell == "/usr/bin/false" ||
+                  shell == "/bin/sync" || shell == "/usr/bin/sync" ||
+                  shell == "/sbin/shutdown" || shell == "/usr/sbin/shutdown" ||
+                  shell == "/sbin/halt" || shell == "/usr/sbin/halt")
+      if (!nonlogin) {{
+        if (user == "root") {{ has_root = 1 }}
+        else if (user == lane) {{ has_lane = 1 }}
+        else {{ unexpected_login++ }}
+      }}
+      if (uid >= 1000 && uid != 65534 && user != lane) {{
+        unexpected_uid++
+      }}
+    }}
+    END {{
+      ok = (!bad && entries >= 1 && has_root && has_lane && unexpected_login == 0 && unexpected_uid == 0) ? 1 : 0
+      printf "%d\\tentries=%d unexpected_login=%d unexpected_uid=%d\\n", ok, entries, unexpected_login, unexpected_uid
+    }}
+  ')
+  fact_ok["no_other_human_identities"]="${{id_out%%$'\\t'*}}"
+  fact_detail["no_other_human_identities"]="${{id_out#*$'\\t'}}"
+fi
+
+# 12. lane_user_cannot_read_root_secrets
+if [ -e /etc/shadow ] && [ -d /root ]; then
+  shadow_denied=0
+  root_denied=0
+  if ! cat /etc/shadow >/dev/null 2>&1; then
+    shadow_denied=1
+  fi
+  if ! ls -A /root >/dev/null 2>&1; then
+    root_denied=1
+  fi
+  if [ "$shadow_denied" -eq 1 ] && [ "$root_denied" -eq 1 ]; then
+    fact_ok["lane_user_cannot_read_root_secrets"]=1
+    fact_detail["lane_user_cannot_read_root_secrets"]="shadow=unreadable root_home=unreadable"
+  else
+    fact_ok["lane_user_cannot_read_root_secrets"]=0
+    fact_detail["lane_user_cannot_read_root_secrets"]="shadow_denied=$shadow_denied root_home_denied=$root_denied"
+  fi
+else
+  fact_ok["lane_user_cannot_read_root_secrets"]=0
+  fact_detail["lane_user_cannot_read_root_secrets"]="probe_error=root_secret_paths_missing"
+fi
+
+# 13. capability_gate_refuses_a_retained_capability (negative control)
+neg_file=$(mktemp /tmp/lane-isolation-neg.XXXXXX)
+neg_err=$(mktemp /tmp/lane-isolation-neg-err.XXXXXX)
+neg_target='/proc/self/status'
+neg_gate=$(awk -v src="$neg_target" -v dst="$neg_file" '{{ idx = index($0, src); if (idx) {{ $0 = substr($0, 1, idx - 1) dst substr($0, idx + length(src)) }} print }}' <<< "$lane_gate_code")
+printf 'Uid:\\t1001\\t1001\\t1001\\t1001\\nCapInh:\\t0000000000000000\\nCapPrm:\\t0000000000000000\\nCapEff:\\t0000000080000000\\nCapBnd:\\t0000000000000000\\nCapAmb:\\t0000000000000000\\n' > "$neg_file"
+if bash -ec "$neg_gate" >/dev/null 2>"$neg_err"; then eff_rc=0; else eff_rc=$?; fi
+eff_msg=$(cat "$neg_err" 2>/dev/null || true)
+printf 'Uid:\\t1001\\t1001\\t1001\\t1001\\nCapInh:\\t0000000000000000\\nCapPrm:\\t0000000000000000\\nCapEff:\\t0000000000000000\\nCapBnd:\\t0000000080000000\\nCapAmb:\\t0000000000000000\\n' > "$neg_file"
+if bash -ec "$neg_gate" >/dev/null 2>"$neg_err"; then bnd_rc=0; else bnd_rc=$?; fi
+bnd_msg=$(cat "$neg_err" 2>/dev/null || true)
+rm -f "$neg_file" "$neg_err"
+if [ "$eff_rc" -eq 3 ] && [ "$bnd_rc" -eq 3 ] &&
+   [[ "$eff_msg" == *"lane refused: the lane user holds CapEff=0000000080000000"* ]] &&
+   [[ "$bnd_msg" == *"lane refused: the lane user holds CapBnd=0000000080000000"* ]]; then
+  fact_ok["capability_gate_refuses_a_retained_capability"]=1
+  fact_detail["capability_gate_refuses_a_retained_capability"]="cap_eff_exit=3 cap_bnd_exit=3"
+else
+  fact_ok["capability_gate_refuses_a_retained_capability"]=0
+  fact_detail["capability_gate_refuses_a_retained_capability"]="cap_eff_exit=$eff_rc cap_bnd_exit=$bnd_rc"
+fi
+
+# Evaluate profile obligations (workstation requires all 13; hosted requires the 9 hosted facts).
+overall_ok=1
+first_failed=""
+first_detail=""
+for fname in {all_facts}; do
+  fok="${{fact_ok[$fname]:-0}}"
+  req=1
+  if [ "$profile" = "hosted" ]; then
+    case "$fname" in
+      {hosted_case}) req=1 ;;
+      *) req=0 ;;
+    esac
+  fi
+  if [ "$req" -eq 1 ] && [ "$fok" != "1" ]; then
+    overall_ok=0
+    if [ -z "$first_failed" ]; then
+      first_failed="$fname"
+      first_detail="${{fact_detail[$fname]:-failed}}"
+    fi
+  fi
+done
+
+json_escape() {{
+  LC_ALL=C awk 'BEGIN {{
+    s = ARGV[1]
+    out = ""
+    n = length(s)
+    for (i = 1; i <= n; i++) {{
+      c = substr(s, i, 1)
+      if (c == "\\\\") out = out "\\\\\\\\"
+      else if (c == "\\"") out = out "\\\\\\""
+      else if (c ~ /[\\x20-\\x7e]/) out = out c
+      else out = out " "
+    }}
+    printf "%s", out
+  }}' "$1"
+}}
+
+facts_json=""
+for fname in {all_facts}; do
+  fok="${{fact_ok[$fname]:-0}}"
+  fbool="false"
+  [ "$fok" = "1" ] && fbool="true"
+  fdet=$(json_escape "${{fact_detail[$fname]:-probe_error=unset}}")
+  facts_json="${{facts_json:+$facts_json,}}\\"$fname\\":{{\\"detail\\":\\"$fdet\\",\\"ok\\":$fbool}}"
+done
+
+ok_bool="false"
+[ "$overall_ok" -eq 1 ] && ok_bool="true"
+
+j_check=$(json_escape "$check_name")
+j_profile=$(json_escape "$profile")
+j_platform=$(json_escape "$platform")
+j_run_id=$(json_escape "$run_id")
+j_attempt=$(json_escape "$attempt")
+j_snap=$(json_escape "$snapshot_sha256")
+
+body_tail="\\"facts\\":{{$facts_json}},\\"identity\\":{{\\"attempt\\":\\"$j_attempt\\",\\"run_id\\":\\"$j_run_id\\",\\"snapshot_sha256\\":\\"$j_snap\\"}},\\"ok\\":$ok_bool,\\"platform\\":\\"$j_platform\\",\\"profile\\":\\"$j_profile\\",\\"schema_version\\":1}}"
+body="{{\\"check\\":\\"$j_check\\",$body_tail"
+digest=$(printf '%s' "$body" | sha256sum | awk '{{print $1}}')
+if ! [[ "$digest" =~ ^[0-9a-f]{{64}}$ ]]; then
+  echo "lane-isolation failed: digest_computation_failed" >&2
+  exit 1
+fi
+record="{{\\"check\\":\\"$j_check\\",\\"digest\\":\\"$digest\\",$body_tail"
+
+mkdir -p "$(dirname "$output_file")"
+printf '%s\\n' "$record" > "$output_file"
+for fname in {all_facts}; do
+  fok="${{fact_ok[$fname]:-0}}"
+  fbool="false"
+  [ "$fok" = "1" ] && fbool="true"
+  fdet_line=$(printf '%s' "${{fact_detail[$fname]:-probe_error=unset}}" | tr '\\t\\r\\n' '   ' | awk '{{ print substr($0, 1, 160) }}')
+  printf 'lane-isolation fact %s ok=%s %s\\n' "$fname" "$fbool" "$fdet_line"
+done
+printf 'lane-isolation: check=%s profile=%s ok=%s digest=%s\\n' "$check_name" "$profile" "$ok_bool" "$digest"
+
+if [ "$overall_ok" -ne 1 ]; then
+  echo "lane-isolation failed: $first_failed ($first_detail)" >&2
+  exit 1
+fi
+"""
+
+
+def lane_isolation_script() -> str:
+    """Combined root-then-lane proof script executed in one privileged exec."""
+    entry = " ".join(LANE_ENTRY)
+    return (
+        "set -u\n"
+        'root_tsv="/tmp/.lane-isolation-root.tsv"\n'
+        "root_script=$(cat <<'__LANE_ISOLATION_ROOT__'\n"
+        + lane_isolation_root_script()
+        + "__LANE_ISOLATION_ROOT__\n)\n"
+        'bash -c "$root_script" lane-isolation-root "$root_tsv" || true\n'
+        "lane_script=$(cat <<'__LANE_ISOLATION_LANE__'\n"
+        + lane_isolation_lane_script()
+        + "__LANE_ISOLATION_LANE__\n)\n"
+        f'exec {entry} bash -c "$lane_script" lane-isolation-lane "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$root_tsv"\n'
+    )
+
+
+def lane_isolation_command(profile: str, platform: str, run_id: str, attempt: str, snapshot_sha256: str) -> list[str]:
+    """Command vector for the lane-isolation check with a closed, explicit profile."""
+    if profile not in LANE_ISOLATION_PROFILES:
+        raise ValueError(f"unsupported lane-isolation profile: {profile}")
+    if platform not in QUALIFIED_PLATFORMS:
+        raise ValueError(f"unsupported platform: {platform}")
+    if not run_id or not attempt or not snapshot_sha256:
+        raise ValueError("lane-isolation requires run_id, attempt and snapshot_sha256")
+    check_name = "lane-isolation" if profile == "workstation" else "lane-isolation-hosted"
+    output_file = f"{RESULTS}/{check_name}/{LANE_ISOLATION_PROOF_FILE}"
+    return [
+        "bash", "-c", lane_isolation_script(), check_name,
+        check_name, profile, platform, run_id, attempt, snapshot_sha256, output_file,
+    ]
+
+
 def check_names() -> list[str]:
     """The module's check names in execution order."""
     return [
         "contracts",
         "dependency-audit",
+        "lane-isolation",
+        "lane-isolation-hosted",
         "rhel-smoke",
         *[f"shard-{shard}" for shard in range(PARTITIONS)],
         "aggregate",
         "full",
+        "full-hosted",
     ]
