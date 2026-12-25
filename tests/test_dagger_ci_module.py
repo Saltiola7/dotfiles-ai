@@ -227,6 +227,8 @@ def test_every_check_is_registered_argument_free_and_documented(toolchain, objec
         assert inspect.iscoroutinefunction(method) and method.__doc__, f"{name} needs a docstring for `dagger check -l`"
     assert not getattr(methods["partition"], "__dagger_check__", False), "Evidence export is not a check"
     assert list(inspect.signature(methods["partition"]).parameters) == ["self", "shard"]
+    assert not getattr(methods["lane_isolation_proof"], "__dagger_check__", False), "Proof export is not a check"
+    assert list(inspect.signature(methods["lane_isolation_proof"]).parameters) == ["self", "profile"]
     contract = (ROOT / "docs/specs/continuous_validation/features/dagger-ci-cutover.md").read_text()
     documented = set(re.findall(r"`([a-z0-9-]+)`", contract))
     assert set(checks) <= documented, f"The contract must list every check by name: {sorted(set(checks) - documented)}"
@@ -234,12 +236,12 @@ def test_every_check_is_registered_argument_free_and_documented(toolchain, objec
 
 
 def test_only_the_recorded_checks_run_with_root_capabilities(toolchain):
-    """Owner decisions of 2026-12-16 and 2026-12-24: partitions 0 to 7 and the contracts check,
-    each on evidence that its tests need the evidence sandbox."""
+    """Owner decisions of 2026-12-16, 2026-12-24 and 2026-12-25: partitions 0 to 7, contracts,
+    lane-isolation and lane-isolation-hosted, each on evidence that it needs the evidence sandbox."""
     assert tuple(toolchain.QUALIFIED_PLATFORMS) == ("linux/arm64", "linux/amd64")
     assert toolchain.PARTITIONS == 8
     assert toolchain.PRIVILEGED_PARTITIONS == frozenset(range(8))
-    assert toolchain.PRIVILEGED_CHECKS == frozenset({"contracts"})
+    assert toolchain.PRIVILEGED_CHECKS == frozenset({"contracts", "lane-isolation", "lane-isolation-hosted"})
     contract = (ROOT / "docs/specs/continuous_validation/features/dagger-ci-cutover.md").read_text()
     records = contract.split("#### Escalation records\n", 1)[1].split("\n#### ", 1)[0]
     for check in [*sorted(toolchain.PRIVILEGED_PARTITIONS), *sorted(toolchain.PRIVILEGED_CHECKS)]:
@@ -440,8 +442,15 @@ def test_the_lane_runs_its_tests_as_an_ordinary_user(staged, toolchain):
     script = toolchain.toolchain_script("arm64")
     order = [script.index(token) for token in (
         "systemd-machine-id-setup", "useradd --create-home --uid 1001 --user-group --shell /bin/bash runner",
-        "runner ALL=(ALL) NOPASSWD:ALL", f"chown {toolchain.LANE_USER}:{toolchain.LANE_USER} {toolchain.RESULTS}")]
-    assert order == sorted(order), "the machine ID, the user, its sudo rule, then a results directory it owns"
+        "usermod --lock runner", f"chown {toolchain.LANE_USER}:{toolchain.LANE_USER} {toolchain.RESULTS}")]
+    assert order == sorted(order), "the machine ID, the user, locking the account, then a results directory it owns"
+    assert "NOPASSWD:ALL" not in script and "> /etc/sudoers.d/runner" not in script, (
+        "owner decision of 2026-12-25: the image writes no sudoers rule for runner")
+    assert "test ! -e /etc/sudoers.d/runner" in script
+    user_check = " ".join(toolchain.lane_user_check())
+    assert "test ! -e /etc/sudoers.d/runner" in user_check
+    assert "sudo -n true" in user_check
+    assert "/etc/shadow" in user_check
     assert "grep -Eq '^[0-9a-f]{32}$' /etc/machine-id" in script, "nine tests of partition 1 read the machine ID"
     assert "systemd --user" not in script, "no user manager: it never delivered credentials (named gap)"
     assert "podman" in " ".join(toolchain.DNF_PACKAGES) and "jq" in toolchain.DNF_PACKAGES
@@ -658,14 +667,20 @@ def test_the_lane_runs_under_an_init_and_keeps_its_scratch_off_the_layer(staged,
 
 
 def test_the_lane_gate_refuses_a_user_that_holds_a_capability(toolchain, tmp_path):
-    """Executor run 6 (2026-12-16): the user reached the evidence sandbox with every capability
-    and bwrap refused it at the test that first opened it. The gate names the reason first.
+    """Executor run 6 (2026-12-16) and owner decision of 2026-12-25: the lane user must hold no
+    capability in any set, including the bounding set. The gate names the reason first.
     A developer machine may carry an inheritable capability of its own, so the gate reads a
     status file written here."""
     status = tmp_path / "status"
     gate = toolchain.LANE_GATE.replace("/proc/self/status", str(status))
     bash = ["bash", "-ec", gate + '\nexec "$@"', "lane", "sh", "-c", "echo ran"]
-    ordinary = {"CapInh": "0" * 16, "CapPrm": "0" * 16, "CapEff": "0" * 16, "CapAmb": "0" * 16}
+    ordinary = {
+        "CapInh": "0" * 16,
+        "CapPrm": "0" * 16,
+        "CapEff": "0" * 16,
+        "CapBnd": "0" * 16,
+        "CapAmb": "0" * 16,
+    }
     for held in (None, *ordinary):
         values = dict(ordinary)
         if held:
@@ -685,12 +700,14 @@ def test_the_lane_gate_refuses_a_user_that_holds_a_capability(toolchain, tmp_pat
     assert done.returncode == 3 and "lane refused: the lane user holds CapInh=" in done.stderr, done.stderr
 
 
-def test_the_entry_drops_every_capability_and_leaves_the_users_sudo_alone(toolchain):
-    """The entry clears the inheritable set as well, and leaves the bounding set alone: the lane
-    user's passwordless sudo raises what it needs from that set, as on the hosted runner."""
-    assert toolchain.LANE_ENTRY == ["setpriv", f"--reuid={toolchain.LANE_USER}", f"--regid={toolchain.LANE_USER}",
-                                    "--init-groups", "--inh-caps=-all"]
-    assert "--bounding-set" not in toolchain.LANE_ENTRY and "--no-new-privs" not in toolchain.LANE_ENTRY
+def test_the_entry_drops_every_capability_including_the_bounding_set(toolchain):
+    """Owner decision of 2026-12-25: the entry clears every capability set, including the bounding
+    set, so the lane user has no path to root while the evidence sandbox still opens."""
+    assert toolchain.LANE_ENTRY == [
+        "setpriv", f"--reuid={toolchain.LANE_USER}", f"--regid={toolchain.LANE_USER}",
+        "--init-groups", "--inh-caps=-all", "--bounding-set=-all",
+    ]
+    assert "--no-new-privs" not in toolchain.LANE_ENTRY
     plain, sandbox = (toolchain.as_lane_user(["uv", "run", "x"], sandbox=promised) for promised in (False, True))
     assert plain == [*toolchain.LANE_ENTRY, "bash", "-ec", toolchain.LANE_GATE + '\nexec "$@"', "lane", "uv", "run", "x"]
     assert sandbox == [*toolchain.LANE_ENTRY, "bash", "-ec",
@@ -706,6 +723,27 @@ def test_the_evidence_sandbox_opens_for_an_ordinary_user_here(toolchain):
     done = subprocess.run(["bash", "-ec", toolchain.SANDBOX_GATE], text=True, capture_output=True)
     assert (done.returncode, done.stderr) == (0, ""), done.stderr
     assert done.stdout.splitlines() == ["lane gate: the evidence sandbox opens for the lane user"], done.stdout
+
+
+@pytest.mark.skipif(not Path("/usr/bin/bwrap").is_file(), reason="the evidence sandbox's backend is not installed here")
+def test_the_evidence_sandbox_opens_with_an_empty_bounding_set_here(toolchain):
+    """Owner decision of 2026-12-25: an empty bounding set must not stop the evidence sandbox
+    from opening, because the kernel resets CapBnd inside the new user namespace."""
+    script = toolchain.LANE_GATE + "\n" + toolchain.SANDBOX_GATE
+    done = subprocess.run(
+        [
+            "unshare", "-U", "--map-current-user", "--keep-caps", "--",
+            "setpriv", "--inh-caps=-all", "--bounding-set=-all", "--ambient-caps=-all", "--",
+            "bash", "-ec", script,
+        ],
+        text=True,
+        capture_output=True,
+    )
+    assert (done.returncode, done.stderr) == (0, ""), done.stderr
+    assert done.stdout.splitlines() == [
+        "lane gate: the lane user holds no capability",
+        "lane gate: the evidence sandbox opens for the lane user",
+    ], done.stdout
 
 
 def test_the_dependency_cache_is_mounted_where_the_lane_user_can_stat_it(staged, toolchain):
@@ -763,6 +801,8 @@ def test_the_executor_names_the_artifact_directory_of_each_partition(toolchain):
     for shard in range(toolchain.PARTITIONS):
         assert executor.evidence_directory(Path("/run/export"), f"shard-{shard}") == (
             Path("/run/export/ci-results") / toolchain.artifact_name(shard)), "one pin, one name, both sides"
+    for check in ("lane-isolation", "lane-isolation-hosted"):
+        assert executor.evidence_directory(Path("/run/export"), check) == Path("/run/export/ci-results") / check
     with pytest.raises(executor.Refused):
         executor.evidence_directory(Path("/run/export"), "contracts")
 
@@ -774,7 +814,9 @@ def test_dependency_audit_rhel_smoke_and_x86_nightly_mirror_hosted_ci(staged, mo
     executor = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(executor)
     assert set(toolchain.check_names()) == set(executor.CHECKS)
-    assert {"dependency-audit", "rhel-smoke"} <= set(toolchain.check_names())
+    assert {"dependency-audit", "rhel-smoke", "lane-isolation", "lane-isolation-hosted", "full-hosted"} <= set(
+        toolchain.check_names()
+    )
 
     env = toolchain.lane_environment("a" * 64)
     assert env["TMPDIR"] == toolchain.SCRATCH
@@ -838,10 +880,20 @@ def test_full_and_aggregate_run_lanes_concurrently_on_disjoint_scratches_and_can
     asyncio.run(main.DotfilesCi().full())
     assert peak_shards == toolchain.PARTITIONS == 8, "all eight partitions must run concurrently"
     scratch_keys = [key for key in volumes if "-scratch-" in key]
-    assert len(scratch_keys) == len(set(scratch_keys)) == toolchain.PARTITIONS + 3
+    assert len(scratch_keys) == len(set(scratch_keys)) == toolchain.PARTITIONS + 4
+    assert any(key.endswith("-lane-isolation") for key in scratch_keys)
     mounts = [args[0] for method, args, _ in container.calls
               if method == "with_mounted_directory" and args[0].startswith(f"{toolchain.RESULTS}/")]
     assert mounts == [f"{toolchain.RESULTS}/{toolchain.artifact_name(s)}" for s in range(toolchain.PARTITIONS)]
+
+    # A failing lane-isolation check fails full cleanly and cancels pending siblings.
+    async def failing_isolation(stage, *, profile, check_name):
+        await asyncio.sleep(0)
+        raise main.CheckFailed(f"{check_name} exited 1")
+
+    monkeypatch.setattr(main, "_lane_isolation", failing_isolation)
+    with pytest.raises(main.CheckFailed, match="lane-isolation exited 1"):
+        asyncio.run(main.DotfilesCi().full())
 
     # A failing shard cancels pending sibling tasks cleanly and surfaces CheckFailed.
     cancelled_shards = []
@@ -861,3 +913,339 @@ def test_full_and_aggregate_run_lanes_concurrently_on_disjoint_scratches_and_can
     with pytest.raises(main.CheckFailed, match="shard-1 exited 1"):
         asyncio.run(main.DotfilesCi().aggregate())
     assert sorted(cancelled_shards) == [0, 2, 3, 4, 5, 6, 7]
+
+
+def test_lane_isolation_checks_are_privileged_profile_closed_and_exportable(staged, toolchain):
+    main, container, _, volumes = staged
+    asyncio.run(main.DotfilesCi().lane_isolation())
+    iso_execs = [
+        (args[0], kwargs)
+        for method, args, kwargs in container.calls
+        if method == "with_exec" and "lane-isolation" in args[0]
+    ]
+    assert len(iso_execs) == 1
+    cmd, kwargs = iso_execs[0]
+    assert kwargs["insecure_root_capabilities"] is True
+    assert cmd[: len(toolchain.INIT_ARGS)] == list(toolchain.INIT_ARGS)
+    assert "workstation" in cmd and "hosted" not in cmd
+
+    container.calls.clear()
+    asyncio.run(main.DotfilesCi().lane_isolation_hosted())
+    hosted_execs = [
+        (args[0], kwargs)
+        for method, args, kwargs in container.calls
+        if method == "with_exec" and "lane-isolation-hosted" in args[0]
+    ]
+    assert len(hosted_execs) == 1
+    hcmd, hkwargs = hosted_execs[0]
+    assert hkwargs["insecure_root_capabilities"] is True
+    assert "hosted" in hcmd
+
+    exported = asyncio.run(main.DotfilesCi().lane_isolation_proof("workstation"))
+    tail = [(method, args) for method, args, _ in exported.chain()][-2:]
+    assert tail == [
+        ("with_exec", ([*toolchain.INIT_ARGS, *toolchain.SWEEP],)),
+        ("directory", (f"{toolchain.RESULTS}/lane-isolation",)),
+    ]
+    with pytest.raises(ValueError, match="profile"):
+        asyncio.run(main.DotfilesCi().lane_isolation_proof("custom"))
+    with pytest.raises(ValueError, match="profile"):
+        toolchain.lane_isolation_command("custom", "linux/arm64", "7", "1", "a" * 64)
+
+    nightly = (ROOT / ".github/workflows/dagger-x86-nightly.yml").read_text()
+    assert "lane-isolation-hosted" in nightly and "full-hosted" in nightly
+
+
+def test_lane_isolation_scripts_pass_bash_syntax_and_embed_all_thirteen_facts(toolchain):
+    root_script = toolchain.lane_isolation_root_script()
+    lane_script = toolchain.lane_isolation_lane_script()
+    combined = toolchain.lane_isolation_script()
+    for name, body in (("root", root_script), ("lane", lane_script), ("combined", combined)):
+        syntax = subprocess.run(["bash", "-n"], input=body, text=True, capture_output=True, timeout=30)
+        assert syntax.returncode == 0, f"{name}: {syntax.stderr}"
+    assert len(toolchain.LANE_ISOLATION_FACTS) == 13
+    for fact in toolchain.LANE_ISOLATION_FACTS:
+        assert fact in combined, f"missing fact {fact}"
+    for token in toolchain.LANE_ENTRY:
+        assert token in combined, f"missing LANE_ENTRY token {token}"
+    assert toolchain.LANE_GATE in lane_script
+    assert toolchain.SANDBOX_GATE in lane_script
+
+
+def _make_fake_bin(bin_dir: Path, *, rpm_mode: str = "ok", rpm_modified_path: str = "",
+                   sudo_mode: str = "fail", bwrap_ok: bool = True, passwd_lines: list[str] | None = None) -> None:
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    # Provide controlled stubs for tools whose host state differs from a UBI container.
+    (bin_dir / "id").write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "${1:-}" = "-u" ]; then echo 1001; elif [ "${1:-}" = "-un" ]; then echo runner; else echo "uid=1001(runner)"; fi\n'
+    )
+    (bin_dir / "id").chmod(0o755)
+    if sudo_mode != "absent":
+        (bin_dir / "sudo").write_text(
+            "#!/usr/bin/env bash\n" + ("exit 0\n" if sudo_mode == "pass" else "exit 1\n")
+        )
+        (bin_dir / "sudo").chmod(0o755)
+    if rpm_mode != "absent":
+        if rpm_mode == "ok":
+            rpm_body = (
+                "#!/usr/bin/env bash\n"
+                'if [ "${1:-}" = "--version" ]; then echo "RPM version 4.19.1"; exit 0; fi\n'
+                'if [ "${1:-}" = "-qf" ]; then echo "sudo-1.9.15-1.el10"; exit 0; fi\n'
+                'if [ "${1:-}" = "-V" ]; then exit 0; fi\n'
+                "exit 0\n"
+            )
+        elif rpm_mode == "unowned":
+            rpm_body = (
+                "#!/usr/bin/env bash\n"
+                'if [ "${1:-}" = "--version" ]; then echo "RPM version 4.19.1"; exit 0; fi\n'
+                'if [ "${1:-}" = "-qf" ]; then echo "file is not owned by any package" >&2; exit 1; fi\n'
+                "exit 1\n"
+            )
+        else:  # modified
+            rpm_body = (
+                "#!/usr/bin/env bash\n"
+                'if [ "${1:-}" = "--version" ]; then echo "RPM version 4.19.1"; exit 0; fi\n'
+                'if [ "${1:-}" = "-qf" ]; then echo "sudo-1.9.15-1.el10"; exit 0; fi\n'
+                f'if [ "${{1:-}}" = "-V" ]; then printf "S.5....T.    %s\\n" {shlex.quote(rpm_modified_path)}; exit 1; fi\n'
+                "exit 0\n"
+            )
+        (bin_dir / "rpm").write_text(rpm_body)
+        (bin_dir / "rpm").chmod(0o755)
+    entries = passwd_lines if passwd_lines is not None else [
+        "root:x:0:0:root:/root:/bin/bash",
+        "bin:x:1:1:bin:/bin:/sbin/nologin",
+        "sync:x:5:0:sync:/sbin:/bin/sync",
+        "nobody:x:65534:65534:Kernel Overflow User:/:/sbin/nologin",
+        "runner:x:1001:1001::/home/runner:/bin/bash",
+    ]
+    (bin_dir / "getent").write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "${1:-}" = "passwd" ]; then\n'
+        + "".join(f"  printf '%s\\n' {shlex.quote(line)}\n" for line in entries)
+        + "  exit 0\nfi\nexit 1\n"
+    )
+    (bin_dir / "getent").chmod(0o755)
+    (bin_dir / "bwrap").write_text("#!/usr/bin/env bash\n" + ("exit 0\n" if bwrap_ok else "exit 1\n"))
+    (bin_dir / "bwrap").chmod(0o755)
+
+
+def _run_proof_fixture(toolchain, tmp_path, *, profile="workstation", uid_map=None, mountinfo=None,
+                       extra_home=None, dev_file=None, socket_under_run=False, shadow_line="runner:!!:20000:0:99999:7:::",
+                       sudoers_runner=False, rpm_mode="ok", rpm_modified_path="", sudo_mode="fail", bwrap_ok=True,
+                       cap_status=None, git_in_src=False, passwd_lines=None, shadow_readable=False,
+                       root_home_readable=False, env_extra=None, cred_file=False, break_gate=False):
+    root = tmp_path / "fs"
+    for rel in ("proc/self", "etc/sudoers.d", "home/runner", "root", "dev", "run", "tmp/source", "var/tmp",
+                "src", "snapshot", "opt/uv-cache", "ci-results/lane-isolation", "ci-results/lane-isolation-hosted"):
+        (root / rel).mkdir(parents=True, exist_ok=True)
+    if uid_map is None:
+        uid_map = "         0       1001          1\n         1     165536      65536\n"
+    if uid_map is not False:
+        (root / "proc/self/uid_map").write_text(uid_map)
+    if mountinfo is None:
+        mountinfo = (
+            "10 1 0:30 / / rw - overlay overlay rw\n"
+            "11 10 0:4 / /proc rw - proc proc rw\n"
+            "12 10 0:5 / /sys rw - sysfs sysfs rw\n"
+            "13 10 0:6 / /dev rw - tmpfs tmpfs rw\n"
+            "14 10 0:7 / /etc/resolv.conf rw - ext4 /dev/vda1 rw\n"
+            "15 10 0:8 / /snapshot ro - ext4 /dev/vda1 ro\n"
+            "16 10 0:9 / /src ro - ext4 /dev/vda1 ro\n"
+            "17 10 0:10 / /opt/uv-cache rw - ext4 /dev/vda1 rw\n"
+            "18 10 0:11 / /tmp rw - ext4 /dev/vda1 rw\n"
+        )
+    if mountinfo is not False:
+        (root / "proc/self/mountinfo").write_text(mountinfo)
+    status_vals = {
+        "CapInh": "0" * 16, "CapPrm": "0" * 16, "CapEff": "0" * 16, "CapBnd": "0" * 16, "CapAmb": "0" * 16,
+    }
+    if cap_status:
+        status_vals.update(cap_status)
+    (root / "proc/self/status").write_text(
+        "Uid:\t1001\t1001\t1001\t1001\n" + "".join(f"{k}:\t{v}\n" for k, v in status_vals.items())
+    )
+    if extra_home:
+        (root / "home" / extra_home).mkdir()
+    if dev_file:
+        (root / "dev" / dev_file).write_text("")
+    if socket_under_run:
+        # mknod(S_IFSOCK) creates a real Unix-socket inode without AF_UNIX length limits or seccomp socket() refusal.
+        import os
+        import stat
+        os.mknod(root / "run/podman.sock", stat.S_IFSOCK | 0o600)
+    (root / "etc/shadow").write_text(f"root:!locked:20000:0:99999:7:::\n{shadow_line}\n")
+    if sudoers_runner:
+        (root / "etc/sudoers.d/runner").write_text("runner ALL=(ALL) NOPASSWD:ALL\n")
+    if git_in_src:
+        (root / "src/.git").mkdir()
+    if cred_file:
+        (root / "home/runner/.netrc").write_text("machine example.com login u password top-secret-token-xyz\n")
+
+    bin_dir = tmp_path / "bin"
+    _make_fake_bin(
+        bin_dir, rpm_mode=rpm_mode, rpm_modified_path=rpm_modified_path,
+        sudo_mode=sudo_mode, bwrap_ok=bwrap_ok, passwd_lines=passwd_lines,
+    )
+
+    def rewrite_paths(script: str) -> str:
+        paths = sorted((
+            "/proc/self/uid_map", "/proc/self/mountinfo", "/proc/self/status",
+            "/etc/sudoers.d/runner", "/etc/shadow", "/etc/netrc",
+            "/home/runner", "/home", "/var/home", "/Users",
+            "/root", "/dev", "/run", "/var/run", "/tmp/source", "/var/tmp", "/tmp",
+            "/src", "/snapshot", "/opt/uv-cache", "/opt",
+        ), key=len, reverse=True)
+        pattern = re.compile(r"(?<![A-Za-z0-9_./-])(" + "|".join(re.escape(p) for p in paths) + r")(?![A-Za-z0-9_.-])")
+        # Keep mountinfo target literals intact inside the awk mount-table check.
+        lines = []
+        for line in script.splitlines(keepends=True):
+            if any(tok in line for tok in ('-v snap="', 'index(target,', 'target == "/')):
+                lines.append(line)
+            else:
+                lines.append(pattern.sub(lambda m: str(root) + m.group(1), line))
+        out = "".join(lines)
+        out = out.replace("/usr/bin/bwrap", str(bin_dir / "bwrap"))
+        if break_gate:
+            out = out.replace("exit 3", "exit 0")
+        return out
+
+    root_tsv = tmp_path / "root.tsv"
+    clean_env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": str(root / "home/runner")}
+    if env_extra:
+        clean_env.update(env_extra)
+
+    # Run root phase on the synthetic rootfs (scanning rootfs/usr instead of host / for setuid).
+    root_script = rewrite_paths(toolchain.lane_isolation_root_script()).replace(
+        "find / -xdev", f"find {shlex.quote(str(root))} -xdev"
+    )
+    root_res = subprocess.run(
+        ["bash", "-c", root_script, "lane-root", str(root_tsv)],
+        env=clean_env, text=True, capture_output=True, timeout=30,
+    )
+    assert root_res.returncode == 0, root_res.stderr
+
+    # Tighten shadow and root-home readability to match runner unless testing a leak.
+    if not shadow_readable:
+        (root / "etc/shadow").chmod(0o000)
+    if not root_home_readable:
+        (root / "root").chmod(0o000)
+    try:
+        check_name = "lane-isolation" if profile == "workstation" else "lane-isolation-hosted"
+        out_file = tmp_path / "out" / f"{check_name}.json"
+        lane_script = rewrite_paths(toolchain.lane_isolation_lane_script())
+        lane_res = subprocess.run(
+            [
+                "bash", "-c", lane_script, "lane-isolation-lane",
+                check_name, profile, "linux/arm64", "987654", "1", "a" * 64, str(out_file), str(root_tsv),
+            ],
+            env=clean_env, text=True, capture_output=True, timeout=30,
+        )
+    finally:
+        (root / "etc/shadow").chmod(0o600)
+        (root / "root").chmod(0o700)
+    record = json.loads(out_file.read_text()) if out_file.is_file() else None
+    return lane_res, record, out_file
+
+
+def test_lane_isolation_proof_emits_canonical_json_and_fails_closed(toolchain, tmp_path):
+    res, record, out_file = _run_proof_fixture(toolchain, tmp_path)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert record is not None
+    assert set(record) == {"schema_version", "check", "profile", "platform", "identity", "facts", "ok", "digest"}
+    assert record["schema_version"] == 1
+    assert record["check"] == "lane-isolation"
+    assert record["profile"] == "workstation"
+    assert record["platform"] == "linux/arm64"
+    assert record["identity"] == {"run_id": "987654", "attempt": "1", "snapshot_sha256": "a" * 64}
+    assert record["ok"] is True
+    assert tuple(sorted(record["facts"])) == toolchain.LANE_ISOLATION_FACTS
+    assert all(entry["ok"] is True and isinstance(entry["detail"], str) and entry["detail"]
+               for entry in record["facts"].values())
+    body = {k: v for k, v in record.items() if k != "digest"}
+    canonical_body = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    assert record["digest"] == hashlib.sha256(canonical_body).hexdigest()
+    assert out_file.read_text() == json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=True) + "\n"
+
+
+@pytest.mark.parametrize("fact, kwargs", [
+    ("root_maps_to_one_host_identity", {"uid_map": "         0          0 4294967295\n"}),
+    ("root_maps_to_one_host_identity", {"uid_map": "         0       1001          1\n         1       1000          1\n"}),
+    ("root_maps_to_one_host_identity", {"uid_map": False}),
+    ("no_host_homes", {"extra_home": "other-user"}),
+    ("no_engine_or_virtualization_sockets", {"socket_under_run": True}),
+    ("no_host_devices", {"dev_file": "kvm"}),
+    ("mounts_are_the_staged_set", {"mountinfo": "10 1 0:30 / / rw - overlay overlay rw\n19 10 0:12 / /mnt/host rw - ext4 /dev/vda1 rw\n"}),
+    ("no_credentials", {"env_extra": {"GITHUB_TOKEN": "synthetic-secret-token-value-12345"}}),
+    ("no_credentials", {"cred_file": True}),
+    ("lane_user_holds_no_capability", {"cap_status": {"CapBnd": "0000000080000000"}}),
+    ("evidence_sandbox_opens", {"bwrap_ok": False}),
+    ("lane_user_cannot_become_root", {"sudo_mode": "pass"}),
+    ("lane_user_cannot_become_root", {"sudoers_runner": True}),
+    ("lane_user_cannot_become_root", {"shadow_line": "runner:$6$hash:20000:0:99999:7:::"}),
+    ("lane_user_cannot_become_root", {"rpm_mode": "absent"}),
+    ("staged_tree_has_no_git", {"git_in_src": True}),
+    ("no_other_human_identities", {"passwd_lines": [
+        "root:x:0:0:root:/root:/bin/bash",
+        "runner:x:1001:1001::/home/runner:/bin/bash",
+        "devuser:x:1000:1000::/home/devuser:/bin/bash",
+    ]}),
+    ("lane_user_cannot_read_root_secrets", {"shadow_readable": True}),
+    ("lane_user_cannot_read_root_secrets", {"root_home_readable": True}),
+    ("capability_gate_refuses_a_retained_capability", {"break_gate": True}),
+])
+def test_lane_isolation_workstation_fails_closed_for_every_fact(toolchain, tmp_path, fact, kwargs):
+    res, record, _ = _run_proof_fixture(toolchain, tmp_path, **kwargs)
+    assert res.returncode != 0, f"{fact} must fail closed"
+    assert fact in res.stderr, f"stderr must name {fact}: {res.stderr}"
+    assert record is not None and record["ok"] is False
+    assert record["facts"][fact]["ok"] is False
+    combined = res.stdout + res.stderr + json.dumps(record)
+    assert "synthetic-secret-token-value-12345" not in combined
+    assert "top-secret-token-xyz" not in combined
+
+
+def test_lane_isolation_hosted_profile_records_workstation_root_facts_and_enforces_lane_facts(toolchain, tmp_path):
+    # Hosted Docker has a full uid_map, extra devices/mounts: hosted profile passes and records them.
+    res, record, _ = _run_proof_fixture(
+        toolchain, tmp_path, profile="hosted",
+        uid_map="         0          0 4294967295\n",
+        dev_file="kvm",
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert record is not None and record["ok"] is True and record["profile"] == "hosted"
+    assert record["facts"]["root_maps_to_one_host_identity"]["ok"] is False
+    assert record["facts"]["no_host_devices"]["ok"] is False
+    # Hosted profile still fails closed on lane facts, no_credentials, staged_tree_has_no_git and no_host_homes.
+    res2, record2, _ = _run_proof_fixture(toolchain, tmp_path / "fail_home", profile="hosted", extra_home="other")
+    assert res2.returncode != 0 and "no_host_homes" in res2.stderr
+    assert record2 is not None and record2["ok"] is False
+
+
+@pytest.mark.parametrize("rpm_mode, expected_ok", [("ok", True), ("unowned", False), ("modified", False)])
+def test_lane_isolation_setuid_rpm_verification_checks_ownership_and_integrity(toolchain, tmp_path, rpm_mode, expected_ok):
+    import os
+    root = tmp_path / "fs"
+    (root / "usr/bin").mkdir(parents=True)
+    suid_bin = root / "usr/bin/fake-suid"
+    suid_bin.write_text("#!/bin/sh\n")
+    suid_bin.chmod(0o4755)
+
+    # Adapt only the -uid 0 filter so an unprivileged test file owned by the test user exercises the RPM loop.
+    orig = toolchain.lane_isolation_root_script
+    try:
+        uid = os.getuid()
+        toolchain.lane_isolation_root_script = lambda: orig().replace("-perm -4000 -uid 0", f"-perm -4000 -uid {uid}")
+        res, record, _ = _run_proof_fixture(
+            toolchain, tmp_path, rpm_mode=rpm_mode, rpm_modified_path=str(suid_bin),
+        )
+    finally:
+        toolchain.lane_isolation_root_script = orig
+
+    assert (res.returncode == 0) is expected_ok, res.stdout + res.stderr
+    assert record is not None
+    assert record["facts"]["lane_user_cannot_become_root"]["ok"] is expected_ok
+    if expected_ok:
+        assert "setuid_count=1 unowned=0 modified=0" in record["facts"]["lane_user_cannot_become_root"]["detail"]
+    else:
+        assert "lane_user_cannot_become_root" in res.stderr

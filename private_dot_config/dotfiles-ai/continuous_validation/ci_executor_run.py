@@ -56,11 +56,13 @@ SDK_PYTHON = STATE / "sdk/.venv/bin/python"
 MODULE_FILES = ("dagger.json", "pyproject.toml", "uv.lock", ".dagger/lock", "src")
 MODULE_DIRECTORY = ".github/ci/dagger"
 CHECKS = (
-    "contracts", "dependency-audit", "rhel-smoke",
+    "contracts", "dependency-audit", "lane-isolation", "lane-isolation-hosted", "rhel-smoke",
     "shard-0", "shard-1", "shard-2", "shard-3",
     "shard-4", "shard-5", "shard-6", "shard-7",
-    "aggregate", "full",
+    "aggregate", "full", "full-hosted",
 )
+LANE_ISOLATION_CHECKS = frozenset({"lane-isolation", "lane-isolation-hosted"})
+LANE_ISOLATION_PROOF_FILE = "lane-isolation-proof.json"
 STAGE_ID = re.compile(r"[0-9]{1,20}-[0-9]{1,10}")
 MAX_STAGE, MAX_OUTPUT, MAX_LOG = 512 * 2 ** 20, 256 * 2 ** 20, 64 * 2 ** 20
 MAX_RECEIPT = 32 << 20  # tests/ci_shard.py verifies each partition file within this limit
@@ -984,15 +986,18 @@ def cache_counts(log: str) -> dict:
 
 
 def evidence_directory(export: Path, check: str) -> Path:
-    """Where a partition's evidence is written.
+    """Where a check's exported evidence is written.
 
     The pinned CLI writes a directory's contents into --output and adds no directory of its
     own (engine census, 2026-12-17), so the artifact directory is named here: the layout the
-    hosted workflow uploads and tests/ci_shard.py's verifier reads.
+    hosted workflow uploads and tests/ci_shard.py's verifier reads, plus the lane-isolation
+    proof directory.
     """
-    if not re.fullmatch(r"shard-[0-7]", check):
-        raise Refused("invalid_request")
-    return export / "ci-results" / f"pytest-{LANE_PYTHON}-{WORKTRUNK}-{check.rsplit('-', 1)[1]}"
+    if re.fullmatch(r"shard-[0-7]", check):
+        return export / "ci-results" / f"pytest-{LANE_PYTHON}-{WORKTRUNK}-{check.rsplit('-', 1)[1]}"
+    if check in LANE_ISOLATION_CHECKS:
+        return export / "ci-results" / check
+    raise Refused("invalid_request")
 
 
 def export_limits(check: str) -> dict[str, int]:
@@ -1003,6 +1008,10 @@ def export_limits(check: str) -> dict[str, int]:
         directory = evidence_directory(Path(), check)
         for name in ("manifest.json", "junit.xml"):
             limits[(directory / name).as_posix()] = MAX_RECEIPT
+    elif check in LANE_ISOLATION_CHECKS:
+        limits["logs/export.log"] = MAX_LOG
+        directory = evidence_directory(Path(), check)
+        limits[(directory / LANE_ISOLATION_PROOF_FILE).as_posix()] = MAX_RECEIPT
     return limits
 
 
@@ -1091,6 +1100,16 @@ def ci_run(options: dict, archive: bytes, *, probe=probe_engine, run=spawn,
                 }
                 if outcome.returncode == 0 and not _STOP.is_set() and re.fullmatch(r"shard-[0-7]", check):
                     export = run([*dagger, "call", "partition", "--shard", check.rsplit("-", 1)[1],
+                                  "--output", str(evidence_directory(export_dir, check))],
+                                 cwd=workspace, env=environment, timeout=CHECK_TIMEOUT)
+                    write_log(logs / "export.log", export.stdout + export.stderr)
+                    result["evidence"] = {
+                        "exit_code": export.returncode,
+                        "files": tree_files(export_dir) if export.returncode == 0 else [],
+                    }
+                elif outcome.returncode == 0 and not _STOP.is_set() and check in LANE_ISOLATION_CHECKS:
+                    profile = "workstation" if check == "lane-isolation" else "hosted"
+                    export = run([*dagger, "call", "lane-isolation-proof", "--profile", profile,
                                   "--output", str(evidence_directory(export_dir, check))],
                                  cwd=workspace, env=environment, timeout=CHECK_TIMEOUT)
                     write_log(logs / "export.log", export.stdout + export.stderr)
@@ -1588,7 +1607,7 @@ def complete_export(check: str, result: dict, root: Path, files: list[str]) -> b
     expected = export_limits(check)
     if set(files) != expected.keys():
         return False
-    if check.startswith("shard-"):
+    if check.startswith("shard-") or check in LANE_ISOLATION_CHECKS:
         evidence = result.get("evidence") or {}
         if evidence.get("exit_code") != 0 or evidence.get("files") != files:
             return False

@@ -16,7 +16,7 @@ Each section names its evidence. An item marked *pending* is completed by the
 | Admit one run and start the engine | `ci-executor` | An unprivileged account; rootless Podman | No step of the executor runs as root | Same |
 | Build the toolchain image | The engine, as `ci-executor` | None beyond the account | The image is pinned by digest in the lockfile | [Parity contract](../../specs/continuous_validation/features/dagger-ci-cutover.md) |
 | Prepare, sweep and run a privileged check's exec | Container root | The full capability set inside the container's user namespace | The evidence sandbox needs a user namespace | Escalation records in the Parity contract |
-| Run the tests | `runner` | None: no capability in any set, no sudo, a locked account | The tests run as an ordinary user | *Pending:* `lane-isolation` on the managed executor |
+| Run the tests | `runner` | None: no capability in any set, no sudo, a locked account | The tests run as an ordinary user | Module, proof-script and empty-bounding-set sandbox tests verified (`tests/test_dagger_ci_module.py`); *pending:* live `lane-isolation` run on the managed executor |
 | Hosted fallback and the advisory nightly | GitHub-hosted runners | The runner's own account | Forks, other actors and an unavailable workstation | `test.yml`, `dagger-x86-nightly.yml` |
 
 ## 2. Who may run each

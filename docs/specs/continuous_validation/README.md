@@ -22,8 +22,9 @@ feedback; an advisory observation cannot satisfy CI.
 ### Native checks
 
 [`.github/ci/dagger`](../../../.github/ci/dagger/dagger.json) is the
-repository's Dagger module: `contracts`, `dependency-audit`, `rhel-smoke`,
-`shard-0` to `shard-7`, `aggregate` and `full`, each argument-free and defined
+repository's Dagger module: `contracts`, `dependency-audit`, `lane-isolation`,
+`lane-isolation-hosted`, `rhel-smoke`, `shard-0` to `shard-7`, `aggregate`,
+`full` and `full-hosted`, each argument-free and defined
 once. Its workspace lock pins the UBI 10 and uv image tags by digest for
 `linux/arm64` and `linux/amd64`; `dagger --lock=frozen` refuses anything else.
 `TMPDIR` and the staged `/tmp/source` workspace sit on the engine-backed `/tmp`
@@ -34,7 +35,8 @@ Python import-path variables). `tests/ci_shard_allocation.json` packs the
 collected suite across 8 method-split LPT partitions (`shard-0..7`, splitting
 `HOSTED_SPLIT_MODULES` at the method level and enforcing non-function fixture
 guards in both baseline and hosted lanes), and `aggregate` / `full` execute
-`contracts`, `dependency-audit` and `shard-0..7` concurrently across disjoint
+`contracts`, `dependency-audit`, `lane-isolation` (`lane-isolation-hosted` in
+`full-hosted`) and `shard-0..7` concurrently across disjoint
 per-check scratch volumes with fail-fast sibling cancellation. A check never
 reads a working copy. It runs against a staged snapshot of one commit, produced
 by `tests/ci_shard.py snapshot`, whose manifest the shard runner and the

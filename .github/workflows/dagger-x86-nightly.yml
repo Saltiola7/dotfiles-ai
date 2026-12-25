@@ -9,9 +9,12 @@ on:
       check:
         description: Native Dagger check to run on hosted linux/amd64
         required: false
-        default: full
+        default: full-hosted
         type: choice
         options:
+          - full-hosted
+          - lane-isolation-hosted
+          - lane-isolation
           - full
           - contracts
           - dependency-audit
@@ -35,7 +38,7 @@ concurrency:
 
 jobs:
   dagger-x86:
-    name: Dagger x86 (${{ inputs.check || 'full' }})
+    name: Dagger x86 (${{ inputs.check || 'full-hosted' }})
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     continue-on-error: ${{ github.event_name == 'schedule' }}
@@ -43,7 +46,7 @@ jobs:
       DAGGER_VERSION: "0.21.10"
       DAGGER_CLI_SHA256: "f9ee083767dd12cdac583f9db3fedbebbbb3064f69152998be1f121d1a6cc103"
       DAGGER_ENGINE_IMAGE: "registry.dagger.io/engine@sha256:2a7c054e0864e297671c24a0726ebf1c9747d70291b8843b1726daaff200a334"
-      SELECTED_CHECK: ${{ inputs.check || 'full' }}
+      SELECTED_CHECK: ${{ inputs.check || 'full-hosted' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -110,7 +113,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: dagger-x86-${{ inputs.check || 'full' }}-${{ github.run_attempt }}
+          name: dagger-x86-${{ inputs.check || 'full-hosted' }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/logs/
           if-no-files-found: warn
           retention-days: 7

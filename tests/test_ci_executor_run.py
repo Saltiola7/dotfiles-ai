@@ -114,18 +114,23 @@ def stage_for(tool, tmp_path, committed, *, attempt="1", run_id="987654"):
 
 
 # What the pinned CLI printed for this module on its first real load.
-LISTING = ("Name                    Description\n"
-           "dotfiles-ci:aggregate   The four partition receipts cover the whole collection exactly once.\n"
-           "dotfiles-ci:contracts   Publication and instruction contracts on the committed tree.\n"
-           "dotfiles-ci:full        Every check, for the nightly run.\n"
-           "dotfiles-ci:shard-0     Partition 0 of the full suite on the committed tree.\n"
-           "dotfiles-ci:shard-1     Partition 1 of the full suite on the committed tree.\n"
-           "dotfiles-ci:shard-2     Partition 2 of the full suite on the committed tree.\n"
-           "dotfiles-ci:shard-3     Partition 3 of the full suite on the committed tree.\n"
-           "dotfiles-ci:shard-4     Partition 4 of the full suite on the committed tree.\n"
-           "dotfiles-ci:shard-5     Partition 5 of the full suite on the committed tree.\n"
-           "dotfiles-ci:shard-6     Partition 6 of the full suite on the committed tree.\n"
-           "dotfiles-ci:shard-7     Partition 7 of the full suite on the committed tree.\n")
+LISTING = ("Name  Description\n"
+           "dotfiles-ci:aggregate  All partition receipts.\n"
+           "dotfiles-ci:contracts  Publication and instruction contracts.\n"
+           "dotfiles-ci:dependency-audit  Dependency audit.\n"
+           "dotfiles-ci:full  Nightly checks.\n"
+           "dotfiles-ci:full-hosted  Hosted nightly checks.\n"
+           "dotfiles-ci:lane-isolation  Workstation lane isolation.\n"
+           "dotfiles-ci:lane-isolation-hosted  Hosted lane isolation.\n"
+           "dotfiles-ci:rhel-smoke  UBI 10 RHEL smoke.\n"
+           "dotfiles-ci:shard-0  Partition 0.\n"
+           "dotfiles-ci:shard-1  Partition 1.\n"
+           "dotfiles-ci:shard-2  Partition 2.\n"
+           "dotfiles-ci:shard-3  Partition 3.\n"
+           "dotfiles-ci:shard-4  Partition 4.\n"
+           "dotfiles-ci:shard-5  Partition 5.\n"
+           "dotfiles-ci:shard-6  Partition 6.\n"
+           "dotfiles-ci:shard-7  Partition 7.\n")
 
 
 # Step lines as the pinned CLI prints them; the first real run showed that the older
@@ -159,8 +164,14 @@ def fake_runner(tool, *, check_exit=0, listing=LISTING, log=PROGRESS_LOG, storag
             # of its own (engine census, 2026-12-17).
             output = Path(command[command.index("--output") + 1])
             output.mkdir(parents=True)
-            (output / "manifest.json").write_text('{"schema_version": 2}\n')
-            (output / "junit.xml").write_text("<testsuites/>\n")
+            if "lane-isolation-proof" in command:
+                profile = command[command.index("--profile") + 1]
+                (output / "lane-isolation-proof.json").write_text(
+                    json.dumps({"schema_version": 1, "profile": profile, "ok": True}, sort_keys=True) + "\n"
+                )
+            else:
+                (output / "manifest.json").write_text('{"schema_version": 2}\n')
+                (output / "junit.xml").write_text("<testsuites/>\n")
             return SimpleNamespace(returncode=0, stdout="Exported to ci-results\n", stderr="")
         raise AssertionError(f"unexpected command {command}")
 
@@ -3065,3 +3076,33 @@ def test_a_second_stop_request_restores_the_signals_default(tool, monkeypatch):
     request(signal.SIGINT)
     request(signal.SIGINT)
     assert request.reasons == ["SIGINT"] and delivered == [signal.SIGINT]
+
+
+@pytest.mark.parametrize("check, profile", [
+    ("lane-isolation", "workstation"),
+    ("lane-isolation-hosted", "hosted"),
+])
+def test_ci_run_exports_lane_isolation_proof_record(tool, tmp_path, committed, check, profile):
+    assert check in tool.CHECKS and "full-hosted" in tool.CHECKS
+    _, _, archive, digest = stage_for(tool, tmp_path, committed)
+    run, calls = fake_runner(tool)
+    home = tmp_path / "home"
+    result, evidence = tool.ci_run(
+        options_for(tool, digest, check=check), archive.read_bytes(),
+        probe=probe_pinned, run=run, user=tool.CI_USER, home=home,
+    )
+    assert result["status"] == "completed" and result["check"] == check
+    assert result["listed_check"] == f"dotfiles-ci:{check}"
+    expected_proof = f"ci-results/{check}/lane-isolation-proof.json"
+    assert sorted(result["evidence"]["files"]) == sorted([
+        expected_proof, "logs/check.log", "logs/export.log", "logs/list.log",
+    ])
+    commands = [command for command, _ in calls]
+    assert commands[2][4:8] == ["call", "lane-isolation-proof", "--profile", profile]
+    unpacked = tmp_path / f"evidence-{check}"
+    files = tool.read_stage(evidence, result["evidence_sha256"], unpacked, limits=tool.export_limits(check))
+    assert tool.complete_export(check, result, unpacked, files) is True
+    assert json.loads((unpacked / expected_proof).read_text())["profile"] == profile
+    # Missing or empty proof record fails complete_export.
+    (unpacked / expected_proof).write_bytes(b"")
+    assert tool.complete_export(check, result, unpacked, files) is False
