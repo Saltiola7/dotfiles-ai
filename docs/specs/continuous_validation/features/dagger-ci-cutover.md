@@ -139,7 +139,7 @@ python3 -I <checkout>/private_dot_config/dotfiles-ai/continuous_validation/ci_ex
 | Stage | Reasons |
 |---|---|
 | Prove the checkout | `checkout_unreadable`, `commit_unresolved`, `checkout_head_differs`, `checkout_not_clean`, `origin_is_not_github`, `invalid_run_identity`, `output_exists` |
-| Export and compose | `snapshot_failed`, `module_missing_from_commit`, `module_files_differ_from_commit`, `ci_phase_refused` |
+| Export and compose | `snapshot_failed`, `module_missing_from_commit`, `module_files_differ_from_commit`, `ci_credential_required`, `ci_sudo_refused`, `ci_phase_refused` |
 | Accept the handoff | `not_ci_user`, `invalid_request`, `stage_id_reused`, `stage_digest_required`, `stage_digest_mismatch`, `stage_too_large`, `stage_destination_exists`, `unsafe_stage_path`, `unsafe_stage_member`, `stage_inventory_not_ordered`, `stage_layout_invalid`, `stage_contains_link`, `stage_contains_special_file` |
 | Admit and prove the executor | `executor_busy`, `admission_unavailable`, `insufficient_free_space`, `engine_socket_missing`, `engine_socket_exposed`, `cli_identity_mismatch`, `cli_platform_mismatch`, `engine_identity_mismatch` |
 | Run | `check_not_discovered`, `check_timed_out`, `evidence_too_large` |

@@ -2705,9 +2705,11 @@ def test_shared_budget_keeps_unknown_completions_charged(tool, tmp_path, committ
         with pytest.raises(runner.ValidationError, match="^admission_completion_unknown$"):
             with runner.Budget(root).slot("expensive", timeout=0.1):
                 pytest.fail("the unknown execution lost its slot")
-        with pytest.raises(tool.Refused, match="^executor_busy$"):
+        with pytest.raises(tool.Refused, match="^executor_busy$") as busy:
             with tool._SharedAdmission(root):
                 pytest.fail("the executor bypassed an unknown completion")
+        assert busy.value.detail is not None and "admission_completion_unknown" in busy.value.detail
+        assert str(root) not in busy.value.detail
         assert runner.read_private(root / "index.json")["entries"] == entries
         assert (root / (entry["token"] + ".lease")).is_file()
     else:
@@ -3106,3 +3108,69 @@ def test_ci_run_exports_lane_isolation_proof_record(tool, tmp_path, committed, c
     # Missing or empty proof record fails complete_export.
     (unpacked / expected_proof).write_bytes(b"")
     assert tool.complete_export(check, result, unpacked, files) is False
+
+
+@pytest.mark.parametrize("stderr_bytes, exit_code, stdout_bytes, expected_reason, settled", [
+    (b"sudo: a password is required\n", 1, b"", "ci_credential_required", True),
+    (
+        b"sudo: a terminal is required to read the password; either use the -S option to read from standard input or configure an askpass helper\n"
+        b"sudo: a password is required\n",
+        1, b"", "ci_credential_required", True,
+    ),
+    (b"sudo: sorry, you are not allowed to execute '/usr/bin/python3' as ci-executor on host.example.\n", 1, b"", "ci_sudo_refused", True),
+    # A non-sudo diagnostic, mixed output, non-1 exit, or partial stdout is NEVER settled.
+    (b"private child diagnostic\n", 1, b"", "ci_phase_refused", False),
+    (b"child started\nsudo: a password is required\n", 1, b"", "ci_phase_refused", False),
+    (b"sudo: a password is required\n", 2, b"", "ci_phase_refused", False),
+    (b"sudo: a password is required\n", 1, b"partial-stdout", "ci_phase_refused", False),
+])
+def test_sudo_refusal_is_settled_while_child_failures_remain_unknown(
+        tool, tmp_path, committed, monkeypatch, stderr_bytes, exit_code, stdout_bytes, expected_reason, settled):
+    from continuous_validation import runner
+    root = tmp_path / "budget"
+    monkeypatch.setattr(tool, "shared_admission", lambda: tool._SharedAdmission(root))
+    args = SimpleNamespace(checkout=committed.path, commit="HEAD", output=tmp_path / "out", check="lane-isolation",
+                           run_id="987654", attempt="1", base=None, keep=False)
+
+    def owner_run(command, **options):
+        if command[0] == "uv":
+            command = [sys.executable, str(ROOT / "tests/ci_shard.py"), *command[command.index("snapshot"):]]
+        return subprocess.run(command, **options)
+
+    class SudoProxy:
+        def __init__(self, command, *, stdin, **kwargs):
+            self.stdout = reply_stream(stdout_bytes)
+            self.stderr = reply_stream(stderr_bytes)
+
+        def send_signal(self, number):
+            pass
+
+        def wait(self, *, timeout=None):
+            return exit_code
+
+    with pytest.raises(tool.Refused, match=f"^{expected_reason}$") as raised:
+        tool.owner(args, run=owner_run, popen=SudoProxy)
+    assert raised.value.detail is None, "never leak raw sudo stderr (hostnames/accounts) into refusal detail"
+    entries = runner.read_private(root / "index.json")["entries"]
+    if settled:
+        assert not entries, "a sudo refusal before child exec must release the admission slot"
+        with runner.Budget(root).slot("expensive", timeout=0.1):
+            pass
+    else:
+        entry, = entries
+        assert entry["state"] == "unknown"
+        with pytest.raises(tool.Refused, match="^executor_busy$") as busy:
+            with tool._SharedAdmission(root):
+                pytest.fail("unknown completion must remain blocked")
+        assert busy.value.detail is not None and "admission_completion_unknown" in busy.value.detail
+
+
+def test_ordinary_busy_contention_keeps_executor_busy_detail_none(tool, tmp_path, monkeypatch):
+    from continuous_validation import runner
+    root = tmp_path / "budget"
+    monkeypatch.setattr(tool, "ADMISSION_TIMEOUT_SECONDS", 0.05)
+    with runner.Budget(root).slot("expensive", timeout=0.5):
+        with pytest.raises(tool.Refused, match="^executor_busy$") as busy:
+            with tool._SharedAdmission(root):
+                pytest.fail("second expensive slot should be refused")
+        assert busy.value.detail is None

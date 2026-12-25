@@ -764,10 +764,17 @@ if [ -r /proc/self/mountinfo ]; then
       if (NF < 10 || sep == 0) {{ bad = 1; next }}
       total++
       target = $5
+      opts = $6
       if (target == snap) {{ has_snap = 1; staged_cnt++; next }}
       if (target == staged) {{ has_staged = 1; staged_cnt++; next }}
       if (target == scratch) {{ has_scratch = 1; staged_cnt++; next }}
       if (target == uvcache) {{ staged_cnt++; next }}
+      # Engine-provided init binary: Dagger/BuildKit bind-mounts its own PID-1 init binary
+      # read-only at /.init in every exec (observed on managed executor run 2026122501).
+      if (target == "/.init" && ("," opts ",") ~ /,ro,/) {{
+        engine_init++
+        next
+      }}
       if (target == "/" ||
           target == "/proc" || index(target, "/proc/") == 1 ||
           target == "/sys" || index(target, "/sys/") == 1 ||
@@ -782,7 +789,7 @@ if [ -r /proc/self/mountinfo ]; then
     }}
     END {{
       ok = (!bad && total >= 1 && unexpected == 0 && has_snap && has_staged && has_scratch) ? 1 : 0
-      detail = sprintf("total=%d staged=%d unexpected=%d", total, staged_cnt, unexpected)
+      detail = sprintf("total=%d staged=%d engine_init=%d unexpected=%d", total, staged_cnt, engine_init, unexpected)
       if (unexpected > 0 && bad_targets != "") {{
         detail = detail " targets=" bad_targets
       }} else if (!has_snap || !has_staged || !has_scratch) {{
@@ -1217,6 +1224,13 @@ record="{{\\"check\\":\\"$j_check\\",\\"digest\\":\\"$digest\\",$body_tail"
 
 mkdir -p "$(dirname "$output_file")"
 printf '%s\\n' "$record" > "$output_file"
+for fname in {all_facts}; do
+  fok="${{fact_ok[$fname]:-0}}"
+  fbool="false"
+  [ "$fok" = "1" ] && fbool="true"
+  fdet_line=$(printf '%s' "${{fact_detail[$fname]:-probe_error=unset}}" | tr '\\t\\r\\n' '   ' | awk '{{ print substr($0, 1, 160) }}')
+  printf 'lane-isolation fact %s ok=%s %s\\n' "$fname" "$fbool" "$fdet_line"
+done
 printf 'lane-isolation: check=%s profile=%s ok=%s digest=%s\\n' "$check_name" "$profile" "$ok_bool" "$digest"
 
 if [ "$overall_ok" -ne 1 ]; then

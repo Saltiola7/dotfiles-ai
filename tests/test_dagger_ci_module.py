@@ -1166,6 +1166,43 @@ def test_lane_isolation_proof_emits_canonical_json_and_fails_closed(toolchain, t
     canonical_body = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
     assert record["digest"] == hashlib.sha256(canonical_body).hexdigest()
     assert out_file.read_text() == json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=True) + "\n"
+    fact_lines = [line for line in res.stdout.splitlines() if line.startswith("lane-isolation fact ")]
+    assert len(fact_lines) == 13
+    for fact in toolchain.LANE_ISOLATION_FACTS:
+        assert any(line.startswith(f"lane-isolation fact {fact} ok=true ") for line in fact_lines), fact
+
+
+def test_lane_isolation_admits_readonly_engine_init_mount_and_rejects_writable_or_other_mounts(toolchain, tmp_path):
+    base_mountinfo = (
+        "10 1 0:30 / / rw - overlay overlay rw\n"
+        "11 10 0:4 / /proc rw - proc proc rw\n"
+        "12 10 0:5 / /sys rw - sysfs sysfs rw\n"
+        "13 10 0:6 / /dev rw - tmpfs tmpfs rw\n"
+        "14 10 0:7 / /etc/resolv.conf rw - ext4 /dev/vda1 rw\n"
+        "15 10 0:8 / /snapshot ro - ext4 /dev/vda1 ro\n"
+        "16 10 0:9 / /src ro - ext4 /dev/vda1 ro\n"
+        "17 10 0:10 / /opt/uv-cache rw - ext4 /dev/vda1 rw\n"
+        "18 10 0:11 / /tmp rw - ext4 /dev/vda1 rw\n"
+    )
+    # Engine-provided read-only /.init mount is admitted as its own named class.
+    ro_init = base_mountinfo + "19 10 0:32 /usr/bin/buildkit-init /.init ro,relatime - ext4 /dev/vda1 rw\n"
+    res, record, _ = _run_proof_fixture(toolchain, tmp_path / "ro_init", mountinfo=ro_init)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert record is not None and record["ok"] is True
+    assert "engine_init=1" in record["facts"]["mounts_are_the_staged_set"]["detail"]
+    assert "unexpected=0" in record["facts"]["mounts_are_the_staged_set"]["detail"]
+
+    # A writable /.init mount must fail closed.
+    rw_init = base_mountinfo + "19 10 0:32 /usr/bin/buildkit-init /.init rw,relatime - ext4 /dev/vda1 rw\n"
+    res_rw, record_rw, _ = _run_proof_fixture(toolchain, tmp_path / "rw_init", mountinfo=rw_init)
+    assert res_rw.returncode != 0 and "mounts_are_the_staged_set" in res_rw.stderr
+    assert record_rw is not None and record_rw["facts"]["mounts_are_the_staged_set"]["ok"] is False
+
+    # Any other unexpected mount alongside read-only /.init must still fail closed.
+    extra = ro_init + "20 10 0:33 /host /mnt/extra ro,relatime - ext4 /dev/vda1 rw\n"
+    res_ex, record_ex, _ = _run_proof_fixture(toolchain, tmp_path / "extra", mountinfo=extra)
+    assert res_ex.returncode != 0 and "mounts_are_the_staged_set" in res_ex.stderr
+    assert record_ex is not None and record_ex["facts"]["mounts_are_the_staged_set"]["ok"] is False
 
 
 @pytest.mark.parametrize("fact, kwargs", [
@@ -1203,6 +1240,10 @@ def test_lane_isolation_workstation_fails_closed_for_every_fact(toolchain, tmp_p
     combined = res.stdout + res.stderr + json.dumps(record)
     assert "synthetic-secret-token-value-12345" not in combined
     assert "top-secret-token-xyz" not in combined
+    fact_lines = [line for line in res.stdout.splitlines() if line.startswith("lane-isolation fact ")]
+    assert len(fact_lines) == 13, "a failing run must report every fact on stdout for single-run diagnosis"
+    assert any(line.startswith(f"lane-isolation fact {fact} ok=false ") for line in fact_lines)
+    assert all(len(line) <= 260 for line in fact_lines)
 
 
 def test_lane_isolation_hosted_profile_records_workstation_root_facts_and_enforces_lane_facts(toolchain, tmp_path):

@@ -71,6 +71,11 @@ storage for a full run.
 | Publisher and coordinator identities and the publisher's credential are not provisioned | Nothing can publish a Dagger decision until they are, under separate enrollment | Owner |
 | A lane proof reaches the publisher and the verifiers as a supplied value | Binding the attested record is a separate slice, decided at the protection review | Validation owner |
 | The staged lane skips one history-dependent test | The hosted lane still runs it | Owner decision pending |
+| An unsettled owner-side handoff refusal charges the admission slot as `unknown` | Blocks later runs until operator-authorized reconciliation and release; `executor_busy` now surfaces `admission_completion_unknown` in its non-secret detail, and non-interactive `sudo` refusals that start no CI-side child are classified as settled (`ci_credential_required` / `ci_sudo_refused`) so admission releases normally | Validation owner |
+
+### Live-run observations
+
+- **2026-12-25 (runs `2026122501` and `2026122502`, head `2e950fa7`):** the first live managed-executor run of `lane-isolation` failed closed on `mounts_are_the_staged_set` because the Dagger/BuildKit engine bind-mounts its own init binary read-only at `/.init` in every exec (`total=21 staged=4 unexpected=1 targets=/.init`); `full` failed fast in 22 s with sibling cancellation as designed. `/.init` (read-only) is now admitted as its own named engine-init mount class, and every `lane-isolation` run prints one bounded line per fact to stdout for single-run diagnosis. The first full passing `workstation`-profile record remains *pending* the next live run.
 
 ## 7. Explicit exceptions
 
