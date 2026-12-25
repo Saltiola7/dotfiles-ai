@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "id": "ci-lane-isolation",
+  "title": "Dagger CI lane isolation proof and privilege-hardening plan (workstream H)",
+  "state": "ready",
+  "coordinator_repository": "Saltiola7/dotfiles-ai",
+  "contexts": [
+    {
+      "id": "continuous_validation",
+      "repository": "Saltiola7/dotfiles-ai",
+      "status": "ready",
+      "depends_on": []
+    }
+  ],
+  "statements": [
+    {
+      "id": "INT-001",
+      "kind": "requirement",
+      "text": "Add a named Dagger check `lane-isolation` that proves, inside the same capability-mode exec and lane entry as the real checks, what the container's root identity and its ordinary lane user can and cannot reach, and writes a closed canonical `LaneIsolationProof` record.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/ci-lane-isolation/README.md",
+        "docs/specs/continuous_validation/features/dagger-ci-lane-isolation.md"
+      ]
+    },
+    {
+      "id": "INT-002",
+      "kind": "decision",
+      "text": "The lane user no longer has passwordless sudo (owner decision, 2026-12-25). It has no path to root inside the container: a locked account, no privilege-granting sudoers rule, and an empty bounding set so no setuid-root program restores a capability. The hosted runners are unchanged.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/ci-lane-isolation/README.md",
+        "docs/initiatives/ci-lane-isolation/PRIVILEGE-HARDENING.md",
+        "docs/specs/continuous_validation/features/dagger-ci-lane-isolation.md"
+      ]
+    },
+    {
+      "id": "INT-003",
+      "kind": "requirement",
+      "text": "The proof is produced on the managed executor through `ci_executor_run.py` as a named check, runs within `full`, and fails closed when any required fact is false or cannot be established.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/specs/continuous_validation/features/dagger-ci-lane-isolation.md"
+      ]
+    },
+    {
+      "id": "INT-004",
+      "kind": "requirement",
+      "text": "Consolidate the privilege-hardening plan with evidence pointers: the privilege each step needs, who may run it, how test isolation from the publisher and coordinator is verified, resource limits, recovery, residual risks and owners, and the explicit exception list the cutover requires before launch.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/ci-lane-isolation/PRIVILEGE-HARDENING.md",
+        "docs/specs/continuous_validation/features/dagger-ci-lane-isolation.md"
+      ]
+    },
+    {
+      "id": "INT-005",
+      "kind": "decision",
+      "text": "Binding the executor-attested proof into published decisions, so that a lane proof is never a supplied value, is a separate slice decided at the owner protection review. This slice changes no `#453` record, the publisher and no verifier.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/ci-lane-isolation/README.md",
+        "docs/specs/continuous_validation/features/dagger-ci-lane-isolation.md"
+      ]
+    }
+  ],
+  "slices": [
+    {
+      "id": "ci-lane-isolation",
+      "context": "continuous_validation",
+      "state": "ready",
+      "execution_owner": "build",
+      "requirements": ["INT-001", "INT-002", "INT-003", "INT-004", "INT-005"],
+      "depends_on": [],
+      "release_group": "isolation",
+      "artifacts": [
+        "docs/initiatives/ci-lane-isolation/README.md",
+        "docs/initiatives/ci-lane-isolation/PLAN.json",
+        "docs/initiatives/ci-lane-isolation/PRIVILEGE-HARDENING.md",
+        "docs/specs/continuous_validation/features/dagger-ci-lane-isolation.md",
+        "docs/specs/continuous_validation/PROFILE.md"
+      ]
+    }
+  ],
+  "release_groups": [
+    {
+      "id": "isolation",
+      "state": "ready",
+      "members": ["ci-lane-isolation"]
+    }
+  ]
+}
