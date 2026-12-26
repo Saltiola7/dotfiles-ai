@@ -162,29 +162,63 @@ def prove_merge_commit(objects: GitObjects, base: str, head: str, merge_oid: str
     return tree
 
 
-def prove_merge_delivery(objects: GitObjects, base: str, head: str, tested_oid: str,
-                         merge_oid: str, tree: str, sources: tuple[str, ...]) -> tuple[core.CommitPair, ...]:
-    """Prove an ordinary merge candidate, tested tree and ordered correspondence."""
-    for value in (base, head, tested_oid, merge_oid, tree):
+def single_parent_chain(start: str, commits: tuple[str, ...],
+                        parents_of: Callable[[str], tuple[str, ...]],
+                        reason: str = "git_proof_parent_order") -> None:
+    """Require each commit to be the sole-child successor of the previous one."""
+    core._oid(start)
+    prior = start
+    for commit in commits:
+        core._oid(commit)
+        if parents_of(commit) != (prior,):
+            raise core.Invalid(reason)
+        prior = commit
+
+
+def optional_commit_fields(objects: GitObjects, commit: str) -> tuple[str, tuple[str, ...]] | None:
+    """Cross-check an object only when it is already present in the local object store."""
+    core._oid(commit)
+    code, _ = objects._result(("cat-file", "-e", commit), negative=True)
+    if code != 0:
+        return None
+    if objects.read("cat-file", "-t", commit) != "commit":
+        raise core.Invalid("git_proof_merge_candidate")
+    return commit_fields(objects, commit)
+
+
+def prove_merge_delivery(objects: GitObjects, base: str, head: str, merge_oid: str,
+                         tree: str, sources: tuple[str, ...], *,
+                         tested_oid: str | None = None,
+                         tested_parents: tuple[str, ...] | None = None) -> tuple[core.CommitPair, ...]:
+    """Prove an ordinary merge from recorded facts without fetching the tested object."""
+    for value in (base, head, merge_oid, tree):
         core._oid(value)
-    if len({len(value) for value in (base, head, tested_oid, merge_oid, tree)}) != 1:
+    if len({len(value) for value in (base, head, merge_oid, tree)}) != 1:
         raise core.Invalid("mixed_oid_formats")
     core._oids(sources, 1024, 1)
     if sources[-1] != head:
         raise core.Invalid("git_proof_merge_sources")
     if len({len(value) for value in sources}) != 1 or len(sources[-1]) != len(head):
         raise core.Invalid("mixed_oid_formats")
+    if tested_parents is not None:
+        core._oids(tested_parents, 2, 2)
+        if tested_parents != (base, head):
+            raise core.Invalid("git_proof_merge_parents")
     objects.safety()
-    tested_tree, tested_parents = commit_fields(objects, tested_oid)
-    if tested_parents != (base, head) or tested_tree != tree:
-        raise core.Invalid("git_proof_merge_candidate")
     prove_merge_commit(objects, base, head, merge_oid, expected_tree=tree)
-    prior = base
-    for source in sources:
-        _source_tree, parents = commit_fields(objects, source)
-        if parents != (prior,):
-            raise core.Invalid("git_proof_merge_sources")
-        prior = source
+    single_parent_chain(base, sources, lambda commit: commit_fields(objects, commit)[1],
+                        "git_proof_merge_sources")
+    if tested_oid is not None:
+        core._oid(tested_oid)
+        if len(tested_oid) != len(head):
+            raise core.Invalid("mixed_oid_formats")
+        fields = optional_commit_fields(objects, tested_oid)
+        if fields is not None:
+            tested_tree, actual_parents = fields
+            if (actual_parents != (base, head)
+                    or tested_parents is not None and actual_parents != tested_parents
+                    or tested_tree != tree):
+                raise core.Invalid("git_proof_merge_candidate")
     return merge_delivery_mapping(sources, merge_oid)
 
 
@@ -263,12 +297,9 @@ class ProofPort:
             if parents != (projection.base, projection.head):
                 raise core.Invalid("git_proof_merge_parents")
             prove_merge_commit(objects, projection.base, projection.head, merge_oid)
-            prior = projection.base
-            for item in sources:
-                _item_tree, item_parents = commit_fields(objects, item)
-                if item_parents != (prior,):
-                    raise core.Invalid("git_proof_merge_sources")
-                prior = item
+            single_parent_chain(projection.base, sources,
+                                lambda commit: commit_fields(objects, commit)[1],
+                                "git_proof_merge_sources")
             if sources[-1] != projection.head:
                 raise core.Invalid("git_proof_merge_sources")
             return merge_delivery_mapping(sources, merge_oid)

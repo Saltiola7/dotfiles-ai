@@ -4,6 +4,7 @@ import base64
 import json
 from pathlib import Path
 import sys
+import time
 
 import pytest
 
@@ -124,7 +125,7 @@ def test_claim_owns_one_slot_before_refresh_and_candidate_binding_requires_proje
 
 
 def test_refresh_reservation_retains_original_objects_and_fences_unknown_worker() -> None:
-    before = preparing(2)
+    before = with_turn(preparing(2))
     reserved = r.reserve_native(before, handle(1), 1, "refresh", handle(501), invocation(), retention_digest=digest(30))
     append = r.build_append(before, reserved, oid(1000), "integration-control", handle(701))
     assert append.parents == (oid(1000), source().head)
@@ -155,7 +156,7 @@ def test_refresh_reservation_retains_original_objects_and_fences_unknown_worker(
 
 
 def test_no_effect_requires_exact_native_invocation_and_preserves_slot() -> None:
-    reserved = r.reserve_native(preparing(), handle(1), 1, "refresh", handle(501), invocation(), retention_digest=digest(30))
+    reserved = r.reserve_native(with_turn(preparing()), handle(1), 1, "refresh", handle(501), invocation(), retention_digest=digest(30))
     reservation = reserved.ticket(handle(1)).reservation
     assert reservation is not None
     proof = r.NoEffect(handle(501), invocation(), reservation.subject_digest, digest(92))
@@ -169,7 +170,7 @@ def test_no_effect_requires_exact_native_invocation_and_preserves_slot() -> None
 
 
 def test_delivery_requires_fresh_qualification_and_maps_every_original_entry() -> None:
-    before = qualified(2)
+    before = with_turn(qualified(2))
     with pytest.raises(c.Conflict):
         r.reserve_native(before, handle(1), 1, "merge", handle(501), invocation(),
                          qualification=replace(qualification(before), policy_digest=digest(99)))
@@ -273,12 +274,13 @@ def test_every_gate_commit_attribution_survives_imports_without_invented_gates()
 
 
 def test_merge_append_preserves_original_and_distinct_refreshed_objects() -> None:
-    state = preparing()
+    state = with_turn(preparing())
     state = r.reserve_native(state, handle(1), 1, "refresh", handle(501), invocation(), retention_digest=digest(30))
     reserved = state.ticket(handle(1)).reservation
     assert reserved is not None
     state = r.record_projection(state, handle(1), 1, r.RefreshResult(handle(501), invocation(), reserved.subject_digest,
                                 projection(state.ticket(handle(1)), 100), digest(31)))
+    state = with_turn(state, handle(1))
     ticket = state.ticket(handle(1))
     assert ticket.projection is not None
     value = r.Candidate(2, c.identity(ticket.source), c.identity(ticket.projection), ticket.current_head,
@@ -293,7 +295,7 @@ def test_merge_append_preserves_original_and_distinct_refreshed_objects() -> Non
 
 
 def test_closed_codec_roundtrips_native_reservations_checks_and_archival() -> None:
-    state = r.reserve_native(qualified(), handle(1), 1, "merge", handle(501), invocation(), qualification=qualification(qualified()))
+    state = r.reserve_native(with_turn(qualified()), handle(1), 1, "merge", handle(501), invocation(), qualification=qualification(qualified()))
     unknown = r.mark_uncertain(state, handle(1), 1, handle(501))
     for view in (queued(), preparing(), qualified(), state, unknown):
         ticket = view.ticket(handle(1))
@@ -378,7 +380,7 @@ def test_loaded_active_state_rejects_wrong_policy_and_refresh_subject() -> None:
     ticket = replace(state.ticket(handle(1)), candidate=replace(candidate, policy_digest=digest(98)))
     with pytest.raises(c.Invalid):
         replace(state, tickets=(ticket,))
-    refresh = r.reserve_native(preparing(), handle(1), 1, "refresh", handle(501), invocation(), retention_digest=digest(30))
+    refresh = r.reserve_native(with_turn(preparing()), handle(1), 1, "refresh", handle(501), invocation(), retention_digest=digest(30))
     ticket = refresh.ticket(handle(1))
     assert ticket.reservation is not None
     wrong = replace(ticket, reservation=replace(ticket.reservation, subject_digest=digest(99)))
@@ -410,7 +412,7 @@ def test_new_base_reprepares_same_slot_with_fresh_generation_and_preserved_proje
     assert r.build_append(before, after, oid(1000), "integration-control", handle(701)).state.target.generation == 2
     with pytest.raises(c.Conflict):
         r.record_failure(after, handle(1), 1, digest(90))
-    reserved = r.reserve_native(before, handle(1), 1, "merge", handle(501), invocation(), qualification=qualification(before))
+    reserved = r.reserve_native(with_turn(before), handle(1), 1, "merge", handle(501), invocation(), qualification=qualification(before))
     with pytest.raises(c.Conflict):
         r.invalidate(reserved, handle(1), 1, oid(950), digest(70))
     assert r.requester_digest("example/repo", 5) != r.requester_digest("example/repo", 6)
@@ -420,7 +422,7 @@ def test_new_base_reprepares_same_slot_with_fresh_generation_and_preserved_proje
 
 def test_operator_invocation_is_truthful_and_cannot_be_replaced_by_native_run_identity() -> None:
     operator = r.OperatorInvocation(5, handle(800), digest(81), digest(82))
-    state = r.reserve_native(preparing(), handle(1), 1, "refresh", handle(501), operator, retention_digest=digest(30))
+    state = r.reserve_native(with_turn(preparing()), handle(1), 1, "refresh", handle(501), operator, retention_digest=digest(30))
     ticket = state.ticket(handle(1))
     assert ticket.reservation is not None
     assert r.decode("ticket", r.encode(ticket)) == ticket
@@ -487,7 +489,7 @@ def test_reserved_repair_headroom_keeps_saturated_failed_roots_recoverable(monke
 
 
 def test_park_queued_keeps_another_tasks_unknown_mutation_and_original_obligation() -> None:
-    state = r.reserve_native(qualified(2), handle(1), 1, "merge", handle(501), invocation(), qualification=qualification(qualified(2)))
+    state = r.reserve_native(with_turn(qualified(2)), handle(1), 1, "merge", handle(501), invocation(), qualification=qualification(qualified(2)))
     state = r.mark_uncertain(state, handle(1), 1, handle(501))
     parked = r.park_queued(state, handle(2), digest(98))
     assert parked.target.active == handle(1) and parked.target.queue == ()
@@ -606,6 +608,7 @@ def test_validation_repair_uses_reserved_headroom_without_taking_other_native_cu
     with pytest.raises(c.Conflict, match="working_capacity"):
         r.admit_authenticated(state, other, r.Obligation(other.obligation_handle, other.handle, digest(6)), admission(other))
     state = r.claim(state, handle(2), oid(900), digest(7))
+    state = with_turn(state, handle(2))
     reservation = r.reserve_native(state, handle(2), state.target.generation, "refresh", handle(501), invocation(),
                                    retention_digest=digest(30))
     uncertain = r.mark_uncertain(reservation, handle(2), reservation.target.generation, handle(501))
@@ -620,7 +623,7 @@ def test_validation_repair_uses_reserved_headroom_without_taking_other_native_cu
 
 def test_validation_repair_never_clears_unknown_reservation_or_imposes_lifetime_count_cap() -> None:
     state = qualified()
-    reserved = r.reserve_native(state, handle(1), 1, "merge", handle(501), invocation(), qualification=qualification(state))
+    reserved = r.reserve_native(with_turn(state), handle(1), 1, "merge", handle(501), invocation(), qualification=qualification(state))
     unknown = r.mark_uncertain(reserved, handle(1), 1, handle(501))
     old = unknown.ticket(handle(1))
     request = r.ValidationRepair(old.handle, 1, digest(90), digest(99))
@@ -677,6 +680,18 @@ def qualified_with_claim(refs: tuple[str, ...]) -> r.RuntimeSnapshot:
     return r.bind_candidate(state, handle(1), 1, candidate)
 
 
+def with_turn(state: r.RuntimeSnapshot, ticket_handle: str | None = None,
+              refs: tuple[str, str] | None = None, now: int | None = None) -> r.RuntimeSnapshot:
+    selected_refs = refs or ("refs/heads/main", "refs/heads/task")
+    ticket = state.ticket(ticket_handle or handle(1))
+    base = ticket.base or oid(900)
+    head_ref = "refs/heads/task" if "refs/heads/task" in selected_refs else selected_refs[1]
+    base_ref = "refs/heads/main" if "refs/heads/main" in selected_refs else selected_refs[0]
+    owner = r.exclusion_owner("turn", ticket.handle, digest(61), digest(62), digest(63))
+    return r.confirm_tracked_turn(state, ticket.handle, head_ref, base_ref, ticket.current_head, base,
+                                  owner, now=int(time.time()) if now is None else now)
+
+
 def test_refresh_only_turn_completes_fresh_without_merge_reservation_or_delivery() -> None:
     qualified_state = refresh_only_qualified()
     with pytest.raises(c.Conflict, match="refresh_only_never_merges"):
@@ -686,7 +701,7 @@ def test_refresh_only_turn_completes_fresh_without_merge_reservation_or_delivery
     state = refresh_only_preparing()
     ticket = state.ticket(handle(1))
     refs = ("refs/heads/main", "refs/heads/task")
-    reserved = r.reserve_native(state, handle(1), 1, "refresh", "a" * 32, invocation(1),
+    reserved = r.reserve_native(with_turn(state), handle(1), 1, "refresh", "a" * 32, invocation(1),
                                 retention_digest=digest(30), exclusion_refs=refs)
     reservation = reserved.ticket(handle(1)).reservation
     assert reservation is not None and reservation.kind == "refresh" and tuple(reservation.refs) == refs
@@ -726,29 +741,29 @@ def test_shared_exclusion_at_reservation_boundary_both_orders_and_disjoint_refs(
         r.Obligation(ticket.obligation_handle, ticket.handle, digest(6)), admission(ticket))
     preparing_state = r.claim(queued_state, handle(1), oid(900), digest(7))
     with pytest.raises(c.Conflict, match="exclusion_claim_overlaps"):
-        r.reserve_native(preparing_state, handle(1), 1, "refresh", "a" * 32, invocation(1),
+        r.reserve_native(with_turn(preparing_state, refs=refs), handle(1), 1, "refresh", "a" * 32, invocation(1),
                          retention_digest=digest(30), exclusion_refs=refs)
-    with pytest.raises(c.Conflict, match="exclusion_visibility_missing"):
+    with pytest.raises(c.Conflict, match="tracked_turn_required"):
         r.reserve_native(preparing_state, handle(1), 1, "refresh", "a" * 32, invocation(1), retention_digest=digest(30))
-    disjoint = r.reserve_native(preparing_state, handle(1), 1, "refresh", "a" * 32, invocation(1),
+    disjoint = r.reserve_native(with_turn(preparing_state, refs=other), handle(1), 1, "refresh", "a" * 32, invocation(1),
                                 retention_digest=digest(30), exclusion_refs=other)
     assert disjoint.ticket(handle(1)).reservation is not None
     claimed_qualified = qualified_with_claim(refs)
     with pytest.raises(c.Conflict, match="exclusion_claim_overlaps"):
-        r.reserve_native(claimed_qualified, handle(1), 1, "merge", "b" * 32, invocation(1),
+        r.reserve_native(with_turn(claimed_qualified, refs=refs), handle(1), 1, "merge", "b" * 32, invocation(1),
                          qualification=qualification(claimed_qualified), exclusion_refs=refs)
-    disjoint_merge = r.reserve_native(claimed_qualified, handle(1), 1, "merge", "b" * 32, invocation(1),
+    disjoint_merge = r.reserve_native(with_turn(claimed_qualified, refs=other), handle(1), 1, "merge", "b" * 32, invocation(1),
                                       qualification=qualification(claimed_qualified), exclusion_refs=other)
     assert disjoint_merge.ticket(handle(1)).reservation.kind == "merge"
-    base_qualified = qualified()
+    base_qualified = with_turn(qualified())
     reserved_merge = r.reserve_native(base_qualified, handle(1), 1, "merge", "c" * 32, invocation(1),
                                       qualification=qualification(base_qualified), exclusion_refs=refs)
     with pytest.raises(c.Conflict, match="exclusion_reserved_effect"):
         r.claim_exclusion(reserved_merge, digest(51), "example/repo", refs)
-    unknown = r.reserve_native(base_qualified, handle(1), 1, "merge", "d" * 32, invocation(1),
-                               qualification=qualification(base_qualified))
-    with pytest.raises(c.Conflict, match="exclusion_reserved_effect"):
-        r.claim_exclusion(unknown, digest(51), "example/repo", other)
+    unknown_source = qualified()
+    with pytest.raises(c.Conflict, match="tracked_turn_required"):
+        r.reserve_native(unknown_source, handle(1), 1, "merge", "d" * 32, invocation(1),
+                         qualification=qualification(unknown_source))
     allowed = r.claim_exclusion(reserved_merge, digest(51), "example/repo", other)
     assert len(allowed.target.exclusions) == 1
     uncertain = r.mark_uncertain(reserved_merge, handle(1), 1, "c" * 32)
@@ -756,8 +771,9 @@ def test_shared_exclusion_at_reservation_boundary_both_orders_and_disjoint_refs(
         r.claim_exclusion(uncertain, digest(51), "example/repo", refs)
     marker = tmp_path / "local-marker"
     marker.write_text("refs/heads/main\nrefs/heads/task\n", encoding="utf-8")
-    unclaimed = r.reserve_native(base_qualified, handle(1), 1, "merge", "e" * 32, invocation(1),
-                                 qualification=qualification(base_qualified), exclusion_refs=refs)
+    unclaimed_source = with_turn(qualified())
+    unclaimed = r.reserve_native(unclaimed_source, handle(1), 1, "merge", "e" * 32, invocation(1),
+                                 qualification=qualification(unclaimed_source), exclusion_refs=refs)
     assert unclaimed.ticket(handle(1)).reservation is not None
     released = r.release_exclusion(claim_state, digest(50))
     assert released.target.exclusions == ()
@@ -795,9 +811,9 @@ def test_refresh_operation_right_defaults_off_and_existing_pr_needs_source_bound
         altered_state = r.claim(r.admit_authenticated(empty(), altered, second_obligation, admission(altered)),
                                 handle(2), oid(900), digest(7))
         with pytest.raises(c.Conflict, match="refresh_adoption_changed"):
-            r.reserve_native(altered_state, handle(2), 1, "refresh", "a" * 32, invocation(1),
+            r.reserve_native(with_turn(altered_state, handle(2)), handle(2), 1, "refresh", "a" * 32, invocation(1),
                              retention_digest=digest(30), exclusion_refs=TURN_REFS)
-    reserved = r.reserve_native(claimed, handle(2), 1, "refresh", "a" * 32, invocation(1),
+    reserved = r.reserve_native(with_turn(claimed, handle(2)), handle(2), 1, "refresh", "a" * 32, invocation(1),
                                 retention_digest=digest(30), exclusion_refs=TURN_REFS)
     assert reserved.ticket(handle(2)).reservation is not None and reserved.ticket(handle(2)).reservation.kind == "refresh"
 
@@ -815,11 +831,12 @@ def test_new_runtime_fields_default_for_legacy_records_and_reject_unknown_shape(
     target_data = json.loads(r.encode(target))
     del target_data["exclusions"]
     assert r.decode("target", c._canonical(target_data)) == target
-    state = preparing()
+    state = with_turn(preparing())
     reserved = r.reserve_native(state, handle(1), 1, "refresh", "a" * 32, invocation(1), retention_digest=digest(30))
     encoded = json.loads(r.encode(reserved.ticket(handle(1))))
     del encoded["reservation"]["refs"]
     decoded = r.decode("ticket", c._canonical(encoded))
+    assert isinstance(decoded, r.Ticket)
     assert decoded.reservation is not None and decoded.reservation.refs == []
 
 
@@ -846,7 +863,7 @@ def test_refresh_only_failure_is_terminal_and_archivable() -> None:
 
 
 def test_maintenance_rejection_clears_reservation_and_terminates_failed() -> None:
-    preparing = refresh_only_preparing()
+    preparing = with_turn(refresh_only_preparing())
     reserved = r.reserve_native(preparing, handle(1), 1, "refresh", "a" * 32, invocation(1),
                                 retention_digest=digest(30), exclusion_refs=TURN_REFS)
     reservation = reserved.ticket(handle(1)).reservation
@@ -883,23 +900,22 @@ def test_exclusion_claim_release_owner_idempotence_and_owner_only() -> None:
 
 def test_turn_reservations_require_full_sorted_pair_and_unknown_holds() -> None:
     with pytest.raises(c.Conflict, match="exclusion_visibility_missing"):
-        r.reserve_native(preparing(), handle(1), 1, "refresh", "a" * 32, invocation(1),
+        r.reserve_native(with_turn(preparing()), handle(1), 1, "refresh", "a" * 32, invocation(1),
                          retention_digest=digest(30), exclusion_refs=("refs/heads/task",))
     with pytest.raises(c.Invalid, match="exclusion_refs_order"):
-        r.reserve_native(preparing(), handle(1), 1, "refresh", "a" * 32, invocation(1),
+        r.reserve_native(with_turn(preparing()), handle(1), 1, "refresh", "a" * 32, invocation(1),
                          retention_digest=digest(30), exclusion_refs=("refs/heads/task", "refs/heads/main"))
-    reserved = r.reserve_native(preparing(), handle(1), 1, "refresh", "a" * 32, invocation(1),
+    reserved = r.reserve_native(with_turn(preparing()), handle(1), 1, "refresh", "a" * 32, invocation(1),
                                retention_digest=digest(30), exclusion_refs=TURN_REFS)
     reservation = reserved.ticket(handle(1)).reservation
     assert reservation is not None and tuple(reservation.refs) == TURN_REFS
-    legacy = r.reserve_native(preparing(), handle(1), 1, "refresh", "b" * 32, invocation(1),
-                              retention_digest=digest(30))
-    legacy_reservation = legacy.ticket(handle(1)).reservation
-    assert legacy_reservation is not None and legacy_reservation.refs == []
+    legacy_row = json.loads(r.encode(reserved.ticket(handle(1))))
+    del legacy_row["reservation"]["refs"]
+    legacy = replace(reserved, tickets=(r.decode("ticket", c._canonical(legacy_row)),))
     with pytest.raises(c.Conflict, match="exclusion_reserved_effect"):
         r.claim_exclusion(legacy, digest(51), "example/repo", ("refs/heads/other", "refs/heads/zzz"))
     claim = r.ExclusionClaim(digest(50), "example/repo", ("refs/heads/freeze", "refs/heads/other"))
-    with pytest.raises(c.Invalid):
+    with pytest.raises(c.Invalid, match="exclusion_reserved_effect"):
         replace(legacy, target=replace(legacy.target, exclusions=(claim,)))
     disjoint = replace(reserved, target=replace(reserved.target, exclusions=(claim,)))
     assert r.exclusion_conflict(disjoint, reservation) is None
@@ -915,8 +931,9 @@ def test_turn_reservations_require_full_sorted_pair_and_unknown_holds() -> None:
     TURN_REFS,
 ])
 def test_turn_reservation_and_shared_claim_overlap_refused_both_orders(kind: str, claim_refs: tuple[str, str]) -> None:
-    state = qualified() if kind == "merge" else preparing()
-    qualification_value = qualification(state) if kind == "merge" else None
+    base_state = qualified() if kind == "merge" else preparing()
+    state = with_turn(base_state)
+    qualification_value = qualification(base_state) if kind == "merge" else None
     owner = digest(60)
     claimed = r.claim_exclusion(state, owner, "example/repo", claim_refs)
     with pytest.raises(c.Conflict, match="exclusion_claim_overlaps|exclusion_visibility_missing"):
@@ -971,11 +988,11 @@ def test_tracked_turn_hold_renewal_base_movement_and_settlement() -> None:
         r.renew_tracked_turn(renewed, now=3000)
     with pytest.raises(c.Conflict, match="turn_hold_expired"):
         r.renew_tracked_turn(turn, now=6400)
-    fresh = r.refresh_tracked_turn_base(renewed, observed_base=oid(901), now=9000)
+    # Base movement never extends or re-binds the old hold: a fresh turn starts on the new base.
+    fresh = r.begin_tracked_turn(handle(1), 2, digest(50), "task", "main", oid(14), oid(901), now=9000)
     assert fresh.base == oid(901) and fresh.renewals == 0 and fresh.state == "refreshing"
     assert fresh.expires_at == 9000 + r.TRACKED_TURN_HOLD_SECONDS
-    stale = r.refresh_tracked_turn_base(fresh, observed_base=oid(901), now=9100)
-    assert stale == fresh
+    assert (turn.base, turn.expires_at, turn.renewals) == (oid(900), 6400, 0)
     ci = r.announce_tracked_ci(fresh, head=oid(14), run_id=77, now=9200)
     assert ci.state == "CI running" and ci.head == oid(14) and ci.run_id == 77
     with pytest.raises(c.Conflict, match="turn_effect_unsettled"):
@@ -984,3 +1001,194 @@ def test_tracked_turn_hold_renewal_base_movement_and_settlement() -> None:
     assert landed.state == "landed" and landed.merge_oid == oid(503)
     released = r.close_tracked_turn(ci, outcome="hold released", settled=True, now=9300)
     assert released.state == "hold released"
+
+
+def test_tracked_turn_reservation_binding_expiry_and_ledger_replay() -> None:
+    state = preparing()
+    ticket = state.ticket(handle(1))
+    with pytest.raises(c.Conflict, match="tracked_turn_required"):
+        r.reserve_native(state, handle(1), 1, "refresh", "a" * 32, invocation(1),
+                         retention_digest=digest(30), exclusion_refs=TURN_REFS, now=1000)
+    owner = r.exclusion_owner("turn", handle(1), digest(61), digest(62), digest(63))
+    confirmed = r.confirm_tracked_turn(state, handle(1), "task", "main", ticket.current_head, ticket.base or oid(900),
+                                        owner, now=1000)
+    assert len(confirmed.turns) == 1 and confirmed.turns[0].handle == handle(1)
+    assert tuple(confirmed.turns[0].refs) == TURN_REFS
+    request = r.build_append(state, confirmed, oid(1000), "integration-state", handle(999))
+    additions = dict(request.additions)
+    assert "integration/v2/turns/" + handle(1) + ".json" in additions
+    records = {"integration/v2/target.json": r.encode(confirmed.target)}
+    records.update({f"integration/v2/tickets/{row.handle}.json": r.encode(row) for row in confirmed.tickets})
+    records.update({f"integration/v2/obligations/{row.handle}.json": r.encode(row) for row in confirmed.obligations})
+    records.update({f"integration/v2/turns/{row.handle}.json": r.encode(row) for row in confirmed.turns})
+    loaded = r.load_snapshot(records)
+    assert loaded.turns == confirmed.turns and loaded.turns[0].expires_at == 6400
+    renewed = r.renew_tracked_turn_state(confirmed, handle(1), now=2000)
+    assert renewed.turns[0].renewals == 1 and renewed.turns[0].expires_at == 6400 + r.TRACKED_TURN_HOLD_SECONDS
+    replayed = r.build_append(confirmed, renewed, oid(1000), "integration-state", handle(998))
+    assert replayed.state.turns == renewed.turns
+    reserved = r.reserve_native(renewed, handle(1), 1, "refresh", "b" * 32, invocation(1),
+                                retention_digest=digest(30), exclusion_refs=TURN_REFS, now=2100)
+    assert reserved.ticket(handle(1)).reservation is not None
+    with pytest.raises(c.Conflict, match="tracked_turn_binding"):
+        r.reserve_native(confirmed, handle(1), 1, "refresh", "d" * 32, invocation(1),
+                         retention_digest=digest(30), exclusion_refs=("refs/heads/main", "refs/heads/other"), now=1100)
+    with pytest.raises(c.Conflict, match="turn_hold_expired"):
+        r.renew_tracked_turn_state(confirmed, handle(1), now=6400)
+    with pytest.raises(c.Conflict, match="tracked_turn_expired"):
+        r.reserve_native(confirmed, handle(1), 1, "refresh", "e" * 32, invocation(1),
+                         retention_digest=digest(30), exclusion_refs=TURN_REFS, now=6400)
+    # A moved base refuses the open turn itself; only a fresh confirmation and turn may serve it.
+    with pytest.raises(c.Conflict, match="tracked_turn_binding"):
+        r.confirm_tracked_turn(confirmed, handle(1), "task", "main", ticket.current_head, oid(901), owner, now=1100)
+    assert confirmed.turns[0].base == oid(900) and confirmed.turns[0].expires_at == 6400
+
+
+def test_reserve_native_compares_the_turn_owner_and_replays_it() -> None:
+    state = with_turn(preparing(), now=1000)
+    ticket = state.ticket(handle(1))
+    owner = state.turns[0].owner
+    foreign = r.exclusion_owner("turn", ticket.handle, digest(61), digest(62), digest(64))
+    with pytest.raises(c.Conflict, match="^tracked_turn_owner_changed$"):
+        r.reserve_native(state, handle(1), 1, "refresh", "a" * 32, invocation(1), retention_digest=digest(30),
+                         exclusion_refs=TURN_REFS, now=1000, turn_owner=foreign)
+    reserved = r.reserve_native(state, handle(1), 1, "refresh", "b" * 32, invocation(1), retention_digest=digest(30),
+                                 exclusion_refs=TURN_REFS, now=1000, turn_owner=owner)
+    action = reserved.action
+    assert action is not None and action.args[8] == owner
+    replay = r.build_append(state, reserved, oid(1000), "integration-state", handle(999))
+    assert replay.state.ticket(handle(1)).reservation is not None
+    forged = replace(reserved, action=r._Action("reserve_native", (*action.args[:8], foreign)))
+    with pytest.raises(c.Conflict, match="^tracked_turn_owner_changed$"):
+        r.build_append(state, forged, oid(1000), "integration-state", handle(999))
+    without = r.reserve_native(state, handle(1), 1, "refresh", "c" * 32, invocation(2), retention_digest=digest(30),
+                               exclusion_refs=TURN_REFS, now=1000)
+    plain = without.action
+    assert plain is not None and plain.args[8] is None
+
+
+def delivered_state() -> tuple[r.RuntimeSnapshot, r.Delivery]:
+    """A DELIVERED ticket reached only through production runtime transitions."""
+    state = qualified()
+    reserved = r.reserve_native(with_turn(state), handle(1), 1, "merge", handle(501), invocation(),
+                                 qualification=qualification(state))
+    ticket = reserved.ticket(handle(1))
+    assert ticket.candidate is not None and ticket.projection is not None
+    mapping = tuple(c.CommitPair(pair.landed, oid(100 + n)) for n, pair in enumerate(ticket.projection.mapping))
+    delivery = r.Delivery(handle(501), invocation(), c.identity(ticket.candidate),
+                          c.identity(ticket.projection), 1, mapping[-1].landed, mapping, digest(93))
+    return r.record_delivery(reserved, handle(1), 1, delivery), delivery
+
+
+def completion_row(width: int) -> int:
+    """Bytes one push-check completion row of this handle width adds to the target record."""
+    return len(c._canonical(c._data(r.Completion("f" * width, digest(70), push_checks_digest=digest(71))))) + 1
+
+
+def completion_receipt_growth(width: int) -> int:
+    """Bytes the same row grows by once it carries its receipt."""
+    pending = r.Completion("f" * width, digest(70), push_checks_digest=digest(71))
+    return len(c._canonical(c._data(replace(pending, receipt_digest=digest(72))))) - len(
+        c._canonical(c._data(pending)))
+
+
+def test_completion_byte_limit_refuses_with_completion_capacity_before_any_record_size_error() -> None:
+    state, delivery = delivered_state()
+    # Every historical row is written by the production transition; no limit is patched.
+    admitted = 0
+    with pytest.raises(c.Conflict, match="^completion_capacity$"):
+        while True:
+            state = r.record_push_checks(state, handle(1000 + admitted), digest(70), digest(71))
+            admitted += 1
+    # The record's own byte limit binds first, so the 256-row cap is never reached.
+    assert admitted < 256 and len(state.target.completions) == admitted
+    free = c.TARGET_LIMIT - len(c._canonical(c._data(state.target)))
+    assert free < completion_row(32)
+    for refuse in (lambda: r.record_push_checks(state, handle(1), c.identity(delivery), digest(71)),
+                   lambda: r.record_push_check_failure(state, handle(1), c.identity(delivery), digest(88))):
+        with pytest.raises(c.Conflict, match="^completion_capacity$"):
+            refuse()
+    assert [row.ticket_handle for row in state.target.completions] == [handle(1000 + n) for n in range(admitted)]
+
+
+def test_push_check_row_is_admitted_only_with_room_left_for_its_receipt() -> None:
+    state, delivery = delivered_state()
+    free = c.TARGET_LIMIT - len(c._canonical(c._data(state.target)))
+    wide, narrow, receipt = completion_row(64), completion_row(16), completion_receipt_growth(16)
+    # Narrow the last fillers so the remaining space fits one more push-check row, but not its receipt.
+    count, narrowed = free // wide, 0
+    while free - wide * count + (wide - narrow) * narrowed < narrow:
+        narrowed += 1
+    for n in range(count):
+        state = r.record_push_checks(state, f"{1000 + n:0{64 if n < count - narrowed else 16}x}", digest(70), digest(71))
+    free = c.TARGET_LIMIT - len(c._canonical(c._data(state.target)))
+    assert narrow <= free < narrow + receipt
+    # The row fits by bytes; it is refused because its receipt could never be written.
+    with pytest.raises(c.Conflict, match="^completion_capacity$"):
+        r.record_push_checks(state, "e" * 16, c.identity(delivery), digest(71))
+    assert len(state.target.completions) == count
+
+
+def test_delivered_push_check_failure_is_durable_and_bound_to_delivery() -> None:
+    state = qualified()
+    reserved = r.reserve_native(with_turn(state), handle(1), 1, "merge", handle(501), invocation(),
+                                qualification=qualification(state))
+    ticket = reserved.ticket(handle(1))
+    assert ticket.candidate is not None and ticket.projection is not None
+    mapping = tuple(c.CommitPair(pair.landed, oid(100 + n)) for n, pair in enumerate(ticket.projection.mapping))
+    delivery = r.Delivery(handle(501), invocation(), c.identity(ticket.candidate),
+                          c.identity(ticket.projection), 1, mapping[-1].landed, mapping, digest(93))
+    delivered = r.record_delivery(reserved, handle(1), 1, delivery)
+    failed = r.record_push_check_failure(delivered, handle(1), c.identity(delivery), digest(88))
+    entry = failed.target.completions[0]
+    assert entry.ticket_handle == handle(1) and entry.delivery_digest == c.identity(delivery)
+    assert entry.failure_digest == digest(88) and entry.receipt_digest is None
+    assert r.record_push_check_failure(failed, handle(1), c.identity(delivery), digest(88)) == failed
+    replay = r.build_append(delivered, failed, oid(1000), "integration-state", handle(997))
+    assert replay.state.target.completions == failed.target.completions
+
+
+def test_tracked_turn_transitions_use_dedicated_action_kinds() -> None:
+    state = preparing()
+    ticket = state.ticket(handle(1))
+    owner = r.exclusion_owner("turn", ticket.handle, digest(61), digest(62), digest(63))
+    confirmed = r.confirm_tracked_turn(state, ticket.handle, "task", "main", ticket.current_head,
+                                       ticket.base or oid(900), owner, now=1000)
+    assert confirmed.action is not None and confirmed.action.kind == "turn_confirm"
+    announced = r.announce_tracked_ci_state(confirmed, ticket.handle, head=ticket.current_head,
+                                            run_id=77, now=1100)
+    assert announced.action is not None and announced.action.kind == "turn_ci"
+    renewed = r.renew_tracked_turn_state(announced, ticket.handle, now=1200)
+    assert renewed.action is not None and renewed.action.kind == "turn_renew"
+    closed = r.close_tracked_turn_state(renewed, ticket.handle, outcome="hold released", now=1300)
+    assert closed.action is not None and closed.action.kind == "turn_close"
+    for before, after in ((confirmed, announced), (announced, renewed), (renewed, closed)):
+        replay = r.build_append(confirmed, confirmed, oid(1000), "integration-state", handle(998))
+        assert replay.state.turns == confirmed.turns
+        assert r.build_append(before, after, oid(1000), "integration-state", handle(999)).state.turns == after.turns
+
+
+def test_reserve_native_without_exclusion_refs_still_requires_turn() -> None:
+    with pytest.raises(c.Conflict, match="tracked_turn_required"):
+        r.reserve_native(preparing(), handle(1), 1, "refresh", "a" * 32, invocation(1),
+                         retention_digest=digest(30))
+    with pytest.raises(c.Conflict, match="tracked_turn_required"):
+        r.reserve_native(qualified(), handle(1), 1, "merge", "b" * 32, invocation(1),
+                         qualification=qualification(qualified()))
+    turned = r.reserve_native(with_turn(preparing()), handle(1), 1, "refresh", "c" * 32, invocation(1),
+                              retention_digest=digest(30))
+    reservation = turned.ticket(handle(1)).reservation
+    assert reservation is not None and tuple(reservation.refs) == TURN_REFS
+
+
+def test_reserve_native_replay_does_not_use_wall_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    state = preparing()
+    ticket = state.ticket(handle(1))
+    owner = r.exclusion_owner("turn", ticket.handle, digest(61), digest(62), digest(63))
+    confirmed = r.confirm_tracked_turn(state, ticket.handle, "task", "main", ticket.current_head,
+                                       ticket.base or oid(900), owner, now=1000)
+    reserved = r.reserve_native(confirmed, ticket.handle, 1, "refresh", "a" * 32, invocation(1),
+                                retention_digest=digest(30), exclusion_refs=TURN_REFS, now=1000)
+    monkeypatch.setattr(r.time, "time", lambda: 99999)
+    replay = r.build_append(confirmed, reserved, oid(1000), "integration-state", handle(999))
+    assert replay.state.ticket(handle(1)).reservation is not None

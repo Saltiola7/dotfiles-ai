@@ -248,55 +248,6 @@ def _invocation(store: l.Custody, binding: TaskBinding, enrollment: g.Enrollment
                                ticket.handle, generation, refresh_right)
 
 
-def _shared_exclusion(client: OperatorClient, store: l.Custody, binding: TaskBinding,
-                      expected_handle: str, expected_generation: int,
-                      action: Callable[..., h.Report],
-                      owner: str, refs: tuple[str, ...]) -> h.Report:
-    c._require(type(binding) is TaskBinding, "operator_task_binding")
-    c._handle(expected_handle)
-    c._integer(expected_generation)
-    c._digest(owner)
-    config, native = client.configuration()
-    enrollment = config.enrollment
-    if not config.enabled or enrollment is None or client.repository != enrollment.repository:
-        raise c.Unavailable("operator_coordinator_not_enrolled")
-    if h.policy_identity(config) != enrollment.policy_digest:
-        raise c.Unavailable("operator_policy_changed")
-    actor = _human(client, config)
-    status = client.status(expected_handle, binding.obligation_handle)
-    if (status is None or status.ticket.handle != expected_handle
-            or status.ticket.generation != expected_generation):
-        raise c.Conflict("operator_subject_changed")
-    obligation_digest, _grant = _private_scope(store, binding, status)
-    if (native.enrollment != enrollment or native.plan != config.check_plan
-            or native.observe_policy().digest != enrollment.native_guard_digest):
-        raise c.Unavailable("operator_native_policy_changed")
-    if store.revoked(status.obligation.grant_digest):
-        raise c.Unavailable("operator_grant_revoked")
-    authority = _invocation(store, binding, enrollment, actor, status, obligation_digest,
-                            status.ledger_head, expected_generation, refresh_right=config.refresh_right)
-    return action(config, authority, native, owner, enrollment.repository, refs)
-
-
-def claim_exclusion(client: OperatorClient, store: l.Custody, binding: TaskBinding,
-                    expected_handle: str, expected_generation: int, owner: str,
-                    refs: tuple[str, ...]) -> h.Report:
-    """Qualified local shared-exclusion claim; never fabricates a remote transition."""
-    return _shared_exclusion(client, store, binding, expected_handle, expected_generation,
-                             h.claim_exclusion, owner, refs)
-
-
-def release_exclusion(client: OperatorClient, store: l.Custody, binding: TaskBinding,
-                      expected_handle: str, expected_generation: int, owner: str,
-                      refs: tuple[str, ...]) -> h.Report:
-    """Qualified local shared-exclusion release under the same private custody."""
-    return _shared_exclusion(client, store, binding, expected_handle, expected_generation,
-                             lambda config, authority, adapter, selected_owner, repository, selected_refs:
-                             h.release_exclusion(config, authority, adapter, selected_owner,
-                                                 repository, selected_refs),
-                             owner, refs)
-
-
 def initiative_tick(client: OperatorClient, store: l.Custody, binding: TaskBinding,
                     requested: r.Ticket, obligation: r.Obligation,
                     before_admission: Callable[[], None]) -> h.Report:
@@ -331,7 +282,18 @@ def initiative_tick(client: OperatorClient, store: l.Custody, binding: TaskBindi
         before_admission()
         return h.admit_initiative(config, authority, native, requested, obligation)
     if status.ticket.state in r.TERMINAL:
-        return h.Report(status.ticket.state.value, status.ticket.handle, head)
+        if status.ticket.state is not r.State.DELIVERED:
+            return h.Report(status.ticket.state.value, status.ticket.handle, head)
+        completion = next((row for row in target.completions if row.ticket_handle == requested.handle), None)
+        if completion is not None and completion.failure_digest is not None:
+            return h.Report("failed", status.ticket.handle, head, "native_push_checks_failed")
+        if completion is not None and completion.receipt_digest is not None:
+            return h.Report("delivered", status.ticket.handle, head)
+        generation = target.generation
+        authority = _invocation(store, binding, enrollment, actor, status, digest, head, generation,
+                                refresh_right=config.refresh_right)
+        return h.advance_initiative(config, authority, OperationCustody(client, store, binding, config, status),
+                                    native, obligation.handle)
     if status.ticket.state == r.State.QUEUED:
         if target.active is not None or not target.queue or target.queue[0] != requested.handle:
             return h.Report("waiting", requested.handle, head, "initiative_local_target_busy")

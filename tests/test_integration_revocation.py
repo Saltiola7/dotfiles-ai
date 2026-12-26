@@ -78,4 +78,5 @@ def test_shared_exclusion_claim_and_release_refuse_revoked_enrollment_without_mu
     with pytest.raises(c.Unavailable):
         h.release_exclusion(selected, host, owner, digest(50), "example/repo", refs)
     assert len(held.state.target.exclusions) == 1
-    assert held.state.target.exclusions[0].owner == digest(50)
+    assert held.state.target.exclusions[0].owner == h.derived_exclusion_owner(
+        selected, host, "freeze", digest(50))

@@ -297,6 +297,9 @@ _TRANSITIONS = {
 _MANAGED_STATES = frozenset({"held", "registration_claimed", "registered", "release_claimed", "release_accepted"})
 _TERMINAL = ("delivered", "stopped", "superseded")
 _OBSERVATION_ERRORS = (core.Ambiguous, core.Unavailable, core.Conflict, core.Invalid, OSError)
+# The provider's exact reasons for a delivery whose merge is recorded but not yet completed.
+_PUSH_CHECKS_PENDING = "integration_push_checks_pending"
+_PUSH_CHECKS_FAILED = "integration_push_checks_failed"
 
 
 def _target_key(target: Target) -> str:
@@ -724,8 +727,16 @@ class InitiativeController:
                     return _report(activation, state)
                 if _delivery_matches(execution.admission, delivery):
                     return self._record(execution, "delivered", delivery)
-        except _OBSERVATION_ERRORS:
-            pass
+        except _OBSERVATION_ERRORS as error:
+            if state == "admitted" and isinstance(error, (core.Unavailable, core.Conflict)):
+                # Completion is driven by this route's own protected tick, never gated on the
+                # absence of the row that tick writes. A merged delivery with no row yet is
+                # pending, not uncertain; a recorded failed main push check is a failure.
+                outcome = str(error)
+                if outcome == _PUSH_CHECKS_PENDING:
+                    return _report(activation, state, "native_push_checks_pending")
+                if outcome == _PUSH_CHECKS_FAILED:
+                    return _report(activation, "blocked", "native_push_checks_failed")
         return _report(activation, "uncertain", "native_observation_unproved")
 
     def advance(self, grant_id: str) -> Report:

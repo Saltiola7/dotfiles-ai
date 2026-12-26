@@ -1,4 +1,5 @@
 """Qualified local fallback fixtures never use real credentials or native writes."""
+from contextlib import nullcontext
 from dataclasses import asdict, replace
 import os
 from pathlib import Path
@@ -195,3 +196,161 @@ def test_operator_authority_forwards_the_policy_refresh_right(
     allowed = o._invocation(store, binding, cfg.enrollment, 5, status, digest(11), client.adapter.tip, 1,
                             refresh_right=True)
     assert allowed.refresh_right is True
+
+
+def local_enrollment(adapter: FakeAdapter) -> h.HostedConfig:
+    """Present the ledger under the `initiative_local` enrollment, as a managed tick reads it."""
+    from test_initiative_protected_delivery import local_config
+    selected = local_config()
+    assert selected.enrollment is not None
+    adapter.enrollment = selected.enrollment
+    adapter.state = replace(adapter.state, target=replace(adapter.state.target,
+                                                          policy_digest=selected.enrollment.policy_digest))
+    return selected
+
+
+def managed_ledger(adapter: FakeAdapter, client: Local, monkeypatch: pytest.MonkeyPatch) -> None:
+    """As a managed tick reads it: the ledger under the `initiative_local` enrollment."""
+    selected = local_enrollment(adapter)
+    monkeypatch.setattr(client, "configuration", lambda: (selected, adapter))
+
+
+def test_initiative_tick_does_not_short_circuit_durable_delivered_failure(
+        setup: tuple[Local, l.Custody, o.TaskBinding], monkeypatch: pytest.MonkeyPatch) -> None:
+    from integration_coordinator import github as g
+    client, store, binding = setup
+    adapter = client.adapter
+
+    def failed(ticket: r.Ticket, delivery: r.Delivery) -> str:
+        raise g.FailedChecks(digest(77))
+
+    monkeypatch.setattr(adapter, "observe_push_checks", failed)
+    # The coordinator itself records the main push check failure and archives the delivery.
+    assert o.resume(client, store, binding, handle(1), 1).status == "failed"
+    assert all(row.handle != handle(1) for row in adapter.state.tickets)
+    failure, = adapter.state.target.completions
+    assert failure.ticket_handle == handle(1) and failure.failure_digest is not None
+    managed_ledger(adapter, client, monkeypatch)
+    report = o.initiative_tick(client, store, binding, requested(),
+                               adapter.state.obligation(binding.obligation_handle), lambda: None)
+    assert report.status == "failed" and report.detail == "native_push_checks_failed"
+    assert report.handle == handle(1)
+    assert adapter.merges == 1 and adapter.state.target.completions == (failure,)
+
+
+def test_initiative_tick_revisits_its_own_pending_completion(
+        setup: tuple[Local, l.Custody, o.TaskBinding], monkeypatch: pytest.MonkeyPatch) -> None:
+    client, store, binding = setup
+    adapter = client.adapter
+    append = adapter.append
+    lost = {"first": True}
+
+    def losing_first_response(request: r.AppendRequest) -> str:
+        # The push-check digest is recorded; the completion append's response is lost and it
+        # never lands, so the delivery waits with a row that carries no receipt.
+        action = request.state.action
+        if lost["first"] and action is not None and action.kind == "completion":
+            lost["first"] = False
+            raise c.Ambiguous("lost_completion_response")
+        return append(request)
+
+    monkeypatch.setattr(adapter, "append", losing_first_response)
+    with pytest.raises(c.Ambiguous):
+        o.resume(client, store, binding, handle(1), 1)
+    pending, = adapter.state.target.completions
+    assert pending.ticket_handle == handle(1) and pending.push_checks_digest == digest(71)
+    assert pending.receipt_digest is None and pending.failure_digest is None and adapter.merges == 1
+    managed_ledger(adapter, client, monkeypatch)
+    monkeypatch.setattr(adapter, "initiative_guard", lambda *args: nullcontext(), raising=False)
+    calls: list[str] = []
+
+    def observe(ticket: r.Ticket, delivery: r.Delivery) -> str:
+        calls.append("observe")
+        return digest(71)
+
+    def record(ticket: r.Ticket, delivery: r.Delivery, checks: str) -> str:
+        calls.append("completion")
+        return digest(72)
+
+    monkeypatch.setattr(adapter, "observe_push_checks", observe)
+    monkeypatch.setattr(adapter, "record_completion", record)
+    report = o.initiative_tick(client, store, binding, requested(),
+                               adapter.state.obligation(binding.obligation_handle), lambda: None)
+    assert report.status == "delivered" and report.handle == handle(1)
+    # The recorded push-check digest is reused; only the missing receipt is appended.
+    assert calls == ["completion"]
+    entry, = adapter.state.target.completions
+    assert entry.receipt_digest == digest(72) and entry.push_checks_digest == digest(71)
+
+
+def test_local_ticks_with_different_invocations_reuse_the_open_turn(
+        setup: tuple[Local, l.Custody, o.TaskBinding], monkeypatch: pytest.MonkeyPatch) -> None:
+    client, store, binding = setup
+    adapter = client.adapter
+    append = adapter.append
+    lost = {"first": True}
+
+    def losing_first_response(request: r.AppendRequest) -> str:
+        # The ledger keeps the confirmed turn and loses the first reservation's response.
+        if (lost["first"] and request.state.action is not None
+                and request.state.action.kind == "reserve_native"):
+            lost["first"] = False
+            raise c.Ambiguous("lost_reservation_response")
+        return append(request)
+
+    monkeypatch.setattr(adapter, "append", losing_first_response)
+    with pytest.raises(c.Ambiguous):
+        o.resume(client, store, binding, handle(1), 1)
+    turns = adapter.state.turns
+    assert len(turns) == 1 and turns[0].state == "refreshing"
+    adapter.pending = True
+    assert o.resume(client, store, binding, handle(1), 1).status == "waiting"
+    written = len(adapter.writes)
+    assert o.resume(client, store, binding, handle(1), 1).status == "waiting"
+    assert len(adapter.writes) == written
+    adapter.pending = False
+    assert o.resume(client, store, binding, handle(1), 1).status == "delivered"
+    kinds = [write.state.action.kind for write in adapter.writes if write.state.action is not None]
+    # One confirmation, one CI announcement, one renewal and the landing closure: nothing per tick.
+    assert [kind for kind in kinds if kind.startswith("turn_")] == [
+        "turn_confirm", "turn_ci", "turn_renew", "turn_close"]
+    # Every tick was its own invocation, as each local authority is.
+    records = [store.read("operator", path.stem) for path in (store.directory / "objects").glob("*.json")
+               if b'"kind":"operator"' in path.read_bytes()]
+    assert len(records) == 4 and len({record["invocation_id"] for record in records}) == 4
+
+
+class FirstAdmission:
+    """The local client of an activation whose ticket is not in the ledger yet."""
+
+    repository = "example/repo"
+
+    def __init__(self, ledger: FakeAdapter, selected: h.HostedConfig) -> None:
+        self.adapter, self.selected = ledger, selected
+        self.transport = Identity()
+
+    def configuration(self) -> tuple[h.HostedConfig, FakeAdapter]:
+        return self.selected, self.adapter
+
+    def status(self, ticket_handle: str, obligation_handle: str) -> Status | None:
+        if not any(ticket.handle == ticket_handle for ticket in self.adapter.state.tickets):
+            return None
+        return Status(self.adapter.tip, self.adapter.state.lookup_ticket(ticket_handle),
+                      self.adapter.state.obligation(obligation_handle))
+
+
+def test_local_admission_of_a_new_ticket_issues_the_ready_effect_then_admits(
+        setup: tuple[Local, l.Custody, o.TaskBinding], monkeypatch: pytest.MonkeyPatch) -> None:
+    client, store, binding = setup
+    ledger = FakeAdapter()
+    # The managed route's client holds the private scheduler lock across the ledger append.
+    monkeypatch.setattr(ledger, "initiative_guard", lambda *args: nullcontext(), raising=False)
+    prepared = client.adapter.state.obligation(handle(101)).grant_digest
+    effects: list[str] = []
+    report = o.initiative_tick(FirstAdmission(ledger, local_enrollment(ledger)), store, binding,
+                               replace(requested(), guarded_refresh=False),
+                               r.Obligation(handle(101), handle(1), prepared), lambda: effects.append("ready"))
+    assert (report.status, report.handle, report.detail) == ("accepted", handle(1), None), report
+    assert effects == ["ready"]
+    assert [write.state.action.kind for write in ledger.writes if write.state.action is not None] == ["admit"]
+    assert ledger.state.ticket(handle(1)).state is r.State.QUEUED

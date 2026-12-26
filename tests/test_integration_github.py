@@ -9,6 +9,7 @@ import io
 import json
 from pathlib import Path
 import sys
+import time
 import zipfile
 
 import pytest
@@ -410,7 +411,8 @@ class FactGitHub(g.GitHub):
                               oid(11): g.GitCommit(oid(11), oid(21), (oid(1), oid(10)))}
 
     def _repository(self) -> dict[str, object]:
-        return {"id": 51, "full_name": "example/repo", "default_branch": "main"}
+        return {"id": 51, "full_name": "example/repo", "default_branch": "main",
+                "allow_merge_commit": True}
 
     def get(self, path: str) -> object:
         if path == "pulls/5": return self.pull_value
@@ -504,10 +506,14 @@ class QualifiedGitHub(FactGitHub):
 
 
 def ordinary_check_plan() -> g.CheckPlan:
-    return g.CheckPlan((g.Producer(g.CheckBinding("test (3.14)", 15368, 61, ".github/workflows/test.yml", "pull_request"),
-        hashlib.sha256(b"trusted workflow").hexdigest(), g.ReceiptBinding("selection-attempt-{attempt}", "execution-context.json",
-            (g.IdentityField(("tested",), "tested_oid"), g.IdentityField(("run",), "run_id"), g.IdentityField(("attempt",), "attempt")),
-            (g.LiteralField(("complete",), True),))),))
+    return g.CheckPlan((
+        g.Producer(g.CheckBinding("test (3.14)", 15368, 61, ".github/workflows/test.yml", "pull_request"),
+            hashlib.sha256(b"trusted workflow").hexdigest(), g.ReceiptBinding("selection-attempt-{attempt}", "execution-context.json",
+                (g.IdentityField(("tested",), "tested_oid"), g.IdentityField(("run",), "run_id"), g.IdentityField(("attempt",), "attempt")),
+                (g.LiteralField(("complete",), True),))),
+        g.Producer(g.CheckBinding("push_required", 15368, 62, ".github/workflows/push.yml", "push"),
+            hashlib.sha256(b"push workflow").hexdigest(), None),
+    ))
 
 
 class OrdinaryQualifiedGitHub(QualifiedGitHub):
@@ -576,7 +582,7 @@ def test_qualification_rejects_changed_producer_blob_and_false_literal() -> None
 
 
 
-def reserved_state(kind: str = "merge", operator: bool = False) -> r.RuntimeSnapshot:
+def prepared_state(kind: str = "merge", operator: bool = False) -> r.RuntimeSnapshot:
     api = OrdinaryQualifiedGitHub(); source = source_series()
     ticket = r.Ticket("1" * 32, "2" * 32, source, "3" * 64, guarded_refresh=kind == "refresh")
     state = r.RuntimeSnapshot(r.Target("example/repo", "main", oid(900), "d" * 64), (), ())
@@ -588,13 +594,29 @@ def reserved_state(kind: str = "merge", operator: bool = False) -> r.RuntimeSnap
         state = r.bind_projection(state, ticket.handle, 1, projection)
         candidate = api.candidate(state.ticket(ticket.handle), 1, projection)
         state = r.bind_candidate(state, ticket.handle, 1, candidate)
+    return state
+
+
+def reserved_state(kind: str = "merge", operator: bool = False) -> r.RuntimeSnapshot:
+    api = OrdinaryQualifiedGitHub(); source = source_series()
+    state = prepared_state(kind, operator)
+    ticket = state.ticket("1" * 32)
+    if kind == "merge":
+        projection = api.projection(source, oid(10), oid(1))
+        candidate = api.candidate(ticket, 1, projection)
         qualification = api.qualify(candidate, 5)
     else:
         qualification = None
+    assert ticket.base is not None
+    # The hold is open now: the native-call fence checks its expiry against the wall clock.
+    now = int(time.time())
+    state = r.confirm_tracked_turn(state, ticket.handle, "task", "main", ticket.current_head,
+                                   ticket.base, "a" * 64, now=now)
     invocation: r.InvocationIdentity = (r.OperatorInvocation(7, "7" * 32, "8" * 64, "9" * 64) if operator
         else r.Invocation(1001, 2, "7" * 32, "8" * 64))
     return r.reserve_native(state, ticket.handle, 1, kind, "a" * 32, invocation,
-        qualification=qualification, retention_digest="b" * 64 if kind == "refresh" else None)
+        qualification=qualification, retention_digest="b" * 64 if kind == "refresh" else None,
+        now=now)
 
 
 class MutationGitHub(OrdinaryQualifiedGitHub):
@@ -618,6 +640,14 @@ class MutationGitHub(OrdinaryQualifiedGitHub):
 
     def _approval_required(self) -> bool:
         return self.requires_approval
+
+    def file_at(self, head: str, path: str) -> bytes | None:
+        if path.startswith("integration/v2/turns/"):
+            # The ledger's turn record, exactly as the coordinator appended it.
+            handle = path.rsplit("/", 1)[-1][:-5]
+            turn = next((row for row in self.state.turns if row.handle == handle), None)
+            return None if turn is None else r.encode(turn)
+        return super().file_at(head, path)
 
     def read_control(self, lookup_handles: tuple[str, ...] = ()) -> tuple[str, dict[str, bytes]]:
         assert not lookup_handles
@@ -713,9 +743,16 @@ def test_merge_submits_ordinary_merge_commit_with_exact_head_and_base() -> None:
     assert proof.mapping == (c.CommitPair(oid(10), oid(30)),)
 
 
-@pytest.mark.parametrize("defect", ["merge_state", "default_ref", "required_check",
-                                    "producer_attempt", "producer_app", "policy_observe"])
-def test_merge_preflight_requires_clean_current_base_and_required_check_before_write(defect: str) -> None:
+@pytest.mark.parametrize(("defect", "reason"), [
+    ("merge_state", "ordinary_merge_native_requirements_unsatisfied"),
+    ("default_ref", "native_pr_base_moved"),
+    ("required_check", "native_ordinary_merge_required_check_unsupported"),
+    ("producer_attempt", "native_check_unqualified"),
+    ("producer_app", "native_check_unqualified"),
+    ("policy_observe", "native_policy_unsupported"),
+])
+def test_merge_preflight_requires_clean_current_base_and_required_check_before_write(
+        defect: str, reason: str) -> None:
     _state, ticket, api = ordinary_state()
     assert ticket.reservation is not None
     if defect == "merge_state":
@@ -734,8 +771,9 @@ def test_merge_preflight_requires_clean_current_base_and_required_check_before_w
         def refused() -> g.TargetGuards:
             raise c.Unavailable("native_policy_unsupported")
         setattr(api, "observe_policy", refused)
-    with pytest.raises(g.NativeRejection):
+    with pytest.raises(g.NativeRejection) as rejected:
         api.merge(ticket, ticket.reservation)
+    assert rejected.value.reason == reason
     assert api.writes == []
 
 
@@ -745,8 +783,9 @@ def test_merge_rejects_extra_or_legacy_required_checks_before_write() -> None:
     setattr(api, "observe_policy", lambda: g.TargetGuards(
         (g.CheckRequirement("test (3.14)", 15368),
          g.CheckRequirement("Full suite (3.14, partition 0)", 15368)), False, "9" * 64))
-    with pytest.raises(g.NativeRejection):
+    with pytest.raises(g.NativeRejection) as rejected:
         api.merge(ticket, ticket.reservation)
+    assert rejected.value.reason == "native_ordinary_merge_required_check_unsupported"
     assert api.writes == []
 
 
@@ -760,8 +799,9 @@ def test_admin_merge_uses_the_same_clean_state_guard() -> None:
     assert isinstance(api.transport, ArchiveTransport)
     api.transport.review_decision = "APPROVED"
     api.transport.merge_state = "BLOCKED"
-    with pytest.raises(g.NativeRejection):
+    with pytest.raises(g.NativeRejection) as rejected:
         api.merge(ticket, ticket.reservation)
+    assert rejected.value.reason == "ordinary_merge_native_requirements_unsatisfied"
     assert api.writes == []
 
 
@@ -781,7 +821,7 @@ def test_admin_merge_with_enrolled_exception_uses_ordinary_merge_commit() -> Non
 
 
 @pytest.mark.parametrize("defect", ["base_move", "parent_mismatch", "extra_parent", "tree_mismatch",
-                                    "tested_tree", "rebase_shaped", "squash"])
+                                    "rebase_shaped", "squash"])
 def test_merge_commit_proof_rejects_non_ordinary_or_mismatched_commit(defect: str) -> None:
     _state, ticket, api = ordinary_state()
     assert ticket.reservation is not None
@@ -793,17 +833,39 @@ def test_merge_commit_proof_rejects_non_ordinary_or_mismatched_commit(defect: st
         api.merge_parents = (oid(1), oid(10), oid(2))
     if defect == "tree_mismatch":
         api.merge_tree = oid(22)
-    if defect == "tested_tree":
-        api.after_merge = lambda: api.commit_values.__setitem__(
-            oid(11), g.GitCommit(oid(11), oid(22), (oid(1), oid(10))))
     if defect == "rebase_shaped":
         api.merge_parents = (oid(1),)
         api.merge_tree = oid(21)
     if defect == "squash":
         api.merge_parents = (oid(1),)
         api.merge_tree = oid(20)
-    with pytest.raises(c.Unavailable):
+    with pytest.raises(c.Unavailable, match="^native_delivery_merge_commit_unbound$"):
         api.merge(ticket, ticket.reservation)
+
+
+def test_merge_delivery_does_not_fetch_tested_object_after_merge() -> None:
+    _state, ticket, api = ordinary_state()
+    assert ticket.reservation is not None
+    api.after_merge = lambda: api.commit_values.pop(oid(11), None)
+    proof = api.merge(ticket, ticket.reservation)
+    assert proof.merge_oid == oid(30)
+    assert oid(11) not in api.commit_values
+
+
+def test_merge_preflight_rejects_disabled_repository_merge_settings() -> None:
+    _state, ticket, api = ordinary_state()
+    assert ticket.reservation is not None
+
+    class Disabled(MutationGitHub):
+        def _repository(self) -> dict[str, object]:
+            return {"id": 51, "full_name": "example/repo", "default_branch": "main",
+                    "allow_merge_commit": False}
+
+    api = Disabled(_state)
+    with pytest.raises(g.NativeRejection) as rejected:
+        api.merge(ticket, ticket.reservation)
+    assert rejected.value.reason == "native_merge_method_disabled"
+    assert api.writes == []
 
 
 def test_merge_response_sha_mismatch_is_ambiguous_not_no_effect() -> None:
@@ -812,6 +874,22 @@ def test_merge_response_sha_mismatch_is_ambiguous_not_no_effect() -> None:
     api.merge_response_sha = oid(31)
     with pytest.raises(c.Ambiguous):
         api.merge(ticket, ticket.reservation)
+
+
+@pytest.mark.parametrize("response", [
+    {"message": "Pull request is queued for merge"},
+    {"merged": False, "message": "Pull request is queued for merge"},
+    {"merged": False, "queued": True},
+])
+def test_merge_post_submission_queue_refusal_is_definite_no_effect(
+        response: dict[str, object]) -> None:
+    _state, ticket, api = ordinary_state()
+    assert ticket.reservation is not None
+    api.merge_response = response
+    with pytest.raises(g.NativeRejection) as rejected:
+        api.merge(ticket, ticket.reservation)
+    assert rejected.value.reason == "native_merge_queued"
+    assert api.writes == [{"sha": oid(10), "merge_method": "merge"}]
 
 
 class MergeTransport(ArchiveTransport):
@@ -838,15 +916,16 @@ class StatusMutationGitHub(MutationGitHub):
         return g.GitHub._write(self, method, path, body)
 
 
-@pytest.mark.parametrize("status", [401, 403, 404, 409, 422])
+@pytest.mark.parametrize("status", [401, 403, 404, 405, 409, 422])
 def test_merge_native_rejection_statuses_have_no_effect_and_no_retry(status: int) -> None:
     state = reserved_state(); ticket = state.ticket("1" * 32)
     assert ticket.reservation is not None
     api = StatusMutationGitHub(state)
     transport = MergeTransport(api.data, status=status)
     api.transport = transport
-    with pytest.raises(g.NativeRejection):
+    with pytest.raises(g.NativeRejection) as rejected:
         api.merge(ticket, ticket.reservation)
+    assert rejected.value.reason == f"native_http_{status}"
     assert transport.merge_calls == [("PUT", "repos/example/repo/pulls/5/merge",
                                      {"sha": oid(10), "merge_method": "merge"})]
     assert api.pull_value["merged"] is False and api.native_default == oid(1)
@@ -1089,6 +1168,7 @@ class ControlGitHub(g.GitHub):
         self.records = {"integration/v2/target.json": r.encode(request.before.target)}
         self.records.update({"integration/v2/tickets/" + row.handle + ".json": r.encode(row) for row in request.before.tickets})
         self.records.update({"integration/v2/obligations/" + row.handle + ".json": r.encode(row) for row in request.before.obligations})
+        self.records.update({"integration/v2/turns/" + row.handle + ".json": r.encode(row) for row in request.before.turns})
         self.transport = AppendTransport(self, request)
 
     def observe_policy(self) -> g.TargetGuards:
@@ -1124,6 +1204,31 @@ def test_control_append_compares_unchanged_before_custody_not_only_changed_paths
     with pytest.raises(c.Conflict, match="control_before_image_changed"): api.append(request)
     assert isinstance(api.transport, AppendTransport)
     assert api.transport.calls == []
+
+
+def test_control_append_checks_turn_before_image() -> None:
+    before = reserved_state("refresh")
+    ticket = before.ticket("1" * 32)
+    assert before.turns
+    renewed = r.renew_tracked_turn_state(before, ticket.handle, now=1500)
+    request = r.build_append(before, renewed, oid(901), "integration-state", "c" * 32)
+    api = ControlGitHub(request)
+    api.records["integration/v2/turns/" + ticket.handle + ".json"] = b"different native turn before image"
+    with pytest.raises(c.Conflict, match="control_before_image_changed"):
+        api.append(request)
+    assert isinstance(api.transport, AppendTransport)
+    assert api.transport.calls == []
+
+
+def test_control_append_accepts_matching_turn_before_image() -> None:
+    before = reserved_state("refresh")
+    ticket = before.ticket("1" * 32)
+    assert before.turns
+    renewed = r.renew_tracked_turn_state(before, ticket.handle, now=1500)
+    request = r.build_append(before, renewed, oid(901), "integration-state", "c" * 32)
+    api = ControlGitHub(request)
+    api.records["integration/v2/turns/" + ticket.handle + ".json"] = r.encode(before.turns[0])
+    assert api.append(request) == oid(902)
 
 
 
@@ -1650,3 +1755,110 @@ def test_ci_consumer_refuses_other_executor_reference_or_reused_inputs() -> None
     assert held.reservation.kind == "merge" and held.operation == "merge"
     assert held.reservation.invocation == r.Invocation(1001, 2, "7" * 32, "8" * 64)
     assert ci.consume_exact_candidate_decision(trusted, expectation) is trusted
+
+
+def production_preflight_routes(*, allow_merge_commit: object = True,
+                                checks: tuple[tuple[str, int], ...] = (("test (3.14)", 15368),)) -> dict[tuple[str, str], object]:
+    main_protection = classic()
+    main_protection["required_status_checks"] = {
+        "strict": True,
+        "checks": [{"context": context, "app_id": app_id} for context, app_id in checks],
+    }
+    repository: dict[str, object] = {"id": 51, "full_name": "example/repo", "default_branch": "main"}
+    if allow_merge_commit is not None:
+        repository["allow_merge_commit"] = allow_merge_commit
+    return {
+        ("GET", "repos/example/repo"): repository,
+        ("GET", "repos/example/repo/branches/main/protection"): main_protection,
+        ("GET", "repos/example/repo/rules/branches/main?per_page=100&page=1"): [],
+        ("GET", "repos/example/repo/branches/integration-state/protection"): control_classic(),
+        ("GET", "repos/example/repo/rules/branches/integration-state?per_page=100&page=1"): [],
+        ("GET", "repos/example/repo/collaborators?affiliation=all&per_page=100&page=1"): [
+            {"id": 7, "permissions": {"admin": True}}],
+        ("GET", "repos/example/repo/code-scanning/default-setup"): g.ApiFailure(404),
+        ("GET", "repos/example/repo/git/ref/heads/main"):
+            {"ref": "refs/heads/main", "object": {"type": "commit", "sha": oid(1)}},
+        ("GET", "repos/example/repo/pulls/5"): pull(),
+    }
+
+
+def production_preflight_adapter(routes: dict[tuple[str, str], object]) -> tuple[g.GitHub, r.Ticket, c.Qualification]:
+    state = reserved_state()
+    ticket = state.ticket("1" * 32)
+    assert ticket.candidate is not None and ticket.qualification is not None and ticket.reservation is not None
+    enrolled = replace(enrollment(), enabled=True)
+    api = g.GitHub(StatusTransport(routes), enrolled, MemoryProof(), ordinary_check_plan())
+    return api, ticket, ticket.qualification
+
+
+@pytest.mark.parametrize("allow_merge_commit", [False, None, "yes"])
+def test_production_github_merge_preflight_fails_closed_on_disabled_merge_settings(
+        allow_merge_commit: object) -> None:
+    api, ticket, qualification = production_preflight_adapter(
+        production_preflight_routes(allow_merge_commit=allow_merge_commit))
+    assert ticket.candidate is not None
+    with pytest.raises(c.Unavailable, match="^native_merge_method_disabled$"):
+        api._merge_preflight(ticket, ticket.candidate, qualification)
+    assert not api._objects
+
+
+def test_production_github_merge_preflight_rejects_extra_legacy_required_checks() -> None:
+    routes = production_preflight_routes(checks=(("test (3.14)", 15368),
+                                                 ("Full suite (3.14, partition 0)", 15368)))
+    api, ticket, qualification = production_preflight_adapter(routes)
+    assert ticket.candidate is not None
+    with pytest.raises(c.Unavailable, match="^native_ordinary_merge_required_check_unsupported$"):
+        api._merge_preflight(ticket, ticket.candidate, qualification)
+
+
+def test_production_github_merge_preflight_reads_current_base_and_pr() -> None:
+    api, ticket, qualification = production_preflight_adapter(production_preflight_routes())
+    assert ticket.candidate is not None
+    api._merge_preflight(ticket, ticket.candidate, qualification)
+    assert isinstance(api.transport, StatusTransport)
+    reads = [path for method, path, _body in api.transport.calls if method == "GET"]
+    assert "repos/example/repo/pulls/5" in reads
+    assert "repos/example/repo/git/ref/heads/main" in reads
+    assert not any(method != "GET" for method, _path, _body in api.transport.calls)
+    moved = production_preflight_routes()
+    moved[("GET", "repos/example/repo/git/ref/heads/main")] = {
+        "ref": "refs/heads/main", "object": {"type": "commit", "sha": oid(2)}}
+    api, ticket, qualification = production_preflight_adapter(moved)
+    assert ticket.candidate is not None
+    with pytest.raises(c.Unavailable, match="^native_merge_base_moved$"):
+        api._merge_preflight(ticket, ticket.candidate, qualification)
+
+
+@pytest.mark.parametrize("source", ["rules", "ruleset"])
+def test_production_github_merge_preflight_refuses_exposed_merge_queue(source: str) -> None:
+    # Branch rules and rulesets are the only responses that document a merge-queue requirement.
+    routes = production_preflight_routes()
+    if source == "rules":
+        routes[("GET", "repos/example/repo/rules/branches/main?per_page=100&page=1")] = [
+            {"type": "merge_queue", "ruleset_id": 21}]
+    else:
+        routes[("GET", "repos/example/repo/rules/branches/main?per_page=100&page=1")] = [
+            {"type": "update", "ruleset_id": 21}]
+        routes[("GET", "repos/example/repo/rulesets/21")] = {
+            "id": 21, "enforcement": "active", "current_user_can_bypass": "never",
+            "bypass_actors": [], "rules": [{"type": "merge_queue", "parameters": {"merge_method": "merge"}}]}
+    api, ticket, qualification = production_preflight_adapter(routes)
+    assert ticket.candidate is not None
+    with pytest.raises(c.Unavailable, match="^native_merge_queue_unsupported$"):
+        api._merge_preflight(ticket, ticket.candidate, qualification)
+    assert isinstance(api.transport, StatusTransport)
+    assert not any(method != "GET" for method, _path, _body in api.transport.calls)
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 405, 409, 422])
+def test_production_github_write_maps_definite_rejections_with_reason(status: int) -> None:
+    routes: dict[tuple[str, str], object] = {
+        ("PUT", "repos/example/repo/pulls/5/merge"): g.ApiFailure(status),
+    }
+    transport = StatusTransport(routes)
+    api = g.GitHub(transport, replace(enrollment(), enabled=True))
+    with pytest.raises(g.NativeRejection) as rejected:
+        api._write("PUT", "pulls/5/merge", {"sha": oid(10), "merge_method": "merge"})
+    assert rejected.value.reason == f"native_http_{status}"
+    assert transport.calls == [("PUT", "repos/example/repo/pulls/5/merge",
+                               {"sha": oid(10), "merge_method": "merge"})]

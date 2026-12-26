@@ -7,13 +7,14 @@ native hosted identity, the reviewed policy and the separately delegated mutator
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import ExitStack
+from contextlib import AbstractContextManager, ExitStack
 from dataclasses import asdict, dataclass
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import time
 from typing import Protocol, TypeAlias
 import urllib.parse
 
@@ -24,10 +25,90 @@ from . import runtime as r
 DISPATCH_LIMIT = 48 * 1024
 POLICY_LIMIT = 128 * 1024
 MAX_STEPS = 16
+# A claim or release rereads and retries this many times when another writer moves the control tip.
+EXCLUSION_APPEND_ATTEMPTS = 3
 
 
 def _hash(value: object) -> str:
     return hashlib.sha256(c._canonical(value)).hexdigest()
+
+
+def _enrollment_digest(config: HostedConfig) -> str:
+    if not config.enabled or config.enrollment is None:
+        raise c.Unavailable("coordinator_disabled")
+    return _hash(asdict(config.enrollment))
+
+
+def derived_exclusion_owner(config: HostedConfig, authority: Authority, role: str, subject: str) -> str:
+    """Derive the shared-ledger owner digest from role, subject and live authority."""
+    assert config.enrollment is not None
+    return r.exclusion_owner(role, subject, _enrollment_digest(config),
+                             config.enrollment.policy_digest, authority.receipt_digest)
+
+
+def turn_principal(config: HostedConfig, ticket_handle: str) -> str:
+    """Bind one ticket's tracked turn to the coordinator principal that outlives a tick.
+
+    Role, subject, enrollment and policy identify the coordinator from one tick to the
+    next. The per-invocation receipt deliberately takes no part: every tick has its own,
+    so binding it here would make each tick replace the open turn the last one confirmed.
+    The confirming receipt stays attributable through the reservation the same tick records.
+    """
+    enrollment = config.enrollment
+    if not config.enabled or enrollment is None:
+        raise c.Unavailable("coordinator_disabled")
+    return _hash({"schema_version": 1, "kind": "turn_principal", "role": "turn", "subject": ticket_handle,
+                  "enrollment": _enrollment_digest(config), "policy": enrollment.policy_digest})
+
+
+def repair_principal(config: HostedConfig, repair: str) -> str:
+    """Bind a repair's ref claim to the coordinator principal that outlives one dispatch.
+
+    Role, the repair's own identity, enrollment and policy identify the claim from one
+    dispatch to the next. The per-run receipt deliberately takes no part: a hosted dispatch's
+    receipt differs per run, so binding it would leave a claim that an uncertain dispatch
+    retained with no later owner able to reuse or release it. Each dispatch's authority is
+    still proven where its appends are persisted. The claimed ref takes no part either: the
+    release of an already-accepted repair runs before any pull request is observed. It stays
+    in the claim row, where the ledger transition refuses another ref under the same owner.
+    """
+    enrollment = config.enrollment
+    if not config.enabled or enrollment is None:
+        raise c.Unavailable("coordinator_disabled")
+    return _hash({"schema_version": 1, "kind": "repair_principal", "role": "repair", "subject": repair,
+                  "enrollment": _enrollment_digest(config), "policy": enrollment.policy_digest})
+
+
+# A refusal of a repair dispatch releases the repair's retained ref claim once something was
+# learned: an authoritative answer from the provider, or a validated binding. Nothing is learned
+# from a failed read, a lost answer or an answer that cannot be decoded, so those keep the claim
+# for the next dispatch. Each awkward group shares its class with its opposite, an authoritative
+# answer being raised Unavailable like a failed read and an undecodable one Invalid like the
+# refusal of a validated binding, so both are named here.
+AUTHORITATIVE_ANSWERS = frozenset({
+    "native_source_changed", "dispatch_source_changed", "native_pr_repository_unbound",
+    "native_pr_target_unbound", "native_merge_unbound", "native_pr_base_moved"})
+UNDECODABLE_ANSWERS = frozenset({
+    "native_json_invalid", "native_response_limit", "native_duplicate_key", "native_nonfinite_number",
+    "native_object_invalid", "native_population_invalid", "native_text_invalid", "native_integer_invalid",
+    "native_oid_invalid", "native_digest_invalid", "native_encoding_invalid", "native_blob_invalid",
+    "native_time_invalid", "invalid_branch"})
+
+
+def repair_refusal_definite(error: BaseException) -> bool:
+    """Whether a refusal of a repair dispatch releases the repair's retained ref claim.
+
+    A lost answer, a failed read or an undecodable answer learned nothing, so the claim is kept.
+    An authoritative answer and a validated binding each refuse the dispatch for good, so it is
+    released. The refusal itself is reported unchanged either way.
+    """
+    if isinstance(error, c.Ambiguous):
+        return False
+    if isinstance(error, c.Unavailable):
+        return str(error) in AUTHORITATIVE_ANSWERS
+    if isinstance(error, c.Invalid):
+        return str(error) not in UNDECODABLE_ANSWERS
+    return True
 
 
 def native_guard_digest(target_digest: str, control_digest: str) -> str:
@@ -328,6 +409,46 @@ class Adapter(Protocol):
     def reconcile(self, ticket: r.Ticket, reservation: r.NativeReservation) -> r.RefreshResult | r.Delivery | r.NoEffect: ...
 
 
+class ExclusionClient(Protocol):
+    def configuration(self) -> tuple[HostedConfig, Adapter]: ...
+
+
+class EnrolledExclusionPort:
+    """Production shared-ledger port backed by the enrolled LocalClient/GitHub."""
+
+    def __init__(self, connect: Callable[[], AbstractContextManager[ExclusionClient]],
+                 authority: Callable[[ExclusionClient, HostedConfig], Authority],
+                 *, role: str, subject: str, repository: str, refs: tuple[str, ...]) -> None:
+        c._require(role in r.EXCLUSION_ROLES, "exclusion_owner_role")
+        subject = c._text(subject)
+        c._require(len(subject) <= 256, "exclusion_owner_subject")
+        c._repository(repository)
+        selected = tuple(refs)
+        c._require(selected == tuple(sorted(set(selected))) and bool(selected), "invalid_exclusion_refs")
+        self.connect, self.authority = connect, authority
+        self.role, self.subject, self.repository, self.refs = role, subject, repository, selected
+
+    def _call(self, action: str, owner: str, repository: str, refs: tuple[str, ...]) -> None:
+        if (owner != self.subject or repository != self.repository
+                or tuple(refs) != self.refs):
+            raise c.Conflict("exclusion_owner_mismatch")
+        with self.connect() as client:
+            config, adapter = client.configuration()
+            holder = self.authority(client, config)
+            if action == "claim":
+                claim_exclusion(config, holder, adapter, self.subject, repository, tuple(refs), role=self.role)
+            elif action == "release":
+                release_exclusion(config, holder, adapter, self.subject, repository, tuple(refs), role=self.role)
+            else:
+                raise c.Invalid("exclusion_action_invalid")
+
+    def claim(self, *, owner: str, repository: str, refs: tuple[str, ...]) -> None:
+        self._call("claim", owner, repository, refs)
+
+    def release(self, *, owner: str, repository: str, refs: tuple[str, ...]) -> None:
+        self._call("release", owner, repository, refs)
+
+
 @dataclass(frozen=True, slots=True)
 class Report:
     status: str
@@ -345,15 +466,62 @@ def _policy(adapter: Adapter, config: HostedConfig) -> None:
         raise c.Unavailable("native_policy_changed")
 
 
-def _read(adapter: Adapter, config: HostedConfig, handles: tuple[str, ...] = ()) -> tuple[str, r.RuntimeSnapshot]:
+def _list_turn_records(adapter: Adapter, head: str, records: dict[str, bytes]) -> tuple[dict[str, bytes], frozenset[str]]:
+    """List the closed turn directory; an unreadable turn holds its ticket, an unlistable one holds every ticket."""
+    if any(path.startswith("integration/v2/turns/") for path in records):
+        return records, frozenset()
+    lister = getattr(adapter, "list_turns", None)
+    file_at = getattr(adapter, "file_at", None)
+    if not callable(lister) or not callable(file_at):
+        return records, frozenset()
+    try:
+        paths = list(lister(head))
+    except c.Unavailable:
+        # No turn can then be proved open or closed, so no ticket may progress on a guess.
+        held: set[str] = set()
+        for path in records:
+            if path.startswith("integration/v2/tickets/") or path.startswith("integration/v2/archive/tickets/"):
+                suffix = path.rsplit("/", 1)[-1]
+                if suffix.endswith(".json"):
+                    held.add(suffix[:-5])
+        return records, frozenset(held)
+    updates: dict[str, bytes] = {}
+    held = set()
+    for path in paths:
+        name = path.rsplit("/", 1)[-1]
+        if not name.endswith(".json"):
+            raise c.Unavailable("tracked_turn_path_identity")
+        ticket_handle = name[:-5]
+        if path in records:
+            continue
+        try:
+            raw = file_at(head, path)
+        except c.Unavailable:
+            held.add(ticket_handle)
+            continue
+        if raw is None:
+            held.add(ticket_handle)
+            continue
+        updates[path] = raw
+    return {**records, **updates}, frozenset(held)
+
+
+def _read_state(adapter: Adapter, config: HostedConfig, handles: tuple[str, ...] = ()
+                ) -> tuple[str, r.RuntimeSnapshot, frozenset[str]]:
     _policy(adapter, config)
     head, records = adapter.read_control(handles)
+    records, held = _list_turn_records(adapter, head, records)
     state = r.load_snapshot(records)
     assert config.enrollment is not None
     enrollment = config.enrollment
     if (state.target.repository, state.target.default_branch, state.target.root_oid, state.target.policy_digest) != (
             enrollment.repository, enrollment.default_branch, enrollment.root_oid, enrollment.policy_digest):
         raise c.Unavailable("native_ledger_authority_changed")
+    return head, state, held
+
+
+def _read(adapter: Adapter, config: HostedConfig, handles: tuple[str, ...] = ()) -> tuple[str, r.RuntimeSnapshot]:
+    head, state, _held = _read_state(adapter, config, handles)
     return head, state
 
 
@@ -368,15 +536,16 @@ def _persist(adapter: Adapter, config: HostedConfig, host: Authority, head: str,
     assert config.enrollment is not None
     request = r.build_append(before, after, head, config.enrollment.control_branch,
                              _operation(host, before, kind, handle))
-    if config.initiative_local:
-        guard = getattr(adapter, "initiative_guard", None)
-        if guard is None:
-            raise c.Unavailable("initiative_private_authority_required")
-        # Refuse a stopped scheduler before submitting the transition. The
-        # adapter reacquires this lock at each native write, after its reads.
-        with guard(*g.initiative_transition(request), None):
-            pass
-    return adapter.append(request)
+    with r.persist_context(config, host, request):
+        if config.initiative_local:
+            guard = getattr(adapter, "initiative_guard", None)
+            if guard is None:
+                raise c.Unavailable("initiative_private_authority_required")
+            # Refuse a stopped scheduler before submitting the transition. The
+            # adapter reacquires this lock at each native write, after its reads.
+            with guard(*g.initiative_transition(request), None):
+                pass
+        return adapter.append(request)
 
 
 Dispatch: TypeAlias = tuple[r.Ticket | r.ValidationRepair, r.Obligation, c.Admission | None]
@@ -400,8 +569,16 @@ def _claim_refs(refs: object) -> tuple[str, ...]:
 
 
 def claim_exclusion(config: HostedConfig, authority: Authority, adapter: Adapter,
-                    owner: str, repository: str, refs: tuple[str, ...]) -> Report:
-    """Persist one shared exclusion claim through the expected-head CAS append."""
+                    owner: str, repository: str, refs: tuple[str, ...], *,
+                    role: str = "freeze", handles: tuple[str, ...] = (),
+                    principal: str | None = None) -> Report:
+    """Persist one shared exclusion claim through the expected-head CAS append.
+
+    ``handles`` names the ticket records each reread must also load, as the caller's own reads do.
+    ``principal`` is the ledger owner of a claim that must outlive one invocation, such as a
+    repair's; it replaces the owner derived from the authority's receipt. The authority is still
+    required, and is still the one proven at each append.
+    """
     if not config.enabled:
         raise c.Unavailable("coordinator_disabled")
     _policy_identity(config)
@@ -410,29 +587,47 @@ def claim_exclusion(config: HostedConfig, authority: Authority, adapter: Adapter
     c._digest(owner)
     c._repository(repository)
     selected = _claim_refs(refs)
-    head, before = _read(adapter, config)
-    if repository != before.target.repository:
-        raise c.Conflict("exclusion_repository")
-    after = r.claim_exclusion(before, owner, repository, selected)
-    if after == before:
-        return Report("claimed", control_head=head)
-    try:
-        head = _persist(adapter, config, authority, head, before, after,
-                        "claim_exclusion", None)
-    except c.Ambiguous:
-        reread_head, reread = _read(adapter, config)
-        held = next((claim for claim in reread.target.exclusions if claim.owner == owner), None)
-        if (held is not None and held.repository == repository
-                and tuple(held.refs) == selected):
-            return Report("claimed", control_head=reread_head)
-        raise
+    bound_owner = derived_exclusion_owner(config, authority, role, owner)
+    if principal is not None:
+        c._digest(principal)
+        bound_owner = principal
+    head = ""
+    for attempt in range(EXCLUSION_APPEND_ATTEMPTS):
+        head, before = _read(adapter, config, handles)
+        if repository != before.target.repository:
+            raise c.Conflict("exclusion_repository")
+        after = r.claim_exclusion(before, bound_owner, repository, selected)
+        if after == before:
+            return Report("claimed", control_head=head)
+        try:
+            head = _persist(adapter, config, authority, head, before, after,
+                            "claim_exclusion", None)
+        except c.Conflict as error:
+            # Another writer moved the control tip between the read and the append. The
+            # same owner's identical claim is idempotent, so reread and retry, bounded.
+            if str(error) != "control_tip_changed" or attempt + 1 == EXCLUSION_APPEND_ATTEMPTS:
+                raise
+            continue
+        except c.Ambiguous:
+            reread_head, reread = _read(adapter, config, handles)
+            held = next((claim for claim in reread.target.exclusions if claim.owner == bound_owner), None)
+            if (held is not None and held.repository == repository
+                    and tuple(held.refs) == selected):
+                return Report("claimed", control_head=reread_head)
+            raise
+        break
     return Report("claimed", control_head=head)
 
 
 def release_exclusion(config: HostedConfig, authority: Authority, adapter: Adapter,
                       owner: str, repository: str | None = None,
-                      refs: tuple[str, ...] | None = None) -> Report:
-    """Release only the matching owner's persisted claim; absence is idempotent."""
+                      refs: tuple[str, ...] | None = None, *, role: str = "freeze",
+                      handles: tuple[str, ...] = (), principal: str | None = None) -> Report:
+    """Release only the matching owner's persisted claim; absence is idempotent.
+
+    ``handles`` names the ticket records each reread must also load, as the caller's own reads do.
+    ``principal`` is the ledger owner of a claim that must outlive one invocation, as for a claim.
+    """
     if not config.enabled:
         raise c.Unavailable("coordinator_disabled")
     _policy_identity(config)
@@ -442,64 +637,35 @@ def release_exclusion(config: HostedConfig, authority: Authority, adapter: Adapt
     selected = None if refs is None else _claim_refs(refs)
     if repository is not None:
         c._repository(repository)
-    head, before = _read(adapter, config)
-    after = r.release_exclusion(before, owner, repository, selected)
-    if after == before:
-        return Report("released", control_head=head)
-    try:
-        head = _persist(adapter, config, authority, head, before, after,
-                        "release_exclusion", None)
-    except c.Ambiguous:
-        reread_head, reread = _read(adapter, config)
-        held = next((claim for claim in reread.target.exclusions if claim.owner == owner), None)
-        if held is None:
-            return Report("released", control_head=reread_head)
-        if (repository is None or held.repository == repository) and (
-                selected is None or tuple(held.refs) == selected):
-            raise
-        return Report("released", control_head=reread_head)
-    return Report("released", control_head=head)
-
-
-def reserve_repair(config: HostedConfig, authority: Authority, adapter: Adapter,
-                   obligation_handle: str, expected_current_ticket: str,
-                   authorization_digest: str, owner: str, refs: tuple[str, ...]) -> Report:
-    """Claim the repair ref before reserving the single shared obligation repair."""
-    if not config.enabled:
-        raise c.Unavailable("coordinator_disabled")
-    _policy_identity(config)
-    if not isinstance(authority, (VerifiedHost, OperatorAuthority)):
-        raise c.Invalid("authority_binding")
-    c._handle(obligation_handle)
-    c._handle(expected_current_ticket)
-    c._digest(authorization_digest)
-    c._digest(owner)
-    selected = _claim_refs(refs)
-    head, before = _read(adapter, config, (expected_current_ticket, obligation_handle))
-    # Preview the reservation before acquiring the ref claim: zero/ceiling and
-    # owner conflicts refuse without leaving a claim behind.
-    intended = r.reserve_repair(before, obligation_handle, expected_current_ticket, authorization_digest)
-    after = r.claim_exclusion(before, owner, before.target.repository, selected)
-    claimed_here = after != before
-    if claimed_here:
-        head = _persist(adapter, config, authority, head, before, after,
-                        "claim_exclusion", expected_current_ticket)
-        head, before = _read(adapter, config, (expected_current_ticket, obligation_handle))
+    bound_owner = derived_exclusion_owner(config, authority, role, owner)
+    if principal is not None:
+        c._digest(principal)
+        bound_owner = principal
+    head = ""
+    for attempt in range(EXCLUSION_APPEND_ATTEMPTS):
+        head, before = _read(adapter, config, handles)
+        after = r.release_exclusion(before, bound_owner, repository, selected)
+        if after == before:
+            return Report("released", control_head=head)
         try:
-            intended = r.reserve_repair(before, obligation_handle, expected_current_ticket, authorization_digest)
-        except (c.Conflict, c.Invalid, c.Unavailable):
-            try:
-                rolled = r.release_exclusion(before, owner, before.target.repository, selected)
-                if rolled != before:
-                    head = _persist(adapter, config, authority, head, before, rolled,
-                                    "release_exclusion", expected_current_ticket)
-            except (c.Conflict, c.Invalid, c.Unavailable, c.Ambiguous):
-                pass
-            raise
-    if intended != before:
-        head = _persist(adapter, config, authority, head, before, intended,
-                        "repair_owner", expected_current_ticket)
-    return Report("reserved", expected_current_ticket, head)
+            head = _persist(adapter, config, authority, head, before, after,
+                            "release_exclusion", None)
+        except c.Conflict as error:
+            # As for a claim: a moved tip is reread and retried, so a release is never stranded.
+            if str(error) != "control_tip_changed" or attempt + 1 == EXCLUSION_APPEND_ATTEMPTS:
+                raise
+            continue
+        except c.Ambiguous:
+            reread_head, reread = _read(adapter, config, handles)
+            held = next((claim for claim in reread.target.exclusions if claim.owner == bound_owner), None)
+            if held is None:
+                return Report("released", control_head=reread_head)
+            if (repository is None or held.repository == repository) and (
+                    selected is None or tuple(held.refs) == selected):
+                raise
+            return Report("released", control_head=reread_head)
+        break
+    return Report("released", control_head=head)
 
 
 def _dispatch(raw: bytes, config: HostedConfig, host: VerifiedHost) -> Dispatch:
@@ -610,23 +776,9 @@ def run(config: HostedConfig, context_loader: Callable[[], HostContext], host_fa
     head, state = _read(adapter, config, handles)
 
     def release_repair_claim(head: str, owner: str) -> tuple[str, r.RuntimeSnapshot]:
-        current_head, current = _read(adapter, config, handles)
-        after = r.release_exclusion(current, owner)
-        if after == current:
-            return current_head, current
-        current_head = _persist(adapter, config, host, current_head, current, after,
-                                "release_exclusion", None)
+        """Release the repair's ref claim through the bounded shared release path."""
+        release_exclusion(config, host, adapter, owner, role="repair", handles=handles, principal=owner)
         return _read(adapter, config, handles)
-
-    def claim_repair_ref(head: str, current: r.RuntimeSnapshot, owner: str,
-                         ref: str) -> tuple[str, r.RuntimeSnapshot, bool]:
-        after = r.claim_exclusion(current, owner, current.target.repository, (ref,))
-        if after == current:
-            return head, current, False
-        head = _persist(adapter, config, host, head, current, after,
-                        "claim_exclusion", None)
-        reread_head, reread = _read(adapter, config, handles)
-        return reread_head, reread, True
 
     if incoming is not None:
         item, expected, admission = incoming
@@ -642,8 +794,14 @@ def run(config: HostedConfig, context_loader: Callable[[], HostContext], host_fa
                 _hash({"host": host.receipt_digest, "validation_repair": c.identity(item)}))
         # Recover a crash after supersession before consuming the reserved repair
         # headroom. This moves only terminal metadata; source/outcomes stay intact.
+        def completion_unresolved(ticket_handle: str) -> bool:
+            entry = next((row for row in state.target.completions
+                          if row.ticket_handle == ticket_handle), None)
+            return entry is None or (entry.receipt_digest is None and entry.failure_digest is None)
+
         for _ in range(MAX_STEPS):
-            terminal = next((value for value in state.tickets if value.state in r.TERMINAL), None)
+            terminal = next((value for value in state.tickets if value.state in r.TERMINAL
+                             and not (value.state == r.State.DELIVERED and completion_unresolved(value.handle))), None)
             if terminal is None:
                 break
             archived = r.archive(state, terminal.handle)
@@ -651,7 +809,9 @@ def run(config: HostedConfig, context_loader: Callable[[], HostContext], host_fa
             head, state = _read(adapter, config, handles)
         assert admission is not None
         handle = r.validation_repair_handle(item) if isinstance(item, r.ValidationRepair) else item.handle
-        repair_owner = (c.identity(item)
+        # The ref claim's ledger owner is the repair's principal, the same from one dispatch to
+        # the next, so a later dispatch reuses or releases what an uncertain one retained.
+        repair_owner = (repair_principal(config, c.identity(item))
                         if isinstance(item, r.ValidationRepair) or item.predecessor is not None else None)
         # A verified archived duplicate remains idempotent even though its PR is closed.
         existing = next((value for value in (*state.tickets, *(entry.ticket for entry in state.archives))
@@ -660,7 +820,23 @@ def run(config: HostedConfig, context_loader: Callable[[], HostContext], host_fa
             head, state = release_repair_claim(head, repair_owner)
         subject = state.lookup_ticket(item.original_handle) if isinstance(item, r.ValidationRepair) else item
         repair_ref = None
-        claimed_here = False
+
+        def release_after_error(error: BaseException) -> None:
+            if repair_owner is None:
+                return
+            try:
+                _, reread = _read(adapter, config, handles)
+                persisted = any(value.handle == handle for value in
+                                (*reread.tickets, *(entry.ticket for entry in reread.archives)))
+                # A definite refusal releases the repair's ref, also when this owner's claim was
+                # already there. An uncertain outcome keeps it until the next dispatch.
+                if persisted or repair_refusal_definite(error):
+                    release_exclusion(config, host, adapter, repair_owner, role="repair", handles=handles,
+                                      principal=repair_owner)
+            except (c.Conflict, c.Invalid, c.Unavailable, c.Ambiguous) as refused:
+                # The release is part of the outcome: a claim left behind is never silent.
+                raise refused from error
+
         if existing is None:
             assert config.enrollment is not None
             if isinstance(item, r.Ticket) and item.operation == "refresh_only":
@@ -681,16 +857,35 @@ def run(config: HostedConfig, context_loader: Callable[[], HostContext], host_fa
                         or adoption.source_digest != c.identity(item.source)):
                     raise c.Conflict("refresh_adoption_changed")
             else:
-                pr = adapter.observe_pr(subject.source.pr_number)
-                if (pr.merged or pr.head != subject.current_head or pr.base_ref != config.enrollment.default_branch
-                        or pr.head_ref in {config.enrollment.default_branch, "main", "master", config.enrollment.control_branch}):
-                    raise c.Unavailable("dispatch_source_changed")
-                if repair_owner is not None:
-                    repair_ref = r.full_ref(pr.head_ref)
+                # The observation's refusals follow the admission's rule for the repair's claim. An
+                # authoritative answer that refuses this dispatch releases the retained claim; a
+                # failed read or an undecodable answer has learned nothing, and keeps it.
+                try:
+                    pr = adapter.observe_pr(subject.source.pr_number)
+                    if (pr.merged or pr.head != subject.current_head
+                            or pr.base_ref != config.enrollment.default_branch
+                            or pr.head_ref in {config.enrollment.default_branch, "main", "master",
+                                               config.enrollment.control_branch}):
+                        raise c.Unavailable("dispatch_source_changed")
+                    if repair_owner is not None:
+                        repair_ref = r.full_ref(pr.head_ref)
+                except (c.Conflict, c.Invalid, c.Unavailable, c.Ambiguous) as error:
+                    release_after_error(error)
+                    raise
             if repair_owner is not None:
                 if repair_ref is None:
                     raise c.Conflict("exclusion_visibility_missing")
-                head, state, claimed_here = claim_repair_ref(head, state, repair_owner, repair_ref)
+                # The same bounded claim path as a publication claim: a moved control tip is reread.
+                # The claim and the reread after it share the admission's handler: a failed reread
+                # is reported, and keeps or releases the claim by the admission's own rule.
+                try:
+                    claim_exclusion(config, host, adapter, repair_owner, config.enrollment.repository,
+                                    (repair_ref,), role="repair", handles=handles, principal=repair_owner)
+                    head, state = _read(adapter, config, handles)
+                except (c.Conflict, c.Invalid, c.Unavailable, c.Ambiguous) as error:
+                    release_after_error(error)
+                    raise
+
         if isinstance(item, r.ValidationRepair):
             try:
                 admitted = r.validation_repair(state, item, expected, admission)
@@ -700,15 +895,8 @@ def run(config: HostedConfig, context_loader: Callable[[], HostContext], host_fa
                     if repair_owner is not None:
                         head, state = release_repair_claim(head, repair_owner)
                     return Report("accepted", handle, head, "historical_validation_repair")
-            except BaseException:
-                if claimed_here and repair_owner is not None:
-                    try:
-                        _, reread = _read(adapter, config, handles)
-                        if any(value.handle == handle for value in
-                               (*reread.tickets, *(entry.ticket for entry in reread.archives))):
-                            release_repair_claim(head, repair_owner)
-                    except BaseException:
-                        pass
+            except (c.Conflict, c.Invalid, c.Unavailable, c.Ambiguous) as error:
+                release_after_error(error)
                 raise
             else:
                 if repair_owner is not None:
@@ -720,24 +908,21 @@ def run(config: HostedConfig, context_loader: Callable[[], HostContext], host_fa
         else:
             try:
                 head, admitted = _repair_admission(adapter, config, host, head, state, item, expected, admission)
-            except BaseException:
-                if claimed_here and repair_owner is not None:
-                    try:
-                        _, reread = _read(adapter, config, handles)
-                        if any(value.handle == handle for value in
-                               (*reread.tickets, *(entry.ticket for entry in reread.archives))):
-                            release_repair_claim(head, repair_owner)
-                    except BaseException:
-                        pass
+            except (c.Conflict, c.Invalid, c.Unavailable, c.Ambiguous) as error:
+                release_after_error(error)
                 raise
             else:
                 if repair_owner is not None:
                     head, state = release_repair_claim(head, repair_owner)
         if existing is not None and existing.state == r.State.DELIVERED:
-            pending_completion = any(entry.ticket_handle == handle and entry.receipt_digest is None
-                                     for entry in state.target.completions)
-            if not pending_completion:
+            completion = next((entry for entry in state.target.completions
+                               if entry.ticket_handle == handle), None)
+            if completion is not None and completion.failure_digest is not None:
+                return Report("failed", handle, head, "native_push_checks_failed")
+            archived_exists = not any(row.handle == handle for row in state.tickets)
+            if archived_exists:
                 return Report("delivered", handle, head)
+            # Pending, unobserved or unarchived completion is revisited through the shared scheduler.
     return advance(config, host, host_port, adapter, handles)
 
 
@@ -825,6 +1010,12 @@ def _observe_ticket_pr(adapter: Adapter, ticket: r.Ticket):
     return adapter.observe_pr(ticket.source.pr_number)
 
 
+def _awaiting_observation(state: r.RuntimeSnapshot, ticket_handle: str) -> bool:
+    """Whether completing this delivery still needs the observer: no row yet, or none holding a result."""
+    entry = next((row for row in state.target.completions if row.ticket_handle == ticket_handle), None)
+    return entry is None or (entry.push_checks_digest is None and entry.failure_digest is None)
+
+
 def advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, adapter: Adapter,
             handles: tuple[str, ...] = ()) -> Report:
     """Same guarded scheduler for qualified hosted or qualified local authority.
@@ -837,6 +1028,13 @@ def advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, ad
 
 def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, adapter: Adapter,
              handles: tuple[str, ...], *, initiative_obligation: str | None = None) -> Report:
+    with r.authority_context(config, host):
+        return _advance_inner(config, host, host_port, adapter, handles,
+                              initiative_obligation=initiative_obligation)
+
+
+def _advance_inner(config: HostedConfig, host: Authority, host_port: QuiescencePort, adapter: Adapter,
+                   handles: tuple[str, ...], *, initiative_obligation: str | None = None) -> Report:
     if not config.enabled:
         return Report("disabled")
     _policy_identity(config)
@@ -857,6 +1055,44 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
         if isinstance(host, OperatorAuthority):
             generation_fence = after.target.generation
         return result
+    def close_turn(head: str, state: r.RuntimeSnapshot, handle: str, outcome: str, reason: str,
+                   *, merge_oid: str | None = None, now: int | None = None) -> tuple[str, r.RuntimeSnapshot]:
+        turn = next((row for row in state.turns if row.handle == handle), None)
+        if turn is None or turn.state not in {"refreshing", "CI running"}:
+            return head, state
+        closed = r.close_tracked_turn_state(state, handle, outcome=outcome, settled=True,
+                                            merge_oid=merge_oid, reason=reason,
+                                            now=int(time.time()) if now is None else now)
+        head = commit(head, state, closed, "turn_close", handle)
+        head, state = _read(adapter, config, handles)
+        return head, state
+
+    def renew_turn_once(head: str, state: r.RuntimeSnapshot, handle: str,
+                        clock: int) -> tuple[str, r.RuntimeSnapshot]:
+        turn = next((row for row in state.turns if row.handle == handle), None)
+        if (turn is None or turn.state not in {"refreshing", "CI running"}
+                or clock >= turn.expires_at
+                or turn.renewals >= r.TRACKED_TURN_MAX_RENEWALS):
+            return head, state
+        renewed = r.renew_tracked_turn_state(state, handle, now=clock)
+        head = commit(head, state, renewed, "turn_renew", handle)
+        head, state = _read(adapter, config, handles)
+        return head, state
+
+    def announce_turn_ci(head: str, state: r.RuntimeSnapshot, handle: str, run_id: int,
+                         head_oid: str, clock: int) -> tuple[str, r.RuntimeSnapshot]:
+        turn = next((row for row in state.turns if row.handle == handle), None)
+        if (turn is None or turn.state != "refreshing" or clock >= turn.expires_at
+                or turn.head != head_oid):
+            return head, state
+        try:
+            announced = r.announce_tracked_ci_state(state, handle, head=head_oid, run_id=run_id, now=clock)
+        except (c.Conflict, c.Invalid):
+            return head, state
+        head = commit(head, state, announced, "turn_ci", handle)
+        head, state = _read(adapter, config, handles)
+        return head, state
+
     def terminal_failure(head: str, state: r.RuntimeSnapshot, ticket: r.Ticket, failure_digest: str,
                          detail: str, *, rejection: r.NoEffect | None = None) -> Report:
         if rejection is not None:
@@ -866,6 +1102,8 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
             after = r.fail_maintenance(state, ticket.handle, failure_digest)
             head = commit(head, state, after, "maintenance_failure", ticket.handle)
         head, current = _read(adapter, config, handles)
+        head, current = close_turn(head, current, ticket.handle, "hold released",
+                                   "rejected" if rejection is not None else "failed")
         archived = r.archive(current, ticket.handle)
         head = commit(head, current, archived, "archive", ticket.handle)
         return Report("failed", ticket.handle, head, detail)
@@ -879,46 +1117,152 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
         else:
             after = r.record_failure(state, ticket.handle, ticket.generation, failure_digest)
         updated = commit(head, state, after, "source_block", ticket.handle)
-        return Report("repair_pending", ticket.handle, updated, detail)
+        head, current = _read(adapter, config, handles)
+        if ticket.state != r.State.QUEUED:
+            head, current = close_turn(head, current, ticket.handle, "hold released", "blocked")
+        return Report("repair_pending", ticket.handle, head, detail)
 
     def complete_delivery(head: str, state: r.RuntimeSnapshot, ticket: r.Ticket,
-                          delivery: r.Delivery) -> tuple[str, r.RuntimeSnapshot]:
+                          delivery: r.Delivery) -> tuple[str, r.RuntimeSnapshot, str, str | None]:
         entry = next((row for row in state.target.completions
                       if row.ticket_handle == ticket.handle), None)
+        if entry is not None and entry.failure_digest is not None:
+            return head, state, "failed", "native_push_checks_failed"
         observer = getattr(adapter, "observe_push_checks", None)
+        writer = getattr(adapter, "record_completion", None)
+        if not callable(observer) or not callable(writer):
+            raise c.Unavailable("native_push_checks_adapter_missing")
         if entry is None or entry.push_checks_digest is None:
-            if observer is None:
-                return head, state
-            checks = observer(ticket, delivery)
+            try:
+                checks = observer(ticket, delivery)
+            except g.PushChecksPending:
+                return head, state, "pending", "native_push_checks_pending"
+            except g.FailedChecks as failure:
+                try:
+                    after = r.record_push_check_failure(state, ticket.handle, c.identity(delivery),
+                                                        failure.failure_digest)
+                except c.Conflict as error:
+                    if str(error) == "completion_capacity":
+                        return head, state, "held", "completion_capacity"
+                    raise
+                if after != state:
+                    head = commit(head, state, after, "completion_failure", ticket.handle)
+                    head, state = _read(adapter, config, handles)
+                return head, state, "failed", "native_push_checks_failed"
+            except (c.Unavailable, c.Invalid, c.Conflict) as error:
+                # Only a transient read raises PushChecksPending. Anything else, such as an
+                # enrolled plan with no push producer or a provider answer that cannot be read,
+                # can never be observed by waiting: the ticket is held with that reason instead.
+                return head, state, "held", str(error)
             c._digest(checks)
-            after = r.record_push_checks(state, ticket.handle, c.identity(delivery), checks)
-            head = commit(head, state, after, "push_checks", ticket.handle)
-            head, state = _read(adapter, config, handles)
+            try:
+                after = r.record_push_checks(state, ticket.handle, c.identity(delivery), checks)
+            except c.Conflict as error:
+                if str(error) == "completion_capacity":
+                    return head, state, "held", "completion_capacity"
+                raise
+            if after != state:
+                head = commit(head, state, after, "push_checks", ticket.handle)
+                head, state = _read(adapter, config, handles)
             entry = next((row for row in state.target.completions
                           if row.ticket_handle == ticket.handle), None)
             assert entry is not None
-        writer = getattr(adapter, "record_completion", None)
-        if writer is None or entry.receipt_digest is not None:
-            return head, state
+        if entry.failure_digest is not None:
+            return head, state, "failed", "native_push_checks_failed"
+        if entry.receipt_digest is not None:
+            return head, state, "delivered", None
         assert entry.push_checks_digest is not None
         receipt = writer(ticket, delivery, entry.push_checks_digest)
         c._digest(receipt)
-        after = r.record_completion(state, ticket.handle, c.identity(delivery),
-                                    entry.push_checks_digest, receipt)
+        try:
+            after = r.record_completion(state, ticket.handle, c.identity(delivery),
+                                        entry.push_checks_digest, receipt)
+        except c.Conflict as error:
+            if str(error) == "completion_capacity":
+                return head, state, "held", "completion_capacity"
+            raise
         if after != state:
             head = commit(head, state, after, "completion", ticket.handle)
-        return head, after
+            head, state = _read(adapter, config, handles)
+        return head, state, "delivered", None
+    deferred: dict[str, tuple[str, str]] = {}
+    failed_report: str | None = None
+    merged_now: str | None = None
+    # Push-check observations made in this tick, bounded by MAX_STEPS across the whole scan.
+    observations = 0
+
+    def deferred_report(head: str, handle: str) -> Report:
+        outcome, detail = deferred[handle]
+        return Report("waiting" if outcome == "held" else "delivered", handle, head, detail)
+
+    def finish(head: str, state: r.RuntimeSnapshot, ticket: r.Ticket
+               ) -> tuple[str, r.RuntimeSnapshot, Report | None]:
+        """Drive one DELIVERED ticket's completion; None leaves it waiting for a later tick."""
+        nonlocal failed_report
+        delivery = ticket.delivery
+        assert delivery is not None
+        head, state = close_turn(head, state, ticket.handle, "landed", "landed", merge_oid=delivery.merge_oid)
+        head, state, outcome, detail = complete_delivery(head, state, state.lookup_ticket(ticket.handle), delivery)
+        if outcome in {"pending", "held"}:
+            assert detail is not None
+            deferred[ticket.handle] = (outcome, detail)
+            return head, state, None
+        if any(row.handle == ticket.handle for row in state.tickets):
+            after = r.archive(state, ticket.handle)
+            head = commit(head, state, after, "archive", ticket.handle)
+            if outcome == "failed":
+                # A failure is news once, when its ticket is archived; later ticks stay idle.
+                failed_report = ticket.handle
+        return head, state, Report("failed" if outcome == "failed" else "delivered", ticket.handle, head, detail)
+
     # Each iteration rereads the pinned native view and effective policy. Provider
     # concurrency is merely an optimization; native expected-head CAS owns state.
     for _ in range(MAX_STEPS):
-        head, state = _read(adapter, config, handles)
-        pending = next((row for row in state.target.completions if row.receipt_digest is None), None)
-        if pending is not None:
-            archived = state.lookup_ticket(pending.ticket_handle)
-            if archived.delivery is None:
-                raise c.Conflict("completion_binding")
-            head, _ = complete_delivery(head, state, archived, archived.delivery)
-            return Report("delivered", pending.ticket_handle, head)
+        head, state, held = _read_state(adapter, config, handles)
+        subject_handle = host.expected_handle if isinstance(host, OperatorAuthority) else None
+        for entry in state.target.completions:
+            if entry.failure_digest is None:
+                continue
+            if subject_handle is not None and entry.ticket_handle != subject_handle:
+                continue
+            if any(row.handle == entry.ticket_handle for row in state.tickets):
+                archived_state = r.archive(state, entry.ticket_handle)
+                head = commit(head, state, archived_state, "archive", entry.ticket_handle)
+                state = archived_state
+                head, state, held = _read_state(adapter, config, handles)
+                failed_report = entry.ticket_handle
+        # Every DELIVERED ticket still in the ledger is completed here, before any queue work, so a
+        # ticket waiting for its completion never spends an iteration of the scan. At most MAX_STEPS
+        # are observed per tick, the most recently delivered first by recorded sequence; an older
+        # one is reported as pending until newer deliveries have completed. One merged during this
+        # scan is reported now, as before, and ends the tick.
+        for ticket in sorted((ticket for ticket in state.tickets
+                              if ticket.state is r.State.DELIVERED and ticket.handle not in deferred
+                              and (subject_handle is None or ticket.handle == subject_handle)),
+                             key=lambda ticket: (-(ticket.sequence or 0), ticket.handle)):
+            if ticket.handle in held:
+                deferred[ticket.handle] = ("held", "tracked_turn_unavailable")
+                continue
+            if _awaiting_observation(state, ticket.handle):
+                if observations == MAX_STEPS:
+                    # Outside this tick's window: reported as pending, observed on a later tick.
+                    deferred[ticket.handle] = ("pending", "native_push_checks_pending")
+                    if isinstance(host, OperatorAuthority) or ticket.handle == merged_now:
+                        return deferred_report(head, ticket.handle)
+                    continue
+                observations += 1
+            head, state, report = finish(head, state, state.lookup_ticket(ticket.handle))
+            if report is not None:
+                return report
+            if isinstance(host, OperatorAuthority) or ticket.handle == merged_now:
+                return deferred_report(head, ticket.handle)
+        if subject_handle is not None and subject_handle in held:
+            subject_current = state.lookup_ticket(subject_handle)
+            if subject_current.state not in r.TERMINAL:
+                return Report("waiting", subject_handle, head, "tracked_turn_unavailable")
+        if not isinstance(host, OperatorAuthority) and state.target.active is not None \
+                and state.target.active in held:
+            return Report("waiting", state.target.active, head, "tracked_turn_unavailable")
         if isinstance(host, OperatorAuthority):
             if initiative_obligation is None and (state.target.generation != generation_fence
                     or first_view and state.target.active != host.expected_handle):
@@ -927,11 +1271,16 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
             queued_here = False
             if initiative_obligation is not None:
                 obligation = state.obligation(initiative_obligation)
+                completing = subject.state in r.TERMINAL
                 if (subject.obligation_handle != initiative_obligation or obligation.current_ticket != subject.handle
-                        or obligation.repair_count or obligation.repair_owner is not None
-                        or subject.delivery_mode != "ordinary" or subject.predecessor is not None
+                        or (not completing and obligation.repair_count)
+                        or (not completing and obligation.repair_owner is not None)
+                        or subject.delivery_mode != "ordinary"
+                        or (not completing and subject.predecessor is not None)
                         or subject.requester_digest != r.requester_digest(state.target.repository, host.invocation.requester_id)):
                     raise c.Conflict("initiative_advance_subject_changed")
+                if subject.handle in held and subject.state not in r.TERMINAL:
+                    return Report("waiting", subject.handle, head, "tracked_turn_unavailable")
                 queued_here = first_view and subject.state == r.State.QUEUED
                 if queued_here:
                     assert generation_fence is not None
@@ -943,18 +1292,24 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
             if state.target.active != host.expected_handle and subject.state not in r.TERMINAL and not queued_here:
                 raise c.Conflict("operator_subject_changed")
             terminal = subject if subject.state in r.TERMINAL else None
+            if terminal is not None and terminal.handle in deferred:
+                return deferred_report(head, terminal.handle)
         else:
-            terminal = next((ticket for ticket in state.tickets if ticket.state in r.TERMINAL), None)
+            terminal = next((ticket for ticket in state.tickets if ticket.state in r.TERMINAL
+                             and ticket.handle not in deferred), None)
         first_view = False
-        if terminal is not None:
-            archived_state = state
+        # A DELIVERED ticket is completed where it is observed, above; it is never closed or
+        # archived as another terminal outcome would be.
+        if terminal is not None and terminal.state is not r.State.DELIVERED:
+            if terminal.handle in held:
+                if isinstance(host, OperatorAuthority):
+                    return Report("waiting", terminal.handle, head, "tracked_turn_unavailable")
+                deferred[terminal.handle] = ("held", "tracked_turn_unavailable")
+                continue
+            head, state = close_turn(head, state, terminal.handle, "hold released", terminal.state.value)
             if any(row.handle == terminal.handle for row in state.tickets):
                 archived_state = r.archive(state, terminal.handle)
                 head = commit(head, state, archived_state, "archive", terminal.handle)
-            if terminal.state == r.State.DELIVERED:
-                if terminal.delivery is not None:
-                    head, _ = complete_delivery(head, archived_state, terminal, terminal.delivery)
-                return Report("delivered", terminal.handle, head)
             if terminal.state == r.State.FRESH:
                 return Report("fresh", terminal.handle, head)
             if terminal.state == r.State.FAILED:
@@ -966,6 +1321,10 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
             if isinstance(host, OperatorAuthority) and initiative_obligation is None:
                 raise c.Conflict("operator_subject_not_active")
             if not state.target.queue:
+                if failed_report is not None:
+                    return Report("failed", failed_report, head, "native_push_checks_failed")
+                if deferred:
+                    return deferred_report(head, sorted(deferred)[0])
                 return Report("idle", control_head=head)
             ticket = state.ticket(state.target.queue[0])
             _require_refresh_authority(config, host, ticket)
@@ -1001,6 +1360,12 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
             except (c.Ambiguous, c.Unavailable):
                 return Report("uncertain", ticket.handle, head, "native_effect_unresolved")
             commit(head, state, after, "reconcile", ticket.handle)
+            head, state = _read(adapter, config, handles)
+            if isinstance(proof, r.Delivery):
+                head, state = close_turn(head, state, ticket.handle, "landed", "landed",
+                                         merge_oid=proof.merge_oid)
+            elif isinstance(proof, (r.RefreshResult, r.NoEffect)):
+                head, state = close_turn(head, state, ticket.handle, "hold released", "settled")
             continue
         try:
             pr = _observe_ticket_pr(adapter, ticket)
@@ -1020,6 +1385,8 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
                 return terminal_failure(head, state, ticket, failure, "native_source_changed_without_projection")
             after = r.record_failure(state, ticket.handle, ticket.generation, failure)
             head = commit(head, state, after, "source_changed", ticket.handle)
+            head, state = _read(adapter, config, handles)
+            head, state = close_turn(head, state, ticket.handle, "hold released", "source_changed")
             return Report("repair_pending", ticket.handle, head, "native_source_changed_without_projection")
         if pr.merged:
             failure = _hash({"kind": "native_delivery_requires_reconciliation", "ticket": c.identity(ticket), "native": asdict(pr)})
@@ -1043,6 +1410,8 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
                                      "native_head": pr.head, "native_base": pr.base})
                     after = r.record_failure(state, ticket.handle, ticket.generation, failure)
                     head = commit(head, state, after, "permission_block", ticket.handle)
+                    head, state = _read(adapter, config, handles)
+                    head, state = close_turn(head, state, ticket.handle, "hold released", "permission_block")
                     return Report("repair_pending", ticket.handle, head, "task_refresh_not_authorized")
                 kind = "refresh"
             elif ticket.projection is None or ticket.projection.base != pr.base:
@@ -1084,8 +1453,22 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
                     return terminal_failure(head, state, ticket, failure.failure_digest, "native_checks_failed")
                 after = r.record_failure(state, ticket.handle, ticket.generation, failure.failure_digest)
                 head = commit(head, state, after, "failure", ticket.handle)
+                head, state = _read(adapter, config, handles)
+                head, state = close_turn(head, state, ticket.handle, "hold released", "failed")
                 return Report("repair_pending", ticket.handle, head)
-            except c.Unavailable:
+            except c.Unavailable as waiting:
+                clock = int(time.time())
+                turn = next((row for row in state.turns if row.handle == ticket.handle), None)
+                if (turn is not None and turn.state in {"refreshing", "CI running"}
+                        and clock >= turn.expires_at):
+                    head, state = close_turn(head, state, ticket.handle, "hold released",
+                                             "expired", now=clock)
+                else:
+                    run_id = getattr(waiting, "run_id", None)
+                    if type(run_id) is int and run_id > 0:
+                        head, state = announce_turn_ci(head, state, ticket.handle, run_id,
+                                                       ticket.current_head, clock)
+                    head, state = renew_turn_once(head, state, ticket.handle, clock)
                 return Report("waiting", ticket.handle, head, "native_checks_not_qualified")
             if ticket.operation == "refresh_only":
                 try:
@@ -1093,6 +1476,14 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
                 except g.SourceChanged as changed:
                     return block(head, state, ticket, changed.failure_digest, "native_source_not_admissible")
                 except c.Unavailable:
+                    clock = int(time.time())
+                    turn = next((row for row in state.turns if row.handle == ticket.handle), None)
+                    if (turn is not None and turn.state in {"refreshing", "CI running"}
+                            and clock >= turn.expires_at):
+                        head, state = close_turn(head, state, ticket.handle, "hold released",
+                                                 "expired", now=clock)
+                    else:
+                        head, state = renew_turn_once(head, state, ticket.handle, clock)
                     return Report("waiting", ticket.handle, head, "native_maintenance_read_unavailable")
                 if latest.merged:
                     failure = _hash({"kind": "native_delivery_requires_reconciliation",
@@ -1137,6 +1528,8 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
                                           "operation": "refresh_only"}))
                 after = r.record_freshness(state, ticket.handle, ticket.generation, proof, qualification)
                 commit(head, state, after, "freshness", ticket.handle)
+                head, state = _read(adapter, config, handles)
+                head, state = close_turn(head, state, ticket.handle, "hold released", "fresh")
                 continue
             kind = "merge"
         else:
@@ -1154,11 +1547,56 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
                 failure = _hash({"kind": "refresh_adoption_changed",
                                  "ticket": c.identity(ticket), "reviewed_state": observed_state})
                 return terminal_failure(head, state, ticket, failure, "refresh_adoption_changed")
+        assert ticket.base is not None and ticket.generation > 0
+        clock = int(time.time())
+        turn_owner = turn_principal(config, ticket.handle)
+        existing = next((row for row in state.turns if row.handle == ticket.handle), None)
+        if existing is not None and existing.state in {"refreshing", "CI running"}:
+            if clock >= existing.expires_at:
+                head, state = close_turn(head, state, ticket.handle, "hold released", "expired", now=clock)
+                ticket = state.ticket(ticket.handle)
+                existing = next((row for row in state.turns if row.handle == ticket.handle), None)
+            elif (existing.generation != ticket.generation or existing.refs != turn_refs
+                  or existing.head != ticket.current_head or existing.base != ticket.base):
+                head, state = close_turn(head, state, ticket.handle, "hold released", "superseded", now=clock)
+                ticket = state.ticket(ticket.handle)
+                existing = next((row for row in state.turns if row.handle == ticket.handle), None)
+            elif existing.owner != turn_owner:
+                # The hold must be this coordinator authority's own confirmation (D9).
+                head, state = close_turn(head, state, ticket.handle, "hold released", "owner_changed", now=clock)
+                ticket = state.ticket(ticket.handle)
+                existing = next((row for row in state.turns if row.handle == ticket.handle), None)
+        assert ticket.base is not None
+        turn_candidate = r.confirm_tracked_turn(state, ticket.handle, pr.head_ref, pr.base_ref,
+                                                ticket.current_head, ticket.base, turn_owner, now=clock)
         operation_id = _operation(host, state, kind, ticket.handle)
         retained = _hash({"source_head": ticket.source.head, "current_head": ticket.current_head}) if kind == "refresh" else None
-        after = r.reserve_native(state, ticket.handle, ticket.generation, kind, operation_id, host.invocation,
-                                 qualification=qualification, retention_digest=retained,
-                                 exclusion_refs=turn_refs)
+        try:
+            preview = r.reserve_native(turn_candidate, ticket.handle, ticket.generation, kind, operation_id,
+                                       host.invocation, qualification=qualification, retention_digest=retained,
+                                       exclusion_refs=turn_refs, now=clock, turn_owner=turn_owner)
+        except (c.Conflict, c.Invalid):
+            if (turn_candidate == state and existing is not None
+                    and existing.state in {"refreshing", "CI running"}):
+                head, state = close_turn(head, state, ticket.handle, "hold released",
+                                         "reservation_refused", now=clock)
+            raise
+        if turn_candidate != state:
+            head = commit(head, state, turn_candidate, "turn_confirm", ticket.handle)
+            head, state = _read(adapter, config, handles)
+            ticket = state.ticket(ticket.handle)
+            operation_id = _operation(host, state, kind, ticket.handle)
+            retained = _hash({"source_head": ticket.source.head, "current_head": ticket.current_head}) if kind == "refresh" else None
+            try:
+                after = r.reserve_native(state, ticket.handle, ticket.generation, kind, operation_id,
+                                         host.invocation, qualification=qualification, retention_digest=retained,
+                                         exclusion_refs=turn_refs, now=clock, turn_owner=turn_owner)
+            except (c.Conflict, c.Invalid):
+                head, state = close_turn(head, state, ticket.handle, "hold released",
+                                         "reservation_refused", now=clock)
+                raise
+        else:
+            after = preview
         commit(head, state, after, "reserve", ticket.handle)
         # Reobserve the persisted reservation and invocation before the native call.
         head, fenced = _read(adapter, config, handles)
@@ -1193,18 +1631,32 @@ def _advance(config: HostedConfig, host: Authority, host_port: QuiescencePort, a
                 result = r.reprepare_no_effect(fenced, current.handle, current.generation, no_effect,
                                               fresh.base, config.check_plan.digest)
                 commit(head, fenced, result, "native_rejection_reprepare", ticket.handle)
+                head, state = _read(adapter, config, handles)
+                head, state = close_turn(head, state, ticket.handle, "hold released", "no_effect")
                 continue
             if current.operation == "refresh_only":
                 return terminal_failure(head, fenced, current, no_effect.receipt_digest,
-                                        "native_mutation_rejected", rejection=no_effect)
+                                        rejection.reason, rejection=no_effect)
             result = r.record_rejection(fenced, current.handle, current.generation, no_effect)
             head = commit(head, fenced, result, "native_rejection", ticket.handle)
-            return Report("repair_pending", ticket.handle, head, "native_mutation_rejected")
+            head, state = _read(adapter, config, handles)
+            head, state = close_turn(head, state, ticket.handle, "hold released", "rejected")
+            # The definite refusal keeps its own reason, such as the HTTP status the provider returned.
+            return Report("repair_pending", ticket.handle, head, rejection.reason)
         except (c.Ambiguous, c.Unavailable, c.Invalid, c.Conflict):
             result = r.mark_uncertain(fenced, current.handle, current.generation, expected.operation_id)
             head = commit(head, fenced, result, "uncertain", ticket.handle)
             return Report("uncertain", ticket.handle, head, "native_effect_requires_reconciliation")
         commit(head, fenced, result, "native_outcome", ticket.handle)
+        merged_now = ticket.handle if isinstance(proof, r.Delivery) else None
+        head, state = _read(adapter, config, handles)
+        if isinstance(proof, r.Delivery):
+            head, state = close_turn(head, state, ticket.handle, "landed", "landed",
+                                     merge_oid=proof.merge_oid)
+        elif isinstance(proof, r.RefreshResult):
+            head, state = close_turn(head, state, ticket.handle, "hold released", "refreshed")
+        elif isinstance(proof, r.NoEffect):
+            head, state = close_turn(head, state, ticket.handle, "hold released", "no_effect")
     return Report("waiting", control_head=head, detail="bounded_advance_yield")
 
 

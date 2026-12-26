@@ -759,9 +759,9 @@ def accept_verified_outcome(store: Custody, verified: VerifiedOutcome, objects: 
                 or candidate.tested_parents != (candidate.base, candidate.head)):
             raise ValueError("integration_native_outcome_proof_changed")
         delivery_mapping = prove_merge_delivery(
-            objects, candidate.base, candidate.head, candidate.tested_oid,
-            verified.merge_oid, candidate.tree,
-            tuple(pair.landed for pair in ticket.projection.mapping))
+            objects, candidate.base, candidate.head, verified.merge_oid, candidate.tree,
+            tuple(pair.landed for pair in ticket.projection.mapping),
+            tested_oid=candidate.tested_oid, tested_parents=candidate.tested_parents)
     elif len(merge_parents) == 1:
         proof = prove_series(objects, ticket.projection.base, tuple(pair.landed for pair in ticket.projection.mapping),
                              verified.merge_oid, verified.landed_base)

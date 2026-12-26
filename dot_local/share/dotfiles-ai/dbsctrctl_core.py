@@ -35,7 +35,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from graphlib import CycleError, TopologicalSorter
 from types import ModuleType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable, cast
 
 if TYPE_CHECKING:
     from integration_coordinator import runtime as IntegrationRuntime
@@ -6072,10 +6072,10 @@ def stack_delivery_plan(provider, stacked_on):
     if provider == "github":
         return {
             "provider": "github",
-            "merge_method": "REBASE",
+            "merge_method": "MERGE",
             "pr_base_branch": stacked_on["parent_branch"],
             "auto_retarget": True,
-            "proof": "rebased_commits",
+            "proof": "exact_tree",
         }
     if provider == "forgejo":
         parent_pr = stacked_on.get("parent_pull_number")
@@ -6083,12 +6083,12 @@ def stack_delivery_plan(provider, stacked_on):
             "provider": "forgejo",
             "queue_engine": "gitea-mq",
             "batch_max": 1,
-            "merge_method": "REBASE",
+            "merge_method": "MERGE",
             "pr_base_branch": stacked_on["protected_base_branch"],
             "dependency_pr": parent_pr,
             "depends_on_trailer": f"Depends-on: #{parent_pr}" if parent_pr else None,
             "delete_branch_after_merge": False,
-            "proof": "rebased_commits",
+            "proof": "exact_tree",
         }
     fail(f"unsupported stack forge provider: {provider}")
 
@@ -26814,6 +26814,57 @@ def ci_repair_plan(root, args, *, request=None):
     return repository, fingerprint, plan
 
 
+def integration_outbox_pull_request(root, cycle_id):
+    """The pull request one cycle's frozen publication names, or None when that cannot be read."""
+    try:
+        path = cycle_dir(root) / "cycles" / (cycle_id + ".json")
+        record = read_cycle_record(root, path, historical=True)
+        number = record["delivery"]["pull_request"]["number"]
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+        return None
+    return number if type(number) is int else None
+
+
+def integration_enrolled_repair_obligations(root, repository, pull_request):
+    """Return coordinator obligations bound to the enrolled PR, never local authority."""
+    selected = integration_policy_snapshot(root)
+    if selected is None:
+        return []
+    nested = cast(dict[str, object], selected["coordinator"])
+    if nested.get("remote_repository") != repository:
+        return []
+    owner = integration_lifecycle_owner()
+    from integration_coordinator import runtime
+    store = owner.Custody(common_git_dir(root).resolve())
+    directory = store.directory / "links" / "outbox"
+    if not os.path.isdir(directory) or directory.is_symlink():
+        return []
+    found = []
+    for name in sorted(os.listdir(directory)):
+        if not name.endswith(".json"):
+            continue
+        key = name[:-5]
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", key) is None:
+            fail("integration_private_link_invalid")
+        try:
+            packet = store.linked("outbox", key)
+            request = owner.object_value(packet["request"])
+            ticket = runtime.decode("ticket", owner.canonical(request["ticket"]))
+            obligation = runtime.decode("obligation", owner.canonical(request["obligation"]))
+        except (OSError, ValueError, KeyError, TypeError):
+            # Only the repair of this packet's own pull request is refused. Another PR's
+            # unreadable packet is that cycle's problem, unless nothing can prove it is
+            # another PR's; then this repair cannot show no obligation applies to it.
+            named = integration_outbox_pull_request(root, key)
+            if named is None or named == pull_request:
+                fail("integration_enrolled_obligation_unavailable")
+            continue
+        if (isinstance(ticket, runtime.Ticket) and isinstance(obligation, runtime.Obligation)
+                and ticket.source.repository == repository and ticket.source.pr_number == pull_request):
+            found.append(obligation)
+    return found
+
+
 def command_ci_repair(args):
     root = root_dir()
     if args.preflight and (args.approval or args.expected_repair_digest):
@@ -26828,6 +26879,10 @@ def command_ci_repair(args):
             repository, fingerprint, plan = ci_repair_plan(root, args)
             path, anchor, identity, ledger = ci_repair_ledger(root, repository)
             attempts = ledger["entries"].get(fingerprint, [])
+            for obligation in integration_enrolled_repair_obligations(root, repository, args.pull_request):
+                if (obligation.repair_ceiling == 0 or obligation.repair_count >= obligation.repair_ceiling
+                        or len(attempts) >= obligation.repair_ceiling):
+                    fail("ci_repair_repair_ceiling_exhausted")
             if len(attempts) >= 3:
                 fail("ci_repair_attempts_exhausted")
             if not attempts and len(ledger["entries"]) >= 2048:
@@ -27149,8 +27204,8 @@ def publication_custody(root):
     return store
 
 
-def _shared_exclusion_call(root, port, action, owner, repository, refs):
-    """Invoke the remote control-branch exclusion ledger port, failing closed."""
+def _shared_exclusion_call(port, action, owner, repository, refs):
+    """Invoke the enrolled remote control-branch exclusion ledger port, failing closed."""
     if not isinstance(owner, str) or not re.fullmatch(r"[0-9a-f]{64}", owner):
         fail("shared exclusion owner is invalid")
     if not isinstance(repository, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
@@ -27161,25 +27216,36 @@ def _shared_exclusion_call(root, port, action, owner, repository, refs):
     if tuple(selected) != tuple(sorted(set(selected))):
         fail("shared exclusion refs are invalid")
     if port is None:
-        # Legacy local publication/freeze callers without an enrolled remote ledger
-        # port retain their existing local-only custody; an injected port must
-        # succeed or fail closed.
-        return False
+        fail("shared exclusion ledger unavailable")
     method = getattr(port, action, None)
     if not callable(method):
         fail("shared exclusion ledger unavailable")
-    method(owner=owner, repository=repository, refs=selected)
+    cast(Callable[..., object], method)(owner=owner, repository=repository, refs=selected)
     return True
 
 
 def _batch_shared_identity(checkpoint):
     refs = tuple(sorted({*(member["ref"] for member in checkpoint["members"]), checkpoint["landing_ref"]}))
-    return continuation_digest(checkpoint), checkpoint["repository"], refs
-
+    subject = continuation_digest(checkpoint)
+    from integration_coordinator import runtime
+    enrollment = continuation_digest({"kind": "freeze_enrollment", "repository": checkpoint["repository"],
+                                      "common_dir": checkpoint["common_dir"]})
+    authority = continuation_digest({"kind": "freeze_authority", "batch_id": checkpoint["batch_id"],
+                                     "generation": checkpoint["generation"],
+                                     "plan_digest": checkpoint["plan_digest"],
+                                     "preview_digest": checkpoint["preview_digest"]})
+    owner = runtime.exclusion_owner("freeze", subject, enrollment, checkpoint["policy_digest"], authority)
+    return owner, checkpoint["repository"], refs
 
 def _batch_shared_call(root, port, action, checkpoint):
+    if port is None:
+        return False
     owner, repository, refs = _batch_shared_identity(checkpoint)
-    return _shared_exclusion_call(root, port, action, owner, repository, refs)
+    return _shared_exclusion_call(port, action, owner, repository, refs)
+
+def publication_subject(root, record, mode):
+    """The exact immutable publication identity shared with the ledger guard."""
+    return FeaturePublication(root, record, mode).identity
 
 
 class FeaturePublication:
@@ -27204,11 +27270,14 @@ class FeaturePublication:
 
     def _shared(self, action):
         if self.shared_exclusion is None:
+            # Ordinary local final-push of an unenrolled cycle is explicitly exempt
+            # from shared exclusion by operator decision: it remains local-only
+            # custody and is a known threat-model gap, never a protected route.
             return False
         delivery = self.record["delivery"]
         repository = delivery["github"]["repository"]
         refs = (f"refs/heads/{delivery['branch']}",)
-        return _shared_exclusion_call(self.root, self.shared_exclusion, action, self.identity,
+        return _shared_exclusion_call(self.shared_exclusion, action, self.identity,
                                       repository, refs)
 
     def retained(self, operation):
@@ -27272,33 +27341,105 @@ class FeaturePublication:
     def claim(self, operation):
         if self.observe_only or self.retained(operation):
             fail(f"publication {operation} unresolved; inspect the retained claim")
-        with initiative_publication_fence(self.root, self.record, self.mode) as before_issue:
+        with initiative_publication_fence(self.root, self.record, self.mode) as fence_check:
             if (git(self.root, "rev-parse", "HEAD").stdout.strip() != self.head
                     or branch(self.root) != self.record["delivery"]["branch"]
                     or not self.retained("prepared") or self.retained(operation)):
                 fail("publication source or claim changed before issue")
-            shared = self._shared("claim")
+            shared = False
+            effect_ready = False
+
+            def release_before_effect(error: BaseException) -> None:
+                nonlocal shared
+                if shared and not effect_ready and self._definite(error):
+                    # A definite pre-effect refusal releases only this matching owner's claim.
+                    shared = False
+                    self._release_after(error)
+
             try:
-                if "tree_proof" in self.record:
-                    def checked_issue():
+                shared = self._shared("claim")
+                try:
+                    if "tree_proof" not in self.record:
                         self.check_proof(operation)
-                        if before_issue is not None:
-                            before_issue()
+                        if fence_check is not None:
+                            fence_check()
                         self.record_step(operation)
-                        if before_issue is not None:
-                            before_issue()
-                    yield checked_issue
-                else:
-                    self.check_proof(operation)
-                    self.record_step(operation)
-                    # The effect owner checks after its last Git or provider read, still under this lock.
-                    yield before_issue
-            except BaseException:
-                # An uncertain publication retains its shared claim until reconciled.
+                except BaseException as error:
+                    release_before_effect(error)
+                    raise
+
+                def before_issue():
+                    nonlocal effect_ready
+                    if "tree_proof" in self.record:
+                        self.check_proof(operation)
+                        if fence_check is not None:
+                            fence_check()
+                        self.record_step(operation)
+                        if fence_check is not None:
+                            fence_check()
+                    elif fence_check is not None:
+                        fence_check()
+                    # Every effect calls this hook immediately before its native mutation;
+                    # any exception after it keeps the shared claim for reconciliation.
+                    effect_ready = True
+
+                yield before_issue
+            except BaseException as error:
+                release_before_effect(error)
                 raise
             else:
                 if shared:
                     self._shared("release")
+
+    @staticmethod
+    def _definite(error: BaseException) -> bool:
+        from integration_coordinator import core as coordinator_core
+        return not isinstance(error, (coordinator_core.Ambiguous, coordinator_core.Unavailable))
+
+    def _release_after(self, error: BaseException) -> None:
+        """Release after a definite refusal; a failed release is surfaced, never swallowed."""
+        try:
+            self._shared("release")
+        except (RuntimeError, ValueError, OSError) as release_error:
+            # The refusal stands. The claim this owner still holds is reported with it, so
+            # the stranded claim is not first discovered by a later owner's overlap refusal.
+            raise RuntimeError("shared exclusion release refused: " + str(release_error)) from error
+
+    @contextlib.contextmanager
+    def hold(self):
+        """Hold this publication's shared claim across one effect issued outside final-push custody.
+
+        The managed admission and the gateway submit re-observe their ready transition on
+        every retry, so they keep no local step. The same owner's identical claim is
+        idempotent; a definite refusal before the effect releases it, and an issued effect
+        keeps it until reconciled.
+        """
+        shared = False
+        effect_ready = False
+
+        def before_issue():
+            nonlocal effect_ready
+            effect_ready = True
+
+        try:
+            shared = self._shared("claim")
+            yield before_issue
+        except BaseException as error:
+            if shared and not effect_ready and self._definite(error):
+                self._release_after(error)
+            raise
+        if shared:
+            self._shared("release")
+
+    def settle(self, operation):
+        """Release the shared claim of a retained step whose effect is observed complete.
+
+        The release after a successful effect can itself fail. The next run observes the
+        completed effect and releases here, so a finished publication never leaves its
+        feature ref held in the shared ledger.
+        """
+        if self.retained(operation):
+            self._shared("release")
 
 
 def deliver_draft_pr(root, record, env=None, publication=None):
@@ -27385,11 +27526,15 @@ def deliver_draft_pr(root, record, env=None, publication=None):
         fail("GitHub pull request is not the expected open draft")
     if publication:
         publication.bind_pull(pull_request["url"])
+        # The verified open pull request is this publication's completed creation.
+        publication.settle("create")
     if ready and pull_request.get("isDraft") is True and not (publication and publication.managed):
         with publication.claim("ready") if publication else contextlib.nullcontext() as before_issue:
             final = integration_ready_pull(root, record, env, pull_request["number"],
                                            git(root, "rev-parse", "HEAD").stdout.strip(), before_issue=before_issue)
         pull_request = {**pull_request, "isDraft": final["draft"]}
+    elif ready and publication:
+        publication.settle("ready")
     if pull_request.get("isDraft") is not (not ready):
         fail("GitHub pull request is not the expected open draft")
     return {
@@ -28488,7 +28633,6 @@ def batch_claim_unwind(root, value, *, shared_exclusion=None):
         batch_claim_release_all(root, checkpoint, exposed=False)
         _batch_shared_call(root, shared_exclusion, "release", checkpoint)
 
-
 def batch_claim_integrated(root):
     """Branches listed by any batch record. An unreadable record hides integrated work."""
     integrated = set()
@@ -28668,13 +28812,11 @@ def batch_claim_freeze_in_view(root, identifier, members, policy, plan, *, share
                 "claim_digest": value["claim_digest"], "initial_tip": tip, "members": members,
                 "preview_digest": checkpoint["preview_digest"]}
 
-
 def batch_claim_freeze(root, identifier, members, policy, plan, *, shared_exclusion=None):
     """Freeze under the raw Git view that later polls, the writer and recovery all use."""
     with batch_claim_git_context():
         return batch_claim_freeze_in_view(root, identifier, members, policy, plan,
                                           shared_exclusion=shared_exclusion)
-
 
 def batch_claim_close(root, checkpoint, position, outcome, reason, tip, *, shared_exclusion=None):
     """Close an open claim before any further effect and release its sources after settlement."""
@@ -28687,7 +28829,6 @@ def batch_claim_close(root, checkpoint, position, outcome, reason, tip, *, share
     _batch_shared_call(root, shared_exclusion, "release", checkpoint)
     return {"batch_id": checkpoint["batch_id"], "generation": checkpoint["generation"], "status": "closed",
             "outcome": outcome, "reason": reason, "position": position}
-
 
 def batch_claim_preview(root, value, base, tip, sources):
     """The preview digest; an origin remote that cannot be read is unknown, not a confirmed mismatch."""
@@ -28994,7 +29135,6 @@ def batch_claim_land(root, identifier, policy, plan, gate, *, shared_exclusion=N
         return batch_claim_land_in_view(root, identifier, policy, plan, gate,
                                         shared_exclusion=shared_exclusion)
 
-
 def batch_claim_land_in_view(root, identifier, policy, plan, gate, *, shared_exclusion=None):
     """One landing attempt under the claim's raw Git view.
 
@@ -29134,7 +29274,6 @@ def batch_claim_land_in_view(root, identifier, policy, plan, gate, *, shared_exc
                     "position": position, "tip": candidate, "claim": state["status"]}
         except ClaimSourceUnavailable:
             return batch_claim_hold(identifier, batch_claim_position(root, value))
-
 
 def batch_claim_unsettled(root, path, value):
     """True when an intent, drain seal or unresolved authorization still awaits settlement."""
@@ -29317,6 +29456,22 @@ def integration_policy_snapshot(root: Path) -> dict[str, object] | None:
     return {"policy_digest": checked["policy_digest"], "release_commit": checked["release_commit"],
             "enrollment_digest": continuation_digest(selected), "delivery": selected,
             "coordinator": nested}
+
+
+def integration_grant_repair_limit(grant: object) -> int:
+    """Derive the obligation repair ceiling from the exact reviewed grant."""
+    if not isinstance(grant, dict):
+        fail("integration_grant_invalid")
+    selected = cast(dict[str, object], grant)
+    if "repair_limit" in selected:
+        value = selected["repair_limit"]
+        if type(value) is not int or value not in {0, 1}:
+            fail("integration_grant_repair_limit_invalid")
+        return cast(int, value)
+    allowed = selected.get("allowed_operations", ())
+    if not isinstance(allowed, (list, tuple)) or any(not isinstance(item, str) for item in allowed):
+        fail("integration_grant_invalid")
+    return 1 if "repair" in cast(list[object] | tuple[object, ...], allowed) else 0
 
 
 def integration_delivery_mode(selected: dict, requested: str = "inherit") -> str:
@@ -29972,7 +30127,16 @@ def integration_source_snapshot(root: Path, cycle_id: str, pr_number: int, expec
         ticket = continuation_digest({"obligation": handle, "source": source_digest})[:32]
         public_ticket = runtime.Ticket(ticket, handle, source, requester,
                                        delivery_mode=effective_mode, guarded_refresh=guarded_refresh)
-        public_obligation = runtime.Obligation(handle, ticket, grant_digest)
+        repair_limit = 1
+        if auto:
+            begin = store.read("initiative_begin", record["initiative_approval"]["authorization_digest"])
+            repair_limit = integration_grant_repair_limit(
+                store.read("initiative_grant", begin["grant_digest"]))
+        elif repaired:
+            prior_auth = store.read("authorization", record["initiative_approval"]["authorization_digest"])
+            root_grant = store.read("grant", prior_auth["grant_digest"])
+            repair_limit = integration_grant_repair_limit(root_grant)
+        public_obligation = runtime.Obligation(handle, ticket, grant_digest, repair_ceiling=repair_limit)
         request = {"schema_version": 2, "policy_digest": nested["policy_digest"],
                    "ticket": json.loads(runtime.encode(public_ticket)),
                    "obligation": json.loads(runtime.encode(public_obligation))}
@@ -30221,6 +30385,138 @@ def integration_native_client(root: Path, selected: dict, record: dict, *, initi
     with GitMirror(github["repository"], token) as mirror:
         yield LocalClient(HttpTransport(token), selected["coordinator"], ProofPort(mirror.supply),
                           initiative_guard=initiative_guard, verifier=verifier)
+
+
+def _publication_authority_digest(record, subject):
+    approval = record.get("initiative_approval", {})
+    return continuation_digest({"schema_version": 1, "kind": "publication_exclusion_authority",
+        "cycle_id": record["cycle_id"], "subject": subject,
+        "approval": approval.get("authorization_digest"), "launch": approval.get("launch_digest")})
+
+
+def _publication_enrollment(record, selected):
+    if not isinstance(selected, dict):
+        return None
+    nested = selected.get("coordinator")
+    if not isinstance(nested, dict) or nested.get("enabled") is not True:
+        return None
+    if selected.get("policy_digest") is None or selected.get("enrollment_digest") is None:
+        # An enrolled repository whose snapshot lost a digest is not an unenrolled cycle.
+        fail("integration_publication_enrollment_digest_missing")
+    if nested.get("strategy") != "merge":
+        fail("integration_publication_strategy_not_merge")
+    required = {"schema_version", "enabled", "protocol_version", "strategy", "remote_repository",
+                "target_ref", "control_ref", "policy_path", "policy_digest"}
+    if (not required <= set(nested) or nested.get("schema_version") != 1
+            or nested.get("protocol_version") != 2):
+        fail("integration_publication_enrollment_invalid")
+    delivery = record.get("delivery", {})
+    github = delivery.get("github", {}) if isinstance(delivery, dict) else {}
+    if (not isinstance(github, dict)
+            or github.get("repository") != nested["remote_repository"]
+            or delivery.get("base_branch") != str(nested["target_ref"]).removeprefix("refs/heads/")):
+        return None
+    return nested
+
+
+def integration_publication_port(root, record, mode, selected=None):
+    """Return the enrolled publication ledger port, or None only for an exempt unenrolled cycle."""
+    selected = integration_policy_snapshot(root) if selected is None else selected
+    nested = _publication_enrollment(record, selected)
+    if nested is None or not isinstance(selected, dict):
+        return None
+    selected_policy = cast(dict[str, object], selected)
+    owner = integration_lifecycle_owner()
+    try:
+        birth = owner.Custody(common_git_dir(root).resolve()).linked("birth", record["cycle_id"])
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        raise RuntimeError("integration_publication_enrollment_changed") from None
+    delivery = record["delivery"]
+    if (birth["cycle_id"] != record["cycle_id"]
+            or birth["policy_digest"] != selected_policy["policy_digest"]
+            or birth["enrollment_digest"] != selected_policy["enrollment_digest"]
+            or birth["remote_repository"] != delivery["github"]["repository"]
+            or birth["target_ref"] != "refs/heads/" + delivery["base_branch"]):
+        raise RuntimeError("integration_publication_enrollment_changed")
+    subject = publication_subject(root, record, mode)
+    refs = (f"refs/heads/{delivery['branch']}",)
+    authority_receipt = _publication_authority_digest(record, subject)
+    approval = record.get("initiative_approval", {})
+    auto = approval.get("method") == "initiative_auto"
+    store = owner.Custody(common_git_dir(root).resolve())
+    expected_auth = approval.get("authorization_digest")
+
+    @contextlib.contextmanager
+    def guard(operation, ticket, obligation, reservation):
+        from integration_coordinator import controller as coordinator, core as coordinator_core, runtime
+        context = runtime._ACTIVE_PERSIST.get()
+        if context is None:
+            raise coordinator_core.Conflict("initiative_protected_effect_subject_changed")
+        config = cast(coordinator.HostedConfig, context[0])
+        host = cast(coordinator.VerifiedHost | coordinator.OperatorAuthority, context[1])
+        request = context[2]
+        action = request.state.action
+        if action is None or action.kind not in {"claim_exclusion", "release_exclusion"}:
+            raise coordinator_core.Conflict("initiative_protected_effect_subject_changed")
+        enrollment = config.enrollment
+        if (not config.enabled or enrollment is None
+                or enrollment.repository != delivery["github"]["repository"]):
+            raise coordinator_core.Conflict("initiative_protected_effect_subject_changed")
+        assert enrollment is not None
+        expected_owner = coordinator.derived_exclusion_owner(config, host, "publication", subject)
+        if action.kind == "claim_exclusion":
+            if len(action.args) != 1 or not isinstance(action.args[0], runtime.ExclusionClaim):
+                raise coordinator_core.Conflict("initiative_protected_effect_subject_changed")
+            claim = action.args[0]
+            if (claim.owner != expected_owner or claim.repository != enrollment.repository
+                    or claim.refs != refs):
+                raise coordinator_core.Conflict("initiative_protected_effect_subject_changed")
+        else:
+            if len(action.args) != 3:
+                raise coordinator_core.Conflict("initiative_protected_effect_subject_changed")
+            action_owner, action_repo, action_refs = action.args
+            if (action_owner != expected_owner or action_repo != enrollment.repository
+                    or action_refs != refs):
+                raise coordinator_core.Conflict("initiative_protected_effect_subject_changed")
+        if host.receipt_digest != authority_receipt:
+            raise coordinator_core.Unavailable("initiative_protected_effect_authority_unavailable")
+        if auto:
+            from integration_coordinator import initiative_authority
+            try:
+                auth = store.read("initiative_begin", owner.hex_value(expected_auth))
+                proposal = store.read("initiative_grant", auth["grant_digest"])
+                if (auth["cycle_id"] != record["cycle_id"]
+                        or initiative_authority._grant_stop(store, auth["grant_digest"], proposal, now())):
+                    raise coordinator_core.Unavailable("initiative_protected_effect_authority_unavailable")
+                if not ({"admit", "launch"} & set(proposal["allowed_operations"])):
+                    raise coordinator_core.Unavailable("initiative_protected_effect_authority_unavailable")
+            except coordinator_core.Unavailable:
+                raise
+            except (OSError, ValueError, KeyError):
+                raise coordinator_core.Unavailable("initiative_protected_effect_authority_unavailable") from None
+        yield
+
+    @contextlib.contextmanager
+    def connect():
+        with integration_native_client(root, selected_policy, record, initiative_guard=guard) as client:
+            yield client
+
+    def authority(client, config):
+        from integration_coordinator import controller as coordinator, runtime
+        actor = (config.enrollment.mutator_user_ids[:1] or config.requester_ids[:1]
+                 or config.enrollment.mutator_app_ids[:1] or (1,))[0]
+        scope = continuation_digest({"kind": "publication-exclusion-scope", "cycle_id": record["cycle_id"],
+                                     "subject": subject})
+        custody = continuation_digest({"kind": "publication-exclusion-custody", "cycle_id": record["cycle_id"],
+                                       "subject": subject, "receipt": authority_receipt})
+        invocation = runtime.OperatorInvocation(actor, subject[:32], custody, scope)
+        return coordinator.OperatorAuthority(invocation, authority_receipt, subject, 1)
+
+    from integration_coordinator import controller as coordinator
+    return coordinator.EnrolledExclusionPort(connect, authority, role="publication", subject=subject,
+                                             repository=delivery["github"]["repository"], refs=refs)
 
 
 def integration_outbox(root: Path, cycle_id: str, store: "IntegrationLifecycle.Custody", record: dict,
@@ -30960,7 +31256,7 @@ class ManagedInitiativeRuntime:
         from integration_coordinator import core
 
         try:
-            self._protected_tick(recipe, activation)
+            return self._protected_tick(recipe, activation)
         except (core.Unavailable, core.Conflict, core.Ambiguous):
             raise
         except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError):
@@ -31006,30 +31302,291 @@ class ManagedInitiativeRuntime:
         if not isinstance(expected_ticket, runtime.Ticket) or not isinstance(obligation, runtime.Obligation):
             raise RuntimeError("managed Initiative requires an exact publication outbox")
 
+        def grant_repair_limit():
+            from integration_coordinator import initiative_authority
+            proposal, _scope = initiative_authority.read_grant(self.custody, activation.grant_id)
+            return integration_grant_repair_limit(proposal)
+
+        def same_ticket(ticket):
+            return (ticket is not None and ticket.handle == expected_ticket.handle
+                    and ticket.source == expected_ticket.source
+                    and ticket.requester_digest == expected_ticket.requester_digest
+                    and ticket.obligation_handle == expected_ticket.obligation_handle
+                    and ticket.delivery_mode == "ordinary"
+                    and ticket.operation == expected_ticket.operation)
+
+        def same_obligation(current):
+            return (current is not None and current.handle == obligation.handle
+                    and current.grant_digest == obligation.grant_digest)
+
         @contextlib.contextmanager
         def fence(operation, ticket, current_obligation, reservation):
-            if (operation not in {"admit", "advance", "merge"} or ticket.handle != expected_ticket.handle
-                    or ticket.source != expected_ticket.source or ticket.requester_digest != expected_ticket.requester_digest
-                    or current_obligation != obligation or ticket.delivery_mode != "ordinary" or ticket.guarded_refresh
-                    or (operation == "merge" and (reservation is None or ticket.reservation != reservation))
-                    or (operation != "merge" and reservation is not None)):
+            from integration_coordinator import controller as coordinator_controller, github as coordinator_github, runtime
+            context = runtime._ACTIVE_PERSIST.get()
+            if context is None:
+                if operation not in {"admit", "advance", "refresh", "merge"}:
+                    raise core.Conflict("initiative_protected_effect_subject_changed")
+                if (ticket is None or not same_ticket(ticket)
+                        or not same_obligation(current_obligation)):
+                    raise core.Conflict("initiative_protected_effect_subject_changed")
+                if operation in {"refresh", "merge"}:
+                    if (reservation is None or reservation.kind != operation
+                            or ticket.reservation != reservation):
+                        raise core.Conflict("initiative_protected_effect_subject_changed")
+                    if operation == "merge":
+                        if (ticket.candidate is None
+                                or reservation.subject_digest != core.identity(ticket.candidate)):
+                            raise core.Conflict("initiative_protected_effect_subject_changed")
+                    raw_refs = tuple(reservation.refs)
+                    if (len(raw_refs) != 2 or raw_refs != tuple(sorted(set(raw_refs)))
+                            or any(not ref.startswith("refs/heads/") for ref in raw_refs)):
+                        raise core.Conflict("exclusion_visibility_missing")
+                    authority = runtime._ACTIVE_AUTHORITY.get()
+                    if authority is None:
+                        raise core.Unavailable("initiative_protected_effect_authority_unavailable")
+                    authority_config = cast(coordinator_controller.HostedConfig, authority[0])
+                    authority_host = cast(coordinator_controller.VerifiedHost
+                                          | coordinator_controller.OperatorAuthority, authority[1])
+                    refresh_required = (operation == "refresh" or expected_ticket.guarded_refresh
+                                        or expected_ticket.operation == "refresh_only")
+                    if refresh_required and not (authority_config.refresh_right
+                                                 and isinstance(authority_host,
+                                                                coordinator_controller.OperatorAuthority)
+                                                 and authority_host.refresh_right):
+                        raise core.Unavailable("refresh_operation_not_authorized")
+                elif reservation is not None:
+                    raise core.Conflict("initiative_protected_effect_subject_changed")
+                with initiative_effect_lock(store, activation.grant_id):
+                    try:
+                        self.require_operation(activation, "admit" if operation == "admit" else "merge")
+                    except (OSError, ValueError, RuntimeError):
+                        raise core.Unavailable("initiative_protected_effect_authority_unavailable") from None
+                    yield
+                return
+            config = cast(coordinator_controller.HostedConfig, context[0])
+            host = cast(coordinator_controller.VerifiedHost | coordinator_controller.OperatorAuthority, context[1])
+            request = context[2]
+            action = request.state.action
+            if action is None or action.kind not in {
+                    "admit", "claim", "bind_projection", "bind_candidate", "invalidate", "failure",
+                    "park_queued", "reserve_native", "uncertain", "no_effect", "native_rejected",
+                    "no_effect_reprepare", "projection", "delivery", "freshness", "maintenance_failed",
+                    "maintenance_rejected", "archive", "claim_exclusion", "release_exclusion",
+                    "push_checks", "completion", "repair_owner", "supersede",
+                    "turn_confirm", "turn_ci", "turn_renew", "turn_close"}:
                 raise core.Conflict("initiative_protected_effect_subject_changed")
+            kind = action.kind
+            args = action.args
+            transition_operation, subject_ticket, subject_obligation = coordinator_github.initiative_transition(request)
+            if transition_operation not in {"admit", "advance"}:
+                raise core.Conflict("initiative_protected_effect_subject_changed")
+            if kind == "admit":
+                effective = "admit"
+                if operation != "admit":
+                    raise core.Conflict("initiative_protected_effect_subject_changed")
+            elif kind == "reserve_native":
+                if operation not in {"advance", "refresh", "merge"}:
+                    raise core.Conflict("initiative_protected_effect_subject_changed")
+                raw_kind = args[2] if len(args) == 9 else None
+                if raw_kind not in {"refresh", "merge"}:
+                    raise core.Conflict("initiative_protected_effect_subject_changed")
+                effective = cast(str, raw_kind)
+            else:
+                effective = "advance"
+                if operation != "advance":
+                    raise core.Conflict("initiative_protected_effect_subject_changed")
+            if effective not in {"admit", "advance", "refresh", "merge"}:
+                raise core.Conflict("initiative_protected_effect_subject_changed")
+            refresh_ticket = (expected_ticket.operation == "refresh_only" or expected_ticket.guarded_refresh)
+            if refresh_ticket:
+                if not (config.refresh_right and isinstance(host, coordinator_controller.OperatorAuthority)
+                        and host.refresh_right):
+                    raise core.Unavailable("refresh_operation_not_authorized")
+            if expected_ticket.operation == "refresh_only" and kind == "delivery":
+                raise core.Conflict("refresh_only_never_merges")
+            if kind == "admit":
+                if len(args) != 3 or not same_ticket(args[0]) or args[1] != obligation:
+                    raise core.Conflict("initiative_protected_effect_subject_changed")
+            elif kind == "reserve_native":
+                handle = args[0] if len(args) == 9 else None
+                if not isinstance(handle, str) or handle != expected_ticket.handle:
+                    raise core.Conflict("initiative_protected_effect_subject_changed")
+                reserved_ticket = request.state.ticket(handle)
+                if not same_ticket(reserved_ticket) or reserved_ticket.reservation is None:
+                    raise core.Conflict("initiative_protected_effect_subject_changed")
+                reserved = reserved_ticket.reservation
+                if reserved.kind != effective:
+                    raise core.Conflict("initiative_protected_effect_subject_changed")
+                if effective == "merge":
+                    if reserved_ticket.candidate is None or reserved.subject_digest != core.identity(reserved_ticket.candidate):
+                        raise core.Conflict("initiative_protected_effect_subject_changed")
+                elif reserved.subject_digest != runtime._refresh_subject(reserved_ticket, request.state.target.policy_digest):
+                    raise core.Conflict("initiative_protected_effect_subject_changed")
+                refs = tuple(reserved.refs)
+                if (len(refs) != 2 or refs != tuple(sorted(set(refs)))
+                        or any(not ref.startswith("refs/heads/") for ref in refs)):
+                    raise core.Conflict("exclusion_visibility_missing")
+                if effective == "refresh" and not (config.refresh_right and isinstance(
+                        host, coordinator_controller.OperatorAuthority) and host.refresh_right):
+                    raise core.Unavailable("refresh_operation_not_authorized")
+                if not same_obligation(request.state.obligation(reserved_ticket.obligation_handle)):
+                    raise core.Conflict("initiative_protected_effect_subject_changed")
+            elif kind in {"claim_exclusion", "release_exclusion"}:
+                enrollment = config.enrollment
+                if (not config.enabled or enrollment is None
+                        or enrollment.repository != request.state.target.repository):
+                    raise core.Conflict("exclusion_repository")
+                assert enrollment is not None
+                if kind == "claim_exclusion":
+                    if len(args) != 1 or not isinstance(args[0], runtime.ExclusionClaim):
+                        raise core.Conflict("initiative_protected_effect_subject_changed")
+                    claim = args[0]
+                    if (claim.repository != enrollment.repository or not claim.refs
+                            or tuple(claim.refs) != tuple(sorted(set(claim.refs)))):
+                        raise core.Conflict("exclusion_visibility_missing")
+                else:
+                    if (len(args) != 3 or not isinstance(args[0], str) or not isinstance(args[2], tuple)
+                            or any(not isinstance(ref, str) for ref in cast(tuple[object, ...], args[2]))):
+                        raise core.Conflict("initiative_protected_effect_subject_changed")
+                    action_owner = args[0]
+                    action_repo = args[1]
+                    action_refs = cast(tuple[str, ...], args[2])
+                    core._digest(action_owner)
+                    if action_repo is not None and action_repo != enrollment.repository:
+                        raise core.Conflict("exclusion_repository")
+                    if not action_refs or tuple(action_refs) != tuple(sorted(set(action_refs))):
+                        raise core.Conflict("exclusion_visibility_missing")
+                if subject_ticket is not None and (
+                        not same_ticket(subject_ticket) or not same_obligation(subject_obligation)):
+                    raise core.Conflict("initiative_protected_effect_subject_changed")
+            elif kind in {"push_checks", "completion"}:
+                if (len(args) != (3 if kind == "push_checks" else 4)
+                        or not isinstance(args[0], str) or not isinstance(args[1], str)):
+                    raise core.Conflict("initiative_protected_effect_subject_changed")
+                handle = args[0]
+                delivered_ticket = request.before.lookup_ticket(handle)
+                if (not same_ticket(delivered_ticket) or delivered_ticket.state is not runtime.State.DELIVERED
+                        or delivered_ticket.delivery is None or delivered_ticket.candidate is None
+                        or delivered_ticket.projection is None
+                        or core.identity(delivered_ticket.delivery) != args[1]):
+                    raise core.Conflict("initiative_protected_effect_subject_changed")
+                if not same_obligation(request.before.obligation(delivered_ticket.obligation_handle)):
+                    raise core.Conflict("initiative_protected_effect_subject_changed")
+            elif kind == "repair_owner":
+                if len(args) != 3 or not isinstance(args[0], str) or not isinstance(args[1], str):
+                    raise core.Conflict("initiative_protected_effect_subject_changed")
+                obligation_handle = args[0]
+                predecessor = args[1]
+                authorization = cast(str, args[2])
+                before_obligation = request.before.obligation(obligation_handle)
+                old = request.before.ticket(predecessor)
+                after_obligation = request.state.obligation(obligation_handle)
+                if (before_obligation.handle != obligation.handle
+                        or before_obligation.grant_digest != obligation.grant_digest
+                        or before_obligation.current_ticket != predecessor
+                        or old.obligation_handle != obligation.handle
+                        or old.state is not runtime.State.REPAIR_PENDING
+                        or before_obligation.repair_owner is not None
+                        or before_obligation.repair_ceiling != grant_repair_limit()
+                        or before_obligation.repair_count >= before_obligation.repair_ceiling
+                        or after_obligation.repair_owner != authorization
+                        or after_obligation.repair_count != before_obligation.repair_count + 1
+                        or after_obligation.repair_ceiling != before_obligation.repair_ceiling):
+                    raise core.Conflict("initiative_protected_effect_subject_changed")
+            elif kind == "supersede":
+                if (len(args) != 5 or not isinstance(args[0], str) or not isinstance(args[1], str)
+                        or not isinstance(args[2], runtime.Ticket)
+                        or not isinstance(args[3], core.Admission) or not isinstance(args[4], str)):
+                    raise core.Conflict("initiative_protected_effect_subject_changed")
+                obligation_handle = args[0]
+                predecessor = args[1]
+                replacement = args[2]
+                admission = args[3]
+                authorization = args[4]
+                before_obligation = request.before.obligation(obligation_handle)
+                old = request.before.ticket(predecessor)
+                after_obligation = request.state.obligation(obligation_handle)
+                successor = request.state.lookup_ticket(replacement.handle)
+                if (before_obligation.handle != obligation.handle
+                        or before_obligation.grant_digest != obligation.grant_digest
+                        or before_obligation.current_ticket != predecessor
+                        or old.obligation_handle != obligation.handle or old.state is not runtime.State.REPAIR_PENDING
+                        or before_obligation.repair_owner != authorization
+                        or before_obligation.repair_ceiling != grant_repair_limit()
+                        or before_obligation.repair_count >= before_obligation.repair_ceiling
+                        or replacement.predecessor != old.handle or replacement.obligation_handle != obligation.handle
+                        or replacement.state is not runtime.State.REQUESTED
+                        or (replacement.source, replacement.requester_digest, replacement.delivery_mode,
+                            replacement.guarded_refresh, replacement.operation, replacement.refresh_adoption)
+                        != (old.source, old.requester_digest, old.delivery_mode, old.guarded_refresh,
+                            old.operation, old.refresh_adoption)
+                        or admission.source_digest != core.identity(replacement.source)
+                        or admission.requester_digest != replacement.requester_digest
+                        or admission.policy_digest != request.before.target.policy_digest
+                        or after_obligation.current_ticket != replacement.handle or after_obligation.repair_owner is not None
+                        or after_obligation.revision_count != before_obligation.revision_count + 1
+                        or after_obligation.repair_ceiling != before_obligation.repair_ceiling
+                        or successor.state is not runtime.State.QUEUED or successor.predecessor != old.handle
+                        or successor.admission_digest != admission.receipt_digest
+                        or successor.repair_authorization_digest != authorization):
+                    raise core.Conflict("initiative_protected_effect_subject_changed")
+            elif kind in {"turn_confirm", "turn_ci", "turn_renew", "turn_close"}:
+                expected = 3 if kind == "turn_close" else 2
+                if (len(args) != expected or not isinstance(args[0], str)
+                        or not isinstance(args[1], runtime.TrackedTurn)
+                        or kind == "turn_close" and not isinstance(args[2], str)):
+                    raise core.Conflict("initiative_protected_effect_subject_changed")
+                turn_ticket = request.before.lookup_ticket(args[0])
+                if (not same_ticket(turn_ticket) or not same_obligation(
+                        request.before.obligation(turn_ticket.obligation_handle))):
+                    raise core.Conflict("initiative_protected_effect_subject_changed")
+            elif kind == "failure" and len(args) == 3 and isinstance(args[1], str):
+                if not isinstance(args[0], str):
+                    raise core.Conflict("initiative_protected_effect_subject_changed")
+                failed_ticket = request.before.lookup_ticket(args[0])
+                if (not same_ticket(failed_ticket) or failed_ticket.state is not runtime.State.DELIVERED
+                        or failed_ticket.delivery is None
+                        or core.identity(failed_ticket.delivery) != args[1]):
+                    raise core.Conflict("initiative_protected_effect_subject_changed")
+                if not same_obligation(request.before.obligation(failed_ticket.obligation_handle)):
+                    raise core.Conflict("initiative_protected_effect_subject_changed")
+            else:
+                if (subject_ticket is None or not same_ticket(subject_ticket)
+                        or not same_obligation(subject_obligation)):
+                    raise core.Conflict("initiative_protected_effect_subject_changed")
+                if subject_obligation is not None and subject_obligation.current_ticket != subject_ticket.handle:
+                    raise core.Conflict("initiative_protected_effect_subject_changed")
+            required = "admit" if effective == "admit" else "merge"
             with initiative_effect_lock(store, activation.grant_id):
                 try:
-                    self.require_operation(activation, "merge" if operation == "advance" else operation)
+                    self.require_operation(activation, required)
                 except (OSError, ValueError, RuntimeError):
                     raise core.Unavailable("initiative_protected_effect_authority_unavailable") from None
                 yield
 
         def ready():
+            # The ready transition is this publication's effect: its feature ref is claimed
+            # through the enrolled publication port before the mutation, as in final-push custody.
+            mode = integration_publication_mode(root, record)
+            publication = FeaturePublication(root, record, mode,
+                shared_exclusion=integration_publication_port(root, record, mode, selected))
             with fence("admit", expected_ticket, obligation, None):
-                env = github_environment(recipe.github_account)
-                integration_ready_pull(root, record, env, expected_ticket.source.pr_number, expected_ticket.source.head,
-                                       before_issue=lambda: self.require_current_grant(activation, "admit"))
+                with publication.hold() as before_issue:
+
+                    def issue():
+                        # As in final-push custody, the grant is rechecked first; only a transition
+                        # that is still authorized is marked issued.
+                        self.require_current_grant(activation, "admit")
+                        before_issue()
+
+                    env = github_environment(recipe.github_account)
+                    integration_ready_pull(root, record, env, expected_ticket.source.pr_number,
+                                           expected_ticket.source.head, before_issue=issue)
 
         binding = integration_operator_binding(root, selected, record, raw, store, packet)
         with integration_native_client(root, selected, record, initiative_guard=fence) as client:
-            operator.initiative_tick(client, store, binding, expected_ticket, obligation, ready)
+            # The coordinator's own report of this tick travels back to the caller.
+            return operator.initiative_tick(client, store, binding, expected_ticket, obligation, ready)
 
 
 class DraftWorkerRuntime(ManagedInitiativeRuntime):
@@ -32188,6 +32745,63 @@ def integration_verify_delivery(client: "IntegrationClient.LocalClient", status:
     return verified
 
 
+def integration_completion_failure(client: "IntegrationClient.LocalClient", ticket_handle: str):
+    """Return a durable failed main push-check completion row, if one exists."""
+    from integration_coordinator import runtime
+    configuration = getattr(client, "configuration", None)
+    if not callable(configuration):
+        return None
+    _config, native = configuration()
+    reader = getattr(native, "read_control", None)
+    if not callable(reader):
+        return None
+    _head, files = reader((ticket_handle,))
+    raw = files.get("integration/v2/target.json")
+    if raw is None:
+        return None
+    target = runtime.decode("target", raw)
+    if not isinstance(target, runtime.Target):
+        return None
+    entry = next((row for row in target.completions if row.ticket_handle == ticket_handle), None)
+    return entry if entry is not None and entry.failure_digest is not None else None
+
+
+INTEGRATION_PUSH_CHECKS_PENDING = "integration_push_checks_pending"
+INTEGRATION_PUSH_CHECKS_FAILED = "integration_push_checks_failed"
+
+
+def integration_observed_push_checks(client, verified) -> str:
+    """Return the observed push-check digest of one completed coordinator delivery.
+
+    Three ledger states are kept apart. A row carrying its receipt completes the
+    delivery. A failure row is a failure of the route that observes it. No row, or a
+    row whose receipt the coordinator has not appended yet, is pending: the coordinator's
+    own tick observes the checks and appends the row, so pending is neither uncertain
+    nor something this reader completes or retries itself.
+    """
+    from integration_coordinator import core, runtime
+    configuration = getattr(client, "configuration", None)
+    native = configuration()[1] if callable(configuration) else None
+    reader = getattr(native, "read_control", None)
+    if not callable(reader):
+        raise RuntimeError("integration_push_checks_not_observed")
+    _head, files = reader((verified.ticket.handle,))
+    target_bytes = files.get("integration/v2/target.json")
+    if target_bytes is None:
+        raise RuntimeError("integration_push_checks_not_observed")
+    target = runtime.decode("target", target_bytes)
+    assert isinstance(target, runtime.Target)
+    completion = next((row for row in target.completions if row.ticket_handle == verified.ticket.handle), None)
+    if completion is None or (completion.failure_digest is None and completion.receipt_digest is None):
+        raise core.Unavailable(INTEGRATION_PUSH_CHECKS_PENDING)
+    if completion.failure_digest is not None:
+        raise core.Conflict(INTEGRATION_PUSH_CHECKS_FAILED)
+    if (completion.push_checks_digest is None or verified.ticket.delivery is None
+            or completion.delivery_digest != runtime.identity(verified.ticket.delivery)):
+        raise RuntimeError("integration_push_checks_not_observed")
+    return completion.push_checks_digest
+
+
 def integration_accept_delivery(root: Path, client: "IntegrationClient.LocalClient", packet: dict,
                                 status: "IntegrationClient.Status") -> "tuple[str, list[str], IntegrationClient.VerifiedOutcome]":
     """Join freshly verified native inclusion to private custody before reporting delivery."""
@@ -32200,6 +32814,7 @@ def integration_accept_delivery(root: Path, client: "IntegrationClient.LocalClie
             or status.obligation.handle != obligation.handle):
         raise RuntimeError("integration_obligation_unavailable")
     verified = integration_verify_delivery(client, status)
+    push_checks_digest = integration_observed_push_checks(client, verified)
     store = owner.Custody(common_git_dir(root).resolve())
     private = store.read("obligation", packet["obligation_digest"])
     parent, _, _ = integration_cycle_custody(root, private["cycle_id"])
@@ -32227,11 +32842,13 @@ def integration_accept_delivery(root: Path, client: "IntegrationClient.LocalClie
                     pending.append(path)
         # Only the verified outcome completes a frozen publication; the root already holds its lock.
         completed = [path.stem for path in pending if coordinated_merge_completion(
-            root, path, verified, identity, lock=path.stem != private["cycle_id"])]
+            root, path, verified, identity, push_checks_digest=push_checks_digest,
+            lock=path.stem != private["cycle_id"])]
     return identity, completed, verified
 
 
-def coordinated_merge_completion(root: Path, path: Path, verified, outcome_digest: str, *, lock: bool) -> bool:
+def coordinated_merge_completion(root: Path, path: Path, verified, outcome_digest: str, *,
+                                 push_checks_digest: str | None = None, lock: bool) -> bool:
     """Complete a frozen publication from the coordinator's verified outcome, exactly once."""
 
     def complete() -> bool:
@@ -32240,9 +32857,11 @@ def coordinated_merge_completion(root: Path, path: Path, verified, outcome_diges
             return False
         publication, ticket, verified_at = record["publication"], verified.ticket, now()
         require_publication_pr(record, ticket.source.repository, ticket.source.pr_number)
+        if push_checks_digest is None or not re.fullmatch(r"[0-9a-f]{64}", push_checks_digest):
+            fail("integration_push_checks_not_observed")
         record.update(state="completed", completed_at=verified_at,
                       merge_completion={"schema_version": 1, "route": "coordinator",
-                          "publication_digest": publication["digest"], "observation_digest": None,
+                          "publication_digest": publication["digest"], "observation_digest": push_checks_digest,
                           "outcome_digest": outcome_digest, "proof": "coordinated_outcome",
                           "pull_request": {key: publication["pull_request"][key] for key in ("number", "url")},
                           "head": ticket.projection.head,
@@ -32341,8 +32960,13 @@ def command_integration_gateway(args) -> None:
             if admitted is not None:
                 result = admitted.report()
             else:
-                integration_ready_pull(root, record, github_environment(record["delivery"]["github"]["account"]),
-                    requested.source.pr_number, requested.source.head)
+                # The ready transition is this publication's effect: claim its feature ref first.
+                mode = integration_publication_mode(root, record)
+                publication = FeaturePublication(root, record, mode,
+                    shared_exclusion=integration_publication_port(root, record, mode, selected))
+                with publication.hold() as before_issue:
+                    integration_ready_pull(root, record, github_environment(record["delivery"]["github"]["account"]),
+                        requested.source.pr_number, requested.source.head, before_issue=before_issue)
                 result = client.submit(packet["request"])
         elif action == "operator-resume":
             from integration_coordinator.operator import resume
@@ -32359,9 +32983,24 @@ def command_integration_gateway(args) -> None:
                     result = {**client.submit(prepared["request"]), "validation_repair": True,
                               "correction_digest": prepared["correction_digest"]}
                 elif status.ticket.state == runtime.State.DELIVERED:
-                    outcome, completed, _ = integration_accept_delivery(root, client, packet, status)
-                    result = {**result, "outcome_digest": outcome, "completed_cycles": completed,
-                              "records_unchanged": not completed}
+                    failure_entry = integration_completion_failure(client, status.ticket.handle)
+                    if failure_entry is not None:
+                        result = {**result, "status": "failed", "detail": "native_push_checks_failed",
+                                  "failure_digest": failure_entry.failure_digest,
+                                  "completed_cycles": []}
+                    else:
+                        from integration_coordinator import core as coordinator_core
+                        try:
+                            outcome, completed, _ = integration_accept_delivery(root, client, packet, status)
+                        except coordinator_core.Unavailable as error:
+                            # Merged and recorded; the coordinator's completion row is not written yet.
+                            if str(error) != INTEGRATION_PUSH_CHECKS_PENDING:
+                                raise
+                            result = {**result, "status": "pending", "detail": "native_push_checks_pending",
+                                      "completed_cycles": [], "records_unchanged": True}
+                        else:
+                            result = {**result, "outcome_digest": outcome, "completed_cycles": completed,
+                                      "records_unchanged": not completed}
                 elif status.ticket.state == runtime.State.REPAIR_PENDING:
                     if status.ticket.candidate is None and not status.ticket.guarded_refresh:
                         result["repair_action"] = "authority_decision"
@@ -33850,7 +34489,7 @@ def validate_merge_completion(root, record):
         bound = (hex64(value["observation_digest"]) and value["outcome_digest"] is None
                  and value["proof"] in OBSERVATION_PROOFS)
     elif value["route"] == "coordinator":
-        bound = (value["observation_digest"] is None and hex64(value["outcome_digest"])
+        bound = (hex64(value["observation_digest"]) and hex64(value["outcome_digest"])
                  and value["proof"] == "coordinated_outcome")
     else:
         bound = False
@@ -35531,7 +36170,10 @@ def finish_push(root, path, record, *, recover_runtime=None, observe_only=False)
         publication_mode = integration_publication_mode(root, record)
         if not record["commits"]:
             fail("ahead commits are not exactly the recorded cycle commits")
-        publication = FeaturePublication(root, record, publication_mode, observe_only=observe_only)
+        publication_port = (integration_publication_port(root, record, publication_mode)
+                            if publication_mode is not None else None)
+        publication = FeaturePublication(root, record, publication_mode, observe_only=observe_only,
+                                         shared_exclusion=publication_port)
         remote_url = github_remote_url(root, remote, delivery["github"]["repository"])
         # Explicit runtime recovery proves that the current default descends from the tested
         # base, so it reads that default even when the publication is observation-only.
@@ -35657,6 +36299,10 @@ def finish_push(root, path, record, *, recover_runtime=None, observe_only=False)
                 publication.expected_feature = list(existing)
                 with publication.claim("push") as before_issue:
                     push_github_branch(root, remote_url, remote_branch, delivery_env, publication.head, before_issue)
+            else:
+                # The remote feature ref already holds this publication: any claim its push
+                # still holds is released here, including one whose earlier release failed.
+                publication.settle("push")
         else:
             git(root, "push", remote_url, f"HEAD:{remote_branch}")
     record["phase_profile"] = phase_profile

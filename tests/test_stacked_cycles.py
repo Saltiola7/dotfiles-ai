@@ -30,7 +30,7 @@ def _load_core():
     return module
 
 
-def test_stack_delivery_plan_supports_github_rebase_and_forgejo_gitea_mq() -> None:
+def test_stack_delivery_plan_uses_merge_commits_for_github_and_forgejo_gitea_mq() -> None:
     core = _load_core()
     stacked_on = {
         "schema_version": 1,
@@ -44,10 +44,10 @@ def test_stack_delivery_plan_supports_github_rebase_and_forgejo_gitea_mq() -> No
     gh_plan = core.stack_delivery_plan("github", stacked_on)
     assert gh_plan == {
         "provider": "github",
-        "merge_method": "REBASE",
+        "merge_method": "MERGE",
         "pr_base_branch": "dbsctr/test/PARENT-001",
         "auto_retarget": True,
-        "proof": "rebased_commits",
+        "proof": "exact_tree",
     }
 
     fj_plan = core.stack_delivery_plan("forgejo", stacked_on)
@@ -55,12 +55,12 @@ def test_stack_delivery_plan_supports_github_rebase_and_forgejo_gitea_mq() -> No
         "provider": "forgejo",
         "queue_engine": "gitea-mq",
         "batch_max": 1,
-        "merge_method": "REBASE",
+        "merge_method": "MERGE",
         "pr_base_branch": "main",
         "dependency_pr": 42,
         "depends_on_trailer": "Depends-on: #42",
         "delete_branch_after_merge": False,
-        "proof": "rebased_commits",
+        "proof": "exact_tree",
     }
 
 
