@@ -42,6 +42,15 @@ COMPANION_WORKFLOWS: dict[str, dict[str, Any]] = {
         "concurrency_group": "semgrep-${{ github.workflow }}-${{ github.ref }}",
         "job_timeouts": {"semgrep": 20},
     },
+    "test-cutover-rehearsal.yml": {
+        "top_level_permissions": True,
+        "concurrency_group": "${{ github.workflow }}-${{ github.event_name }}-${{ github.pull_request.number || github.run_id }}",
+        "job_timeouts": {
+            "rehearsal-gate": 10,
+            "rehearsal-shard": 150,
+            "rehearsal-aggregate": 10,
+        },
+    },
 }
 
 ACTION_SHA_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*@[0-9a-f]{40}$")

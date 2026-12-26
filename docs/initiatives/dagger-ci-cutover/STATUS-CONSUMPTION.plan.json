@@ -1,0 +1,25 @@
+{
+  "profile": "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {
+      "applicability": "not_applicable",
+      "reason": "Delivers repository-internal coordinator status-consumption and single-writer fencing modules without a separately versioned artifact."
+    },
+    "deploy": {
+      "applicability": "not_applicable",
+      "reason": "Coordinator remains disabled by default (DBSCTR_COORDINATOR_ENABLED != true); live writer relocation and cutover activation remain gated on Wave 4 owner transition."
+    },
+    "operate": {
+      "applicability": "not_applicable",
+      "reason": "Candidate verification, #452 frozen-claim binding, advisory forge round-trip fixtures and single-writer fencing are verified deterministically without starting a resident coordinator."
+    },
+    "maintain_retire": {"applicability": "required"}
+  }
+}

@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "id": "ci-workflow-rehearsal",
+  "title": "Dagger CI thin-wrapper workflow rehearsal (workstream T, remainder)",
+  "state": "ready",
+  "coordinator_repository": "Saltiola7/dotfiles-ai",
+  "contexts": [
+    {
+      "id": "dbsctr_v3_lifecycle",
+      "repository": "Saltiola7/dotfiles-ai",
+      "status": "ready",
+      "depends_on": []
+    }
+  ],
+  "statements": [
+    {
+      "id": "INT-001",
+      "kind": "requirement",
+      "text": "A non-required rehearsal workflow mirrors the proposed cutover shape of `test.yml` (a gate job that computes the #453 execution plan, a shard matrix drawn from the plan, an aggregate that verifies coverage against the plan) and exercises it on GitHub Actions in both directions: rollback toggle on, toggle off with no evidence, verified evidence, selective reuse, a held integration window and a tampered proof.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/ci-workflow-rehearsal/README.md",
+        "docs/specs/dbsctr_v3_lifecycle/features/dagger-ci-cutover-workflow-rehearsal.md"
+      ]
+    },
+    {
+      "id": "INT-002",
+      "kind": "decision",
+      "text": "The intended production `test.yml` is rendered from the rehearsal workflow through one closed, enumerated set of differences. This slice does not modify `test.yml`, and its required context `test (3.14)` (app 15368) cannot be produced by the rehearsal workflow.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/ci-workflow-rehearsal/README.md",
+        "docs/specs/dbsctr_v3_lifecycle/features/dagger-ci-cutover-workflow-rehearsal.md"
+      ]
+    },
+    {
+      "id": "INT-003",
+      "kind": "requirement",
+      "text": "The aggregate verifier gains a planned-coverage mode that verifies partition evidence for exactly the shards the plan named, while its default behaviour, used by today's required check, is unchanged.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/specs/dbsctr_v3_lifecycle/features/dagger-ci-cutover-workflow-rehearsal.md"
+      ]
+    },
+    {
+      "id": "INT-004",
+      "kind": "decision",
+      "text": "Evidence for the verified and selective scenarios is minted at run time for the live candidate by a rehearsal-only fixture tool built on the real #453 record types. It is labelled as a rehearsal, lives only where the cutover removes it, and is never consulted by the required check.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/specs/dbsctr_v3_lifecycle/features/dagger-ci-cutover-workflow-rehearsal.md"
+      ]
+    }
+  ],
+  "slices": [
+    {
+      "id": "ci-workflow-rehearsal",
+      "context": "dbsctr_v3_lifecycle",
+      "state": "ready",
+      "execution_owner": "build",
+      "requirements": ["INT-001", "INT-002", "INT-003", "INT-004"],
+      "depends_on": [],
+      "release_group": "rehearsal",
+      "artifacts": [
+        "docs/initiatives/ci-workflow-rehearsal/README.md",
+        "docs/initiatives/ci-workflow-rehearsal/PLAN.json",
+        "docs/specs/dbsctr_v3_lifecycle/features/dagger-ci-cutover-workflow-rehearsal.md",
+        "docs/specs/dbsctr_v3_lifecycle/PROFILE.md"
+      ]
+    }
+  ],
+  "release_groups": [
+    {
+      "id": "rehearsal",
+      "state": "ready",
+      "members": ["ci-workflow-rehearsal"]
+    }
+  ]
+}

@@ -16,6 +16,7 @@ from .toolchain import (
     INIT_ARGS,
     LANE_HOME,
     LANE_HOME_ENV,
+    LANE_ISOLATION_PROFILES,
     LANE_USER,
     PARTITIONS,
     PREPARE,
@@ -41,6 +42,7 @@ from .toolchain import (
     dependency_check,
     dependency_command,
     lane_environment,
+    lane_isolation_command,
     lane_user_check,
     partition_command,
     rhel_smoke_command,
@@ -217,6 +219,35 @@ async def _dependency_audit(stage: dict) -> None:
     await _require("dependency-audit", exit_code, stdout, stderr)
 
 
+async def _lane_isolation(stage: dict, *, profile: str, check_name: str) -> Container:
+    """Prove root and lane isolation inside the same capability mode and lane entry as partitions."""
+    if profile not in LANE_ISOLATION_PROFILES:
+        raise ValueError(f"unsupported lane-isolation profile: {profile}")
+    identity = stage["identity"]
+    privileged = check_name in PRIVILEGED_CHECKS
+    container = stage["container"]
+    for name, value in lane_environment(identity["snapshot_sha256"]).items():
+        container = container.with_env_variable(name, value)
+    container = container.with_mounted_cache(SCRATCH, dag.cache_volume(_scratch(stage["platform"], check_name)))
+    container, swept = await _exec(
+        container, [*PREPARE, "sweep", f"{identity['run_id']}-{identity['attempt']}"], privileged=privileged,
+    )
+    if swept:
+        raise CheckFailed(f"the preparation before the lane exited {swept}")
+    lane = (container.with_workdir(SOURCE).with_env_variable(LANE_HOME_ENV, LANE_HOME)
+            .with_env_variable("USER", LANE_USER).with_env_variable("LOGNAME", LANE_USER))
+    command = lane_isolation_command(
+        profile, stage["platform"], identity["run_id"], identity["attempt"], identity["snapshot_sha256"],
+    )
+    lane, exit_code = await _exec(lane, command, privileged=privileged)
+    stdout, stderr = await lane.stdout(), await lane.stderr()
+    lane, swept = await _exec(lane, SWEEP, privileged=privileged)
+    if swept and not exit_code:
+        raise CheckFailed(f"the scratch sweep after the lane exited {swept}")
+    await _require(check_name, exit_code, stdout, stderr)
+    return lane
+
+
 async def _rhel_smoke(stage: dict) -> None:
     if stage["platform"] != "linux/amd64":
         raise ValueError(f"rhel-smoke requires linux/amd64, not {stage['platform']}")
@@ -299,6 +330,27 @@ class DotfilesCi:
         await _dependency_audit(await _stage())
 
     @check
+    @function(name="lane-isolation")
+    async def lane_isolation(self) -> None:
+        """Workstation lane isolation proof on the committed tree."""
+        await _lane_isolation(await _stage(), profile="workstation", check_name="lane-isolation")
+
+    @check
+    @function(name="lane-isolation-hosted")
+    async def lane_isolation_hosted(self) -> None:
+        """Hosted advisory lane isolation proof on the committed tree."""
+        await _lane_isolation(await _stage(), profile="hosted", check_name="lane-isolation-hosted")
+
+    @function(name="lane-isolation-proof")
+    async def lane_isolation_proof(self, profile: str = "workstation") -> Directory:
+        """One lane-isolation proof directory (lane-isolation-proof.json); fails like the check."""
+        if profile not in LANE_ISOLATION_PROFILES:
+            raise ValueError(f"unsupported lane-isolation profile: {profile}")
+        check_name = "lane-isolation" if profile == "workstation" else "lane-isolation-hosted"
+        container = await _lane_isolation(await _stage(), profile=profile, check_name=check_name)
+        return container.directory(f"{RESULTS}/{check_name}")
+
+    @check
     @function(name="rhel-smoke")
     async def rhel_smoke(self) -> None:
         """UBI 10 RHEL remote-user installer, drop-in and update smoke on linux/amd64."""
@@ -369,11 +421,24 @@ class DotfilesCi:
     @check
     @function
     async def full(self) -> None:
-        """Every check, for the nightly run."""
+        """Every check, for the workstation nightly run."""
         stage = await _stage()
-        # contracts, dependency-audit and shard-0..7 each use a disjoint scratch CacheVolume.
+        # contracts, dependency-audit, lane-isolation and shard-0..7 each use a disjoint scratch CacheVolume.
         await _gather_checked(
             _contracts(stage),
             _dependency_audit(stage),
+            _lane_isolation(stage, profile="workstation", check_name="lane-isolation"),
+            _aggregate(stage),
+        )
+
+    @check
+    @function(name="full-hosted")
+    async def full_hosted(self) -> None:
+        """Every check using the hosted lane-isolation profile, for the advisory x86 nightly."""
+        stage = await _stage()
+        await _gather_checked(
+            _contracts(stage),
+            _dependency_audit(stage),
+            _lane_isolation(stage, profile="hosted", check_name="lane-isolation-hosted"),
             _aggregate(stage),
         )
