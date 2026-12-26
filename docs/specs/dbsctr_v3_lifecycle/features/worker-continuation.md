@@ -17,6 +17,10 @@ of success nor permission to repeat the effect.
 | Given | When | Then |
 | --- | --- | --- |
 | Two reviewed, independent assignments and a consumer | The originating conversation closes | Subsequent controller ticks can progress both producers. Only reverified protected inclusion releases the consumer. |
+| An ordinary `BEGIN` or retained Discovery approval | A second writer would overlap | Require the [exact wave decision](../../../initiatives/dbsctr-moving-base/COORDINATION.md#which-decision-permits-a-second-writer) and native command permission. Without them, preserve supervised sequential execution and make no parallel claim. |
+| A qualified wave at its limit | A third member becomes eligible or a concurrent tick races admission | Wait before checkout refresh or reservation. Recheck occupancy under the shared admission lock. Never count an unresolved worker as free. |
+| A launch or release reply is uncertain | A controller reconnects | Read the original claims first. Suppress new effects in the affected wave while ambiguity remains. Allow sibling readback; separately authorized independent work still requires proven exclusion. |
+| The same terminal result arrives twice or conflicts with an earlier one | The controller reconciles the assignment | Persist one result under its original identity. Return it on exact replay. Hold on conflict and retain both observations. |
 | Shared paths, a shared resource, duplicate checkout or no ownership proof | The controller checks admission | Reject conflicting claims. Without the new proof, keep the existing serial route. |
 | A parked assignment or consumed message | The native response is lost and two controllers reconnect | Read the reserved identity; only its matching evidence advances the cursor once. Missing evidence holds the claim. |
 | A feature ref exists and PR creation timed out | The next listing is empty | Retain both claims and inspect again. Never publish a replacement. |
@@ -37,6 +41,29 @@ Include generated files and imported documents in ownership. Reject path
 aliases, ancestor overlaps and duplicate resources. The prepared checkout,
 branch and cycle are distinct per worker. Existing recipe digests and grant
 limits retain their meaning. A recipe alone never grants launch permission.
+
+### Admission and assignment evidence
+
+For `managed-run` use an explicit version in the existing private grant
+and execution journal. Old approvals keep their original limits. Unknown
+versions, absent capability, changed scope or mixed generations cannot
+start workers. Keep observation of original effects available.
+
+| Binding | Scope and validation |
+| --- | --- |
+| Consent for one wave | Bind the displayed members and dependencies, launch origins, plans and imports, operator, controller, service and project, qualified routes, repository and target, delivery ceiling, mode, concurrency and technical validity to the reviewed digest. Recompute before acceptance. No rights flow from a recipe, session title or preference. |
+| Admission | Under the existing common reservation lock check the proven capacity, approved limit and available resources. Use the smallest limit. Count reserved, active and uncertain assignments once across ticks. Require exclusive cycle, canonical checkout, branch, path and resource claims before even a preflight fast-forward. Never combine grants for capacity. |
+| Request and result | Bind grant, wave, slice, activation, native session, reserved message ID, producer and candidate or cycle. Save each claim before issuing its effect. Recheck the grant and route immediately before issue. Accept a terminal result once under the same binding and retain its evidence reference. |
+
+**Text Equivalent.** One wave can admit several disjoint workers within a
+verified limit. Read-only observation needs no fresh launch approval. A
+disappearing inbox entry, a cancelled prompt, `release_accepted` or
+`dispatched` cannot settle an assignment. A verified draft publication,
+verified protected delivery or attributable final stop/failure is a
+distinct outcome. A temporary hold is pending. A stop cannot release a
+dependency or clear an uncertain effect. Release claims only after the
+original owner verifies settlement. Keep event retention, readiness and
+observed useful overlap separate.
 
 At review and before issue, match the session's `providerID` and `id`
 to one enabled native route and require the exact variant on that route.
@@ -87,7 +114,7 @@ Only verified delivery advances dependencies; a draft never does.
 | Interaction | required: recovery transition table |
 | State | required: recovery transition table |
 | Data/trust | required: proof sources and stop rules |
-| Schema | required: recipe and durable state tables |
+| Schema | required: recipe, admission bindings and durable state tables |
 | Dependency/deployment | required: linked worker execution ownership and paired rollout |
 | Quantitative | not_applicable: no speed or throughput claim |
 

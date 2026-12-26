@@ -25,13 +25,21 @@ the four legacy partition contexts, leaving the single required `test (3.14)`
 from app `15368` on pull requests. Source inclusion alone cannot qualify a
 provider, deployment or live worker.
 
+**Reconciliation at `36059ab4` (#542).** Preserve the original 35 rows
+and earlier reviews. A3 has verified delivery, including the tested tree,
+ordered parents, all six Gate Commits and the applicable post-merge checks.
+A4 now needs only A3; the unavailable A2 issuer stays deferred. Require
+verified `linux-rollout-source` correspondence in addition to L1 and A4
+before L2. The missing pilot evidence below still holds G3. These changes
+to the handoff confer no new execution rights.
+
 ## Coordinator and owner map
 
 | Owner | Checkpoints and boundaries |
 | --- | --- |
-| Coordinator (this primary) | Owns A2–A5, L1–L8 and this coordination record. A2 `review-proof` is deferred with `review_unavailable`; A3 `target-turn` is ready after delivered `ordinary-launch`; A4 `managed-run` depends only on A3; A5 `swarm-view` follows A4 before L3 and `linux-qualification`. `target-turn` owns the shared-CLI boundary of `dot_local/bin/executable_dbsctrctl` and its #525 (`183bc33c`) split core `dot_local/share/dotfiles-ai/dbsctrctl_core.py`, with the benchmark and CLI tests. `linux-rollout-source` is the ready Distribution prerequisite for the rollout under D8 and is disjoint from `target-turn`, `executable_dbsctrctl` and `dbsctrctl_core.py`. |
-| S1 | Owns W1–W7 and C1–C3. W1 `local-wave-source` is registered active as `LOCAL-WAVE-SOURCE-001-R1`; serialize shared `executable_dbsctrctl` edits with target-turn. |
-| S2 | Owns G1–G3 and T5–T8. G1 `github-qualification-source` is completed as `GITHUB-QUALIFICATION-SOURCE-002`; preserve completed `GITHUB-QUALIFICATION-SOURCE-001`. |
+| Coordinator (this primary) | Owns A2–A5, L1–L8 and this coordination record. A4 `managed-run` follows delivered A3. A5 `swarm-view` follows A4 before L3 and `linux-qualification`. Serialize `dot_local/bin/executable_dbsctrctl`, its #525 split core `dot_local/share/dotfiles-ai/dbsctrctl_core.py`, benchmark, tests and shared contracts. Distribution retains #533 correspondence. |
+| S1 | Owns W1–W7 and C1–C3. W1 `local-wave-source` is registered active as `LOCAL-WAVE-SOURCE-001-R1`; serialize shared CLI edits with `managed-run`. |
+| S2 | Owns G1–G3 and T5–T8. Preserve both completed `GITHUB-QUALIFICATION-SOURCE` cycles. `002` completed at publication only; verify #506 delivery separately. |
 | S3 | Owns V1–V5. Preserve V1 `SCHEDULED-MATRIX-001` legacy active record/worktree untouched and non-blocking; PR #524 (`1ffc0a81`) supersedes the legacy matrix and satisfies V1 for V5. |
 
 **Review question: which evidence unlocks each outcome?** The table is the
@@ -48,14 +56,14 @@ in this table. The consuming repository owns its private target bindings.
 | A3 | Lifecycle · `target-turn` | A1 | One confirmed owner across clones and hosts for refresh, freeze, publication, repair and merge. Qualify `merge_method: "merge"` with ordered `[base, head]` parents, provider base-race refusal, cross-clone freeze/turn exclusion and single-repair reservation. Under #524, completion accounting uses `tree(merge_commit) == tree(tested_pr)` plus tested-tree/race proof on the single required `test (3.14)` app `15368`; no redundant post-merge full-suite rerun. |
 | A4 | Lifecycle · `managed-run` (#454) | A3 | Qualify sequential supervised execution and terminal-consented multi-worker `BEGIN`, `discovery-approval` and `draft-worker-batch` with disjoint claims, recovery, missing-coordinator exit 3 and one terminal result per dispatch. A2 is deferred and not a prerequisite. |
 | A5 | OpenCode · `swarm-view` | A4 | Capture the optional read-only projection and grouped decisions against the controller before L3 and `linux-qualification`. Exercise stale and missing sessions. No write, dispatch or approval rights in the view. |
-| L1 | Distribution, OpenCode and Codex · 9A preparation | — | On Omarchy only, map scoped updates, actual service permissions, generated outputs and managed drift. Establish ownership of exclusions and the canary recovery gaps. The three missing source controls live in the ready `linux-rollout-source` slice before L2–L8. |
-| L2 | Distribution · renewed 9A and 9B | L1, A4, `linux-rollout-source` | Pin the delivered `linux-rollout-source` and `managed-run` admission source on Omarchy. Recheck scope and rehearse the role with and without the optional provider, restrictive umask, preview-safe state DB, second apply, partial failure and intervening edits. Preserve unmanaged entries. Hold RHEL rehearsal until IAP SSH authentication is restored. |
+| L1 | Distribution, OpenCode and Codex · 9A preparation | — | On Omarchy only, map scoped updates, actual service permissions, generated outputs and managed drift. Establish ownership of exclusions and canary recovery gaps. Preserve the pending [#533 observation](LINUX-WORKER-ROLLOUT.md#prerequisite-source-slice). |
+| L2 | Distribution · renewed 9A and 9B | L1, A4, `linux-rollout-source` | Pin the verified sources on Omarchy. Recheck scope and rehearse with and without the optional provider, restrictive umask, preview-safe state DB, second apply, partial failure and intervening edits. Preserve unmanaged entries. |
 | L3 | Distribution · 9C | L2, A5 | Reconcile the existing rollout cycle and complete approved document closure on Omarchy. Require one merged generation including the prerequisite source, admission and visibility. Repeat 9A–9B on a changed pin. Verify matching Gate Commit, independent assessment, paired previews, preimages, rollback and deployment authority. |
 | L4 | Distribution · 10 | L3 | Apply only the reviewed Omarchy delta and compare actual files, modes, ownership and policy with preview. Stop on drift. |
-| L5 | Distribution · 11 | L4 | Hold until RHEL IAP SSH authentication is restored (currently exit 255), then verify the same revision and bounded apply on RHEL after Omarchy verification. |
-| L6 | OpenCode and Distribution · 12 | L5 | Hold until RHEL IAP auth is restored; then verify loaded agents, routes, permissions, relay and Swarm home open/reuse/hold on both hosts. If the generation changes, repeat affected preview, assessment and deployment checks. |
-| L7 | Distribution · 13 | L6 | After RHEL IAP restoration, observe two distinct useful concurrent workers, exclusive checkouts, matching cycles, one terminal result each and independent recovery after conversation closure without replay. |
-| L8 | Distribution · 14 and `linux-qualification` | L7 | After RHEL IAP restoration, independently verify acceptance, delivery and recovery evidence for both contracts. Retain the rollout's draft acceptance route and require verified source inclusion for completion. |
+| L5 | Distribution · 11 | L4 | IAP SSH recovered on 2026-12-26 after exit 255. Recheck access, CLI and updater drift, approved preview and pin before the bounded RHEL apply. |
+| L6 | OpenCode and Distribution · 12 | L5 | Verify loaded agents, routes, permissions, relay and Swarm home open/reuse/hold on both hosts. If the generation changes, repeat affected preview, assessment and deployment checks. |
+| L7 | Distribution · 13 | L6 | Observe two distinct useful concurrent workers, exclusive checkouts, matching cycles, one terminal result each and independent recovery after conversation closure without replay. |
+| L8 | Distribution · 14 and `linux-qualification` | L7 | Independently verify acceptance, delivery and recovery evidence for both contracts. Retain the rollout's draft acceptance route and require verified source inclusion for completion. |
 | W1 | Lifecycle · `local-wave-source` (#510) | — | Preserve the published prefix, reconcile schema 7 amendments, refuse malformed and excessive plans, test interrupted sealing and refresh the fingerprint. Requalify and verify inclusion. S1 registered `LOCAL-WAVE-SOURCE-001-R1` as active. |
 | W2 | Lifecycle · `pr-delivery-defaults` | W1 | Test the selected destination, PR text, draft flag and stop point for protected, publication-only, draft and local choices. Preserve native requirements. |
 | W3 | Lifecycle · `local-wave-composition` | W1 | Prove ordered, exclusive Worktrunk composition from one clone with separate checkouts and an exact retained candidate at each position. |
@@ -71,7 +79,7 @@ in this table. The consuming repository owns its private target bindings.
 | C1 | Consumer Toolchain · wave evidence | — | Match immutable per-test branch coverage, input closure, attempts, producer and obligation coverage to a cold run. |
 | C2 | Consumer platform · wave dispatch | — | Prove trusted bootstrap, isolated worker identity, bounded job and export, separate readers and writers, no ambient credentials. |
 | C3 | Consumer Toolchain · wave gate | C1, C2, W3 | Agree the shared evidence interface with V3. Verify an authorized real execution, #513 proof consumption, actual target and policy, independent readback, fallback and rollback. Retain local CI and platform ownership. |
-| G1 | Lifecycle · `github-qualification-source` (#506) | — | Completed as `GITHUB-QUALIFICATION-SOURCE-002` on the completed publication-only history and adopted #506 draft; preserve prior cycles. |
+| G1 | Lifecycle · `github-qualification-source` (#506) | — | Preserve the publication-only history of `GITHUB-QUALIFICATION-SOURCE-002` and its predecessor. Independently verify the corrected source and inclusion under the owning delivery procedure. |
 | G2 | Distribution and Lifecycle · GitHub pilot preparation | G1 | Verify disabled paired installation, inert role separation, encrypted custody, schema 7 recipe, rollback, revocation and replacement. Bind the actual installation before enrollment. Before pilot activation, require A4, requalify the installed generation and verify native rejection of concurrent base movement. |
 | G3 | Lifecycle · `github-auto-qualification` | V4 | Accept the pilot only after both real deliveries. Independently verify writer separation, provider refusal of concurrent base movement at submission, ordinary merge commits, exactly one first launch of the second after controlled recovery and both post-merge outcomes. |
 | T5 | Tracker Discovery · `ready-merge-delivery` | G3 | Consume installed ready-delivery and acceptance evidence under INT-019. Publication leaves a pending outcome open. No Build registration for this decision. |
@@ -82,8 +90,8 @@ in this table. The consuming repository owns its private target bindings.
 **Text Equivalent.** A1, L1, W1, V1, V2, C1, C2 and G1 can be investigated
 independently; A2 is deferred with `review_unavailable` and is not a
 prerequisite. The [moving-base owner](../dbsctr-moving-base/README.md) joins
-target-turn at A4; the ready `linux-rollout-source` slice lands the three
-Omarchy source prerequisites under D8 before the [existing rollout](LINUX-WORKER-ROLLOUT.md)
+target-turn at A4; #533 contains the three Omarchy source controls under D8.
+Resolve delivery correspondence before the [existing rollout](LINUX-WORKER-ROLLOUT.md)
 runs L2–L8. Shared Git joins three contracts before publication. Its live
 landing consumes qualified validation and GitHub delivery. Consumer evidence
 and dispatch join at C3. V1's legacy record is preserved and PR #524
@@ -108,7 +116,7 @@ and authorization. Never register a checkpoint as an extra implementation.
 | Boundary | Granted only within a verified selection | Refusal or recovery |
 | --- | --- | --- |
 | Operator to primary | One versioned decision may enumerate registration, local work, receipts, CI, source push, PR creation/update, clean refresh, ordinary merge, verified completion and separately identified live effects. | Missing binding, unsupported route or material change holds that portion. Group only the missing decisions here. A review of scope cannot stand in for a required native proof. |
-| Primary to execution owners | Prefer `reuse_discovery_approval = true`, `yolo = true`, `delivery_preference = "auto"` under [worker policy](WORKER-EXECUTION.md). Use the existing supported explicit route during bootstrap where permitted. | Preserve narrower selections and historical grants. No terminal simulation, fabricated provenance, automatic fallback to draft or permission bypass. |
+| Primary to execution owners | Use the existing [worker policy](WORKER-EXECUTION.md). A4 defaults to supervised sequential execution. A second simultaneous worker requires terminal consent for one displayed wave and current native permissions. | Preserve narrower selections and historical grants. No terminal simulation, fabricated provenance, automatic fallback to draft or permission bypass. |
 | Lifecycle to Git and provider | Only reviewed code-only edges may use a validated local result. Delivery edges require independently verified `DELIVERED` evidence. Confirm one current tracker turn and recheck native protections immediately before submission. | Recheck the actual base, exact authorized head, ordered parents and tested tree. Hold a stale turn, wrong actor, known defect or missing check. After merge verify the push run before writing completion. |
 | Operators to live owners | Name exact managed deltas, credential references, pilot targets, test records, cost ceiling and reversal plan before the effect, including any triggering push. | Unpriced expansion, missing target or unknown downstream effects require a new decision. Keep known private values out of messages, source and logs. |
 
@@ -121,14 +129,13 @@ include Deploy and Operate for live effects and Release for a published
 artifact. Verify exclusions in the owning plan. Missing plans or evidence
 hold the relevant action. No gate exceptions are selected.
 
-The proposed GitHub pilot uses V3 → V4, an existing dependency within one
-Initiative. Before either starts, check both remain unstarted, V2 has
-delivered and the two exact scopes, plans and native grant are eligible.
-For this pilot, G2 and A4 precede the first launch; G3 acceptance follows
-V4. Do not wait for G3 acceptance to launch either member. Until qualified,
-continue isolated preparation. If the pair cannot qualify or its reservation
-would prevent other approved delivery, group the decision to release it.
-Do not silently substitute a pair or invent test deliverables. Existing
+**GitHub pilot held.** The proposed V3 → V4 pair required two unstarted
+members after V2, G2 and A4. Publication merged in #536 (`035c41bf`) and
+status consumption in #539 (`96886368`) before A4. Verify their source
+outcomes separately. Neither can now prove first launch after controller
+recovery. Preserve those cycles and hold G3 and its dependants for an
+explicit pilot decision. Never replay either launch, silently substitute
+a pair or invent test deliverables. Existing
 overlaps such as #457 retain custody without entering this selection.
 Exclude the parked local worker proof, deferred child writers, tracker
 Wave 9, unrelated open cycles and new feature work.
@@ -192,17 +199,12 @@ for a legitimate start and independent observation.
    merge/accounting path and their shared fixtures. S1 owns W1–W7/C1–C3, S2
    owns G1–G3/T5–T8, S3 owns V1–V5; each owner supplies its own validation
    authority and private evidence.
-2. **Ready groups and one writer per shared resource.** Ready now:
-   `target-turn` and `linux-rollout-source` run in separate Omarchy checkouts;
-   their source write sets are disjoint from `executable_dbsctrctl`,
-   `dot_local/share/dotfiles-ai/dbsctrctl_core.py` (#525 `183bc33c`) and from
-   each other. S1's active W1 and `target-turn` serialize shared
-   `executable_dbsctrctl`/`dbsctrctl_core.py`, benchmark, fixture, changelog
-   and coordinator writes. A3 (`target-turn`) then unlocks `managed-run`; A5
-   follows
-   `managed-run`; rollout L2–L4 follow L1, A4 and delivered
-   `linux-rollout-source`. L5–L8 remain blocked until RHEL IAP SSH
-   authentication is restored. No cycle or unknown owner is admitted.
+2. **Ready groups and one writer per shared resource.** A4 owns the
+   [managed execution change](../dbsctr-moving-base/COORDINATION.md#what-does-build-own).
+   Serialize the shared CLI, benchmark, fixture, changelog and coordinator
+   with S1's W1 and S2's GitHub work. L1 read-only preparation can proceed.
+   L2 needs L1, A4 and verified #533 delivery. A5 follows A4 before L3.
+   Verify Omarchy before RHEL. No dependency cycle or unknown owner is admitted.
 3. **Separate sessions where independently useful.** Use separate qualified
    checkouts and owners for the disjoint ready slices; a fork inherits context
    but not a grant, checkout or reserved worktree. Preserve the existing
@@ -221,8 +223,8 @@ for a legitimate start and independent observation.
 6. **Report delivered and pending counts.** Report delivered over reviewed
    slice count, each slice state, reason and next action. Preserve
    `SCHEDULED-MATRIX-001` untouched; count V1 satisfied for V5 through PR #524
-   (`1ffc0a81`), G1 through completed `GITHUB-QUALIFICATION-SOURCE-002` and
-   W1 through active `LOCAL-WAVE-SOURCE-001-R1`. Route CI feedback to its
+   (`1ffc0a81`). Keep G1 publication and W1 active work separate from
+   verified delivery. Route CI feedback to its
    writer under the shared single-repair ceiling; never count a hold, draft,
    message or preview as verified inclusion.
 

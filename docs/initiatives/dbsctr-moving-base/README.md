@@ -17,12 +17,12 @@ Source baseline: `387cf171` for the original proposal; Round 2 revalidated
 `183bc33c` (PR #525 split of the shared CLI core) on protected `main` after
 `1ffc0a81` (PR #524). Recheck the actual source and the installed generation
 separately at promotion. This inventory is not a receipt.
-Round 2 status: `ordinary-launch` was delivered in #511 (`9c0c08c4`) and its
-missing controls are assigned to `target-turn`; `review-proof` is deferred
-with `review_unavailable` and is not a prerequisite for `managed-run`;
-`target-turn` is ready after `ordinary-launch`, and `managed-run` depends only
-on `target-turn`. `linux-rollout-source` is the separate distribution source
-prerequisite for the later Linux rollout.
+At `36059ab4`, `ordinary-launch` (#511) and `target-turn` (#542) have
+landed. The A3 completion receipt verifies the unchanged head after all
+eight required gates and the post-merge checks. `review-proof` remains
+deferred with `review_unavailable`. A4 now owns the worker admission gap.
+The separate [#533 correspondence](../native-slice-builders/LINUX-WORKER-ROLLOUT.md#prerequisite-source-slice)
+remains unresolved before L2.
 
 | Existing owner | Reuse and gap |
 |---|---|
@@ -44,18 +44,15 @@ contracts. Do not infer new rights for older records.
 |---|---|
 | 1a · `review-proof` · `opencode_control_plane` | **Deferred (`review_unavailable`).** Establish whether an operator-only native issuer is available. The supported runtime cannot distinguish an operator from a programmatic reply, so preserve the delivered resolver, keep the new route disabled, and use existing exact approval routes. This slice does not block `target-turn`, `managed-run` or `swarm-view`. |
 | 1b · `ordinary-launch` · `dbsctr_v3_lifecycle` | [Launch recovery](LAUNCH.md). **Delivered in #511 (`9c0c08c4`).** Keep its source and regression evidence; assign the missing merge, exclusion, repair and accounting controls to `target-turn`. |
-| 2 · `target-turn` · `dbsctr_v3_lifecycle` | **Ready after 1b.** [Prove one refresh owner](COORDINATION.md) across local Git, publication and protected turns. Deliver ordinary merge commits (`merge_method: "merge"`) with exact authorized head, repository merge-settings preflight, ordered `[base, head]` parents, provider base-race refusal, no-effect mapping and tested-tree proof; merge-only enrollment with historical rebase decode; shared exclusion entry points and guard admission; completion, observation, push-check classification, turn and ledger bounds in the [runtime contracts](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#target-turn-reconciliation-contracts); production-adapter tests and zero new `ty` diagnostics. Archive bound, completion capacity and turn-record bound follow [runtime durable state](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#durable-state-retention-and-revision-lifecycle) and [coordinator ledger](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#durable-repository-local-ledger); observation window and turn reuse follow [runtime tracked turn](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#tracked-turn-and-524-accounting) and [coordinator completion](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#ordinary-merge-commit-and-post-merge-completion); repair claim rules and limit follow [runtime serialization](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#cross-clone-turn-freeze-publication-and-repair-serialization) and [coordinator repairs](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#sourceseries-repairs-and-completion); push-check classification and the dated repository policy statement follow [protected-ci behavior](../../specs/dbsctr_v3_lifecycle/features/protected-ci.md#behavior). Normative D1–D12 Given/When/Then contracts are in the [runtime adapter reconciliation](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#target-turn-reconciliation-contracts). |
-| 3 · `managed-run` · `dbsctr_v3_lifecycle` | **Captured; depends only on 2.** Connect the verified turn to the existing Initiative controller, disjoint worker admission, recovery, affected holds and safe merge. Qualify sequential supervised execution and terminal-consented multi-worker `BEGIN`, `discovery-approval` and `draft-worker-batch`, including missing-coordinator exit 3. |
+| 2 · `target-turn` · `dbsctr_v3_lifecycle` | **Delivered in #542 (`36059ab4`).** [One refresh owner](COORDINATION.md), ordinary protected merge, shared exclusion and tested-tree accounting. Preserve the [D1–D12 contracts](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#target-turn-reconciliation-contracts) and the completion limits below. |
+| 3 · `managed-run` · `dbsctr_v3_lifecycle` | **Ready after 2.** Connect the Initiative controller to [one terminal-consented wave](COORDINATION.md#which-decision-permits-a-second-writer). Default to supervised sequential execution. Qualify `BEGIN`, `discovery-approval` and `draft-worker-batch` with disjoint claims, bounded admission, recovery, one result per dispatch and missing-coordinator exit 3. |
 | 4 · `swarm-view` · `opencode_control_plane` | **Captured after 3.** Expose [one read-only projection and grouped decisions](OPENCODE.md) through existing session and relay interfaces before `linux-qualification`. Qualify permissions and message readback; no write, dispatch or approval rights. |
-| 5 · `linux-qualification` · `dotfiles_ai_distribution` | **Captured after 4.** [Qualify both hosts](QUALIFICATION.md) through the existing Linux rollout owner and its delivered `linux-rollout-source` prerequisite. Run L1–L4 on Omarchy only; hold L5–L8 until RHEL IAP authentication is restored. Each live operation needs its own applicable authority. |
+| 5 · `linux-qualification` · `dotfiles_ai_distribution` | **Captured after 4.** [Qualify both hosts](QUALIFICATION.md) through the existing Linux rollout owner. Verify #533 before L2. Run L1–L4 on Omarchy; require fresh RHEL access and drift evidence before L5–L8. Each live operation needs its own applicable authority. |
 
-**Text Equivalent — who can start?** `ordinary-launch` is delivered and
-`target-turn` is ready; `review-proof` is deferred and does not block
-`managed-run`. `managed-run` depends only on `target-turn`; `swarm-view`
-follows it before `linux-qualification`. Separately,
-`linux-rollout-source` is a ready prerequisite source slice in
-`native-slice-builders`, disjoint from `target-turn` and
-`executable_dbsctrctl`. Sources are serialized when they edit the shared
+**Text Equivalent — who can start?** Only `managed-run` is ready here.
+It depends on delivered `target-turn`. `swarm-view` follows A4 before
+L3 and `linux-qualification`. The original rollout can collect L1 evidence.
+Serialize edits to the shared
 `dot_local/bin/executable_dbsctrctl`, its benchmark fingerprint, shared
 fixtures, skills, context README/CHANGELOG and coordinator contracts. Keep
 unmerged owners' work intact, recheck overlapping work before each promotion,
