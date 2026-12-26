@@ -55,6 +55,17 @@ RECEIPT_FIELDS = {
     "schema_version", "identity", "shard", "collected", "selected", "reports",
     "collection_complete", "collection_reports", "exit_code", "python_full", "subtests",
 }
+PLAN_FIELDS = {
+    "schema_version", "required_context", "producer_app_id", "mode", "reason",
+    "verified_checks", "uncovered_checks", "hosted_shards_to_run",
+    "hold_integration", "decision_digest",
+}
+EXECUTABLE_PLAN_MODES = frozenset({
+    "cold_hosted_full",
+    "verified_zero_execution",
+    "selective_hosted_uncovered",
+    "hosted_dagger_full",
+})
 SNAPSHOT_MODES = {"100644": False, "100755": True}
 SNAPSHOT_FIELDS = {"schema_version", "repository", "commit", "tree", "parents", "base",
                    "base_tree", "files"}
@@ -340,14 +351,81 @@ def same_execution(identity: dict, expected: dict) -> bool:
             and int(identity["attempt"]) <= int(expected["attempt"]))
 
 
-def verify(root: Path, expected: dict, workers_result: str, *, hosted: bool = False) -> dict:
+def read_plan(path: Path) -> dict:
+    """Load a bounded CutoverExecutionPlan JSON object without duplicate keys."""
+    value = json.loads(read_bounded(path), object_pairs_hook=unique_object)
+    if not isinstance(value, dict):
+        raise ValueError("invalid cutover execution plan")
+    return value
+
+
+def planned_shards(plan: object, *, hosted: bool) -> tuple[int, ...]:
+    """Validate an executable CutoverExecutionPlan and return its hosted shard tuple."""
+    if not isinstance(plan, dict) or set(plan) != PLAN_FIELDS:
+        raise ValueError("invalid cutover execution plan")
+    if (type(plan["schema_version"]) is not int or plan["schema_version"] != 1
+            or plan["required_context"] != "test (3.14)"
+            or type(plan["producer_app_id"]) is not int or plan["producer_app_id"] != 15368
+            or not isinstance(plan["mode"], str) or plan["mode"] not in EXECUTABLE_PLAN_MODES
+            or not isinstance(plan["reason"], str)
+            or not re.fullmatch(r"[a-z][a-z0-9_]{0,127}", plan["reason"])
+            or plan["hold_integration"] is not False):
+        raise ValueError("non-executable or invalid cutover execution plan")
+    digest = plan["decision_digest"]
+    if digest is not None and (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+        raise ValueError("invalid cutover execution plan")
+    seen_checks: set[str] = set()
+    for field in ("verified_checks", "uncovered_checks"):
+        raw_checks = plan[field]
+        if not isinstance(raw_checks, list):
+            raise ValueError("invalid cutover execution plan")
+        for item in raw_checks:
+            if not isinstance(item, str) or not item or item != item.strip() or item in seen_checks:
+                raise ValueError("invalid cutover execution plan")
+            seen_checks.add(item)
+    raw_shards = plan["hosted_shards_to_run"]
+    if not isinstance(raw_shards, list):
+        raise ValueError("invalid cutover execution plan")
+    valid_range = range(HOSTED_PARTITIONS if hosted else PARTITIONS)
+    shards: list[int] = []
+    seen_shards: set[int] = set()
+    for shard in raw_shards:
+        if type(shard) is not int or shard not in valid_range or shard in seen_shards:
+            raise ValueError("invalid cutover execution plan")
+        seen_shards.add(shard)
+        shards.append(shard)
+    mode = plan["mode"]
+    if mode == "verified_zero_execution" and shards:
+        raise ValueError("verified zero-execution plan must name no shards")
+    if mode in ("cold_hosted_full", "hosted_dagger_full") and seen_shards != set(valid_range):
+        raise ValueError("full execution plan must cover every shard")
+    if mode == "selective_hosted_uncovered" and not shards:
+        raise ValueError("selective plan must name at least one shard")
+    return tuple(shards)
+
+
+def verify(root: Path, expected: dict, workers_result: str | None, *, hosted: bool = False,
+           plan: dict | Path | None = None) -> dict:
     """Fail closed on native job failures or incomplete/unrelated evidence."""
     check_identity(expected)
-    if workers_result != "success":
-        raise ValueError("native worker jobs did not all succeed")
-    shards = range(HOSTED_PARTITIONS if hosted else PARTITIONS)
+    loaded_plan = read_plan(plan) if isinstance(plan, Path) else plan
+    total_partitions = HOSTED_PARTITIONS if hosted else PARTITIONS
+    if loaded_plan is None:
+        shards: range | tuple[int, ...] = range(total_partitions)
+        if workers_result != "success":
+            raise ValueError("native worker jobs did not all succeed")
+    else:
+        shards = planned_shards(loaded_plan, hosted=hosted)
+        if shards:
+            if workers_result != "success":
+                raise ValueError("native worker jobs did not all succeed")
+        elif workers_result not in ("success", "skipped"):
+            raise ValueError("native worker jobs did not all succeed")
     names = {f"pytest-{expected['python_version']}-{expected['worktrunk_version']}-{s}"
              for s in shards}
+    if loaded_plan is not None and not shards and not root.is_symlink() and not root.exists():
+        return {"selected": 0, "passed": 0, "skipped": 0, "collection_skipped": 0,
+                "subtests_passed": 0, "subtests_skipped": 0}
     if root.is_symlink() or not root.is_dir() or {p.name for p in root.iterdir()} != names:
         raise ValueError("missing or unexpected partition evidence")
     universe = None
@@ -399,7 +477,7 @@ def verify(root: Path, expected: dict, workers_result: str, *, hosted: bool = Fa
         skipped += len(counts.skipped)
         subtests_passed += counts.subtests_passed
         subtests_skipped += counts.subtests_skipped
-    if covered != set(universe or []):
+    if (loaded_plan is None or len(shards) == total_partitions) and covered != set(universe or []):
         raise ValueError("incomplete full-suite coverage")
     return {"selected": len(covered), "passed": passed, "skipped": skipped,
             "collection_skipped": len(skipped_collectors or []),
@@ -798,6 +876,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--shard", type=int)
     parser.add_argument("--hosted", action="store_true", help="use the GitHub Actions allocation")
     parser.add_argument("--workers-result")
+    parser.add_argument("--plan", type=Path, help="CutoverExecutionPlan JSON path for planned coverage")
     # A snapshot replaces every Git read: identity, tracked inventory and both rechecks.
     parser.add_argument("--snapshot", type=Path, help="canonical manifest of the committed tree")
     parser.add_argument("--snapshot-sha256", help="digest of that manifest from the trusted caller")
@@ -821,12 +900,14 @@ def main(argv: list[str] | None = None) -> int:
         else:
             identity = checkout_identity(args)
         if args.mode == "run":
-            if args.shard not in range(HOSTED_PARTITIONS if args.hosted else PARTITIONS) or args.workers_result is not None:
-                raise ValueError("run requires one partition in the selected lane and no aggregate result")
+            if (args.shard not in range(HOSTED_PARTITIONS if args.hosted else PARTITIONS)
+                    or args.workers_result is not None or args.plan is not None):
+                raise ValueError("run requires one partition in the selected lane and no aggregate result or plan")
             return run(args, identity, snapshot)
         if args.shard is not None:
             raise ValueError("verify does not select a partition")
-        print(json.dumps(verify(args.output, identity, args.workers_result, hosted=args.hosted), sort_keys=True))
+        print(json.dumps(verify(args.output, identity, args.workers_result, hosted=args.hosted, plan=args.plan),
+                         sort_keys=True))
         return 0
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         print(f"CI evidence rejected: {type(error).__name__}", file=sys.stderr)

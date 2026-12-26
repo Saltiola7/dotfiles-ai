@@ -1386,3 +1386,308 @@ def test_publication_inventory_comes_from_a_verified_snapshot_or_git(native_chec
     monkeypatch.delenv("CI_SNAPSHOT_SHA256")
     with pytest.raises(subprocess.CalledProcessError):
         publication._public_tree()
+
+
+# ---- Planned coverage verification (--plan FILE) ----
+
+
+def _cutover_plan(
+    *,
+    mode: str = "selective_hosted_uncovered",
+    reason: str = "selective_reuse_uncovered_obligations",
+    verified_checks: list[str] | None = None,
+    uncovered_checks: list[str] | None = None,
+    hosted_shards_to_run: list[int] | None = None,
+    hold_integration: bool = False,
+    decision_digest: str | None = None,
+    **overrides,
+) -> dict:
+    shards = [3, 11] if hosted_shards_to_run is None else hosted_shards_to_run
+    uncovered = [f"shard-{s}" for s in shards] if uncovered_checks is None else uncovered_checks
+    verified = (
+        [f"shard-{s}" for s in range(16) if f"shard-{s}" not in uncovered]
+        if verified_checks is None
+        else verified_checks
+    )
+    payload = {
+        "schema_version": 1,
+        "required_context": "test (3.14)",
+        "producer_app_id": 15368,
+        "mode": mode,
+        "reason": reason,
+        "verified_checks": verified,
+        "uncovered_checks": uncovered,
+        "hosted_shards_to_run": shards,
+        "hold_integration": hold_integration,
+        "decision_digest": decision_digest,
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _hosted_receipts(root: Path, core, expected: dict, shards: list[int]) -> tuple[list[str], dict[int, list[str]]]:
+    nodes = [
+        *core.EARLY_SELECTION,
+        "tests/test_initiative_authority_amendment.py::test_existing_setup_skip",
+        "tests/test_lineage_recovery.py::test_existing_call_skip",
+        *[f"tests/test_hosted_{index}.py::test_example" for index in range(160)],
+    ]
+    nodes = [node if "::" in node else node + "::test_example" for node in nodes]
+    by_shard: dict[int, list[str]] = {}
+    for shard in shards:
+        selected = core.select_partition(nodes, shard, hosted=True)
+        assert selected, f"Synthetic hosted population must cover shard {shard}"
+        manifest = {
+            "schema_version": 2,
+            "identity": copy.deepcopy(expected),
+            "shard": shard,
+            "collected": list(nodes),
+            "selected": selected,
+            "reports": [
+                {"nodeid": nodeid, "when": phase, "outcome": "passed"}
+                for nodeid in selected
+                for phase in ("setup", "call", "teardown")
+            ],
+            "subtests": [],
+            "collection_reports": [],
+            "collection_complete": True,
+            "exit_code": 0,
+            "python_full": "3.14.10",
+        }
+        artifact(root, expected, shard).mkdir(parents=True)
+        write_manifest(root, expected, manifest)
+        write_junit(root, expected, manifest)
+        by_shard[shard] = selected
+    return nodes, by_shard
+
+
+def test_verify_with_plan_accepts_exact_subset_and_refuses_missing_or_extra_shard(core, receipts, tmp_path):
+    _, expected, _, _ = receipts
+    plan = _cutover_plan(hosted_shards_to_run=[3, 11])
+
+    exact_root = tmp_path / "exact"
+    exact_root.mkdir()
+    _, by_shard = _hosted_receipts(exact_root, core, expected, [3, 11])
+    result = core.verify(exact_root, expected, "success", hosted=True, plan=plan)
+    assert result == {
+        "selected": len(by_shard[3]) + len(by_shard[11]),
+        "passed": len(by_shard[3]) + len(by_shard[11]),
+        "skipped": 0,
+        "collection_skipped": 0,
+        "subtests_passed": 0,
+        "subtests_skipped": 0,
+    }
+
+    # Earlier attempt within the same run still verifies via reused per-shard checks.
+    expected_retry = {**expected, "attempt": "2"}
+    assert core.verify(exact_root, expected_retry, "success", hosted=True, plan=plan) == result
+
+    # Extra shard 7 present alongside planned 3 and 11 must be refused.
+    extra_root = tmp_path / "extra"
+    extra_root.mkdir()
+    _hosted_receipts(extra_root, core, expected, [3, 7, 11])
+    with pytest.raises(ValueError, match="missing or unexpected partition evidence"):
+        core.verify(extra_root, expected, "success", hosted=True, plan=plan)
+
+    # Missing either planned shard (only 3 present) must be refused.
+    missing_root = tmp_path / "missing"
+    missing_root.mkdir()
+    _hosted_receipts(missing_root, core, expected, [3])
+    with pytest.raises(ValueError, match="missing or unexpected partition evidence"):
+        core.verify(missing_root, expected, "success", hosted=True, plan=plan)
+
+    # Per-shard JUnit/identity tampering inside a planned shard must still be refused.
+    tampered_junit = artifact(exact_root, expected, 11) / "junit.xml"
+    tampered_junit.write_text("<broken", encoding="utf-8")
+    with pytest.raises(ValueError, match="invalid JUnit"):
+        core.verify(exact_root, expected, "success", hosted=True, plan=plan)
+
+
+def test_verify_with_zero_execution_plan_passes_empty_and_refuses_stray_evidence(core, receipts, tmp_path):
+    _, expected, _, _ = receipts
+    plan = _cutover_plan(
+        mode="verified_zero_execution",
+        reason="all_obligations_verified",
+        verified_checks=[f"shard-{s}" for s in range(16)],
+        uncovered_checks=[],
+        hosted_shards_to_run=[],
+        decision_digest="a" * 64,
+    )
+    empty_root = tmp_path / "empty"
+    empty_root.mkdir()
+    zero = {
+        "selected": 0,
+        "passed": 0,
+        "skipped": 0,
+        "collection_skipped": 0,
+        "subtests_passed": 0,
+        "subtests_skipped": 0,
+    }
+    assert core.verify(empty_root, expected, "skipped", hosted=True, plan=plan) == zero
+    assert core.verify(empty_root, expected, "success", hosted=True, plan=plan) == zero
+    assert core.verify(tmp_path / "absent", expected, "skipped", hosted=True, plan=plan) == zero
+
+    for bad_status in ("failure", "cancelled", ""):
+        with pytest.raises(ValueError):
+            core.verify(empty_root, expected, bad_status, hosted=True, plan=plan)
+
+    stray_root = tmp_path / "stray"
+    stray_root.mkdir()
+    _hosted_receipts(stray_root, core, expected, [0])
+    with pytest.raises(ValueError, match="missing or unexpected partition evidence"):
+        core.verify(stray_root, expected, "success", hosted=True, plan=plan)
+
+
+def test_verify_with_full_plan_requires_all_sixteen_shards(core, receipts, tmp_path):
+    _, expected, _, _ = receipts
+    full_root = tmp_path / "full"
+    full_root.mkdir()
+    nodes, _ = _hosted_receipts(full_root, core, expected, list(range(16)))
+    for mode, reason in (
+        ("cold_hosted_full", "cutover_disabled_by_operator"),
+        ("hosted_dagger_full", "local_unavailable_ownership_settled"),
+    ):
+        plan = _cutover_plan(
+            mode=mode,
+            reason=reason,
+            verified_checks=[],
+            uncovered_checks=[f"shard-{s}" for s in range(16)],
+            hosted_shards_to_run=list(range(16)),
+        )
+        result = core.verify(full_root, expected, "success", hosted=True, plan=plan)
+        assert result["selected"] == len(nodes)
+        with pytest.raises(ValueError):
+            core.verify(full_root, expected, "skipped", hosted=True, plan=plan)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"mode": "refused", "reason": "digest_mismatch", "hosted_shards_to_run": [], "verified_checks": [], "uncovered_checks": []},
+        {"hold_integration": True},
+        {"required_context": "other (3.14)"},
+        {"producer_app_id": 999},
+        {"schema_version": 2},
+        {"hosted_shards_to_run": [3, 3]},
+        {"hosted_shards_to_run": [True]},
+        {"hosted_shards_to_run": [16]},
+        {"unexpected_key": "nope"},
+        {"mode": "verified_zero_execution", "hosted_shards_to_run": [0], "uncovered_checks": [], "verified_checks": [f"shard-{s}" for s in range(16)], "decision_digest": "a" * 64},
+        {"mode": "cold_hosted_full", "reason": "cutover_disabled_by_operator", "hosted_shards_to_run": [0, 1], "verified_checks": [], "uncovered_checks": [f"shard-{s}" for s in range(16)]},
+        {"mode": "selective_hosted_uncovered", "hosted_shards_to_run": [], "verified_checks": [f"shard-{s}" for s in range(16)], "uncovered_checks": []},
+    ],
+)
+def test_verify_with_plan_refuses_non_executable_or_malformed_plan(core, receipts, tmp_path, overrides):
+    _, expected, _, _ = receipts
+    empty_root = tmp_path / "empty"
+    empty_root.mkdir()
+    bad_plan = _cutover_plan(**overrides)
+    with pytest.raises(ValueError):
+        core.verify(empty_root, expected, "success", hosted=True, plan=bad_plan)
+
+
+def test_cli_verify_with_plan_and_run_rejects_plan(native_checkout, tmp_path, core):
+    repository, _, invoke, _ = native_checkout
+    tools = snapshot_tools(native_checkout, tmp_path)
+    assert tools.summary.returncode == 0, tools.summary.stdout + tools.summary.stderr
+
+    # Zero-execution plan passes via CLI with an empty evidence directory.
+    zero_plan_path = tmp_path / "zero_plan.json"
+    zero_plan_path.write_text(
+        json.dumps(
+            _cutover_plan(
+                mode="verified_zero_execution",
+                reason="all_obligations_verified",
+                verified_checks=[f"shard-{s}" for s in range(16)],
+                uncovered_checks=[],
+                hosted_shards_to_run=[],
+                decision_digest="a" * 64,
+            )
+        ),
+        encoding="utf-8",
+    )
+    empty_evidence = tmp_path / "empty-evidence"
+    empty_evidence.mkdir()
+    base_cmd = [
+        sys.executable,
+        str(tools.source / "tests/ci_shard.py"),
+        "verify",
+        "--hosted",
+        "--plan",
+        str(zero_plan_path),
+        "--repository",
+        "example/project",
+        "--commit",
+        tools.report["commit"],
+        "--python-version",
+        f"{sys.version_info.major}.{sys.version_info.minor}",
+        "--worktrunk-version",
+        invoke.worktrunk_version,
+        "--run-id",
+        "987654",
+        "--attempt",
+        "1",
+        "--workers-result",
+        "skipped",
+        "--output",
+        str(empty_evidence),
+        "--snapshot",
+        str(tools.manifest),
+        "--snapshot-sha256",
+        tools.report["snapshot_sha256"],
+    ]
+    verified = subprocess.run(base_cmd, cwd=tools.source, env=tools.environment, capture_output=True, text=True, timeout=45)
+    assert verified.returncode == 0, verified.stdout + verified.stderr
+    assert json.loads(verified.stdout)["selected"] == 0
+
+    # Refused plan fails closed via CLI.
+    refused_plan_path = tmp_path / "refused_plan.json"
+    refused_plan_path.write_text(
+        json.dumps(
+            _cutover_plan(
+                mode="refused",
+                reason="integration_window_held",
+                verified_checks=[],
+                uncovered_checks=[],
+                hosted_shards_to_run=[],
+                hold_integration=True,
+            )
+        ),
+        encoding="utf-8",
+    )
+    refused_cmd = list(base_cmd)
+    refused_cmd[refused_cmd.index("--plan") + 1] = str(refused_plan_path)
+    refused = subprocess.run(refused_cmd, cwd=tools.source, env=tools.environment, capture_output=True, text=True, timeout=45)
+    assert refused.returncode == 1
+
+    # run mode must reject --plan.
+    run_cmd = [
+        sys.executable,
+        str(tools.source / "tests/ci_shard.py"),
+        "run",
+        "--hosted",
+        "--shard",
+        "0",
+        "--plan",
+        str(zero_plan_path),
+        "--repository",
+        "example/project",
+        "--commit",
+        tools.report["commit"],
+        "--python-version",
+        f"{sys.version_info.major}.{sys.version_info.minor}",
+        "--worktrunk-version",
+        invoke.worktrunk_version,
+        "--run-id",
+        "987654",
+        "--attempt",
+        "1",
+        "--output",
+        str(tmp_path / "run-out"),
+        "--snapshot",
+        str(tools.manifest),
+        "--snapshot-sha256",
+        tools.report["snapshot_sha256"],
+    ]
+    run_result = subprocess.run(run_cmd, cwd=tools.source, env=tools.environment, capture_output=True, text=True, timeout=45)
+    assert run_result.returncode == 1
