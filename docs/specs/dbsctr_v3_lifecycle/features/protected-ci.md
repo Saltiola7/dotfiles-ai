@@ -7,6 +7,11 @@ D1–D5; this specification describes the source implemented for that slice.
 Delivery is source-only; enrollment, activation, the producer adapter and Dagger
 execution remain separate. No shared CLI or policy-schema field changes.
 
+**Dated repository policy statement (2026-12-26).** The repository's current
+required ordinary-merge pull-request check is `test (3.14)` from GitHub Actions
+app `15368`. The contracts and D-rows remain generic and derive required checks
+from observed native protection matched to enrolled `pull_request` producers.
+
 ## Domain and ownership
 
 The existing integration coordinator owns one durable per-target ledger and
@@ -24,6 +29,8 @@ Discovery approval or subscription never supplies either.
 |---|---|---|
 | Two eligible callers for one protected target (hosted merge or refresh, local Initiative, refresh-only turn) | Both reach `runtime.reserve_native` | One atomic winner through the ledger expected-head CAS; the other is refused. The reservation carries its full-ref domain and is revalidated before the native call and on the final fence. |
 | A freeze claim and a reserved or uncertain effect | Either starts while the other holds state | `claim_exclusion` refuses an overlap or unknown reservation visibility (`exclusion_reserved_effect`); `reserve_native` refuses an overlapping claim (`exclusion_claim_overlaps`) or an empty reservation domain while claims exist (`exclusion_visibility_missing`). Provably disjoint full refs are allowed in both orders. A per-clone marker has no authority. |
+| A refresh or merge reservation is about to run | Coordinator prepares the reservation and includes a tracked turn | Turn principal, first-confirmation reuse without ledger append, `owner_changed` replacement, one-renewal 90-minute hold, reservation and native rechecks, closure, first-CI-only `turn_ci` and the 4,128-record `invalid_population` bound follow [runtime adapters](integration-runtime-adapters.md#tracked-turn-and-524-accounting) and [coordinator](integration-coordinator.md#ordinary-merge-commit-and-post-merge-completion). |
+| A qualified ordinary candidate or delivered ticket reaches preflight, observation or completion | Merge settings, merge queue, push producer or configured main push checks are evaluated | Required checks derive from observed native protection matched to enrolled `pull_request` producers with no hard-coded check name or app ID; preflight refuses `native_merge_queue_unsupported` only when active rulesets or branch rules endpoint expose a `merge_queue` rule (classic protection and repository settings expose no merge-queue field, so hidden requirement is caught only by definite post-submission queue refusal) and refuses `native_push_checks_unenrolled` when the enrolled plan has no push producer; HTTP 405, disabled merge method and post-submission queue refusal are definite no-effect and controller report keeps rejection reason. After delivery recording, completion observes only configured main push checks from enrolled plan producers whose event is `push`; default-setup code-scanning results are not observed. Push-check classification: before the producer loop, `native_check_plan_missing`, `native_push_checks_repository_unbound` and `native_push_checks_unenrolled` are held on that reason and write no failure row, and binding refusals are held on the refusal reason; inside the loop `PushChecksPending` and `Unavailable` in `PUSH_CHECKS_TRANSIENT` (`native_read_unavailable`, `native_run_missing`, `native_population_changed`, `native_population_incomplete`, `native_push_check_missing`, `native_push_check_attempt_changed`) give pending and revisit, `FailedChecks` and any other `Unavailable` give definite failure recorded once with its reason hashed into `failure_digest` and reported once with the constant `native_push_checks_failed` (not idle ticks), and `Invalid` and `Conflict` are held on the refusal reason without aborting the tick; hosted scan reports `delivered` with detail `native_push_checks_pending`, gateway reports status `pending` with detail `native_push_checks_pending` (gateway status word output contract); a plan with no push producer refuses observation with `Unavailable("native_push_checks_unenrolled")` and never produces a zero-check digest; a failed required push check is terminal with durable failure recorded once, no receipt, retry or second merge, never reselected, never blocks other tickets, and archive retains failure. Completion order, observation window, terminal failed-check behavior, coordinator completion digests/proof and managed-route states follow [runtime completion](integration-runtime-adapters.md#tracked-turn-and-524-accounting) and [coordinator completion](integration-coordinator.md#ordinary-merge-commit-and-post-merge-completion); completion capacity, turn-record bound and archive bound follow [runtime durable state](integration-runtime-adapters.md#durable-state-retention-and-revision-lifecycle) and [coordinator ledger](integration-coordinator.md#durable-repository-local-ledger). |
 | A merged PR advances the base while a local Initiative ticket waits | Guarded refresh is authorized by the plan binding | The coordinator policy `refresh_right` must be true and the local `OperatorAuthority` must carry the refresh right; the stale ticket then reserves one refresh of the exact task head with a retention digest, preserves original source custody, recomputes the projection, candidate, qualification and CI, and proceeds to merge under the same route. |
 | A stale ticket lacks the guarded-refresh right | Preparation observes a moved base | No refresh reservation or native refresh; the turn stops at `task_refresh_not_authorized`. |
 | A refresh-only ticket or a local Initiative guarded-refresh ticket is presented | Hosted dispatch, local admission or advance runs with policy `refresh_right` false, or the local `OperatorAuthority.refresh_right` false | Refused before any control CAS or native effect (`refresh_operation_not_authorized`). Both fields default off; the policy field is omitted from serialized config when false so legacy policy digests stay unchanged, and `LocalClient.submit` refuses a refresh-only request without the policy right. |
@@ -74,7 +81,51 @@ Discovery approval or subscription never supplies either.
   reservations are replayed through the ledger action log and the existing
   expected-head CAS. Local markers are never consulted. The claim transitions
   are the shared coordinator API for an external freeze/batch owner; this
-  tree contains no production freeze caller (separate slice).
+  tree contains no production freeze caller (separate slice). The shared ledger
+  protects enrolled coordinator tasks (refresh/merge reservations and repair-ref
+  claims), enrolled publication through the enrolled ledger client, and the
+  freeze claim API. Ordinary local `final-push` of an unenrolled cycle is exempt
+  ([definition](integration-runtime-adapters.md#cross-clone-turn-freeze-publication-and-repair-serialization)):
+  it keeps local-only custody, writes no shared claim and needs no new
+  credential; it is explicitly not protected by shared exclusion and is a known
+  threat-model gap, while a claim-only publication credential remains a later
+  GitHub pilot G2 qualification outside A3. Target-turn enrolled publication and
+  repair entry points claim the exact feature or repair ref through the shared
+  ledger with exact transition-kind admission, owner-identity binding (authority
+  digest for authority-bound claims, repair principal for repair claims), and
+  definite-refusal claim release (D1–D2, D7–D8);
+  publication claims cover push, PR creation and ready-transition effects on
+  `final-push`, managed `ready()` and gateway `submit` routes, are acquired before
+  the first effect, held until release or settlement, not re-read from the
+  ledger per effect, and re-check applicable initiative authority fence and
+  required tree proof immediately before each effect, with managed `ready()`
+  rechecking current grant before marking the effect issued; bounded claim/release
+  retry, surfaced release failure and production settle for retained completed
+  publication follow [runtime serialization](integration-runtime-adapters.md#cross-clone-turn-freeze-publication-and-repair-serialization).
+  Repair claim owner, keep/release rules and no-read-only-reconciliation limit
+  follow [runtime repair claims](integration-runtime-adapters.md#cross-clone-turn-freeze-publication-and-repair-serialization)
+  and [coordinator repairs](integration-coordinator.md#sourceseries-repairs-and-completion).
+  Turn principal, reuse, `owner_changed`, rechecks, `turn_ci` and closure follow
+  [runtime tracked turn](integration-runtime-adapters.md#tracked-turn-and-524-accounting)
+  and [coordinator completion](integration-coordinator.md#ordinary-merge-commit-and-post-merge-completion);
+  turn-record loading follows [coordinator ledger](integration-coordinator.md#durable-repository-local-ledger).
+  `command_batch_publish` pushes and creates its draft PR outside shared
+  exclusion after its batch claim is settled; that pre-existing batch flow is
+  outside this slice's claim coverage.
+- **Tested-tree/race-proof accounting.** The dated repository policy statement
+  above names the current required check and app; the four legacy partition
+  contexts and `push: [main]` test workflow are retired. Required ordinary-merge
+  checks are derived from current observed native protection and matched to
+  enrolled `pull_request` producers with no hard-coded check name or app ID.
+  Merge preflight, no-effect rejection, tested-tree/race-proof and merge-only
+  enrollment rules follow [runtime adapters](integration-runtime-adapters.md#target-turn-reconciliation-contracts)
+  (D3–D6). Push-check classification is in [Behavior](#behavior); completion
+  observation window, completion capacity, turn-record bound and archive bound
+  follow [runtime completion](integration-runtime-adapters.md#tracked-turn-and-524-accounting),
+  [runtime durable state](integration-runtime-adapters.md#durable-state-retention-and-revision-lifecycle)
+  and [coordinator ledger](integration-coordinator.md#durable-repository-local-ledger).
+  No redundant post-merge full-suite rerun is required. Those checks and
+  protections are unchanged by this slice.
 - **Exact-candidate CI decision.** `ExactCandidateExpectation` is built from
   the protected ticket, candidate and qualification (or a local claim identity)
   plus the trusted executor, producer and ref. `ExactCandidateDecision` carries
@@ -87,7 +138,13 @@ Discovery approval or subscription never supplies either.
 - **Compatibility.** Existing v1 records and v2 records without the new fields
   decode with defaults; unknown fields and unsupported schema or operation
   versions are refused before any effect. Legacy configs without
-  `refresh_right` keep their policy digest. No `dbsctrctl` policy schema or
+  `refresh_right` keep their policy digest. Enabled enrollment resolution that
+  lacks `policy_digest` or `enrollment_digest` refuses
+  `integration_publication_enrollment_digest_missing` and is never treated as
+  unenrolled; non-merge strategy refuses
+  `integration_publication_strategy_not_merge`; the workflow-policy coordinator
+  consent schema parses an omitted or `rebase` strategy while every consumer
+  fails closed. No `dbsctrctl` policy schema or
   provider protection is changed.
 
 ## Validation
@@ -134,8 +191,15 @@ transports only:
    version are refused.
 
 Existing affected coordinator, Forgejo and Initiative suites keep passing.
-Host installation, live enrollment, a production freeze caller, a durable
-CI execution-owner store and the producer adapter are not proven here.
+Source validation does not claim host installation, live enrollment, the
+separate production freeze caller, a durable CI execution-owner store or the
+producer adapter; ordinary local `final-push` of an unenrolled cycle
+([definition](integration-runtime-adapters.md#cross-clone-turn-freeze-publication-and-repair-serialization))
+uses only the decided local-custody exemption and has no shared exclusion protection.
+Target-turn verification requires production `GitHub` and production
+construction-site tests that assert the exact guard or refusal reason and zero
+effects (D11), and a base-to-candidate `ty` comparison over changed source and
+test files with zero new diagnostics and no suppression (D12).
 
 ## Visual Evidence
 
@@ -164,24 +228,30 @@ flowchart TD
 
 **Text Equivalent.** Every eligible caller and every freeze claim meets shared
 exclusion at `runtime.reserve_native` through the durable ledger expected-head
-compare-and-swap, so one atomic winner holds the reservation and the exclusion
-is revalidated before the native call and on the final fence. A freeze claim
-excludes overlapping or unknown-visibility reservations, and a reservation
-refuses an overlapping claim; provably disjoint full refs may proceed. A
-refresh-only ticket is admitted only when the coordinator policy
-`refresh_right` (and the local `OperatorAuthority` right on the local Initiative
-route) names the operation, and every refresh-only ticket carries explicit
-source-bound `RefreshAdoption`; it reserves one refresh of the exact task head
-with the original source retention digest, recomputes the projection, candidate
-and CI qualification through the maintenance read while revalidating the
-adopted draft/ready state, and records a `FreshnessResult` in the terminal
-`fresh` state or a failure digest in the terminal `failed` state, without ever
-reserving a merge or recording delivery. A merge-capable ticket qualifies and
-merges under the native guard and reports inclusion; the merge route keeps its
-open-draft refusal. The typed exact-candidate CI decision consumer matches the
-fresh expectation and refuses stale, reused, reference, foreign-executor or
-unreadable input; durable execution-owner storage and the producer adapter are
-outside this slice. Owner: DBSCTR Lifecycle coordinator maintainer. Change
-trigger: a change in reservation exclusion, the refresh operation right, the
-refresh-only finish rules, the CI consumer boundary or the linked integration
-contracts.
+compare-and-swap, so one atomic winner holds the reservation; reservation and
+turn state are re-checked at the native call and final fence. Publication claims
+cover push/create/ready on `final-push`, managed `ready()` and gateway `submit`,
+are acquired before the first effect, held until release or settlement and
+re-check applicable initiative authority fence and required tree proof before
+each effect, with bounded retry, surfaced release failure and production settle
+for retained completed publication; `command_batch_publish` push/create stays
+outside that claim coverage as pre-existing batch flow. A freeze claim excludes
+overlapping or unknown-visibility reservations, and a reservation refuses an
+overlapping claim; provably disjoint full refs may proceed. A refresh-only ticket
+requires policy `refresh_right` (and the local authority right), carries
+source-bound `RefreshAdoption`, reserves one refresh with retention digest,
+recomputes maintenance projection, candidate and qualification, and records
+terminal fresh or failed without reserving merge or delivery ([Behavior](#behavior)).
+Tracked turns, observation window and terminal failed-check behavior follow
+[runtime completion](integration-runtime-adapters.md#tracked-turn-and-524-accounting)
+and [coordinator completion](integration-coordinator.md#ordinary-merge-commit-and-post-merge-completion);
+push-check classification is in [Behavior](#behavior); completion capacity,
+turn records and archive bound follow
+[runtime durable state](integration-runtime-adapters.md#durable-state-retention-and-revision-lifecycle)
+and [coordinator ledger](integration-coordinator.md#durable-repository-local-ledger).
+The typed exact-candidate CI decision consumer matches the fresh expectation and
+refuses stale, reused, reference, foreign-executor or unreadable input; durable
+execution-owner storage and the producer adapter are outside this slice.
+Owner: DBSCTR Lifecycle coordinator maintainer. Change trigger: a change in
+reservation exclusion, the refresh operation right, the refresh-only finish rules,
+the CI consumer boundary or the linked integration contracts.

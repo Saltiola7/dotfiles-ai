@@ -7,12 +7,15 @@ Version-one records and their codecs remain in :mod:`core` without reinterpretat
 from __future__ import annotations
 
 import base64
+import contextlib
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, fields, is_dataclass, replace
 from enum import StrEnum
 import json
 import hashlib
-from collections.abc import Mapping
-from typing import TypeAlias
+import time
+from collections.abc import Generator, Mapping
+from typing import TypeAlias, cast
 
 from . import core as c
 
@@ -41,13 +44,59 @@ def _full_ref(ref: str) -> None:
     c._branch(ref[len("refs/heads/"):])
 
 
+def full_ref(value: str) -> str:
+    c._require(type(value) is str and 0 < len(value) <= 300, "invalid_exclusion_ref")
+    ref = value if value.startswith("refs/heads/") else "refs/heads/" + value
+    _full_ref(ref)
+    return ref
+
+
+def turn_exclusion_refs(head_ref: str, base_ref: str) -> tuple[str, str]:
+    head, base = full_ref(head_ref), full_ref(base_ref)
+    c._require(head != base, "exclusion_visibility_missing")
+    return (head, base) if head < base else (base, head)
+
+
+EXCLUSION_ROLES = frozenset({"freeze", "turn", "publication", "repair"})
+
+
+def exclusion_owner(role: str, subject: str, enrollment_digest: str, policy_digest: str,
+                    authority_digest: str) -> str:
+    """Bind an exclusion owner to its role, immutable subject and live authority."""
+    c._require(role in EXCLUSION_ROLES, "exclusion_owner_role")
+    subject = c._text(subject)
+    c._require(len(subject) <= 256, "exclusion_owner_subject")
+    for value in (enrollment_digest, policy_digest, authority_digest):
+        c._digest(value)
+    return hashlib.sha256(c._canonical({"schema_version": 1, "kind": "exclusion_owner",
+                                        "role": role, "subject": subject,
+                                        "enrollment": enrollment_digest,
+                                        "policy": policy_digest,
+                                        "authority": authority_digest})).hexdigest()
+
+
 def _reservation_refs(refs: object) -> tuple[str, ...]:
-    c._require(type(refs) in (tuple, list) and len(refs) <= 256, "invalid_exclusion_refs")
-    items = tuple(refs)
-    for ref in items:
+    c._require(type(refs) in (tuple, list), "invalid_exclusion_refs")
+    raw = cast(tuple[object, ...] | list[object], refs)
+    items = tuple(str(ref) if type(ref) is str else ref for ref in raw)
+    c._require(len(items) <= 256 and all(type(ref) is str for ref in items), "invalid_exclusion_refs")
+    refs_text = cast(tuple[str, ...], items)
+    for ref in refs_text:
         _full_ref(ref)
-    c._require(len(set(items)) == len(items) and items == tuple(sorted(items)), "exclusion_refs_order")
-    return items
+    c._require(len(set(refs_text)) == len(refs_text) and refs_text == tuple(sorted(refs_text)),
+               "exclusion_refs_order")
+    return refs_text
+
+
+def _complete_turn_refs(refs: object) -> bool:
+    if type(refs) not in (tuple, list):
+        return False
+    raw = cast(tuple[object, ...] | list[object], refs)
+    items = tuple(raw)
+    if len(items) != 2 or any(type(ref) is not str for ref in items):
+        return False
+    selected = cast(tuple[str, str], items)
+    return selected == tuple(sorted(set(selected)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -369,6 +418,124 @@ def validation_repair_handle(request: ValidationRepair) -> str:
     return identity(request)[:32]
 
 
+TRACKED_TURN_HOLD_SECONDS = 90 * 60
+TRACKED_TURN_MAX_RENEWALS = 1
+
+
+@dataclass(frozen=True, slots=True)
+class TrackedTurn:
+    """One bounded tracker turn hold; it never grants a write or releases effects."""
+
+    handle: str
+    generation: int
+    owner: str
+    head_ref: str
+    base_ref: str
+    head: str
+    base: str
+    state: str = "refreshing"
+    started_at: int = 0
+    expires_at: int = 0
+    renewals: int = 0
+    run_id: int | None = None
+    merge_oid: str | None = None
+    updated_at: int | None = None
+    schema_version: int = 2
+
+    @property
+    def refs(self) -> tuple[str, str]:
+        return turn_exclusion_refs(self.head_ref, self.base_ref)
+
+    def __post_init__(self) -> None:
+        _version(self.schema_version)
+        c._handle(self.handle)
+        c._integer(self.generation)
+        c._digest(self.owner)
+        c._oid(self.head)
+        c._oid(self.base)
+        c._require(len(self.head) == len(self.base), "mixed_oid_formats")
+        refs = turn_exclusion_refs(self.head_ref, self.base_ref)
+        c._require(self.head_ref in refs and self.base_ref in refs, "exclusion_refs_order")
+        c._require(self.state in {"refreshing", "CI running", "landed", "hold released"}, "tracked_turn_state")
+        c._require(type(self.started_at) is int and self.started_at >= 0
+                   and type(self.expires_at) is int and self.expires_at > self.started_at,
+                   "tracked_turn_hold")
+        c._require(type(self.renewals) is int and 0 <= self.renewals <= TRACKED_TURN_MAX_RENEWALS,
+                   "tracked_turn_renewal")
+        c._require(self.expires_at <= self.started_at + (1 + self.renewals) * TRACKED_TURN_HOLD_SECONDS,
+                   "tracked_turn_hold")
+        if self.run_id is not None:
+            c._integer(self.run_id)
+        if self.merge_oid is not None:
+            c._oid(self.merge_oid)
+        if self.updated_at is not None:
+            c._require(type(self.updated_at) is int and self.updated_at >= 0, "tracked_turn_hold")
+        if self.state == "CI running":
+            c._require(self.run_id is not None, "tracked_turn_run")
+        if self.state == "landed":
+            c._require(self.merge_oid is not None, "tracked_turn_merge")
+        if self.state == "hold released":
+            c._require(self.merge_oid is None, "tracked_turn_merge")
+
+
+def begin_tracked_turn(handle: str, generation: int, owner: str, head_ref: str, base_ref: str,
+                       head: str, base: str, *, now: int) -> TrackedTurn:
+    c._require(type(now) is int and now >= 0, "tracked_turn_hold")
+    return TrackedTurn(handle, generation, owner, full_ref(head_ref), full_ref(base_ref), head, base,
+                       "refreshing", now, now + TRACKED_TURN_HOLD_SECONDS)
+
+
+def announce_tracked_ci(turn: TrackedTurn, *, head: str, run_id: int, now: int) -> TrackedTurn:
+    c._require(type(turn) is TrackedTurn and type(now) is int and now >= 0, "tracked_turn_binding")
+    c._oid(head)
+    c._integer(run_id)
+    if turn.state in {"landed", "hold released"}:
+        raise Conflict("turn_closed")
+    if turn.state != "refreshing":
+        raise Conflict("tracked_turn_state")
+    if now >= turn.expires_at:
+        raise Conflict("turn_hold_expired")
+    if head != turn.head:
+        raise Conflict("tracked_turn_head_changed")
+    return replace(turn, state="CI running", run_id=run_id, updated_at=now)
+
+
+def renew_tracked_turn(turn: TrackedTurn, *, now: int) -> TrackedTurn:
+    c._require(type(turn) is TrackedTurn and type(now) is int and now >= 0, "tracked_turn_binding")
+    if turn.state in {"landed", "hold released"}:
+        raise Conflict("turn_closed")
+    if now >= turn.expires_at:
+        raise Conflict("turn_hold_expired")
+    if turn.renewals >= TRACKED_TURN_MAX_RENEWALS:
+        raise Conflict("turn_renewal_exhausted")
+    return replace(turn, renewals=turn.renewals + 1, expires_at=turn.expires_at + TRACKED_TURN_HOLD_SECONDS,
+                   updated_at=now)
+
+
+def close_tracked_turn(turn: TrackedTurn, *, outcome: str, settled: bool = True,
+                       merge_oid: str | None = None, now: int | None = None,
+                       reason: str = "settled") -> TrackedTurn:
+    c._require(type(turn) is TrackedTurn and type(settled) is bool, "tracked_turn_binding")
+    if now is not None:
+        c._require(type(now) is int and now >= 0, "tracked_turn_hold")
+    c._require(type(reason) is str and 0 < len(reason) <= 64
+               and all(32 <= ord(ch) < 127 for ch in reason), "tracked_turn_close_reason")
+    if outcome not in {"landed", "hold released"}:
+        raise Invalid("tracked_turn_outcome")
+    if turn.state in {"landed", "hold released"}:
+        raise Conflict("turn_closed")
+    if not settled:
+        raise Conflict("turn_effect_unsettled")
+    if outcome == "landed":
+        if turn.state not in {"refreshing", "CI running"}:
+            raise Conflict("tracked_turn_state")
+        c._oid(merge_oid)
+        return replace(turn, state="landed", merge_oid=merge_oid, updated_at=now)
+    if merge_oid is not None:
+        raise Conflict("tracked_turn_merge")
+    return replace(turn, state="hold released", updated_at=now)
+
+
 @dataclass(frozen=True, slots=True)
 class Ticket:
     handle: str
@@ -540,6 +707,7 @@ class Obligation:
     archive_ticket: str | None = None
     archive_tip: str | None = None
     schema_version: int = 2
+    repair_ceiling: int = 1
 
     def __post_init__(self) -> None:
         _version(self.schema_version)
@@ -548,6 +716,8 @@ class Obligation:
         c._digest(self.grant_digest)
         c._integer(self.repair_count, 0)
         c._integer(self.revision_count)
+        c._require(type(self.repair_ceiling) is int and 0 <= self.repair_ceiling <= c.MAX_INTEGER,
+                   "repair_ceiling")
         c._require(self.revision_count <= self.repair_count + 1, "repair_accounting")
         if self.repair_owner is not None:
             c._digest(self.repair_owner)
@@ -578,6 +748,30 @@ class ExclusionClaim:
 
 
 @dataclass(frozen=True, slots=True)
+class Completion:
+    ticket_handle: str
+    delivery_digest: str
+    push_checks_digest: str | None = None
+    receipt_digest: str | None = None
+    failure_digest: str | None = None
+    schema_version: int = 2
+
+    def __post_init__(self) -> None:
+        _version(self.schema_version)
+        c._handle(self.ticket_handle)
+        c._digest(self.delivery_digest)
+        if self.push_checks_digest is not None:
+            c._digest(self.push_checks_digest)
+        if self.receipt_digest is not None:
+            c._digest(self.receipt_digest)
+            c._require(self.push_checks_digest is not None and self.failure_digest is None,
+                       "completion_binding")
+        if self.failure_digest is not None:
+            c._digest(self.failure_digest)
+            c._require(self.receipt_digest is None, "completion_binding")
+
+
+@dataclass(frozen=True, slots=True)
 class Target:
     repository: str
     default_branch: str
@@ -591,18 +785,22 @@ class Target:
     last_operation: str | None = None
     schema_version: int = 2
     exclusions: tuple[ExclusionClaim, ...] = ()
+    completions: tuple[Completion, ...] = ()
 
     def __post_init__(self) -> None:
         _version(self.schema_version)
         c.Target(self.repository, self.default_branch, self.root_oid, self.policy_digest,
                  self.generation, self.next_sequence, self.queue, self.active,
                  self.retained_count, self.last_operation)
-        c._require(self.retained_count <= MAX_TICKETS, "ticket_count_limit")
+        c._require(type(self.retained_count) is int and self.retained_count <= MAX_TICKETS, "ticket_count_limit")
         c._tuple(self.exclusions, ExclusionClaim, 256)
         c._require(all(claim.repository == self.repository for claim in self.exclusions), "exclusion_repository")
         c._require(len({claim.owner for claim in self.exclusions}) == len(self.exclusions), "exclusion_owner")
         claimed = [ref for claim in self.exclusions for ref in claim.refs]
         c._require(len(claimed) == len(set(claimed)), "exclusion_overlap")
+        c._tuple(self.completions, Completion, 256)
+        c._require(len({entry.ticket_handle for entry in self.completions}) == len(self.completions),
+                   "completion_duplicate")
         c._size(self, c.TARGET_LIMIT)
 
 
@@ -638,12 +836,15 @@ class RuntimeSnapshot:
     obligations: tuple[Obligation, ...]
     archives: tuple[Archive, ...] = ()
     action: _Action | None = None
+    turns: tuple[TrackedTurn, ...] = ()
 
     def __post_init__(self) -> None:
         c._require(type(self.target) is Target)
         c._tuple(self.tickets, Ticket, MAX_TICKETS)
         c._tuple(self.obligations, Obligation, MAX_TICKETS + MAX_ARCHIVE_CONTEXT)
         c._tuple(self.archives, Archive, MAX_ARCHIVE_CONTEXT)
+        c._tuple(self.turns, TrackedTurn, MAX_TICKETS + MAX_ARCHIVE_CONTEXT)
+        c._require(len({turn.handle for turn in self.turns}) == len(self.turns), "tracked_turn_duplicate")
         ticket_index = {ticket.handle: ticket for ticket in self.tickets}
         obligations = {entry.handle: entry for entry in self.obligations}
         archive_index = {entry.ticket.handle: entry for entry in self.archives}
@@ -719,19 +920,22 @@ def working_view(state: RuntimeSnapshot) -> RuntimeSnapshot:
     """
     needed = {ticket.obligation_handle for ticket in state.tickets}
     return RuntimeSnapshot(state.target, state.tickets,
-                           tuple(entry for entry in state.obligations if entry.handle in needed))
+                           tuple(entry for entry in state.obligations if entry.handle in needed),
+                           state.archives, turns=state.turns)
 
 
 def _changed(state: RuntimeSnapshot, kind: str, args: tuple[object, ...], *,
              ticket: Ticket | None = None, target: Target | None = None,
-             obligation: Obligation | None = None) -> RuntimeSnapshot:
+             obligation: Obligation | None = None,
+             turns: tuple[TrackedTurn, ...] | None = None) -> RuntimeSnapshot:
     tickets = state.tickets
     if ticket is not None:
         tickets = tuple(ticket if value.handle == ticket.handle else value for value in tickets)
     obligations = state.obligations
     if obligation is not None:
         obligations = tuple(obligation if value.handle == obligation.handle else value for value in obligations)
-    return RuntimeSnapshot(target or state.target, tickets, obligations, state.archives, _Action(kind, args))
+    return RuntimeSnapshot(target or state.target, tickets, obligations, state.archives,
+                           _Action(kind, args), state.turns if turns is None else turns)
 
 
 def _admission(state: RuntimeSnapshot, ticket: Ticket, admission: c.Admission) -> None:
@@ -789,7 +993,8 @@ def admit_authenticated(state: RuntimeSnapshot, ticket: Ticket, obligation: Obli
     target = replace(state.target, retained_count=state.target.retained_count + 1,
                      next_sequence=state.target.next_sequence + 1, queue=(*state.target.queue, ticket.handle))
     return RuntimeSnapshot(target, (*state.tickets, admitted), (*state.obligations, obligation),
-                           state.archives, _Action("admit", (ticket, obligation, admission)))
+                           state.archives, _Action("admit", (ticket, obligation, admission)),
+                           state.turns)
 
 
 def _active(state: RuntimeSnapshot, handle: str, generation: int) -> Ticket:
@@ -883,12 +1088,35 @@ def _outcome_capacity(ticket: Ticket) -> None:
 def reserve_native(state: RuntimeSnapshot, handle: str, generation: int, kind: str, operation_id: str,
                    invocation: InvocationIdentity, *, qualification: c.Qualification | None = None,
                    retention_digest: str | None = None,
-                   exclusion_refs: tuple[str, ...] = ()) -> RuntimeSnapshot:
+                   exclusion_refs: tuple[str, ...] | None = None,
+                   now: int | None = None, turn_owner: str | None = None) -> RuntimeSnapshot:
     ticket = _active(state, handle, generation)
     _unreserved(ticket)
-    refs = _reservation_refs(exclusion_refs)
+    if kind == "merge" and ticket.operation != "merge":
+        raise Conflict("refresh_only_never_merges")
+    turn = next((row for row in state.turns if row.handle == handle), None)
+    if turn is None:
+        raise Conflict("tracked_turn_required")
+    if turn_owner is not None and turn.owner != turn_owner:
+        # The hold must be this coordinator authority's own confirmation, never another's.
+        raise Conflict("tracked_turn_owner_changed")
+    if exclusion_refs is None:
+        refs = tuple(turn.refs)
+    else:
+        refs = _reservation_refs(exclusion_refs)
+    if not _complete_turn_refs(refs):
+        raise Conflict("exclusion_visibility_missing")
+    current_clock = int(time.time()) if now is None else now
+    c._require(type(current_clock) is int and current_clock >= 0, "tracked_turn_hold")
+    if (turn.generation != generation or turn.refs != refs
+            or turn.head != ticket.current_head or turn.base != ticket.base):
+        raise Conflict("tracked_turn_binding")
+    if turn.state not in {"refreshing", "CI running"}:
+        raise Conflict("tracked_turn_closed")
+    if current_clock >= turn.expires_at:
+        raise Conflict("tracked_turn_expired")
     if state.target.exclusions:
-        if not refs:
+        if not _complete_turn_refs(refs):
             raise Conflict("exclusion_visibility_missing")
         if any(set(refs) & set(claim.refs) for claim in state.target.exclusions):
             raise Conflict("exclusion_claim_overlaps")
@@ -930,14 +1158,14 @@ def reserve_native(state: RuntimeSnapshot, handle: str, generation: int, kind: s
                       state=State.PREPARING if kind == "refresh" else State.QUALIFYING)
     _outcome_capacity(updated)
     return _changed(state, "reserve_native", (handle, generation, kind, operation_id, invocation, qualification,
-                                              retention_digest, refs),
+                                              retention_digest, refs, turn_owner),
                     ticket=updated)
 
 
 def _exclusion_conflict_code(state: RuntimeSnapshot, reservation: NativeReservation) -> str | None:
     if not state.target.exclusions:
         return None
-    if not reservation.refs:
+    if not _complete_turn_refs(tuple(reservation.refs)):
         return "exclusion_visibility_missing"
     if any(set(reservation.refs) & set(claim.refs) for claim in state.target.exclusions):
         return "exclusion_claim_overlaps"
@@ -971,20 +1199,36 @@ def claim_exclusion(state: RuntimeSnapshot, owner: str, repository: str, refs: t
         reservation = ticket.reservation
         if reservation is None:
             continue
-        if not reservation.refs or set(claim_refs) & set(reservation.refs):
+        if not _complete_turn_refs(tuple(reservation.refs)) or set(claim_refs) & set(reservation.refs):
             raise Conflict("exclusion_reserved_effect")
     claim = ExclusionClaim(owner, repository, claim_refs)
     return _changed(state, "claim_exclusion", (claim,),
                     target=replace(state.target, exclusions=(*state.target.exclusions, claim)))
 
 
-def release_exclusion(state: RuntimeSnapshot, owner: str) -> RuntimeSnapshot:
+def release_exclusion(state: RuntimeSnapshot, owner: str, repository: str | None = None,
+                      refs: tuple[str, ...] | None = None) -> RuntimeSnapshot:
     c._digest(owner)
-    if not any(claim.owner == owner for claim in state.target.exclusions):
-        return state
-    return _changed(state, "release_exclusion", (owner,),
-                    target=replace(state.target, exclusions=tuple(
-                        claim for claim in state.target.exclusions if claim.owner != owner)))
+    if repository is not None:
+        c._repository(repository)
+        if repository != state.target.repository:
+            raise Conflict("exclusion_repository")
+    claim_refs = None if refs is None else _reservation_refs(refs)
+    if claim_refs is not None and not claim_refs:
+        raise Conflict("exclusion_refs_required")
+    held = next((claim for claim in state.target.exclusions if claim.owner == owner), None)
+    if held is not None:
+        if repository is not None and held.repository != repository:
+            raise Conflict("exclusion_release_mismatch")
+        if claim_refs is not None and tuple(held.refs) != claim_refs:
+            raise Conflict("exclusion_release_mismatch")
+        return _changed(state, "release_exclusion", (owner, repository, claim_refs),
+                        target=replace(state.target, exclusions=tuple(
+                            claim for claim in state.target.exclusions if claim.owner != owner)))
+    if claim_refs is not None and any(set(claim_refs) & set(claim.refs)
+                                     for claim in state.target.exclusions):
+        raise Conflict("exclusion_owner_mismatch")
+    return state
 
 
 def mark_uncertain(state: RuntimeSnapshot, handle: str, generation: int, operation_id: str) -> RuntimeSnapshot:
@@ -1087,6 +1331,153 @@ def record_delivery(state: RuntimeSnapshot, handle: str, generation: int, proof:
                     target=replace(state.target, active=None))
 
 
+def _turn_at(state: RuntimeSnapshot, handle: str) -> TrackedTurn | None:
+    return next((row for row in state.turns if row.handle == handle), None)
+
+
+def _replace_turn(state: RuntimeSnapshot, turn: TrackedTurn) -> tuple[TrackedTurn, ...]:
+    rows = [turn if row.handle == turn.handle else row for row in state.turns]
+    if not any(row.handle == turn.handle for row in state.turns):
+        rows.append(turn)
+    return tuple(rows)
+
+
+def confirm_tracked_turn(state: RuntimeSnapshot, ticket_handle: str, head_ref: str, base_ref: str,
+                         head: str, base: str, owner: str, *, now: int) -> RuntimeSnapshot:
+    """Confirm one bounded hold for the current ticket generation and exact ref pair."""
+    c._require(type(state) is RuntimeSnapshot and type(now) is int and now >= 0, "tracked_turn_binding")
+    ticket = state.lookup_ticket(ticket_handle)
+    refs = turn_exclusion_refs(head_ref, base_ref)
+    if ticket.state in TERMINAL:
+        raise Conflict("tracked_turn_closed")
+    if head != ticket.current_head or base != ticket.base or ticket.generation <= 0:
+        raise Conflict("tracked_turn_binding")
+    existing = _turn_at(state, ticket_handle)
+    if (existing is not None and existing.generation == ticket.generation
+            and existing.state in {"refreshing", "CI running"}):
+        if existing.refs != refs or existing.head != head or existing.base != base:
+            raise Conflict("tracked_turn_binding")
+        if now >= existing.expires_at:
+            raise Conflict("tracked_turn_expired")
+        return state
+    fresh = begin_tracked_turn(ticket_handle, ticket.generation, owner, head_ref, base_ref, head, base, now=now)
+    return _changed(state, "turn_confirm", (ticket_handle, fresh),
+                    turns=_replace_turn(state, fresh))
+
+
+def renew_tracked_turn_state(state: RuntimeSnapshot, ticket_handle: str, *, now: int) -> RuntimeSnapshot:
+    c._require(type(state) is RuntimeSnapshot, "tracked_turn_binding")
+    turn = _turn_at(state, ticket_handle)
+    if turn is None:
+        raise Conflict("tracked_turn_required")
+    renewed = renew_tracked_turn(turn, now=now)
+    return _changed(state, "turn_renew", (ticket_handle, renewed),
+                    turns=_replace_turn(state, renewed))
+
+
+def announce_tracked_ci_state(state: RuntimeSnapshot, ticket_handle: str, *, head: str, run_id: int,
+                              now: int) -> RuntimeSnapshot:
+    c._require(type(state) is RuntimeSnapshot, "tracked_turn_binding")
+    turn = _turn_at(state, ticket_handle)
+    if turn is None:
+        raise Conflict("tracked_turn_required")
+    announced = announce_tracked_ci(turn, head=head, run_id=run_id, now=now)
+    return _changed(state, "turn_ci", (ticket_handle, announced),
+                    turns=_replace_turn(state, announced))
+
+
+def close_tracked_turn_state(state: RuntimeSnapshot, ticket_handle: str, *, outcome: str,
+                             settled: bool = True, merge_oid: str | None = None,
+                             now: int | None = None, reason: str = "settled") -> RuntimeSnapshot:
+    c._require(type(state) is RuntimeSnapshot, "tracked_turn_binding")
+    turn = _turn_at(state, ticket_handle)
+    if turn is None:
+        raise Conflict("tracked_turn_required")
+    closed = close_tracked_turn(turn, outcome=outcome, settled=settled, merge_oid=merge_oid,
+                                now=now, reason=reason)
+    return _changed(state, "turn_close", (ticket_handle, closed, reason),
+                    turns=_replace_turn(state, closed))
+
+
+def _completion_target(state: RuntimeSnapshot, completions: tuple[Completion, ...],
+                       entry: Completion) -> Target:
+    """Refuse a completion row before the target record would exceed its byte limit.
+
+    The refusal is the same bounded hold as the row cap, never a record error that aborts
+    the tick. A push-check row is admitted only while its receipt still fits beside it.
+    """
+    widest = c._data(replace(entry, receipt_digest=entry.push_checks_digest)) if entry.failure_digest is None else None
+    rows = [c._data(row) for row in completions]
+    settled = [widest if widest is not None and row.ticket_handle == entry.ticket_handle else c._data(row)
+               for row in completions]
+    body = c._data(state.target)
+    if any(len(c._canonical({**body, "completions": value})) > c.TARGET_LIMIT for value in (rows, settled)):
+        raise Conflict("completion_capacity")
+    return replace(state.target, completions=completions)
+
+
+def record_push_checks(state: RuntimeSnapshot, ticket_handle: str, delivery_digest: str,
+                       push_checks_digest: str) -> RuntimeSnapshot:
+    c._handle(ticket_handle)
+    c._digest(delivery_digest)
+    c._digest(push_checks_digest)
+    existing = next((entry for entry in state.target.completions if entry.ticket_handle == ticket_handle), None)
+    if existing is not None:
+        if (existing.delivery_digest, existing.push_checks_digest) == (delivery_digest, push_checks_digest):
+            return state
+        raise Conflict("completion_exists")
+    entry = Completion(ticket_handle, delivery_digest, push_checks_digest)
+    if len(state.target.completions) >= 256:
+        raise Conflict("completion_capacity")
+    return _changed(state, "push_checks", (ticket_handle, delivery_digest, push_checks_digest),
+                    target=_completion_target(state, (*state.target.completions, entry), entry))
+
+
+def record_completion(state: RuntimeSnapshot, ticket_handle: str, delivery_digest: str,
+                      push_checks_digest: str, receipt_digest: str) -> RuntimeSnapshot:
+    c._handle(ticket_handle)
+    c._digest(delivery_digest)
+    c._digest(push_checks_digest)
+    c._digest(receipt_digest)
+    existing = next((entry for entry in state.target.completions if entry.ticket_handle == ticket_handle), None)
+    if (existing is None or existing.delivery_digest != delivery_digest
+            or existing.push_checks_digest != push_checks_digest):
+        raise Conflict("completion_binding")
+    if existing.receipt_digest is not None:
+        if existing.receipt_digest == receipt_digest:
+            return state
+        raise Conflict("completion_exists")
+    updated = replace(existing, receipt_digest=receipt_digest)
+    return _changed(state, "completion", (ticket_handle, delivery_digest, push_checks_digest, receipt_digest),
+                    target=_completion_target(state, tuple(
+                        updated if entry.ticket_handle == ticket_handle else entry
+                        for entry in state.target.completions), updated))
+
+
+def record_push_check_failure(state: RuntimeSnapshot, ticket_handle: str, delivery_digest: str,
+                              failure_digest: str) -> RuntimeSnapshot:
+    """Persist durable failed required main push-check evidence bound to one delivery."""
+    c._handle(ticket_handle)
+    c._digest(delivery_digest)
+    c._digest(failure_digest)
+    ticket = state.lookup_ticket(ticket_handle)
+    if ticket.state is not State.DELIVERED or ticket.delivery is None:
+        raise Conflict("completion_binding")
+    if c.identity(ticket.delivery) != delivery_digest:
+        raise Conflict("completion_binding")
+    existing = next((entry for entry in state.target.completions if entry.ticket_handle == ticket_handle), None)
+    if existing is not None:
+        if existing.delivery_digest == delivery_digest and existing.failure_digest == failure_digest:
+            return state
+        raise Conflict("completion_exists")
+    if len(state.target.completions) >= 256:
+        raise Conflict("completion_capacity")
+    entry = Completion(ticket_handle, delivery_digest, push_checks_digest=failure_digest,
+                       failure_digest=failure_digest)
+    return _changed(state, "failure", (ticket_handle, delivery_digest, failure_digest),
+                    target=_completion_target(state, (*state.target.completions, entry), entry))
+
+
 def record_freshness(state: RuntimeSnapshot, handle: str, generation: int, proof: FreshnessResult,
                      qualification: c.Qualification) -> RuntimeSnapshot:
     """Complete a refresh-only turn with freshness, never a delivery or inclusion claim."""
@@ -1183,6 +1574,10 @@ def reserve_repair(state: RuntimeSnapshot, obligation_handle: str, expected_curr
         if obligation.repair_owner == authorization_digest:
             return state
         raise Conflict("repair_owner_exists")
+    c._require(type(obligation.repair_ceiling) is int and 0 <= obligation.repair_ceiling <= c.MAX_INTEGER,
+               "repair_ceiling")
+    if obligation.repair_ceiling == 0 or obligation.repair_count >= obligation.repair_ceiling:
+        raise Conflict("repair_ceiling_exhausted")
     return _changed(state, "repair_owner", (obligation_handle, expected_current_ticket, authorization_digest),
         obligation=replace(obligation, repair_owner=authorization_digest, repair_count=obligation.repair_count + 1))
 
@@ -1222,7 +1617,8 @@ def supersede(state: RuntimeSnapshot, obligation_handle: str, expected_current_t
     return RuntimeSnapshot(replace(state.target, queue=(*state.target.queue, successor.handle),
         next_sequence=state.target.next_sequence + 1, retained_count=state.target.retained_count + 1),
         (*tickets, successor), tuple(next_obligation if value.handle == obligation.handle else value for value in state.obligations),
-        state.archives, _Action("supersede", (obligation_handle, expected_current_ticket, replacement, admission, authorization_digest)))
+        state.archives, _Action("supersede", (obligation_handle, expected_current_ticket, replacement, admission, authorization_digest)),
+        state.turns)
 
 
 def validation_repair(state: RuntimeSnapshot, request: ValidationRepair, expected: Obligation,
@@ -1252,11 +1648,14 @@ def validation_repair(state: RuntimeSnapshot, request: ValidationRepair, expecte
             raise Conflict("validation_repair_successor_changed")
         return state
     observed = lambda value: (value.handle, value.current_ticket, value.grant_digest,
-                              value.repair_count, value.revision_count, value.repair_owner)
+                              value.repair_count, value.revision_count, value.repair_owner,
+                              value.repair_ceiling)
     if (actual.current_ticket != old.handle or old.state != State.REPAIR_PENDING or old.reservation is not None
             or old.projection is None or old.candidate is None or actual.repair_owner is not None
             or observed(expected) != observed(actual)):
         raise Conflict("validation_repair_requires_current_failed_validation")
+    if actual.repair_count >= actual.repair_ceiling:
+        raise Conflict("repair_ceiling_exhausted")
     if len(state.tickets) >= MAX_TICKETS or len(state.target.queue) >= c.MAX_QUEUE:
         raise Conflict("working_capacity")
     successor = Ticket(handle, old.obligation_handle, old.source, old.requester_digest, predecessor=old.handle,
@@ -1271,7 +1670,7 @@ def validation_repair(state: RuntimeSnapshot, request: ValidationRepair, expecte
         next_sequence=state.target.next_sequence + 1, retained_count=state.target.retained_count + 1),
         (*(retired if ticket.handle == old.handle else ticket for ticket in state.tickets), successor),
         tuple(obligation if row.handle == actual.handle else row for row in state.obligations), state.archives,
-        _Action("validation_repair", (request, expected, admission)))
+        _Action("validation_repair", (request, expected, admission)), state.turns)
 
 
 def archive(state: RuntimeSnapshot, handle: str) -> RuntimeSnapshot:
@@ -1290,7 +1689,7 @@ def archive(state: RuntimeSnapshot, handle: str) -> RuntimeSnapshot:
     return RuntimeSnapshot(replace(state.target, retained_count=state.target.retained_count - 1),
         tuple(value for value in state.tickets if value.handle != handle),
         tuple(next_obligation if value.handle == obligation.handle else value for value in state.obligations),
-        (*state.archives, entry), _Action("archive", (handle,)))
+        (*state.archives, entry), _Action("archive", (handle,)), state.turns)
 
 
 def _argument[T](args: tuple[object, ...], index: int, cls: type[T]) -> T:
@@ -1328,20 +1727,64 @@ def _replay(before: RuntimeSnapshot, action: _Action) -> RuntimeSnapshot:
         c._require(len(a) == 3, "transition_shape")
         return bind_candidate(before, _argument(a, 0, str), _argument(a, 1, int), _argument(a, 2, Candidate))
     if kind == "reserve_native":
-        c._require(len(a) == 8, "transition_shape")
+        c._require(len(a) == 9, "transition_shape")
         refs = a[7]
         if type(refs) is not tuple or any(type(value) is not str for value in refs):
             raise Conflict("transition_shape")
+        ref_set = tuple(str(value) for value in refs)
         return reserve_native(before, _argument(a, 0, str), _argument(a, 1, int), _argument(a, 2, str),
             _argument(a, 3, str), _invocation_argument(a, 4), qualification=_optional_argument(a, 5, c.Qualification),
-            retention_digest=_optional_argument(a, 6, str), exclusion_refs=refs)
+            retention_digest=_optional_argument(a, 6, str), exclusion_refs=ref_set or None, now=0,
+            turn_owner=_optional_argument(a, 8, str))
+    if kind in {"turn_confirm", "turn_ci", "turn_renew", "turn_close"}:
+        c._require(len(a) in {2, 3}, "transition_shape")
+        handle = _argument(a, 0, str)
+        turn = _argument(a, 1, TrackedTurn)
+        if kind == "turn_confirm":
+            c._require(len(a) == 2, "transition_shape")
+            expected = confirm_tracked_turn(before, handle, turn.head_ref, turn.base_ref, turn.head,
+                                            turn.base, turn.owner, now=turn.started_at)
+        elif kind in {"turn_ci", "turn_renew", "turn_close"} and _turn_at(before, handle) is None:
+            raise Conflict("tracked_turn_required")
+        elif kind == "turn_ci":
+            updated_at, run_id = turn.updated_at, turn.run_id
+            c._require(len(a) == 2 and type(updated_at) is int and type(run_id) is int,
+                       "tracked_turn_binding")
+            assert type(updated_at) is int and type(run_id) is int
+            expected = announce_tracked_ci_state(before, handle, head=turn.head, run_id=run_id,
+                                                  now=updated_at)
+        elif kind == "turn_renew":
+            updated_at = turn.updated_at
+            c._require(len(a) == 2 and type(updated_at) is int, "tracked_turn_hold")
+            assert type(updated_at) is int
+            expected = renew_tracked_turn_state(before, handle, now=updated_at)
+        else:
+            updated_at = turn.updated_at
+            c._require(len(a) == 3 and turn.state in {"landed", "hold released"}
+                       and type(updated_at) is int, "tracked_turn_outcome")
+            assert type(updated_at) is int
+            reason = _argument(a, 2, str)
+            expected = close_tracked_turn_state(before, handle, outcome=turn.state, settled=True,
+                                                merge_oid=turn.merge_oid, now=updated_at, reason=reason)
+        proposed = _changed(before, kind, a, turns=_replace_turn(before, turn))
+        if expected != proposed:
+            raise Conflict("transition_changed")
+        return expected
     if kind == "claim_exclusion":
         c._require(len(a) == 1, "transition_shape")
         excluded_claim = _argument(a, 0, ExclusionClaim)
         return claim_exclusion(before, excluded_claim.owner, excluded_claim.repository, excluded_claim.refs)
     if kind == "release_exclusion":
-        c._require(len(a) == 1, "transition_shape")
-        return release_exclusion(before, _argument(a, 0, str))
+        c._require(len(a) == 3, "transition_shape")
+        owner = _argument(a, 0, str)
+        repository = a[1]
+        refs = a[2]
+        if repository is not None and type(repository) is not str:
+            raise Conflict("transition_shape")
+        if refs is not None and (type(refs) is not tuple or any(type(value) is not str for value in refs)):
+            raise Conflict("transition_shape")
+        ref_set = None if refs is None else tuple(str(value) for value in refs)
+        return release_exclusion(before, owner, repository, ref_set)
     if kind == "freshness":
         c._require(len(a) == 4, "transition_shape")
         return record_freshness(before, _argument(a, 0, str), _argument(a, 1, int), _argument(a, 2, FreshnessResult),
@@ -1374,13 +1817,23 @@ def _replay(before: RuntimeSnapshot, action: _Action) -> RuntimeSnapshot:
         return invalidate(before, _argument(a, 0, str), _argument(a, 1, int), _argument(a, 2, str), _argument(a, 3, str))
     if kind == "failure":
         c._require(len(a) == 3, "transition_shape")
-        return record_failure(before, _argument(a, 0, str), _argument(a, 1, int), _argument(a, 2, str))
+        handle = _argument(a, 0, str)
+        if isinstance(a[1], str):
+            return record_push_check_failure(before, handle, _argument(a, 1, str), _argument(a, 2, str))
+        return record_failure(before, handle, _argument(a, 1, int), _argument(a, 2, str))
     if kind == "operator":
         c._require(len(a) == 2, "transition_shape")
         return wait_for_operator(before, _argument(a, 0, str), _argument(a, 1, int))
     if kind == "delivery":
         c._require(len(a) == 3, "transition_shape")
         return record_delivery(before, _argument(a, 0, str), _argument(a, 1, int), _argument(a, 2, Delivery))
+    if kind == "push_checks":
+        c._require(len(a) == 3, "transition_shape")
+        return record_push_checks(before, _argument(a, 0, str), _argument(a, 1, str), _argument(a, 2, str))
+    if kind == "completion":
+        c._require(len(a) == 4, "transition_shape")
+        return record_completion(before, _argument(a, 0, str), _argument(a, 1, str),
+                                 _argument(a, 2, str), _argument(a, 3, str))
     if kind == "park_queued":
         c._require(len(a) == 2, "transition_shape")
         return park_queued(before, _argument(a, 0, str), _argument(a, 1, str))
@@ -1404,8 +1857,8 @@ def _replay(before: RuntimeSnapshot, action: _Action) -> RuntimeSnapshot:
     raise Conflict("transition_unsupported")
 
 
-Record: TypeAlias = SourceSeries | Projection | Candidate | Ticket | Target | Obligation | Archive | ValidationRepair
-RECORDS = (SourceSeries, Projection, Candidate, Ticket, Target, Obligation, Archive, ValidationRepair)
+Record: TypeAlias = SourceSeries | Projection | Candidate | Ticket | Target | Obligation | Archive | ValidationRepair | TrackedTurn
+RECORDS = (SourceSeries, Projection, Candidate, Ticket, Target, Obligation, Archive, ValidationRepair, TrackedTurn)
 
 
 def encode(value: Record) -> bytes:
@@ -1468,6 +1921,9 @@ class AppendRequest:
                        if previous_obligations.get(value.handle) != value)
         updates.extend((f"integration/v2/archive/tickets/{value.ticket.handle}.json", value) for value in self.state.archives
                        if previous_archives.get(value.ticket.handle) != value)
+        previous_turns = {value.handle: value for value in self.before.turns}
+        updates.extend((f"integration/v2/turns/{value.handle}.json", value) for value in self.state.turns
+                       if previous_turns.get(value.handle) != value)
         return tuple((path, base64.b64encode(encode(value)).decode("ascii")) for path, value in updates)
 
     @property
@@ -1491,6 +1947,32 @@ def build_append(before: RuntimeSnapshot, after: RuntimeSnapshot, expected_head:
         raise Conflict("append_history_changed")
     return AppendRequest(expected_head, control_branch, operation_id,
                          replace(after, target=replace(after.target, last_operation=operation_id)), before)
+
+
+_ACTIVE_PERSIST: ContextVar[tuple[object, object, AppendRequest] | None] = ContextVar(
+    "_ACTIVE_PERSIST", default=None)
+_ACTIVE_AUTHORITY: ContextVar[tuple[object, object] | None] = ContextVar(
+    "_ACTIVE_AUTHORITY", default=None)
+
+
+@contextlib.contextmanager
+def persist_context(config: object, host: object, request: AppendRequest) -> Generator[None, None, None]:
+    """Expose the one bounded controller append to the local private fence."""
+    token = _ACTIVE_PERSIST.set((config, host, request))
+    try:
+        yield
+    finally:
+        _ACTIVE_PERSIST.reset(token)
+
+
+@contextlib.contextmanager
+def authority_context(config: object, host: object) -> Generator[None, None, None]:
+    """Expose the current authority to native-call fences without the append request."""
+    token = _ACTIVE_AUTHORITY.set((config, host))
+    try:
+        yield
+    finally:
+        _ACTIVE_AUTHORITY.reset(token)
 
 
 # Closed recursive codecs. No class name, callable or path is loaded from JSON.
@@ -1654,28 +2136,58 @@ def _ticket(value: object) -> Ticket:
 def _target(value: object) -> Target:
     if type(value) is not dict:
         raise Invalid("record_type")
+    v = cast(dict[str, object], value)
     base = {"repository", "default_branch", "root_oid", "policy_digest", "generation", "next_sequence",
             "queue", "active", "retained_count", "last_operation", "schema_version"}
-    if set(value) == base:
-        exclusions: tuple[ExclusionClaim, ...] = ()
-    elif set(value) == base | {"exclusions"}:
-        exclusions = tuple(_exclusion_claim(item) for item in _array(value["exclusions"]))
-    else:
-        raise Invalid("record_fields")
-    v = value
+    allowed = base | {"exclusions", "completions"}
+    c._require(base <= set(v) <= allowed, "record_fields")
+    exclusions: tuple[ExclusionClaim, ...] = (
+        tuple(_exclusion_claim(item) for item in _array(v["exclusions"]))
+        if "exclusions" in v else ())
+    completions: tuple[Completion, ...] = (
+        tuple(_completion(item) for item in _array(v["completions"]))
+        if "completions" in v else ())
     return Target(c._text(v["repository"]), c._text(v["default_branch"]), c._text(v["root_oid"]), c._text(v["policy_digest"]),
         c._int(v["generation"]), c._int(v["next_sequence"]), tuple(c._text(item) for item in _array(v["queue"])),
         None if v["active"] is None else c._text(v["active"]), c._int(v["retained_count"]),
         None if v["last_operation"] is None else c._text(v["last_operation"]), c._int(v["schema_version"]),
-        exclusions=exclusions)
+        exclusions=exclusions, completions=completions)
+
+
+def _completion(value: object) -> Completion:
+    if type(value) is not dict:
+        raise Invalid("record_type")
+    v = cast(dict[str, object], value)
+    base = {"ticket_handle", "delivery_digest", "push_checks_digest", "receipt_digest", "schema_version"}
+    if set(v) == base:
+        failure_digest = None
+    elif set(v) == base | {"failure_digest"}:
+        failure_digest = None if v["failure_digest"] is None else c._text(v["failure_digest"])
+    else:
+        raise Invalid("record_fields")
+    return Completion(c._text(v["ticket_handle"]), c._text(v["delivery_digest"]),
+        None if v["push_checks_digest"] is None else c._text(v["push_checks_digest"]),
+        None if v["receipt_digest"] is None else c._text(v["receipt_digest"]),
+        failure_digest, c._int(v["schema_version"]))
 
 
 def _obligation(value: object) -> Obligation:
-    v = _obj(value, Obligation)
+    if type(value) is not dict:
+        raise Invalid("record_type")
+    v = cast(dict[str, object], value)
+    base = {"handle", "current_ticket", "grant_digest", "repair_count", "revision_count", "repair_owner",
+            "archive_ticket", "archive_tip", "schema_version"}
+    if set(v) == base:
+        ceiling = 1
+    elif set(v) == base | {"repair_ceiling"}:
+        ceiling = c._int(v["repair_ceiling"])
+    else:
+        raise Invalid("record_fields")
     return Obligation(c._text(v["handle"]), c._text(v["current_ticket"]), c._text(v["grant_digest"]),
         c._int(v["repair_count"]), c._int(v["revision_count"]), None if v["repair_owner"] is None else c._text(v["repair_owner"]),
         None if v["archive_ticket"] is None else c._text(v["archive_ticket"]),
-        None if v["archive_tip"] is None else c._text(v["archive_tip"]), c._int(v["schema_version"]))
+        None if v["archive_tip"] is None else c._text(v["archive_tip"]), c._int(v["schema_version"]),
+        repair_ceiling=ceiling)
 
 
 def _archive(value: object) -> Archive:
@@ -1691,9 +2203,29 @@ def _validation_repair(value: object) -> ValidationRepair:
                             c._text(v["kind"]), c._int(v["schema_version"]))
 
 
+def _tracked_turn(value: object) -> TrackedTurn:
+    if type(value) is not dict:
+        raise Invalid("record_type")
+    v = cast(dict[str, object], value)
+    base = {"handle", "generation", "owner", "head_ref", "base_ref", "head", "base", "state",
+            "started_at", "expires_at", "renewals", "run_id", "merge_oid", "schema_version"}
+    if set(v) == base:
+        updated_at = None
+    elif set(v) == base | {"updated_at"}:
+        updated_at = None if v["updated_at"] is None else c._int(v["updated_at"])
+    else:
+        raise Invalid("record_fields")
+    return TrackedTurn(c._text(v["handle"]), c._int(v["generation"]), c._text(v["owner"]),
+        c._text(v["head_ref"]), c._text(v["base_ref"]), c._text(v["head"]), c._text(v["base"]),
+        c._text(v["state"]), c._int(v["started_at"]), c._int(v["expires_at"]), c._int(v["renewals"]),
+        None if v["run_id"] is None else c._int(v["run_id"]),
+        None if v["merge_oid"] is None else c._text(v["merge_oid"]), updated_at, c._int(v["schema_version"]))
+
+
 def decode(kind: str, raw: bytes) -> Record:
     decoders = {"source": _source, "projection": _projection_record, "candidate": _candidate, "ticket": _ticket,
-                "target": _target, "obligation": _obligation, "archive": _archive, "validation_repair": _validation_repair}
+                "target": _target, "obligation": _obligation, "archive": _archive,
+                "validation_repair": _validation_repair, "tracked_turn": _tracked_turn}
     if kind not in decoders or type(raw) is not bytes or len(raw) > (c.TARGET_LIMIT if kind == "target" else c.RECORD_LIMIT):
         raise Invalid("record_boundary")
     def pairs(items: list[tuple[str, object]]) -> dict[str, object]:
@@ -1727,7 +2259,8 @@ def load_snapshot(records: Mapping[str, bytes]) -> RuntimeSnapshot:
     tickets: list[Ticket] = []
     obligations: list[Obligation] = []
     archives: list[Archive] = []
-    if len(records) > MAX_TICKETS * 2 + MAX_ARCHIVE_CONTEXT * 2 + 1:
+    turns: list[TrackedTurn] = []
+    if len(records) > MAX_TICKETS * 3 + MAX_ARCHIVE_CONTEXT * 2 + 1:
         raise Invalid("view_count_limit")
     for path, raw in records.items():
         if type(path) is not str or type(raw) is not bytes:
@@ -1754,10 +2287,16 @@ def load_snapshot(records: Mapping[str, bytes]) -> RuntimeSnapshot:
             if path != f"integration/v2/archive/tickets/{value.ticket.handle}.json":
                 raise Invalid("archive_path_identity")
             archives.append(value)
+        elif path.startswith("integration/v2/turns/"):
+            value = decode("tracked_turn", raw)
+            assert isinstance(value, TrackedTurn)
+            if path != f"integration/v2/turns/{value.handle}.json":
+                raise Invalid("tracked_turn_path_identity")
+            turns.append(value)
         else:
             raise Invalid("unknown_ledger_path")
     assert target is not None
-    view = RuntimeSnapshot(target, tuple(tickets), tuple(obligations), tuple(archives))
+    view = RuntimeSnapshot(target, tuple(tickets), tuple(obligations), tuple(archives), turns=tuple(turns))
     for entry in view.archives:
         obligation = view.obligation(entry.ticket.obligation_handle)
         if entry.ticket.handle == obligation.archive_ticket and identity(entry) != obligation.archive_tip:

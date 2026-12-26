@@ -306,7 +306,7 @@ def test_last_catalog_read_precedes_final_grant_check(enrolled, monkeypatch, eff
     assert writes == ([] if expires else ["PATCH" if effect == "release" else "POST"])
 
 
-def managed_publication(helper, fixture, spec, task, monkeypatch):
+def managed_publication(helper, fixture, spec, task, monkeypatch, *, root_oid="1" * 40):
     """Real managed composition through registration, with offline identity and effect ports."""
     runtime = helper.ManagedInitiativeRuntime(task)
     branch = helper.branch(task)
@@ -320,7 +320,7 @@ def managed_publication(helper, fixture, spec, task, monkeypatch):
                                "risk": "critical", "plan_path": PLAN, "plan_digest": hashlib.sha256(plan).hexdigest()}}}
     runtime.custody._write(runtime.custody.directory / "initiative-runtime.json", batch.l.canonical(recipe))
     live = {"repository": {"provider": "github", "origin": "https://github.com", "repository": "example/test"},
-            "root_oid": "1" * 40, "target_ref": "refs/heads/main", "policy_digest": "a" * 64,
+            "root_oid": root_oid, "target_ref": "refs/heads/main", "policy_digest": "a" * 64,
             "enrollment_digest": "b" * 64, "controller_digest": "c" * 64,
             "writer_digest": "d" * 64, "qualification_digest": "e" * 64}
     policy = {"policy_digest": live["policy_digest"], "enrollment_digest": live["enrollment_digest"],
@@ -366,16 +366,34 @@ def published_facts(head, branch, base):
                 "object": {"type": "commit", "sha": base}}}
 
 
-def test_managed_verified_merge_submits_the_frozen_publication_once(enrolled, monkeypatch):
-    from integration_coordinator import operator
+@pytest.mark.parametrize("push_result", ["success", "failure"])
+def test_managed_verified_merge_submits_the_frozen_publication_once(enrolled, monkeypatch, tmp_path, push_result):
+    """One managed merge from the frozen publication to its outcome, wired only through production code.
+
+    The ledger is a real Git control branch behind a fake GitHub transport. Every
+    ledger row, including the completion, is appended by the production coordinator.
+    """
+    from integration_coordinator import client as integration_client, operator, runtime as coordinator_runtime
+    from integration_coordinator.gitproof import GitObjects, ProofPort
     from test_draft_merge_completion import verified_delivery
+    from test_integration_initiative_github import GitLedger, ManagedLedgerTransport, managed_ledger_policy
 
     helper, fixture, _, spec, _, task = enrolled
     plan = fixture.repo / PLAN
     plan.write_text(json.dumps({**json.loads(plan.read_text()), "completion": helper.MERGE_COMPLETION}))
     helper.git(fixture.repo, "commit", "-m", "verify protected merge", "--", PLAN)
     spec["slice-a"]["write_set"] += ["tracked.txt", "docs/specs/test/CHANGELOG.md"]
-    runtime, grant, writer = managed_publication(helper, fixture, spec, task, monkeypatch)
+    # The coordinator's control ledger is an orphan root in the task's own object store.
+    repository, control, actor = "example/test", "control", 43
+    ledger = GitLedger(task, tmp_path)
+    empty = ledger.text("hash-object", "-w", "-t", "tree", "--stdin", data=b"")
+    root = ledger.commit_tree(empty, (), "control ledger root")
+    config, policy = managed_ledger_policy(repository, control, root, actor)
+    assert config.enrollment is not None
+    protected_tick = helper.ManagedInitiativeRuntime.protected_tick
+    runtime, grant, writer = managed_publication(helper, fixture, spec, task, monkeypatch, root_oid=root)
+    # The grant is confirmed: the production protected tick, not the pre-approval tripwire, drives what follows.
+    monkeypatch.setattr(helper.ManagedInitiativeRuntime, "protected_tick", protected_tick)
     monkeypatch.chdir(task)
     ws = SimpleNamespace(core=helper, root=task)
     post.prepare(ws, deferred=())
@@ -399,10 +417,63 @@ def test_managed_verified_merge_submits_the_frozen_publication_once(enrolled, mo
     assert publication["state"] == "awaiting_merge"
     facts = published_facts(ws.head, helper.branch(task), publication["delivery"]["base_head"])
     monkeypatch.setattr(helper, "github_json", lambda *args: facts[args[-1]])
-    monkeypatch.setattr(helper, "integration_native_client", lambda *a, **kw: nullcontext(None))
+    # Native merge facts are real Git objects: the tested merge and the merge commit itself.
+    base, head = publication["delivery"]["base_head"], ws.head
+    tree = ledger.text("rev-parse", head + "^{tree}")
+    tested = ledger.commit_tree(tree, (base, head), "tested merge")
+    merge = ledger.commit_tree(tree, (base, head), "actual merge")
+    helper.git(task, "push", "origin", f"{head}:refs/pull/17/head")
+    transport = ManagedLedgerTransport(
+        ledger, coordinator_runtime.Target(repository, "main", root, config.enrollment.policy_digest),
+        root=root, repository=repository, actor=actor, number=17, head_ref=helper.branch(task),
+        base=base, head=head, tested=tested, merge=merge, control=control, policy=policy)
+    table = {"schema_version": 1, "enabled": True, "protocol_version": 2, "strategy": "merge",
+             "remote_repository": repository, "target_ref": "refs/heads/main",
+             "control_ref": "refs/heads/" + control, "policy_path": ".github/integration.json",
+             "policy_digest": config.enrollment.policy_digest}
+
+    def native_client(root, selected, record, *, initiative_guard=None):
+        # The production construction site: only the credential and mirror are the fixture's.
+        local = integration_client.LocalClient(transport, table, ProofPort(lambda _ids: GitObjects(task)),
+                                               initiative_guard=initiative_guard)
+        return nullcontext(local)
+
+    monkeypatch.setattr(helper, "integration_native_client", native_client)
     tickets = []
-    monkeypatch.setattr(operator, "initiative_tick",
-                        lambda client, store, binding, ticket, obligation, ready: tickets.append((ticket, obligation)))
+    real_tick = operator.initiative_tick
+
+    def observing_tick(client, store, binding, ticket, obligation, ready):
+        tickets.append((ticket, obligation))
+        return real_tick(client, store, binding, ticket, obligation, ready)
+
+    monkeypatch.setattr(operator, "initiative_tick", observing_tick)
+
+    # The managed admission's ready transition is this publication's effect: its exact feature
+    # ref is claimed through the enrolled publication port before the mutation and released after.
+    port_events: list[tuple[object, ...]] = []
+    effects: list[str] = []
+    stopped: list[bool] = []
+
+    class Port:
+        def claim(self, *, owner, repository, refs):
+            port_events.append(("claim", owner, repository, tuple(refs)))
+            stopped.append(True)
+
+        def release(self, *, owner, repository, refs):
+            port_events.append(("release", owner, repository, tuple(refs)))
+
+    facts["repos/example/test/pulls/17"].update(draft=True, node_id="PR_" + "a" * 20)
+    facts_github_json = helper.github_json
+
+    def flipping(*args):
+        if "graphql" in args:
+            effects.append("ready")
+            facts["repos/example/test/pulls/17"]["draft"] = False
+            return {"data": {}}
+        return facts_github_json(*args)
+
+    monkeypatch.setattr(helper, "integration_publication_port", lambda *args, **kwargs: Port())
+    monkeypatch.setattr(helper, "github_json", flipping)
     other = "https://github.com/example/test/pull/18"
     facts["repos/example/test/pulls/18"] = dict(facts["repos/example/test/pulls/17"], number=18, html_url=other)
     changed = json.loads(frozen)
@@ -412,11 +483,30 @@ def test_managed_verified_merge_submits_the_frozen_publication_once(enrolled, mo
         runtime._protected_tick(runtime.recipe(), writer.created[0])
     assert not tickets and runtime.custody.optional_link("outbox", "local-1") is None
     path.write_bytes(frozen)
+    # The grant stops right after the publication's claim and before its effect. The ready
+    # transition is then refused before it is issued, so the claim is released, not kept with no
+    # step left to settle.
+    from integration_coordinator import initiative_authority
+    grant_stop = initiative_authority._grant_stop
+    monkeypatch.setattr(initiative_authority, "_grant_stop",
+                        lambda *_args: "stopped before the effect" if stopped else None)
+    with pytest.raises(RuntimeError, match="^managed Initiative effect authority stopped$"):
+        runtime._protected_tick(runtime.recipe(), writer.created[0])
+    monkeypatch.setattr(initiative_authority, "_grant_stop", grant_stop)
+    owner = helper.publication_subject(task, json.loads(frozen),
+                                       helper.integration_publication_mode(task, json.loads(frozen)))
+    feature = (f"refs/heads/{helper.branch(task)}",)
+    assert port_events == [("claim", owner, repository, feature), ("release", owner, repository, feature)]
+    assert effects == [] and transport.target().retained_count == 0
+    port_events.clear()
     for _ in range(3):
         runtime._protected_tick(runtime.recipe(), writer.created[0])
-    assert len(tickets) == 3 and tickets[0] == tickets[1] == tickets[2]
+    assert len(tickets) == 4 and tickets[0] == tickets[1] == tickets[2] == tickets[3]
     ticket, obligation = tickets[0]
     assert ticket.source.head == ws.head and ticket.source.pr_number == 17
+    frozen_record = json.loads(frozen)
+    assert port_events == [("claim", owner, repository, feature), ("release", owner, repository, feature)]
+    assert effects == ["ready"]
     packet = runtime.custody.linked("outbox", "local-1")
     assert packet["record_digest"] == publication["publication"]["digest"]
     assert packet["ticket_handle"] == ticket.handle and path.read_bytes() == frozen
@@ -424,33 +514,62 @@ def test_managed_verified_merge_submits_the_frozen_publication_once(enrolled, mo
     stale["request"]["ticket"]["source"]["pr_number"] = 18
     with pytest.raises(RuntimeError, match="publication"):
         helper.integration_outbox(task, "local-1", SimpleNamespace(linked=lambda *_: stale), publication, frozen)
+    # Three ticks admitted, qualified and merged the exact publication exactly once. The main
+    # push check is still running, so the delivery is recorded and its completion is not.
+    delivered = transport.record("ticket", "integration/v2/tickets/" + ticket.handle + ".json")
+    assert isinstance(delivered, coordinator_runtime.Ticket)
+    assert delivered.state is coordinator_runtime.State.DELIVERED and transport.merges == 1
+    assert transport.target().completions == ()
 
-    # Even a stopped controller can finish the exact verified result. An
-    # unverified ledger entry cannot close the Cycle Record or release a consumer.
-    helper.git(task, "push", "origin", "HEAD:refs/pull/17/head", "HEAD:refs/heads/main")
+    # A different pull request can never complete this publication.
     verified = verified_delivery(task, ticket, obligation)
     wrong = verified_delivery(task, replace(ticket, source=replace(ticket.source, pr_number=18)), obligation)
     with pytest.raises(RuntimeError, match="publication"):
         helper.coordinated_merge_completion(task, path, wrong, "1" * 64, lock=True)
     assert path.read_bytes() == frozen
-    client = SimpleNamespace(configuration=lambda: (None, SimpleNamespace(enrollment=SimpleNamespace(root_oid="1" * 40))),
-                             status=lambda *_: verified, verify_delivered=lambda *_: replace(verified, ticket=ticket))
-    monkeypatch.setattr(helper, "integration_native_client", lambda *_: nullcontext(client))
-    batch.authority.revoke_grant(runtime.custody, grant, reason_digest="e" * 64, revoked_at=NOW)
     manager, _ = helper.initiative_managed_service(task)
     for state in ("dispatched", "admitted", "admitted"):
-        manager.resume(grant)
-        assert writer.store.execution(grant, "slice-a").state == state
+        report = manager.resume(grant)
+        assert writer.store.execution(grant, "slice-a").state == state, report
     assert path.read_bytes() == frozen and runtime.custody.optional_link("outcome", "local-1") is None
-    client.verify_delivered = lambda *_: verified
+    # Completion is pending, not uncertain: the managed route keeps ticking its own delivery.
+    waiting = manager.resume(grant)
+    assert (waiting.state, waiting.reason) == ("admitted", "native_push_checks_pending")
+    assert transport.target().completions == () and transport.merges == 1
+
+    transport.push_status, transport.push_conclusion = "completed", push_result
+    helper.git(task, "push", "origin", f"{merge}:refs/heads/main")
     manager.resume(grant)
-    completed = path.read_bytes()
-    assert json.loads(completed)["state"] == "completed"
-    assert json.loads(completed)["merge_completion"]["publication_digest"] == packet["record_digest"]
+    # Every row below was appended by the coordinator's own completion step during that resume.
+    rows = transport.target().completions
+    assert len(rows) == 1 and rows[0].ticket_handle == ticket.handle
+    assert rows[0].delivery_digest == batch.core.identity(delivered.delivery)
+    assert rows[0].push_checks_digest is not None
+    assert transport.merges == 1
+
+    # Even a stopped controller can finish the exact observed result. An unverified ledger
+    # entry cannot close the Cycle Record or release a consumer.
+    batch.authority.revoke_grant(runtime.custody, grant, reason_digest="e" * 64, revoked_at=NOW)
+    final = manager.resume(grant)
     execution = writer.store.execution(grant, "slice-a")
-    assert execution.state == "delivered" and execution.delivery.merge_oid == ws.head
-    assert runtime.provider.observe_delivery(execution.activation, execution.admission) == execution.delivery
-    assert path.read_bytes() == completed
+    if push_result == "failure":
+        assert rows[0].failure_digest == rows[0].push_checks_digest and rows[0].receipt_digest is None
+        assert (final.state, final.reason) == ("blocked", "native_push_checks_failed")
+        assert path.read_bytes() == frozen
+        assert runtime.custody.optional_link("outcome", "local-1") is None
+        assert execution.state == "admitted" and execution.delivery is None
+        assert transport.record("ticket", "integration/v2/tickets/" + ticket.handle + ".json") is None
+    else:
+        assert rows[0].failure_digest is None and rows[0].receipt_digest is not None
+        completed = path.read_bytes()
+        assert json.loads(completed)["state"] == "completed"
+        assert json.loads(completed)["merge_completion"]["publication_digest"] == packet["record_digest"]
+        assert json.loads(completed)["merge_completion"]["observation_digest"] == rows[0].push_checks_digest
+        assert final.state == "delivered"
+        assert execution.state == "delivered" and execution.delivery.merge_oid == merge
+        assert runtime.provider.observe_delivery(execution.activation, execution.admission) == execution.delivery
+        assert path.read_bytes() == completed
+    assert transport.merges == 1
 
 
 @pytest.mark.parametrize("ordinary", [False, True])

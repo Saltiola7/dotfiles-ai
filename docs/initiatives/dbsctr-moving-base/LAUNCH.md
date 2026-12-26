@@ -1,7 +1,10 @@
 # One review, fresh ordinary launches
 
-**Proposed contract · `dbsctr_v3_lifecycle` · `ordinary-launch`.** Remove the
-race between reviewing a selected Initiative and starting its named cycles.
+**Delivered contract · `dbsctr_v3_lifecycle` · `ordinary-launch`.** Delivered
+in PR #511 at `9c0c08c4`; its missing merge, exclusion, repair and accounting
+controls are assigned to [`target-turn`](COORDINATION.md). This contract
+removes the race between reviewing a selected Initiative and starting its
+named cycles.
 The operator approves the work and the allowed forward movement. Begin still
 proves the exact base, checkout and import it actually uses. No test suite,
 PR update or publication is a side effect of this preparation.
@@ -12,8 +15,10 @@ Build prepares one review of the selected graph using committed Discovery,
 the [ordinary material projection](../dbsctr-auto-forge-parity/DISCOVERY-APPROVAL-REUSE.md)
 and the [native decision](OPENCODE.md). Show every selected slice, dependency,
 context, owner, checkout, branch, target, risk, validation, delivery ceiling,
-write and resource claim, repair budget, live-effect boundary and stop rule.
-Explicitly show permission to advance **unregistered task checkouts only**.
+write and resource claim, shared exclusion boundary (freeze, refresh/merge
+turn, publication and repair), repair budget (explicit zero or the default
+single shared repair per delivery obligation), live-effect boundary and stop
+rule. Explicitly show permission to advance **unregistered task checkouts only**.
 An operator never has to type a terminal confirmation, find a digest, move a
 checkout or copy progress between sessions on this route.
 
@@ -84,13 +89,24 @@ within its separately verified assignment. Never spend both authorities.
 | The base moves again after catch-up | No import or registration has begun | Return `waiting_base`, retain the verified head and approval, replace older pending observations and release the preparation turn. Retry only on a later explicit continue or independently authorized controller turn. No spin, model wake per commit or new approval for waiting. |
 | A write may have happened | A response is lost, the owner restarts, or the base changes during import | Return `uncertain`. Reconcile the reserved checkout, exact old/new objects, import commit and native active/cycle records before any new effect. A matching registration returns that same result. Ambiguity holds; no second import, reset, cleanup or guessed success. |
 | Two sessions, grants or retries collide | One owns a member, checkout, cycle, branch or overlapping resource | Observe the existing claim or wait. A different owner cannot refresh first and compete for registration afterwards. |
+| A remote ref effect meets a frozen batch, tracked turn, publication or repair claim in another clone or host | Full refs overlap or visibility is unknown | Serialize only through the remote control-branch exclusion ledger: one expected-head CAS winner or provably disjoint full refs, unknown/empty visibility holds, and duplicate freeze/turn claims across clones are refused. Local markers are intra-clone only and cannot supply this exclusion. Launch preparation and registration remain local custody and do not write the remote ledger; target-turn enrolled publication and repair entry points, claim scope, invocation and approval-change limits, managed-ready grant recheck and tracked turn behavior follow [runtime serialization](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#cross-clone-turn-freeze-publication-and-repair-serialization), the [reconciliation contracts](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#target-turn-reconciliation-contracts), [tracked turn](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#tracked-turn-and-524-accounting) and [coordinator completion](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#ordinary-merge-commit-and-post-merge-completion). Ordinary local `final-push` of an unenrolled cycle ([definition](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#cross-clone-turn-freeze-publication-and-repair-serialization)) is exempt: it keeps local-only custody, writes no shared claim, needs no new credential and is a known threat-model gap; a claim-only publication credential remains a later GitHub pilot G2 qualification outside A3. |
 
 **Text Equivalent.** From approval, reserve once, prove a safe forward move,
 advance at most once per admitted attempt, recompute the exact launch and
-register once. A second move waits. Before-effect refusals preserve local work;
-after a possible effect, recover evidence before retry. A remote may advance
-after the last observation. Record the actual verified object and leave later
-reconciliation to its owner; this is not a remote compare-and-swap.
+register once. The preparation and registration claim in this table is local
+custody; it grants no protected ref claim and does not replace the remote
+exclusion ledger required before freeze, refresh/merge turn, enrolled
+publication or repair. The normative target-turn entry points, owner identity
+rules (authority-bound for freeze and publication claims, principal-bound for
+repair claims, and no authority digest for the tracked turn) and claim/turn
+rules are stated in the linked reconciliation contract. Ordinary local `final-push` of an unenrolled cycle ([definition](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#cross-clone-turn-freeze-publication-and-repair-serialization)) is exempt from shared exclusion by decision: it keeps
+local-only custody, needs no new credential and is a known gap in the threat
+model, so it is not represented as shared-exclusion protected; a claim-only
+publication credential remains a later GitHub pilot G2 qualification outside
+A3. A second move waits. Before-effect refusals preserve local
+work; after a possible effect, recover evidence before retry. A remote may
+advance after the last observation. Record the actual verified object and leave
+later reconciliation to its owner; this is not a remote compare-and-swap.
 
 ### What counts as unrelated?
 
@@ -110,7 +126,15 @@ reconciliation to its owner; this is not a remote compare-and-swap.
   dependency closure and the [impact rules](COORDINATION.md#impact-and-recovery).
   Unknown impact is not independence. A changed contract, risk or right
   returns `review_required` for affected work. Base movement alone spends
-  neither approval nor a repair attempt.
+  neither approval nor a repair attempt; a clean refresh, evidence readback or
+  observed in-progress run spends no repair. Repairs share one remote-ledger
+  reservation per delivery obligation across retries, clones and hosts, with the
+  obligation ceiling derived from the reviewed grant `repair_limit` (default
+  one) and explicit zero refused; local `ci-repair` consults the bound ceiling
+  when an enrolled obligation exists, refuses the PR whose outbox packet is
+  unreadable and refuses every repair when an unreadable packet's PR cannot be
+  determined (`integration_enrolled_obligation_unavailable`); the local
+  per-fingerprint `ci-repair` ledger is not cross-clone authority.
 - Compare the current source via `material_snapshot` and `same_material`
   for the selected slice and its transitive dependencies. Keep the original
   source commit for audit. A new manifest revision needs a new exact receipt
@@ -136,6 +160,7 @@ Run the [contention cases](QUALIFICATION.md) before enabling this path.
 Boundary, data/trust and schema are **required: private record flow table**.
 Interaction and state are **required: attempt transition table**. Dependency/
 deployment is **not_applicable: rollout belongs to the qualification contract**.
-Quantitative is **not_applicable: the retry bound is a rule, not a measured
-comparison**. The lifecycle owner maintains the tables and Text Equivalents
-here on any authority, journal or registration change.
+Quantitative is **not_applicable: the retry bound, one-repair ceiling and
+90-minute hold are rules, not a measured comparison**. The lifecycle owner
+maintains the tables and Text Equivalents here on any authority, journal,
+serialization or registration change.

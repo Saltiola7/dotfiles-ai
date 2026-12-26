@@ -218,6 +218,51 @@ def test_protected_callback_waits_for_identical_durable_released_activation(mana
     assert effects == registration.calls == writer.release_calls == [activation]
 
 
+@pytest.mark.parametrize("detail", ["completion_capacity", "native_push_checks_pending"])
+def test_managed_resume_reports_the_coordinator_own_reason_for_an_unfinished_completion(
+        managed, monkeypatch, detail):
+    """The reader sees only a missing completion row; the coordinator's tick says which it is."""
+    from integration_coordinator import controller as coordinator
+
+    custody, _, _, _, _, build = managed
+    writer = HeldWriter(None)
+    registration = Registration(writer)
+    ticked = []
+
+    def reopen(store):
+        writer.store = store
+        return writer
+
+    def no_completion_row(activation, admission):
+        # Exactly what the production evidence reader raises for a recorded merge without a row.
+        raise core.Unavailable("integration_push_checks_pending")
+
+    def protected_tick(recipe, activation):
+        ticked.append(activation)
+        return coordinator.Report("waiting", "e" * 32, "8" * 64, detail)
+
+    manager = build(reopen, registration=registration, protected_tick=protected_tick)
+    proposal = preview(manager)
+    grant = manager.confirm(proposal, proposal.confirmation)
+    for state in ("session_ready", "held", "registered", "release_accepted"):
+        assert manager.resume(grant).state == state
+    assert ticked == []
+    activation, = writer.created
+    writer.release_receipt = controller.NativeRelease(activation.session_id, activation.message_id,
+                                                      activation.activation_id, True)
+    assert manager.resume(grant).state == "dispatched"
+    manager.provider.admit(activation)
+    monkeypatch.setattr(manager.provider, "observe_delivery", no_completion_row)
+    assert manager.resume(grant).state == "admitted"
+    ticks_before = len(ticked)
+    report = manager.resume(grant)
+    assert len(ticked) == ticks_before + 1
+    assert (report.state, report.reason) == ("admitted", detail), report
+    from integration_coordinator.initiative_evidence import Evidence
+    persisted = Evidence(service.open_execution(custody)).snapshot(grant).reports["independent"]
+    assert (persisted.state, persisted.reason) == ("admitted", detail)
+
+
 
 CI_POLICY = ci.Policy(no_progress_seconds=30, recheck_seconds=15, max_unavailable_backoff_seconds=60,
                       retention_seconds=1_800)

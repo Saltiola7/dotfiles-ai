@@ -282,7 +282,18 @@ def initiative_tick(client: OperatorClient, store: l.Custody, binding: TaskBindi
         before_admission()
         return h.admit_initiative(config, authority, native, requested, obligation)
     if status.ticket.state in r.TERMINAL:
-        return h.Report(status.ticket.state.value, status.ticket.handle, head)
+        if status.ticket.state is not r.State.DELIVERED:
+            return h.Report(status.ticket.state.value, status.ticket.handle, head)
+        completion = next((row for row in target.completions if row.ticket_handle == requested.handle), None)
+        if completion is not None and completion.failure_digest is not None:
+            return h.Report("failed", status.ticket.handle, head, "native_push_checks_failed")
+        if completion is not None and completion.receipt_digest is not None:
+            return h.Report("delivered", status.ticket.handle, head)
+        generation = target.generation
+        authority = _invocation(store, binding, enrollment, actor, status, digest, head, generation,
+                                refresh_right=config.refresh_right)
+        return h.advance_initiative(config, authority, OperationCustody(client, store, binding, config, status),
+                                    native, obligation.handle)
     if status.ticket.state == r.State.QUEUED:
         if target.active is not None or not target.queue or target.queue[0] != requested.handle:
             return h.Report("waiting", requested.handle, head, "initiative_local_target_busy")

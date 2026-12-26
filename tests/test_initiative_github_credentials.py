@@ -21,7 +21,7 @@ from test_integration_github import BASE, PROBE, c, g
 
 ROOT = Path(__file__).resolve().parents[1]
 WRITER, VERIFIER = service.GITHUB_CREDENTIAL_ROLES
-COORDINATOR = {"schema_version": 1, "protocol_version": 2, "enabled": True, "strategy": "rebase",
+COORDINATOR = {"schema_version": 1, "protocol_version": 2, "enabled": True, "strategy": "merge",
                "remote_repository": "example/repo", "target_ref": "refs/heads/main",
                "control_ref": "refs/heads/integration-state", "policy_path": ".github/integration.json",
                "policy_digest": "d" * 64, "guarded_refresh": False}

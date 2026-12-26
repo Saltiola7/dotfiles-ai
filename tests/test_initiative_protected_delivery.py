@@ -33,6 +33,24 @@ def refresh_adoption(ticket: r.Ticket, selected: h.HostedConfig, *, reviewed_sta
                              selected.enrollment.policy_digest, generation)
 
 
+def test_publication_exclusion_claim_refuses_non_publication_subject() -> None:
+    publication_identity = digest(50)
+    active_ticket_subject = digest(51)
+    def connect_forbidden() -> Never:
+        raise AssertionError("mismatched publication subject must refuse before connecting")
+    def authority_forbidden(client: h.ExclusionClient, config: h.HostedConfig) -> Never:
+        raise AssertionError("mismatched publication subject must refuse before authority")
+    port = h.EnrolledExclusionPort(connect_forbidden, authority_forbidden, role="publication",
+                                   subject=publication_identity, repository="example/repo",
+                                   refs=("refs/heads/feature",))
+    with pytest.raises(c.Conflict, match="^exclusion_owner_mismatch$"):
+        port.claim(owner=active_ticket_subject, repository="example/repo",
+                   refs=("refs/heads/feature",))
+    with pytest.raises(c.Conflict, match="^exclusion_owner_mismatch$"):
+        port.release(owner=active_ticket_subject, repository="example/repo",
+                     refs=("refs/heads/feature",))
+
+
 def test_refresh_right_policy_is_digest_bound_and_default_off() -> None:
     legacy = config()
     local = local_config()

@@ -56,7 +56,7 @@ class Remote:
 
     def local_policy(self) -> dict[str, object]:
         assert self.config.enrollment is not None
-        return {"schema_version": 1, "protocol_version": 2, "enabled": True, "strategy": "rebase",
+        return {"schema_version": 1, "protocol_version": 2, "enabled": True, "strategy": "merge",
                 "remote_repository": "example/repo", "target_ref": "refs/heads/main",
                 "control_ref": "refs/heads/control", "policy_path": ".github/integration.json",
                 "policy_digest": self.config.enrollment.policy_digest, "guarded_refresh": True}
@@ -75,6 +75,19 @@ def test_dispatch_acceptance_is_unadmitted_until_durable_ledger_acknowledges() -
     writes = [item for item in remote.calls if item[0] != "GET"]
     assert len(writes) == 1 and writes[0][1].endswith("/dispatches")
     assert writes[0][2] is not None and writes[0][2]["ref"] == "main"
+
+
+@pytest.mark.parametrize("strategy", [None, "rebase", "squash"])
+def test_local_enrollment_requires_explicit_merge_strategy_before_dispatch(strategy: str | None) -> None:
+    remote = Remote()
+    policy = remote.local_policy()
+    if strategy is None:
+        del policy["strategy"]
+    else:
+        policy["strategy"] = strategy
+    with pytest.raises(c.Unavailable, match="^local_coordinator_not_enrolled$"):
+        LocalClient(remote, policy)
+    assert remote.calls == []
 
 
 def test_the_local_client_hands_the_verifier_only_to_the_native_adapter() -> None:
@@ -199,10 +212,13 @@ def delivered(remote: Remote) -> r.RuntimeSnapshot:
     candidate = r.Candidate(1, c.identity(source), c.identity(projection), oid(10), oid(1), oid(11),
                             (oid(1), oid(10)), oid(20), remote.config.check_plan.digest, selected.policy_digest)
     state = r.bind_candidate(state, ticket.handle, 1, candidate)
+    state = r.confirm_tracked_turn(state, ticket.handle, "task", "main", oid(10), oid(1),
+                                   "6" * 64, now=1000)
     qualified = c.Qualification(c.identity(candidate), candidate.plan_digest, selected.policy_digest, "e" * 64,
                                  (c.Evidence("check", 15368, 70, 1, oid(11), "f" * 64),))
     invocation = r.Invocation(71, 1, "3" * 32, "a" * 64)
-    state = r.reserve_native(state, ticket.handle, 1, "merge", "4" * 32, invocation, qualification=qualified)
+    state = r.reserve_native(state, ticket.handle, 1, "merge", "4" * 32, invocation,
+                             qualification=qualified, now=1100)
     outcome = r.Delivery("4" * 32, invocation, c.identity(candidate), c.identity(projection), 1, oid(30),
                          (c.CommitPair(oid(10), oid(30)),), "b" * 64)
     return r.record_delivery(state, ticket.handle, 1, outcome)

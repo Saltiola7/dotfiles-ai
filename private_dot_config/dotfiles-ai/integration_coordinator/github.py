@@ -16,6 +16,7 @@ import io
 import json
 from pathlib import PurePosixPath
 import re
+import time
 from typing import Protocol
 import urllib.error
 import urllib.parse
@@ -23,6 +24,7 @@ import urllib.request
 import zipfile
 
 from . import core as c
+from . import gitproof
 from . import initiative_ci
 from . import runtime as r
 
@@ -323,6 +325,8 @@ def verify_target_policy(classic: object, rulesets: Sequence[object], *, review_
                 if not tools or any(_object(tool).get("tool") != "CodeQL" for tool in tools):
                     raise c.Unavailable("native_scanner_unsupported")
                 scanning = True
+            elif kind == "merge_queue":
+                raise c.Unavailable("native_merge_queue_unsupported")
             elif kind == "pull_request":
                 if bypass != "never" and not review_exception:
                     raise c.Unavailable("review_exception_not_enrolled")
@@ -750,9 +754,12 @@ class ProofPort(Protocol):
 
 
 class FailedChecks(c.Unavailable):
-    def __init__(self, failure_digest: str) -> None:
+    """A required check failed, or evidence that can never qualify it was observed."""
+
+    def __init__(self, failure_digest: str, reason: str = "native_checks_failed") -> None:
         self.failure_digest = _digest(failure_digest)
-        super().__init__("native_checks_failed")
+        self.reason = _text(reason, 128)
+        super().__init__(self.reason)
 
 
 class _RequiredRunPending(c.Unavailable):
@@ -764,6 +771,22 @@ class _RequiredRunPending(c.Unavailable):
         self.started = run.get("run_started_at")
         self.created = run.get("created_at")
         super().__init__("native_checks_pending")
+
+
+class PushChecksPending(_RequiredRunPending):
+    """One configured main push check job or run is not completed yet."""
+
+    def __init__(self, run: Mapping[str, object] | None = None, context: str = "push_checks") -> None:
+        super().__init__({} if run is None else run, context)
+
+
+# Observations of main push checks that waiting can clear: a failed transport read, a run not
+# yet created for the push, a population that moved or has not caught up between two pages, and
+# a check list or attempt observed mid-rerun. Every other refusal is fixed for the merge commit.
+PUSH_CHECKS_TRANSIENT = frozenset({
+    "native_read_unavailable", "native_run_missing", "native_population_changed",
+    "native_population_incomplete", "native_push_check_missing", "native_push_check_attempt_changed",
+})
 
 
 class SourceChanged(c.Unavailable):
@@ -778,55 +801,306 @@ class SourceChanged(c.Unavailable):
 
 
 class NativeRejection(c.Conflict):
-    def __init__(self, receipt_digest: str) -> None:
+    def __init__(self, receipt_digest: str, reason: str = "native_mutation_rejected") -> None:
         self.receipt_digest = _digest(receipt_digest)
-        super().__init__("native_mutation_rejected")
+        self.reason = _text(reason, 128)
+        super().__init__(self.reason)
+
+
+def _error_reason(error: BaseException, default: str = "native_mutation_rejected") -> str:
+    if isinstance(error, (c.Unavailable, c.Conflict, c.Invalid)):
+        value = str(error)
+        if 0 < len(value) <= 128 and all(32 <= ord(ch) < 127 for ch in value):
+            return value
+    return default
 
 
 class InitiativeGuard(Protocol):
     """Private live authority held through the exact native request."""
 
-    def __call__(self, operation: str, ticket: r.Ticket, obligation: r.Obligation,
+    def __call__(self, operation: str, ticket: r.Ticket | None, obligation: r.Obligation | None,
                  reservation: r.NativeReservation | None) -> AbstractContextManager[None]: ...
 
 
-def initiative_transition(request: r.AppendRequest) -> tuple[str, r.Ticket, r.Obligation]:
-    """Resolve the subject of a replay-validated control append from its preimage."""
+def initiative_transition(request: r.AppendRequest) -> tuple[str, r.Ticket | None, r.Obligation | None]:
+    """Resolve and validate the subject of a replay-validated control append."""
     action = request.state.action
-    assert action is not None
-    if action.kind == "admit":
-        ticket, obligation, _proof = action.args
+    if action is None:
+        raise c.Unavailable("initiative_local_operation_unqualified")
+    kind = getattr(action, "kind", None)
+    args = getattr(action, "args", None)
+    allowed = {"admit", "claim", "bind_projection", "bind_candidate", "invalidate", "failure",
+               "park_queued", "reserve_native", "uncertain", "no_effect", "native_rejected",
+               "no_effect_reprepare", "projection", "delivery", "freshness", "maintenance_failed",
+               "maintenance_rejected", "archive", "claim_exclusion", "release_exclusion",
+               "push_checks", "completion", "repair_owner", "supersede",
+               "turn_confirm", "turn_ci", "turn_renew", "turn_close"}
+    if type(kind) is not str or kind not in allowed or type(args) is not tuple:
+        raise c.Unavailable("initiative_local_operation_unqualified")
+
+    def fail() -> None:
+        raise c.Unavailable("initiative_local_operation_unqualified")
+
+    def subject(ticket_handle: str) -> tuple[r.Ticket, r.Obligation]:
+        if type(ticket_handle) is not str:
+            fail()
+        try:
+            ticket = request.before.ticket(ticket_handle)
+            obligation = request.before.obligation(ticket.obligation_handle)
+        except (c.Conflict, c.Invalid):
+            fail()
+            raise AssertionError
+        return ticket, obligation
+
+    if kind == "admit":
+        if len(args) != 3 or len(request.parents) != 1:
+            fail()
+        ticket, obligation, admission = args
+        if (type(ticket) is not r.Ticket or type(obligation) is not r.Obligation
+                or type(admission) is not c.Admission):
+            fail()
         assert isinstance(ticket, r.Ticket) and isinstance(obligation, r.Obligation)
-        if len(request.parents) != 1:
-            raise c.Unavailable("initiative_local_operation_unqualified")
-        operation = "admit"
-    else:
-        if action.kind not in {"claim", "bind_projection", "bind_candidate", "invalidate", "failure",
-                               "park_queued", "reserve_native", "uncertain", "no_effect", "native_rejected",
-                               "no_effect_reprepare", "projection", "delivery", "freshness",
-                               "maintenance_failed", "maintenance_rejected", "archive"}:
-            raise c.Unavailable("initiative_local_operation_unqualified")
-        handle = action.args[0]
+        assert isinstance(admission, c.Admission)
+        try:
+            admitted = request.state.ticket(ticket.handle)
+            stored = request.state.obligation(obligation.handle)
+        except (c.Conflict, c.Invalid):
+            fail()
+            raise AssertionError
+        if (ticket.obligation_handle != obligation.handle or obligation.current_ticket != ticket.handle
+                or stored != obligation or admitted.source != ticket.source
+                or admitted.requester_digest != ticket.requester_digest
+                or admitted.obligation_handle != ticket.obligation_handle
+                or admission.source_digest != c.identity(ticket.source)
+                or admission.requester_digest != ticket.requester_digest
+                or admission.policy_digest != request.state.target.policy_digest):
+            fail()
+        return "admit", ticket, obligation
+
+    if kind == "claim_exclusion":
+        if len(args) != 1 or type(args[0]) is not r.ExclusionClaim:
+            fail()
+        claim = args[0]
+        assert isinstance(claim, r.ExclusionClaim)
+        if (claim.repository != request.state.target.repository
+                or claim.repository != request.before.target.repository
+                or claim not in request.state.target.exclusions
+                or any(row.owner == claim.owner for row in request.before.target.exclusions)):
+            fail()
+        return "advance", None, None
+
+    if kind == "release_exclusion":
+        if len(args) != 3:
+            fail()
+        owner, repository, refs = args
+        try:
+            if type(owner) is not str:
+                fail()
+            c._digest(owner)
+            if repository is not None:
+                if type(repository) is not str:
+                    fail()
+                c._repository(repository)
+                if repository != request.before.target.repository:
+                    fail()
+            selected: tuple[str, ...] | None = None
+            if refs is not None:
+                if type(refs) is not tuple:
+                    fail()
+                selected = r._reservation_refs(refs)
+                if not selected:
+                    fail()
+        except (c.Invalid, c.Conflict, TypeError, ValueError):
+            fail()
+        held = next((row for row in request.before.target.exclusions if row.owner == owner), None)
+        if (held is None or repository is not None and held.repository != repository
+                or selected is not None and tuple(held.refs) != selected
+                or any(row.owner == owner for row in request.state.target.exclusions)):
+            fail()
+        return "advance", None, None
+
+    if kind in {"turn_confirm", "turn_ci", "turn_renew", "turn_close"}:
+        expected_length = 3 if kind == "turn_close" else 2
+        if (len(args) != expected_length or type(args[0]) is not str
+                or type(args[1]) is not r.TrackedTurn):
+            fail()
+        handle, turn = args[0], args[1]
+        assert isinstance(handle, str) and isinstance(turn, r.TrackedTurn)
+        if turn.handle != handle:
+            fail()
+        if kind == "turn_close":
+            reason = args[2]
+            if (type(reason) is not str or not 0 < len(reason) <= 64
+                    or any(not 32 <= ord(ch) < 127 for ch in reason)):
+                fail()
+        try:
+            ticket = request.before.lookup_ticket(handle)
+            obligation = request.before.obligation(ticket.obligation_handle)
+            current_ticket = request.state.lookup_ticket(handle)
+            current_obligation = request.state.obligation(ticket.obligation_handle)
+        except (c.Conflict, c.Invalid):
+            fail()
+            raise AssertionError
+        current_turn = next((row for row in request.state.turns if row.handle == handle), None)
+        if (current_ticket != ticket or current_obligation != obligation
+                or current_turn != turn
+                or kind == "turn_confirm" and turn.generation != ticket.generation):
+            fail()
+        if kind == "turn_confirm" and turn.state != "refreshing":
+            fail()
+        if kind == "turn_ci" and (turn.state != "CI running" or turn.run_id is None):
+            fail()
+        if kind == "turn_renew" and turn.renewals < 1:
+            fail()
+        if kind == "turn_close" and turn.state not in {"landed", "hold released"}:
+            fail()
+        return "advance", ticket, obligation
+
+    if kind in {"push_checks", "completion"}:
+        expected_length = 3 if kind == "push_checks" else 4
+        if len(args) != expected_length:
+            fail()
+        values = [arg for arg in args if type(arg) is str]
+        if len(values) != len(args):
+            fail()
+        handle = args[0]
         assert isinstance(handle, str)
-        ticket = request.before.ticket(handle)
-        obligation = request.before.obligation(ticket.obligation_handle)
-        if action.kind in {"maintenance_failed", "maintenance_rejected"} and ticket.operation != "refresh_only":
-            raise c.Unavailable("initiative_local_operation_unqualified")
-        if action.kind == "reserve_native":
-            kind = action.args[2]
-            if (kind not in {"merge", "refresh"} or not isinstance(action.args[4], r.OperatorInvocation)
-                    or kind == "merge" and ticket.operation != "merge"
-                    or kind == "refresh" and not (ticket.guarded_refresh or ticket.operation == "refresh_only")):
-                raise c.Unavailable("initiative_local_operation_unqualified")
-        if ticket.operation == "refresh_only" and action.kind == "delivery":
-            raise c.Unavailable("initiative_local_operation_unqualified")
-        operation = "advance"
+        digests = args[1:]
+        try:
+            c._handle(handle)
+            for value in digests:
+                assert isinstance(value, str)
+                c._digest(value)
+            ticket = request.before.lookup_ticket(handle)
+        except (c.Invalid, c.Conflict):
+            fail()
+            raise AssertionError
+        delivery_digest, checks_digest = digests[0], digests[1]
+        assert isinstance(delivery_digest, str) and isinstance(checks_digest, str)
+        try:
+            obligation = request.before.obligation(ticket.obligation_handle)
+        except (c.Conflict, c.Invalid):
+            fail()
+            raise AssertionError
+        if (ticket.state is not r.State.DELIVERED or ticket.delivery is None
+                or ticket.candidate is None or ticket.projection is None
+                or c.identity(ticket.delivery) != delivery_digest):
+            fail()
+        if kind == "push_checks":
+            prior = next((row for row in request.before.target.completions
+                          if row.ticket_handle == handle), None)
+            recorded = next((row for row in request.state.target.completions
+                             if row.ticket_handle == handle), None)
+            if (prior is not None or recorded is None or recorded.delivery_digest != delivery_digest
+                    or recorded.push_checks_digest != checks_digest):
+                fail()
+        else:
+            receipt_digest = args[3]
+            assert isinstance(receipt_digest, str)
+            prior = next((row for row in request.before.target.completions
+                          if row.ticket_handle == handle), None)
+            recorded = next((row for row in request.state.target.completions
+                             if row.ticket_handle == handle), None)
+            if (prior is None or prior.delivery_digest != delivery_digest
+                    or prior.push_checks_digest != checks_digest or prior.receipt_digest is not None
+                    or recorded is None or recorded.delivery_digest != delivery_digest
+                    or recorded.push_checks_digest != checks_digest
+                    or recorded.receipt_digest != receipt_digest):
+                fail()
+        return "advance", ticket, obligation
+
+    if kind == "repair_owner":
+        if len(args) != 3:
+            fail()
+        obligation_handle, expected_ticket, authorization = args
+        if type(obligation_handle) is not str or type(expected_ticket) is not str or type(authorization) is not str:
+            fail()
+        try:
+            c._handle(obligation_handle); c._handle(expected_ticket); c._digest(authorization)
+            before = request.before.obligation(obligation_handle)
+            old = request.before.ticket(expected_ticket)
+            after = request.state.obligation(obligation_handle)
+        except (c.Invalid, c.Conflict):
+            fail()
+            raise AssertionError
+        if (before.current_ticket != expected_ticket or old.obligation_handle != obligation_handle
+                or old.state is not r.State.REPAIR_PENDING or before.repair_owner is not None
+                or before.repair_count >= before.repair_ceiling
+                or after.current_ticket != expected_ticket or after.repair_owner != authorization
+                or after.repair_count != before.repair_count + 1
+                or after.repair_ceiling != before.repair_ceiling):
+            fail()
+        return "advance", old, after
+
+    if kind == "supersede":
+        if len(args) != 5:
+            fail()
+        obligation_handle, expected_ticket, replacement, admission, authorization = args
+        if (type(obligation_handle) is not str or type(expected_ticket) is not str
+                or type(replacement) is not r.Ticket or type(admission) is not c.Admission
+                or type(authorization) is not str):
+            fail()
+        try:
+            c._handle(obligation_handle); c._handle(expected_ticket); c._digest(authorization)
+            before = request.before.obligation(obligation_handle)
+            old = request.before.ticket(expected_ticket)
+            after = request.state.obligation(obligation_handle)
+            successor = request.state.lookup_ticket(replacement.handle)
+        except (c.Invalid, c.Conflict):
+            fail()
+            raise AssertionError
+        assert isinstance(replacement, r.Ticket) and isinstance(admission, c.Admission)
+        if (before.current_ticket != expected_ticket or old.obligation_handle != obligation_handle
+                or old.state is not r.State.REPAIR_PENDING or before.repair_owner != authorization
+                or replacement.predecessor != old.handle or replacement.obligation_handle != obligation_handle
+                or replacement.state is not r.State.REQUESTED
+                or replacement.source.repository != old.source.repository
+                or replacement.source.pr_number != old.source.pr_number
+                or replacement.requester_digest != old.requester_digest
+                or replacement.delivery_mode != old.delivery_mode
+                or replacement.guarded_refresh != old.guarded_refresh
+                or replacement.operation != old.operation
+                or replacement.refresh_adoption != old.refresh_adoption
+                or admission.source_digest != c.identity(replacement.source)
+                or admission.requester_digest != replacement.requester_digest
+                or admission.policy_digest != request.before.target.policy_digest
+                or after.current_ticket != replacement.handle or after.repair_owner is not None
+                or after.revision_count != before.revision_count + 1
+                or successor.state is not r.State.QUEUED
+                or successor.predecessor != old.handle
+                or successor.admission_digest != admission.receipt_digest
+                or successor.repair_authorization_digest != authorization):
+            fail()
+        return "advance", old, before
+
+    shapes = {
+        "claim": 3, "bind_projection": 3, "bind_candidate": 3, "invalidate": 4,
+        "failure": 3, "park_queued": 2, "reserve_native": 9, "uncertain": 3,
+        "no_effect": 3, "native_rejected": 3, "no_effect_reprepare": 5,
+        "projection": 3, "delivery": 3, "freshness": 4, "maintenance_failed": 2,
+        "maintenance_rejected": 4, "archive": 1,
+    }
+    if len(args) != shapes[kind] or type(args[0]) is not str:
+        fail()
+    if kind == "failure" and (type(args[1]) not in {int, str} or type(args[2]) is not str):
+        fail()
+    ticket, obligation = subject(args[0])
+    if kind == "reserve_native":
+        mutation_kind = args[2]
+        if (mutation_kind not in {"merge", "refresh"} or not isinstance(args[4], r.OperatorInvocation)
+                or args[8] is not None and type(args[8]) is not str
+                or mutation_kind == "merge" and ticket.operation != "merge"
+                or mutation_kind == "refresh" and not (ticket.guarded_refresh or ticket.operation == "refresh_only")):
+            fail()
+    if kind in {"maintenance_failed", "maintenance_rejected"} and ticket.operation != "refresh_only":
+        fail()
+    if ticket.operation == "refresh_only" and kind == "delivery":
+        fail()
     if (ticket.delivery_mode != "ordinary" or ticket.predecessor is not None
             or ticket.operation not in {"merge", "refresh_only"}
             or obligation.current_ticket != ticket.handle or obligation.repair_count or obligation.repair_owner):
-        raise c.Unavailable("initiative_local_operation_unqualified")
-    return operation, ticket, obligation
-
+        fail()
+    return "advance", ticket, obligation
 
 def consume_ci_decision(decision: initiative_ci.ExactCandidateDecision, *, ticket: r.Ticket,
                         candidate: r.Candidate, qualification: c.Qualification, ref: str,
@@ -884,8 +1158,10 @@ class GitHub:
         try:
             return self.transport.request(method, self._path(path), body)
         except ApiFailure as error:
-            if error.status in {401, 403, 404, 409, 422}:
-                raise NativeRejection(_hash({"method": method, "path": path, "status": error.status, "body_digest": _hash(body)})) from None
+            if error.status in {401, 403, 404, 405, 409, 422}:
+                raise NativeRejection(_hash({"method": method, "path": path, "status": error.status,
+                                              "body_digest": _hash(body)}),
+                                      f"native_http_{error.status}") from None
             raise c.Ambiguous("native_mutation_uncertain") from None
 
     def _policy_get(self, path: str) -> object:
@@ -1075,8 +1351,25 @@ class GitHub:
         self._root(head)
         return head, self.file_at(head, "integration/v2/obligations/" + handle + ".json")
 
+    def list_turns(self, head: str) -> tuple[str, ...]:
+        """List the closed turn directory at one pinned tip; an absent directory lists nothing."""
+        directory = self._entry(head, "integration/v2/turns")
+        if directory is None:
+            return ()
+        if directory.get("type") != "tree":
+            raise c.Unavailable("control_inventory_invalid")
+        names: list[str] = []
+        for item in self.git_tree(_oid(directory.get("sha"))):
+            name = item.get("path")
+            if not isinstance(name, str) or not name.endswith(".json"):
+                raise c.Unavailable("control_inventory_invalid")
+            names.append("integration/v2/turns/" + name)
+        return tuple(names)
+
     def _rules(self, branch: str) -> list[object]:
         raw = self.pages("rules/branches/" + urllib.parse.quote(branch, safe=""), limit=512, policy=True)
+        if any(_object(rule).get("type") == "merge_queue" for rule in raw):
+            raise c.Unavailable("native_merge_queue_unsupported")
         identifiers = {_integer(_object(rule).get("ruleset_id")) for rule in raw}
         result: list[object] = []
         for identifier in sorted(identifiers):
@@ -1216,6 +1509,7 @@ class GitHub:
         before_records.update({"integration/v2/tickets/" + ticket.handle + ".json": r.encode(ticket) for ticket in request.before.tickets})
         before_records.update({"integration/v2/obligations/" + row.handle + ".json": r.encode(row) for row in request.before.obligations})
         before_records.update({"integration/v2/archive/tickets/" + row.ticket.handle + ".json": r.encode(row) for row in request.before.archives})
+        before_records.update({"integration/v2/turns/" + row.handle + ".json": r.encode(row) for row in request.before.turns})
         for path, before_image in before_records.items():
             if self.file_at(request.expected_head, path) != before_image:
                 raise c.Conflict("control_before_image_changed")
@@ -1524,7 +1818,9 @@ class GitHub:
     def _qualify(self, candidate: r.Candidate, pr_number: int, *, maintenance: bool) -> c.Qualification:
         guards = self.observe_policy(); self._candidate_facts(candidate, pr_number, maintenance=maintenance)
         if self.plan is None: raise c.Unavailable("native_check_plan_missing")
-        enrolled = {(producer.binding.context, producer.binding.app_id) for producer in self.plan.producers}
+        producers: list[Producer] = [producer for producer in self.plan.producers
+                                     if producer.binding.event == "pull_request"]
+        enrolled = {(producer.binding.context, producer.binding.app_id) for producer in producers}
         if any((check.context, check.app_id) not in enrolled for check in guards.checks):
             raise c.Unavailable("native_required_producer_not_enrolled")
         checks: dict[int, dict[str, object]] = {}
@@ -1537,7 +1833,7 @@ class GitHub:
         receipts: set[tuple[int, int]] = set()
         receiptless: list[tuple[int, int]] = []
         evidence: list[c.Evidence] = []
-        for producer in self.plan.producers:
+        for producer in producers:
             binding = producer.binding; key = (binding.workflow_id, binding.event)
             if key not in runs: runs[key] = self._run(*key, candidate.head, pr_number)
             run = runs[key]
@@ -1688,12 +1984,13 @@ class GitHub:
         return False
 
     def _delivery_authority(self, ticket: r.Ticket, candidate: r.Candidate) -> None:
-        if ticket.delivery_mode == "admin":
+        admin = ticket.delivery_mode == "admin"
+        if admin:
             if not self.enrollment.review_exception: raise c.Unavailable("review_exception_not_enrolled")
-            return
-        approval_required = self._approval_required()
-        if approval_required and self._review_bypass_capable():
-            raise c.Unavailable("ordinary_review_guard_not_atomic")
+        else:
+            approval_required = self._approval_required()
+            if approval_required and self._review_bypass_capable():
+                raise c.Unavailable("ordinary_review_guard_not_atomic")
         owner, name = self.enrollment.repository.split("/")
         try:
             raw = self.transport.request("POST", "graphql", {
@@ -1708,6 +2005,8 @@ class GitHub:
         if (review.get("id") != native.node_id or review.get("headRefOid") != candidate.head
                 or review.get("baseRefOid") != candidate.base or review.get("mergeStateStatus") != "CLEAN"):
             raise c.Unavailable("ordinary_merge_native_requirements_unsatisfied")
+        if admin:
+            return
         decision = review.get("reviewDecision")
         if decision != "APPROVED" and not (decision is None and not approval_required):
             raise c.Unavailable("ordinary_merge_review_unsatisfied")
@@ -1733,6 +2032,17 @@ class GitHub:
             raise c.Conflict("retention_contains_control_root")
         if any(not self._ancestor(source, head) for source in retained):
             raise c.Unavailable("native_source_custody_missing")
+        if mutation:
+            # A native call may issue only under a turn that is open and unexpired at this exact tip.
+            payload = self.file_at(head, "integration/v2/turns/" + ticket.handle + ".json")
+            turn = None if payload is None else r.decode("tracked_turn", payload)
+            if not isinstance(turn, r.TrackedTurn) or turn.state not in {"refreshing", "CI running"}:
+                raise c.Conflict("tracked_turn_closed")
+            if (turn.generation != reservation.generation or turn.refs != tuple(reservation.refs)
+                    or turn.head != reservation.expected_head or turn.base != reservation.expected_base):
+                raise c.Conflict("tracked_turn_binding")
+            if int(time.time()) >= turn.expires_at:
+                raise c.Conflict("tracked_turn_expired")
         return head, local
 
     def _refresh_proof(self, ticket: r.Ticket, reservation: r.NativeReservation) -> r.RefreshResult:
@@ -1764,16 +2074,21 @@ class GitHub:
                     adoption = ticket.refresh_adoption
                     if adoption is None:
                         raise c.Unavailable("refresh_adoption_required")
+                    if not isinstance(native, MaintenanceFacts):
+                        raise c.Unavailable("native_refresh_observation_unqualified")
                     if adoption.reviewed_state != ("draft" if native.draft else "ready"):
                         raise NativeRejection(_hash({"reservation": c.identity(reservation),
-                            "reason": "refresh_adoption_review_state_changed"}))
+                            "reason": "refresh_adoption_review_state_changed"}),
+                            "refresh_adoption_review_state_changed")
                 if native.merged or native.head != reservation.expected_head or native.base != reservation.expected_base:
-                    raise NativeRejection(_hash({"reservation": c.identity(reservation), "reason": "native_refresh_guard_changed"}))
+                    raise NativeRejection(_hash({"reservation": c.identity(reservation), "reason": "native_refresh_guard_changed"}),
+                                          "native_refresh_guard_changed")
                 # A native conflict is only a conservative refusal before any request.
                 # It never resolves custody of an already-issued uncertain mutation.
                 if native.known_conflict:
                     raise NativeRejection(_hash({"reservation": c.identity(reservation),
-                        "reason": "native_conflict_no_call", "native": asdict(native)}))
+                        "reason": "native_conflict_no_call", "native": asdict(native)}),
+                        "native_conflict_no_call")
                 # Establish supported original/current correspondence before rewriting,
                 # including unsafe attributes, empty phases and unsupported wrappers.
                 # This is read-only proof; a refusal here definitively issued no call.
@@ -1784,7 +2099,8 @@ class GitHub:
                         raise c.Unavailable("native_current_projection_changed")
                 except (c.Unavailable, c.Conflict, c.Invalid) as error:
                     raise NativeRejection(_hash({"reservation": c.identity(reservation),
-                                                 "source_no_call": type(error).__name__})) from None
+                                                 "source_no_call": type(error).__name__}),
+                                          _error_reason(error, "native_refresh_source_no_call")) from None
                 if guard is not None:
                     payload = self.file_at(control_head, "integration/v2/obligations/" + ticket.obligation_handle + ".json")
                     obligation = None if payload is None else r.decode("obligation", payload)
@@ -1796,7 +2112,8 @@ class GitHub:
             except NativeRejection:
                 raise
             except (c.Unavailable, c.Conflict, c.Invalid, OSError) as error:
-                raise NativeRejection(_hash({"reservation": c.identity(reservation), "no_call": type(error).__name__})) from None
+                raise NativeRejection(_hash({"reservation": c.identity(reservation), "no_call": type(error).__name__}),
+                                      _error_reason(error, "native_refresh_preflight_rejected")) from None
             variables: dict[str, object] = {"input": {"pullRequestId": native.node_id,
                 "expectedHeadOid": reservation.expected_head, "updateMethod": "REBASE", "clientMutationId": reservation.operation_id}}
             try:
@@ -1804,8 +2121,9 @@ class GitHub:
                     "query": "mutation($input:UpdatePullRequestBranchInput!){updatePullRequestBranch(input:$input){clientMutationId pullRequest{id headRefOid}}}",
                     "variables": variables}))
             except ApiFailure as error:
-                if error.status in {401, 403, 404, 409, 422}:
-                    raise NativeRejection(_hash({"reservation": c.identity(reservation), "status": error.status})) from None
+                if error.status in {401, 403, 404, 405, 409, 422}:
+                    raise NativeRejection(_hash({"reservation": c.identity(reservation), "status": error.status}),
+                                          f"native_http_{error.status}") from None
                 raise c.Ambiguous("native_refresh_outcome_uncertain") from None
             if result.get("errors"): raise c.Ambiguous("native_refresh_outcome_uncertain")
             payload = _object(_object(result.get("data")).get("updatePullRequestBranch"))
@@ -1824,14 +2142,27 @@ class GitHub:
         native = self.observe_pr(ticket.source.pr_number)
         if not native.merged or native.head != reservation.expected_head or native.merge_oid is None or native.merged_at is None:
             raise c.Ambiguous("native_merge_outcome_uncertain")
+        if (candidate.head != projection.head or candidate.base != projection.base
+                or candidate.tested_parents != (candidate.base, candidate.head)):
+            raise c.Unavailable("native_delivery_candidate_unbound")
+        cached = self._objects.get("commit:" + candidate.tested_oid)
+        if cached is not None:
+            value = _object(cached)
+            if value.get("sha") == candidate.tested_oid:
+                tree = _oid(_object(value.get("tree")).get("sha"))
+                parents = tuple(_oid(_object(parent).get("sha")) for parent in _array(value.get("parents"), 1025))
+                if parents != candidate.tested_parents or tree != candidate.tree:
+                    raise c.Unavailable("native_delivery_tested_merge_unbound")
+        merged = self.git_commit(native.merge_oid)
+        if merged.parents != (candidate.base, candidate.head) or merged.tree != candidate.tree:
+            raise c.Unavailable("native_delivery_merge_commit_unbound")
         if not self._ancestor(native.merge_oid, self.ref(self.enrollment.default_branch)):
             raise c.Unavailable("native_merge_not_on_default")
         mapping = self._proof().prove_delivery(ticket.source, projection, native.merge_oid)
-        if tuple(pair.original for pair in mapping) != tuple(pair.landed for pair in projection.mapping):
+        sources = tuple(pair.landed for pair in projection.mapping)
+        expected = gitproof.merge_delivery_mapping(sources, native.merge_oid)
+        if tuple(pair.original for pair in mapping) != sources or mapping != expected:
             raise c.Unavailable("native_delivery_mapping_unbound")
-        interval = self._interval(native.merge_oid, candidate.base, len(mapping))
-        if tuple(pair.landed for pair in mapping) != interval:
-            raise c.Unavailable("native_delivery_interval_unbound")
         introductions = tuple(verify_introduction(self.pages("commits/" + pair.landed + "/pulls", limit=100),
             self.enrollment.repository, ticket.source.pr_number, native.merged_at) for pair in mapping)
         if self.observe_pr(ticket.source.pr_number) != native:
@@ -1840,12 +2171,43 @@ class GitHub:
             ticket.source.pr_number, native.merge_oid, mapping,
             _hash({"reservation": c.identity(reservation), "native": asdict(native), "mapping": [asdict(pair) for pair in mapping], "introductions": introductions}))
 
+    def _merge_policy_preflight(self) -> None:
+        if self.plan is None: raise c.Unavailable("native_check_plan_missing")
+        guards = self.observe_policy()
+        # The required checks are whatever protection enforces; each must be produced by an
+        # enrolled pull-request producer. No check name or application is fixed here.
+        produced = {CheckRequirement(producer.binding.context, producer.binding.app_id)
+                    for producer in self.plan.producers if producer.binding.event == "pull_request"}
+        if not produced:
+            raise c.Unavailable("native_required_producer_not_enrolled")
+        if any(check not in produced for check in guards.checks):
+            raise c.Unavailable("native_ordinary_merge_required_check_unsupported")
+        if not any(producer.binding.event == "push" for producer in self.plan.producers):
+            raise c.Unavailable("native_push_checks_unenrolled")
+        repository = self._repository()
+        if repository.get("allow_merge_commit") is not True:
+            raise c.Unavailable("native_merge_method_disabled")
+
+    def _merge_preflight(self, ticket: r.Ticket, candidate: r.Candidate, qualification: c.Qualification,
+                         *, policy_checked: bool = False) -> None:
+        if not policy_checked:
+            self._merge_policy_preflight()
+        if (type(qualification) is not c.Qualification
+                or qualification.candidate_digest != c.identity(candidate)
+                or qualification.plan_digest != candidate.plan_digest
+                or qualification.policy_digest != candidate.policy_digest):
+            raise c.Unavailable("native_qualification_unbound")
+        if self.ref(self.enrollment.default_branch) != candidate.base:
+            raise c.Unavailable("native_merge_base_moved")
+        native = self.observe_pr(ticket.source.pr_number)
+        if native.merged or native.head != candidate.head or native.base != candidate.base:
+            raise c.Unavailable("native_merge_candidate_changed")
+
     def merge(self, ticket: r.Ticket, reservation: r.NativeReservation) -> r.Delivery:
         if reservation.uncertain: raise c.Ambiguous("native_prior_effect_unresolved")
         if reservation.kind != "merge" or ticket.candidate is None: raise c.Conflict("native_mutation_kind")
         if ticket.operation != "merge": raise c.Conflict("refresh_only_never_merges")
         candidate = ticket.candidate
-        response: dict[str, object] | None = None
         with ExitStack() as stack:
             try:
                 _, local = self._fence(ticket, reservation, mutation=True)
@@ -1857,11 +2219,13 @@ class GitHub:
                     raise c.Conflict("native_merge_reservation_unbound")
                 if ticket.projection is None or self.projection(ticket.source, candidate.head, candidate.base) != ticket.projection:
                     raise c.Unavailable("native_merge_projection_changed")
+                self._merge_policy_preflight()
                 # GitHub strict checks also enforce the currently protected base during the request.
-                self.qualify(candidate, ticket.source.pr_number)
+                qualification = self.qualify(candidate, ticket.source.pr_number)
                 self._delivery_authority(ticket, candidate)
                 head, _ = self._fence(ticket, reservation, mutation=True)
                 self._candidate_facts(candidate, ticket.source.pr_number)
+                self._merge_preflight(ticket, candidate, qualification, policy_checked=True)
                 if guard is not None:
                     payload = self.file_at(head, "integration/v2/obligations/" + ticket.obligation_handle + ".json")
                     obligation = None if payload is None else r.decode("obligation", payload)
@@ -1870,18 +2234,174 @@ class GitHub:
                             or obligation.repair_owner is not None):
                         raise c.Conflict("initiative_merge_obligation_changed")
                     stack.enter_context(guard("merge", ticket, obligation, reservation))
+            except NativeRejection:
+                raise
             except (c.Unavailable, c.Conflict, c.Invalid, OSError) as error:
-                raise NativeRejection(_hash({"reservation": c.identity(reservation), "no_call": type(error).__name__})) from None
-            response = _object(self._write("PUT", f"pulls/{ticket.source.pr_number}/merge",
-                                           {"sha": candidate.head, "merge_method": "rebase"}))
-        if response is None: raise c.Ambiguous("native_merge_outcome_uncertain")
+                raise NativeRejection(_hash({"reservation": c.identity(reservation), "no_call": type(error).__name__}),
+                                      _error_reason(error, "native_merge_preflight_rejected")) from None
+            try:
+                response = _object(self._write("PUT", f"pulls/{ticket.source.pr_number}/merge",
+                                               {"sha": candidate.head, "merge_method": "merge"}))
+            except NativeRejection:
+                raise
+            except c.Ambiguous:
+                raise
+            except (c.Unavailable, c.Conflict, c.Invalid, OSError) as error:
+                raise c.Ambiguous("native_merge_outcome_uncertain") from None
+        message = response.get("message")
+        queued = response.get("queued") is True or (
+            isinstance(message, str) and "queue" in message.lower())
         if response.get("merged") is False:
-            raise NativeRejection(_hash({"reservation": c.identity(reservation), "response": response}))
-        if response.get("merged") is not True: raise c.Ambiguous("native_merge_outcome_uncertain")
+            raise NativeRejection(_hash({"reservation": c.identity(reservation), "response": response}),
+                                  "native_merge_queued" if queued else "native_merge_not_merged")
+        if response.get("merged") is not True:
+            if queued:
+                raise NativeRejection(_hash({"reservation": c.identity(reservation), "response": response}),
+                                      "native_merge_queued")
+            raise c.Ambiguous("native_merge_outcome_uncertain")
+        try:
+            response_sha = _oid(response.get("sha"))
+        except c.Invalid:
+            raise c.Ambiguous("native_merge_outcome_uncertain") from None
         proof = self._delivery_proof(ticket, reservation)
-        if response.get("sha") != proof.merge_oid: raise c.Ambiguous("native_merge_outcome_uncertain")
+        if response_sha != proof.merge_oid: raise c.Ambiguous("native_merge_outcome_uncertain")
         self._fence(ticket, reservation, mutation=False)
         return proof
+
+    def _recorded_no_effect(self, ticket: r.Ticket,
+                            reservation: r.NativeReservation) -> r.NoEffect | None:
+        for proof in ticket.reconciliations:
+            if (proof.operation_id, proof.invocation, proof.subject_digest) == (
+                    reservation.operation_id, reservation.invocation, reservation.subject_digest):
+                return proof
+        return None
+
+    def _closed_unmerged_no_effect(self, ticket: r.Ticket,
+                                   reservation: r.NativeReservation) -> str | None:
+        try:
+            value = _object(self.get(f"pulls/{ticket.source.pr_number}"))
+            head, base = _object(value.get("head")), _object(value.get("base"))
+            for side in (head, base):
+                repo = _object(side.get("repo"))
+                if repo.get("id") != self.enrollment.repository_id or repo.get("full_name") != self.enrollment.repository:
+                    return None
+            if (value.get("number") != ticket.source.pr_number or value.get("state") != "closed"
+                    or value.get("merged") is not False or value.get("merged_at") is not None
+                    or _oid(head.get("sha")) != reservation.expected_head
+                    or _oid(base.get("sha")) != reservation.expected_base):
+                return None
+            return _hash({"kind": "native_pr_closed_unmerged", "repository": self.enrollment.repository,
+                          "pr": ticket.source.pr_number, "head": reservation.expected_head,
+                          "base": reservation.expected_base})
+        except (c.Invalid, c.Unavailable, c.Conflict):
+            return None
+
+    def observe_push_checks(self, ticket: r.Ticket, delivery: r.Delivery) -> str:
+        if type(ticket) is not r.Ticket or type(delivery) is not r.Delivery:
+            raise c.Invalid("native_push_checks_binding")
+        if (ticket.state is not r.State.DELIVERED or ticket.delivery != delivery
+                or ticket.candidate is None or ticket.projection is None
+                or delivery.pr_number != ticket.source.pr_number
+                or delivery.candidate_digest != c.identity(ticket.candidate)
+                or delivery.projection_digest != c.identity(ticket.projection)):
+            raise c.Conflict("native_push_checks_binding")
+        if self.plan is None:
+            raise c.Unavailable("native_check_plan_missing")
+        if ticket.source.repository != self.enrollment.repository:
+            raise c.Unavailable("native_push_checks_repository_unbound")
+        merge_oid = delivery.merge_oid
+        push_producers = tuple(producer for producer in self.plan.producers
+                               if producer.binding.event == "push")
+        if not push_producers:
+            raise c.Unavailable("native_push_checks_unenrolled")
+        runs: dict[int, dict[str, object]] = {}
+        checks: dict[int, dict[str, object]] = {}
+        rows: list[dict[str, object]] = []
+        for producer in push_producers:
+            binding = producer.binding
+            try:
+                run = runs.get(binding.workflow_id)
+                if run is None:
+                    run = self._run(binding.workflow_id, "push", merge_oid, ticket.source.pr_number)
+                    runs[binding.workflow_id] = run
+                if run.get("path") != binding.workflow_path:
+                    raise c.Unavailable("native_push_workflow_unbound")
+                workflow = self.file_at(merge_oid, binding.workflow_path)
+                if workflow is None or hashlib.sha256(workflow).hexdigest() != producer.workflow_digest:
+                    raise c.Unavailable("native_push_workflow_source_changed")
+                self._push_success(run, kind="push_workflow_run", context=binding.context)
+                run_id, attempt = _integer(run.get("id")), _integer(run.get("run_attempt"))
+                jobs = self.pages(f"actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs", limit=1024)
+                found = [_object(job) for job in jobs if _object(job).get("name") == binding.context]
+                if len(found) != 1:
+                    raise c.Unavailable("native_push_job_missing_or_ambiguous")
+                job = found[0]
+                url = _text(job.get("check_run_url"), 2048)
+                prefix = "https://api.github.com/" + self._path("check-runs/")
+                if not url.startswith(prefix) or re.fullmatch(r"[1-9][0-9]*", url[len(prefix):]) is None:
+                    raise c.Unavailable("native_push_job_check_unbound")
+                check_id = int(url[len(prefix):])
+                if not checks:
+                    for raw in self.pages(f"commits/{merge_oid}/check-runs?filter=latest", "check_runs", limit=1024):
+                        value = _object(raw)
+                        checks[_integer(value.get("id"))] = value
+                check = checks.get(check_id)
+                if check is None:
+                    raise c.Unavailable("native_push_check_missing")
+                self._push_success(job, kind="push_job", context=binding.context)
+                self._push_success(check, kind="push_check", context=binding.context)
+                verify_check(check, job, run, binding, head=merge_oid, tested_oid=merge_oid,
+                    pr_number=ticket.source.pr_number, producer_digest=_hash(asdict(producer)))
+                current = _object(self.get(f"actions/runs/{run_id}"))
+                if (current.get("run_attempt") != attempt or current.get("status") != "completed"
+                        or current.get("conclusion") != "success"):
+                    raise c.Unavailable("native_push_check_attempt_changed")
+            except PushChecksPending:
+                raise
+            except FailedChecks:
+                raise
+            except _RequiredRunPending as pending:
+                raise PushChecksPending({"id": pending.run_id, "status": pending.native_state},
+                                        pending.context) from None
+            except c.Unavailable as error:
+                reason = str(error)
+                if reason in PUSH_CHECKS_TRANSIENT:
+                    raise PushChecksPending(None, binding.context) from None
+                # Everything else is fixed for this merge commit, its run or the enrolled plan:
+                # waiting cannot change it, and the evidence can never qualify the delivery.
+                raise FailedChecks(_hash({"kind": "push_check_unqualified", "reason": reason,
+                    "context": binding.context, "merge_oid": merge_oid,
+                    "delivery": c.identity(delivery),
+                    "producer": _hash(asdict(producer))}), reason) from None
+            rows.append({"context": binding.context, "app_id": binding.app_id,
+                         "workflow_id": binding.workflow_id, "workflow_path": binding.workflow_path,
+                         "run_id": run_id, "attempt": attempt, "job_id": _integer(job.get("id")),
+                         "check_id": check_id, "producer_digest": _hash(asdict(producer))})
+        return _hash({"schema_version": 1, "merge_oid": merge_oid,
+                      "delivery": c.identity(delivery), "checks": rows})
+
+    def _push_success(self, value: Mapping[str, object], *, kind: str, context: str) -> None:
+        if value.get("status") != "completed":
+            raise PushChecksPending(value, context)
+        self._success(value, kind=kind)
+
+    def record_completion(self, ticket: r.Ticket, delivery: r.Delivery,
+                          push_checks_digest: str) -> str:
+        if type(ticket) is not r.Ticket or type(delivery) is not r.Delivery:
+            raise c.Invalid("completion_binding")
+        _digest(push_checks_digest)
+        if (ticket.state is not r.State.DELIVERED or ticket.delivery != delivery
+                or ticket.candidate is None or ticket.projection is None
+                or delivery.pr_number != ticket.source.pr_number
+                or delivery.candidate_digest != c.identity(ticket.candidate)
+                or delivery.projection_digest != c.identity(ticket.projection)):
+            raise c.Conflict("completion_binding")
+        return _hash({"schema_version": 1, "route": "coordinator",
+                      "ticket_handle": ticket.handle, "source": c.identity(ticket.source),
+                      "candidate": c.identity(ticket.candidate), "projection": c.identity(ticket.projection),
+                      "delivery": c.identity(delivery), "merge_oid": delivery.merge_oid,
+                      "head": ticket.projection.head, "base": ticket.candidate.base,
+                      "push_checks_digest": push_checks_digest})
 
     def reconcile(self, ticket: r.Ticket, reservation: r.NativeReservation) -> r.RefreshResult | r.Delivery | r.NoEffect:
         self._fence(ticket, reservation, mutation=False)
@@ -1890,4 +2410,14 @@ class GitHub:
         # clientMutationId echo proves an uncertain server mutation did not occur.
         if reservation.kind == "refresh":
             return self._refresh_proof(ticket, reservation)
-        return self._delivery_proof(ticket, reservation)
+        recorded = self._recorded_no_effect(ticket, reservation)
+        if recorded is not None:
+            return recorded
+        try:
+            return self._delivery_proof(ticket, reservation)
+        except SourceChanged:
+            proof = self._closed_unmerged_no_effect(ticket, reservation)
+            if proof is None:
+                raise
+            return r.NoEffect(reservation.operation_id, reservation.invocation,
+                              reservation.subject_digest, proof)

@@ -1,10 +1,15 @@
 # One verified chat review and one shared status view
 
-**Proposed contract · `opencode_control_plane` · `review-proof` and
-`swarm-view`.** The operator makes decisions in the originating conversation.
-Build prepares the proposal. Only the qualified native owner can attest the
-decision. Swarm explains progress and outstanding decisions without owning a
-writer, approval store or queue.
+**Deferred decision proof and captured view · `opencode_control_plane` ·
+`review-proof` and `swarm-view`.** `review-proof` is deferred with
+`review_unavailable`: the supported native runtime has no qualified
+operator-only issuer, so it does not block `target-turn`, `managed-run` or
+`swarm-view`. Existing exact approval procedures remain available. The
+operator makes decisions in the originating conversation. Build prepares the
+proposal. Only a separately qualified native owner can attest the decision.
+Swarm explains progress and outstanding decisions without owning a writer,
+approval store or queue; `swarm-view` is captured after `managed-run` and
+before L3/`linux-qualification`.
 
 ## Prove the decision boundary first
 
@@ -45,7 +50,10 @@ are indistinguishable, report `review_unavailable` and reopen the issuer
 design. A passing fixture or negative capability report is not successful
 live qualification. Introducing another identity provider, listener or
 approval service is a new decision. The current exact consent paths remain
-available on their existing terms.
+available on their existing terms. Because A2 is deferred, `managed-run`
+depends only on `target-turn` and qualifies sequential supervised execution
+plus terminal-consented multi-worker `BEGIN`, `discovery-approval` and
+`draft-worker-batch` routes; no native review proof or issuer is assumed.
 
 ## Coordinate without broadcasts
 
@@ -73,11 +81,73 @@ produces a visible coverage gap and leaves ownership intact.
 `swarm-view` consumes the [controller projection](COORDINATION.md) through
 existing status and relay readers. Show the selected total, per-state counts,
 queue owner, observed generation and freshness, pending decisions, actual
-check reuse/reruns, remaining repair budget and next action. Distinguish
-unobserved from zero, stopped from delivered, and a draft from inclusion.
+check reuse/reruns, remaining repair budget, shared exclusion holder and exact
+ref domain, tracked turn state, hold expiry and next action. For shared
+exclusion show one owner per full-ref domain (freeze, refresh/merge turn,
+publication or repair) only from the pinned remote control-branch ledger; a
+local marker or unavailable readback is unobserved, never a free claim. The
+owner identity binds enrollment and policy plus the authority digest for authority-bound claims (repair claims bind the stable repair principal); it does not prove
+distinct human operators when competing clones share one operator's authority.
+Distinguish unobserved from zero, unknown/empty visibility from disjoint refs,
+stopped from delivered, and a draft from inclusion. Show the tracked turn in the
+normal flow as `refreshing` while held, then `landed` with the verified merge
+commit or `hold released` after settlement; `CI running` with exact head and run
+ID appears only when `turn_ci` records a turn's first CI observation, which the
+normal refresh path (closed before CI runs on the new head) and merge path
+(confirmed only after qualification succeeds) do not reach. Tracked turn principal,
+reuse without ledger append, `owner_changed` replacement, hold and renewal,
+native rechecks, closure, first-CI-only `turn_ci` and the 4,128-record
+`invalid_population` bound follow
+[runtime tracked turn](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#tracked-turn-and-524-accounting),
+[coordinator completion](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#ordinary-merge-commit-and-post-merge-completion)
+and [coordinator ledger](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#durable-repository-local-ledger).
+Read the pinned remote control-branch
+ledger as sole authority; report unobserved fields, unavailable reads, absent
+completion records, pending/blocked managed completion reports or completion
+capacity holds as unobserved, unavailable or the exact reason rather than
+implying a holder, completed delivery or active turn exists. The 16-ticket
+observation window and pending/held reporting follow
+[runtime completion](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#tracked-turn-and-524-accounting)
+and [coordinator completion](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#ordinary-merge-commit-and-post-merge-completion);
+push-check classification follows
+[protected-ci behavior](../../specs/dbsctr_v3_lifecycle/features/protected-ci.md#behavior);
+coordinator completion records require the 64-hex `observation_digest` and
+`outcome_digest` and proof `coordinated_outcome` in
+[runtime contracts](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#target-turn-reconciliation-contracts).
+Completion capacity and next-admission `record_size_limit` follow
+[runtime durable state](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#durable-state-retention-and-revision-lifecycle)
+and [coordinator ledger](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#durable-repository-local-ledger);
+the archive bound follows the same durable-state section: a loaded view carries
+at most 32 archive records (`MAX_ARCHIVE_CONTEXT`), and production reads load
+archive records only for requested handles and obligations whose current ticket
+is not live, so the bound is not reached through the lifecycle.
+Shared exclusion covers enrolled
+coordinator tasks, enrolled publication through the enrolled ledger client on
+`final-push`, managed `ready()` and gateway `submit` push/create/ready effects,
+and the freeze claim API; the publication claim is acquired before the first
+effect, held until release or settlement, not re-read from the ledger per effect,
+and rechecks applicable initiative authority fence plus required tree proof
+immediately before each effect, with bounded claim/release retry, surfaced release
+failure and production settle for retained completed publication; managed ready
+rechecks current grant before marking effect issued; publication claims reuse the
+frozen-approval owner, an approval change stops the retry before any ledger call
+at the retained `prepared` step and leaves the old approval's claim to an
+invocation holding the old record; repair claim owner, keep/release rules and
+no-read-only-reconciliation limit follow
+[runtime serialization](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#cross-clone-turn-freeze-publication-and-repair-serialization)
+and [coordinator repairs](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#sourceseries-repairs-and-completion).
+Ordinary local
+`final-push` of an unenrolled cycle ([definition](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#cross-clone-turn-freeze-publication-and-repair-serialization))
+is exempt, keeps local-only custody, needs no new credential and is a known threat-model gap, so the view must not display it as
+shared-exclusion protected; `command_batch_publish` pushes and creates its draft
+PR outside shared exclusion after batch claim settles, as pre-existing batch flow
+outside this slice's claim coverage. A claim-only publication credential remains
+a later GitHub pilot G2 qualification outside A3.
 Retain the [attention budget](../native-slice-builders/HANDOFF-RELAY.md#context-and-attention-budget),
 pagination and private data boundaries. A view cannot dispatch, register,
 release a claim, mutate a ref or turn a status read into a controller tick.
+Keep it before L3 and `linux-qualification` so no rollout step depends on an
+unproven view.
 
 Preserve the native permission prompt for actual dispatch. One verified
 Discovery review is not a saved shell allow. `yolo` may use eligible native
@@ -103,4 +173,11 @@ table**. State is **required: delivery behavior table**. Dependency/deployment
 is **not_applicable: the paired proof is specified in [qualification](QUALIFICATION.md)**.
 Quantitative is **not_applicable: no performance comparison**. The OpenCode
 owner updates both tables and their Text Equivalents here when the protocol,
-permission boundary or delivery budget changes.
+permission boundary, delivery budget or shared claim/turn view changes. A2
+remains deferred with `review_unavailable`; A5 remains a read-only view before
+L3 and `linux-qualification` and shows the pinned remote exclusion holder and
+tracked turn without becoming a writer. The view never upgrades an unavailable
+claim, pending completion or non-replayable turn into an observed state; the
+authority binding limit and target-turn shared-exclusion, tracked-turn,
+completion and target-record completion-capacity contracts are stated in the
+reconciliation contract.

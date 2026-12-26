@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -1514,7 +1515,7 @@ def verified_delivery(root, ticket, obligation):
 @bound
 @pytest.mark.usefixtures("cycle")
 def test_coordinator_binds_the_frozen_publication_and_completes_once_on_its_verified_outcome(
-        ready, monkeypatch, capsys):
+        ready, monkeypatch, capsys, tmp_path):
     core, root, native = ready.core, ready.root, ready.native
     ready.capsys = capsys
     real_json = native.json
@@ -1540,7 +1541,7 @@ def test_coordinator_binds_the_frozen_publication_and_completes_once_on_its_veri
     assert json.loads(published)["state"] == "awaiting_merge"
 
     # The coordinator accepts the frozen publication before any completion exists.
-    native.pull.update(state="open", merged=False, merged_at=None, draft=True)
+    native.pull.update(state="open", merged=False, merged_at=None, draft=True, node_id="PR_" + "b" * 20)
     native.pull["head"]["sha"] = ready.head
     produced = core.integration_source_snapshot(root, "cycle-1", NUMBER, ready.head, adopt=True, mode="admin")
     assert produced["status"] == "unadmitted" and ready.path.read_bytes() == published
@@ -1555,28 +1556,155 @@ def test_coordinator_binds_the_frozen_publication_and_completes_once_on_its_veri
 
     # A ticket alone proves nothing; only the coordinator's verified native outcome completes.
     assert json.loads(ready.path.read_text())["state"] == "awaiting_merge"
-    verified = verified_delivery(root, ticket, obligation)
+    from integration_coordinator import client as integration_client
+    from integration_coordinator import controller as coordinator_controller, github as coordinator_github
+    from test_integration_initiative_github import GitLedger, ManagedLedgerTransport, managed_ledger_policy
 
-    class Delivered:
-        def status(self, ticket_handle, obligation_handle):
-            assert (ticket_handle, obligation_handle) == (produced["ticket_handle"], produced["obligation_handle"])
-            return Status(ready.base, verified.ticket, obligation)
+    # The coordinator's ledger is a real Git control branch, starting at its genesis target.
+    ledger = GitLedger(root, tmp_path)
+    empty = ledger.text("hash-object", "-w", "-t", "tree", "--stdin", data=b"")
+    ledger_root = ledger.commit_tree(empty, (), "control ledger root")
+    config, policy = managed_ledger_policy(external.REPOSITORY, "control", ledger_root, 7, local=False)
+    assert config.enrollment is not None and config.check_plan is not None
+    ledger_policy_digest = config.enrollment.policy_digest
+    proof = ProofPort(lambda _ids: GitObjects(root))
+    base, branch = ticket.source.base, json.loads(published)["delivery"]["branch"]
+    transport = ManagedLedgerTransport(
+        ledger, runtime.Target(external.REPOSITORY, "main", ledger_root, config.enrollment.policy_digest),
+        root=ledger_root, repository=external.REPOSITORY, actor=7, number=NUMBER, head_ref=branch,
+        base=base, head=ready.head, tested=ready.head, merge=ready.head, control="control", policy=policy,
+        merged_at=external.MERGED_AT)
+    effects: list[str] = []
 
-        def verify_delivered(self, ticket_handle, obligation_handle):
-            return verified
+    class Dispatching:
+        """The production client; only the wakeup dispatch, which is no publication effect, is recorded."""
 
-    @contextlib.contextmanager
-    def client(*_args, **_kwargs):
-        yield Delivered()
+        def __init__(self, local):
+            self.local = local
 
-    monkeypatch.setattr(core, "integration_native_client", client)
+        def __getattr__(self, name):
+            return getattr(self.local, name)
+
+        def submit(self, request):
+            effects.append("dispatch")
+            return {"status": "unadmitted"}
+
+    def native_client(root, selected, record, *, initiative_guard=None):
+        # The production construction site: only the credential and mirror are the fixture's.
+        table = {"schema_version": 1, "enabled": True, "protocol_version": 2, "strategy": "merge",
+                 "remote_repository": external.REPOSITORY, "target_ref": "refs/heads/main",
+                 "control_ref": "refs/heads/control", "policy_path": ".github/integration.json",
+                 "policy_digest": ledger_policy_digest}
+        local = integration_client.LocalClient(transport, table, proof, initiative_guard=initiative_guard)
+        return contextlib.nullcontext(Dispatching(local))
+
+    monkeypatch.setattr(core, "integration_native_client", native_client)
+
+    class Port:
+        def claim(self, *, owner, repository, refs):
+            port_events.append(("claim", owner, repository, tuple(refs)))
+
+        def release(self, *, owner, repository, refs):
+            port_events.append(("release", owner, repository, tuple(refs)))
+
+    def flipping(*args):
+        if "graphql" in args:
+            effects.append("ready")
+            native.pull["draft"] = False
+            return {"data": {}}
+        return identified(*args)
+
+    # The gateway's ready transition is this publication's effect: its exact feature ref is
+    # claimed through the enrolled publication port before the mutation and released after it.
+    port_events: list[tuple[object, ...]] = []
+    monkeypatch.setattr(core, "integration_publication_port", lambda *args, **kwargs: Port())
+    monkeypatch.setattr(core, "integration_publication_mode", lambda *args, **kwargs: "ordinary")
+    monkeypatch.setattr(core, "github_json", flipping)
+    core.command_integration_gateway(core.parser().parse_args(["integration-submit", "--cycle-id", "cycle-1"]))
+    capsys.readouterr()
+    subject = core.FeaturePublication(root, json.loads(ready.path.read_text()), "ordinary").identity
+    feature = (f"refs/heads/{branch}",)
+    assert port_events == [("claim", subject, external.REPOSITORY, feature),
+                           ("release", subject, external.REPOSITORY, feature)]
+    assert effects == ["ready", "dispatch"] and ready.path.read_bytes() == published
+    monkeypatch.setattr(core, "github_json", identified)
+
+    # The hosted coordinator's history holds the contract's own precondition, a verified merge
+    # whose delivery is recorded, reached only through its state machine; no completion row exists.
+    tree = ledger.text("rev-parse", ready.head + "^{tree}")
+    tested = ledger.commit_tree(tree, (base, ready.head), "tested merge")
+    merge = ledger.commit_tree(tree, (base, ready.head), "actual merge")
+    invocation = runtime.Invocation(1001, 1, "3" * 32, "a" * 64)
+    state = runtime.RuntimeSnapshot(
+        runtime.Target(external.REPOSITORY, "main", ledger_root, config.enrollment.policy_digest), (), ())
+    state = runtime.admit_authenticated(state, ticket, obligation, coordinator.Admission(
+        coordinator.identity(ticket.source), ticket.requester_digest, config.enrollment.policy_digest, "5" * 64))
+    state = runtime.claim(state, ticket.handle, base, config.check_plan.digest)
+    projection = proof.prove_refresh(ticket.source, ready.head, base)
+    state = runtime.bind_projection(state, ticket.handle, 1, projection)
+    candidate = runtime.Candidate(1, coordinator.identity(ticket.source), coordinator.identity(projection),
+                                  ready.head, base, tested, (base, ready.head), tree, config.check_plan.digest,
+                                  config.enrollment.policy_digest)
+    state = runtime.bind_candidate(state, ticket.handle, 1, candidate)
+    state = runtime.confirm_tracked_turn(state, ticket.handle, branch, "main", ready.head, base, "6" * 64,
+                                         now=int(time.time()))
+    qualification = coordinator.Qualification(coordinator.identity(candidate), candidate.plan_digest,
+        candidate.policy_digest, "9" * 64, (coordinator.Evidence("check", 15368, 70, 1, tested, "f" * 64),))
+    state = runtime.reserve_native(state, ticket.handle, 1, "merge", "a" * 32, invocation,
+                                   qualification=qualification)
+    state = runtime.record_delivery(state, ticket.handle, 1, runtime.Delivery(
+        "a" * 32, invocation, coordinator.identity(candidate), coordinator.identity(projection), NUMBER, merge,
+        proof.prove_delivery(ticket.source, projection, merge), "b" * 64))
+    transport.record_history(state)
+    # The hosted coordinator merged this pull request before this checkout observed it.
+    transport.tested, transport.merge = tested, merge
+    transport.pull.update(merged=True, state="closed", merged_at=external.MERGED_AT, merge_commit_sha=merge)
+    transport.main = merge
+    # This fixture's remote is its ref namespace: main has advanced to the merge commit.
+    core.git(root, "update-ref", "refs/remotes/origin/main", merge)
     reconcile = ["integration-reconcile", "--cycle-id", "cycle-1"]
+    hosted = coordinator_controller.VerifiedHost(runtime.Invocation(1000, 1, "a" * 32, "b" * 64), 7,
+                                                 "schedule", "c" * 64)
+
+    class Quiescent:
+        """No earlier worker holds this delivery's reservation, so nothing is awaited."""
+
+        def quiescent(self, invocation: runtime.InvocationIdentity) -> bool:
+            return True
+
+    quiescent = Quiescent()
+    hosted_adapter = coordinator_github.GitHub(transport, config.enrollment, proof, config.check_plan,
+                                               policy_path=".github/integration.json")
+    handles = (ticket.handle, obligation.handle)
+    # The configured main push check is still running: nothing is completed or written.
+    waiting = coordinator_controller.advance(config, hosted, quiescent, hosted_adapter, handles)
+    assert (waiting.status, waiting.handle, waiting.detail) == (
+        "delivered", ticket.handle, "native_push_checks_pending"), waiting
+    assert transport.target().completions == ()
+    core.command_integration_gateway(core.parser().parse_args(reconcile))
+    result = json.loads(capsys.readouterr().out)
+    assert (result["status"], result["detail"]) == ("pending", "native_push_checks_pending"), result
+    assert result["completed_cycles"] == [] and result["records_unchanged"] is True
+    assert ready.path.read_bytes() == published
+    # The push check succeeds on the exact merge commit: the coordinator itself appends the rows.
+    transport.push_status, transport.push_conclusion = "completed", "success"
+    settled = coordinator_controller.advance(config, hosted, quiescent, hosted_adapter, handles)
+    assert (settled.status, settled.handle, settled.detail) == ("delivered", ticket.handle, None), settled
+    rows = transport.target().completions
+    assert len(rows) == 1 and rows[0].ticket_handle == ticket.handle
+    delivered_ticket = state.ticket(ticket.handle)
+    assert delivered_ticket.delivery is not None
+    assert rows[0].delivery_digest == coordinator.identity(delivered_ticket.delivery)
+    assert rows[0].receipt_digest is not None and rows[0].failure_digest is None
+    assert transport.record("ticket", "integration/v2/tickets/" + ticket.handle + ".json") is None
+    assert ready.path.read_bytes() == published
     core.command_integration_gateway(core.parser().parse_args(reconcile))
     result = json.loads(capsys.readouterr().out)
     assert result["status"] == "delivered" and result["records_unchanged"] is False
     assert result["completed_cycles"] == ["cycle-1"]
     record = json.loads(ready.path.read_text())
     assert record["state"] == "completed" and record["merge_completion"]["route"] == "coordinator"
+    assert record["merge_completion"]["observation_digest"] == rows[0].push_checks_digest
     assert record["merge_completion"]["outcome_digest"] == result["outcome_digest"]
     assert record["merge_completion"]["publication_digest"] == publication["digest"]
     for name in FROZEN:
@@ -1590,7 +1718,8 @@ def test_coordinator_binds_the_frozen_publication_and_completes_once_on_its_veri
     core.integration_record_entries(root, "cycle-1", publication["digest"])  # the ticket still binds
     stored = status(ready)
     assert stored["state"] == "completed" and stored["observations"] == []
-    assert stored["merged_at"] == "2026-11-13T00:00:00Z" and stored["published_at"] == publication["published_at"]
+    # The provider's observed merge time, not a value carried by any fabricated outcome.
+    assert stored["merged_at"] == external.MERGED_AT and stored["published_at"] == publication["published_at"]
     for field, replacement in (("outcome_digest", "a" * 64), ("merge", "b" * 40)):
         changed = json.loads(completed)
         changed["merge_completion"][field] = replacement

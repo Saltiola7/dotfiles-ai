@@ -92,12 +92,12 @@ status without taking over the original writer.
 
 | Given | When | Then |
 | --- | --- | --- |
-| Two independent owners have eligible work | They publish for the same provider, origin, repository and full target ref | Serialize publication under the existing owner. Deduplicate each obligation and immutable revision. Only durable authenticated admission assigns FIFO order. Different targets and disjoint implementation or early CI can progress independently. |
-| Both PRs are green on the old base | One reaches the front | Claim the existing final slot by expected ledger tip and generation **before** refresh. Keep it through qualification and resolution of the permitted operation. Queued writers do not each synchronize, request reruns or attempt a merge. |
-| The first PR lands | The target advances | Verify inclusion, record its receipt and notify affected owners. Coalesce repeated base changes. The next owner rereads the actual target and PR head at its turn. Stale green checks cannot release it. |
+| Two independent owners have eligible work | They publish for the same provider, origin, repository and full target ref | For target-turn, serialize enrolled publication and repair claims through the remote control-branch exclusion ledger per [runtime serialization](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#cross-clone-turn-freeze-publication-and-repair-serialization) and [runtime contracts](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#target-turn-reconciliation-contracts); `command_batch_publish` pushes and creates its draft PR outside shared exclusion after its batch claim settles, as pre-existing batch flow outside this slice's coverage. Ordinary local `final-push` of an unenrolled cycle ([definition](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#cross-clone-turn-freeze-publication-and-repair-serialization)) is exempt by decision: it keeps local-only custody, writes no shared claim, needs no new credential and is a known threat-model gap; a claim-only publication credential remains a later GitHub pilot G2 qualification outside A3. Deduplicate each obligation and immutable revision. Only durable authenticated admission assigns FIFO order. Different targets and disjoint implementation or early CI can progress independently. |
+| Both PRs are green on the old base | One reaches the front | Claim the existing final slot by expected ledger tip and generation **before** refresh. Every refresh or merge reservation carries the complete sorted full ref pair `{head_ref, base_ref}` and a tracked turn following [runtime tracked turn](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#tracked-turn-and-524-accounting) and [coordinator completion](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#ordinary-merge-commit-and-post-merge-completion); an overlapping freeze, publication or repair claim is refused in either order and unknown/empty visibility holds. Keep the slot through qualification and resolution of the permitted operation. Queued writers do not each synchronize, request reruns or attempt a merge. |
+| The first PR lands | The target advances | Verify inclusion, record delivery, observe configured main push checks, record result, write completion receipt only on observed success, archive terminal ticket last, and notify affected owners; completion order, observation window, push-check classification, terminal failed-check behavior, coordinator digests/proof and managed-route states follow [runtime completion](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#tracked-turn-and-524-accounting), [coordinator completion](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#ordinary-merge-commit-and-post-merge-completion) and [protected-ci behavior](../../specs/dbsctr_v3_lifecycle/features/protected-ci.md#behavior); completion capacity, turn-record bound and archive bound follow [runtime durable state](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#durable-state-retention-and-revision-lifecycle) and [coordinator ledger](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#durable-repository-local-ledger). Coalesce repeated base changes. The next owner rereads actual target and PR head at its turn. Stale green checks cannot release it. |
 | The selected candidate is behind | A clean, scope-preserving refresh is authorized and its head is not frozen | Preserve original source, reserve one guarded refresh of the exact task head and verify the resulting projection and actual base. Recompute affected evidence, review requirements and native CI for the new candidate. A base-only refresh is not a failed-check repair. |
 | A direct merge advances the target during refresh, CI or merge | A callback fires late, or an old green result arrives | Invalidate the old generation. Reconcile any in-flight effect first. Requalify on the newest base under current authority; ignore stale events. Require strict native current-base protection across the exact-head merge request. A last-second local read is insufficient. |
-| A required check is red | The current producer and failure are verified | Route one finding to the original owner. Use the [existing repair rules](../dbsctr-auto-forge-parity/INITIATIVE-AUTO.md#reconcile-ci) and cumulative budget. Pending, missing, stale or advisory checks cannot spend it. Never retry unchanged failures in a loop. |
+| A required check is red | The current producer and failure are verified | For target-turn, claim the repair ref in the remote exclusion ledger through an admitted transition kind before the repair reservation or effect, then route one finding to the original owner using the [existing repair rules](../dbsctr-auto-forge-parity/INITIATIVE-AUTO.md#reconcile-ci) and shared single-repair ceiling keyed to the delivery obligation across retries and clones, derived from the reviewed grant `repair_limit`. Explicit zero is refused for every repair reservation; pending, missing, stale, advisory checks and clean refresh/evidence readback cannot spend it; local per-fingerprint `ci-repair` consults the bound ceiling for an enrolled obligation and is not cross-clone authority. Never retry unchanged failures in a loop. |
 | A conflict, new source, lost permission or disabled enrollment prevents the next effect | Progress would require a new decision | Report the precise blocker and next action. Preserve work and evidence. Release the slot only when outstanding mutations are resolved; unrelated eligible tickets can proceed. Never change strategy, reset a checkout or transfer ownership by timeout. |
 | A response or host disappears | Two controllers wake or the user says “continue” | Recover the same ticket, generation and reservation from native and durable evidence. Verify the outcome and previous writer's custody before any successor. Uncertainty retains the fence. Deliver one result to each intended recipient, with no second submission. |
 
@@ -105,9 +105,11 @@ status without taking over the original writer.
 active owner refreshes and tests one exact candidate while other work continues.
 A changed base invalidates that evidence. Native protections arbitrate a race
 at merge. The original owner gets verified results or a blocker; neither a
-relay nor elapsed time releases a reservation. The lifecycle owner maintains
-this table with the linked runtime contract when admission, refresh, checks
-or merge guards change.
+relay nor elapsed time releases a reservation. The normative D1–D12 target-turn
+contracts are in the [runtime adapter
+reconciliation](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#target-turn-reconciliation-contracts).
+The lifecycle owner maintains this table with the linked runtime contract when
+admission, refresh, checks or merge guards change.
 
 ## Delivery choices and approval
 
@@ -153,34 +155,84 @@ fresh exact merge authority even when its diff is unchanged. When the
 existing route requires a separate decision, collect it before the effect.
 Never enlarge a historical grant by changing preferences.
 
-Delivery Lifecycle owns the selection and PR text. At #509,
-`deliver_draft_pr` still announces human review and merge for every new
-PR. `pr-delivery-defaults` must distinguish protected merge from publication
-only; `wave-publication` must carry the selected outcome through creation
-and recovery. Test the generated body, draft flag, status and stop point
-for each mode with controlled transports. Preserve existing PRs. The GitHub
-adapter must still enforce native review requirements and refuse ambiguous
-policy or a stale candidate.
+Delivery Lifecycle owns the selection and PR text. `deliver_draft_pr`
+distinguishes protected merge from publication only; `wave-publication` carries
+the selected outcome through creation and recovery. Test the generated body,
+draft flag, status and stop point for each mode with controlled transports.
+Preserve existing PRs. The GitHub adapter enforces native review requirements
+and refuses ambiguous policy or a stale candidate.
 
-**INT-070 · Protected delivery.** Confirm a tracker turn before refreshing.
-A hold lasts 90 minutes with one renewal. Announce `refreshing` before a
-CI-triggering push, then `CI running` with the exact head and run ID. If
-`main` moves before the push, request a fresh turn. Close with `landed`
-and the verified merge commit or `hold released` once effects are settled.
-The turn does not grant a write.
+**INT-070 · Protected delivery.** Tracked turn principal, first-confirmation
+reuse without ledger append, `owner_changed` replacement, 90-minute hold with one
+renewal, reservation and native rechecks, closure, first-CI-only `turn_ci`, and
+the 4,128-record `invalid_population` bound follow
+[runtime tracked turn](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#tracked-turn-and-524-accounting),
+[coordinator completion](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#ordinary-merge-commit-and-post-merge-completion)
+and [coordinator ledger](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#durable-repository-local-ledger).
 
-At #509 the GitHub adapter still submits `merge_method: rebase`. `target-turn`
-replaces it with one ordinary merge commit (`merge_method: "merge"`) by the
-designated non-administrative actor, pinned to the authorized head with
-ordered parents `[base, head]`. Qualify that strategy and verify provider
-refusal of a concurrent base move at submission. Never substitute rebase,
-squash or bypass. After PR #524 (`1ffc0a81`) the single required PR check is
-`test (3.14)` from app `15368`; the four legacy partition contexts and
-`push: [main]` test workflow are retired and not restored. Completion
-accounting uses tested-tree + race proof (`tree(merge_commit) ==
-tree(tested_pr)`, provider base-race refusal and configured main push checks)
-with no redundant post-merge full-suite rerun. A2 `review-proof` stays
-deferred with `review_unavailable`; existing exact approval routes remain.
+The GitHub adapter submits one ordinary merge commit
+(`merge_method: "merge"`) by the designated non-administrative actor, pinned to
+the authorized head with ordered parents `[base, head]`. Qualify that strategy
+and verify provider refusal of a concurrent base move at submission. Never
+substitute rebase, squash or bypass; new enrollment and delivery are merge-only,
+absent/rebase strategy is refused and historical rebase decoding remains for
+prior records only (D6). Enabled enrollment missing `policy_digest` or
+`enrollment_digest` refuses `integration_publication_enrollment_digest_missing`;
+non-merge strategy refuses `integration_publication_strategy_not_merge`.
+Preflight reads repository merge settings and fails closed when merge-commit
+merging is disabled; required checks derive from observed native protection
+matched to enrolled `pull_request` producers with no hard-coded name or app ID
+and the repository's current required check and app producer come from that
+observed policy; refuses `native_merge_queue_unsupported` only when active rulesets or
+the branch rules endpoint expose a `merge_queue` rule (classic protection and
+settings expose no merge-queue field, so a hidden requirement is caught only by
+definite post-submission queue refusal); refuses `native_push_checks_unenrolled`
+when enrolled plan has no push producer, and observation raises
+`Unavailable("native_push_checks_unenrolled")` without a zero-check digest. HTTP
+405, disabled-method and post-submission queue refusals are definite no-effect,
+the controller report keeps the rejection reason, and reconcile has a `NoEffect`
+path only for definite proof (D5). Before merge the controller durably records
+candidate tested OID/tree/parents; post-merge proof uses landed merge commit and
+source/projection objects, optionally cross-checks locally present tested object
+and never depends on provider test-merge ref after merge (D4).
+
+After delivery recording, completion follows
+[runtime completion](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#tracked-turn-and-524-accounting),
+[coordinator completion](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#ordinary-merge-commit-and-post-merge-completion)
+and [protected-ci behavior](../../specs/dbsctr_v3_lifecycle/features/protected-ci.md#behavior):
+order is delivery recording → observation of configured main push checks →
+push-check result → completion receipt on observed success → archive terminal
+ticket last; observation window, terminal failed-check behavior, coordinator
+digests/proof (`observation_digest`, `outcome_digest`, `coordinated_outcome`) and
+managed-route pending/blocked/lost-grant/ready-capacity states follow those
+contracts; completion capacity, turn-record bound and archive bound follow
+[runtime durable state](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#durable-state-retention-and-revision-lifecycle)
+and [coordinator ledger](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#durable-repository-local-ledger).
+A tracked turn is enforced at refresh/merge reservations, supports deterministic
+ledger replay and requires fresh confirmation and turn on base movement (D9). No
+redundant post-merge full-suite rerun (D3).
+
+Publication claims are acquired before the first effect, held until release or
+settlement, not re-read from the ledger per effect, and cover push, creation and
+ready-transition effects on `final-push`, managed `ready()` and gateway `submit`
+routes; immediately before each effect the publication re-checks its applicable
+initiative authority fence (managed or draft-batch: retained activation,
+delivered writer release, current grant operation and worker lineage; ordinary
+non-managed has no managed fence) and required tree proof; managed ready rechecks
+current grant before marking effect issued. Claim/release retries are bounded
+after control-tip movement, a failed release is surfaced, and a retained
+publication whose effect is observed complete releases through the production
+settle route. Publication claim reuse and approval-change limit follow
+[runtime serialization](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#cross-clone-turn-freeze-publication-and-repair-serialization)
+and [coordinator completion](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#ordinary-merge-commit-and-post-merge-completion).
+Repair claim owner, keep/release rules and no-read-only-reconciliation limit
+follow [runtime serialization](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#cross-clone-turn-freeze-publication-and-repair-serialization)
+and [coordinator repairs](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#sourceseries-repairs-and-completion).
+`command_batch_publish` pushes and creates its draft PR outside shared exclusion
+after its batch claim settles, as pre-existing batch flow outside this slice. Local `ci-repair` refuses the PR whose outbox packet is
+unreadable and refuses every repair when an unreadable packet's PR cannot be
+determined (`integration_enrolled_obligation_unavailable`). A2 `review-proof`
+stays deferred with `review_unavailable`; existing exact approval routes remain.
 
 ## Automatic base-only refresh
 
@@ -260,22 +312,104 @@ the pinned contract when either authority changes.
 
 ### Who excludes competing writers?
 
-The existing integration owner checks exclusion at the shared refresh
-reservation (`runtime.reserve_native`) and revalidates before the native
-call. Apply it to every eligible caller, including hosted refresh, not
-only the new maintenance turn. The publication and repair owners likewise
-guard pushes to the same ref. In the other direction, freeze must exclude
-already reserved effects. A read followed by two independent writes is
-insufficient. Require one atomic winner or provably disjoint ref domains.
-Across clones or hosts, a local marker cannot supply that guarantee. Keep
-the fixture isolated and the overlapping combination disabled until all
-mutators share enforceable exclusion. No new registry belongs in Swarm.
+The remote control-branch exclusion ledger (`Target.exclusions`) persisted
+over the existing expected-head compare-and-swap append path is the sole
+cross-clone and cross-host authority for the target-turn contracts. Each claim
+binds one owner digest, exact repository and sorted unique full
+`refs/heads/...` refs. Owner identity binds enrollment and policy plus the
+grant/authorization authority digest for authority-bound claims, while repair
+claims bind the stable repair principal; a release requires the same owner
+identity, and competing clones of one operator sharing credentials and
+authority digest remain indistinguishable to the ledger and contend only
+through the expected-head CAS (D7). Claim and release run under current
+enrollment, policy, native-guard, expected-head and before-image validation;
+same owner and refs is idempotent, a changed owner/ref set conflicts, only the
+matching owner with the same owner identity may release, and releasing an
+absent claim is idempotent. A definite pre-effect refusal releases only that
+matching claim; an uncertain, ambiguous or unsettled effect retains it until
+reconciled; unavailable or credential-loss outcomes fail closed without
+fabricating or releasing a claim. No elapsed time releases a claim. Local
+markers remain intra-clone only. No new queue, global lock or server-side
+registry is added, and none belongs in Swarm.
 
-Race freeze against refresh, follow-up publication and repair in both
-orders, including a second clone, a stale generation and an uncertain
-outcome. Require one owner at most, no mutation on missing visibility,
-and no successor until that owner settles. Recheck head, base and authority
-after release. Local tests cannot establish cross-host or provider proof.
+Every turn refresh or merge reservation carries the complete sorted unique
+full ref pair `{head_ref, base_ref}`; turn principal, reuse, `owner_changed`,
+hold/renewal, native rechecks, closure, `turn_ci` and turn-record bound follow
+[runtime tracked turn](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#tracked-turn-and-524-accounting)
+and [coordinator completion](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#ordinary-merge-commit-and-post-merge-completion).
+An empty, omitted or unknown ref set is unknown visibility and holds. Task
+reservations and turn state are rechecked at the native call and final fence;
+publication claims are acquired before the first effect and held until release
+or settlement, not re-read from the ledger per effect, while before each effect
+the publication re-checks its applicable initiative authority fence (managed or
+draft-batch: retained activation, delivered writer release, current grant
+operation and worker lineage; ordinary non-managed has no managed fence) and any
+required tree proof; publication claim scope and managed-ready grant recheck
+follow [runtime serialization](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#cross-clone-turn-freeze-publication-and-repair-serialization).
+A claim and a reservation overlap in either order is refused, including while
+either side is uncertain; only provably disjoint full refs may proceed in both
+orders. The shared freeze claim API (this tree contains no production freeze
+caller; separate slice) requires every frozen member full ref plus landing full
+ref before exposing local markers or a checkpoint and releases only after the
+closed generation and all effects settle. Target-turn enrolled publication claims
+the feature ref through the real client and credentials before push, creation or
+ready transition on `final-push`, managed `ready()` and gateway `submit`; repair
+claims the repair ref through admitted transition kinds before its reservation
+or effect (D1–D2). Repair claim owner, keep/release rules and
+no-read-only-reconciliation limit follow
+[runtime serialization](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#cross-clone-turn-freeze-publication-and-repair-serialization)
+and [coordinator repairs](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#sourceseries-repairs-and-completion).
+`command_batch_publish` pushes and creates its draft PR outside shared exclusion
+after its batch claim settles, as pre-existing batch flow outside this slice's
+claim coverage. An uncertain effect retains its claim; a
+definite pre-effect refusal releases it (D8).
+
+Across two clones, all four duplicate freeze/turn claim orderings and both
+orders of freeze against refresh, publication and repair must produce one
+expected-head CAS winner or provably disjoint refs; duplicate/overlapping
+claims are refused and the loser exposes no local marker, checkpoint or native
+effect. Missing visibility holds, no successor starts until the owner settles,
+and head, base and authority are rechecked after release. Local tests cannot
+establish cross-host or provider proof.
+
+The shared ledger also carries the single repair reservation keyed to the
+delivery obligation and immutable authorization across retries, revisions,
+clones, hosts and restarts, with the obligation ceiling derived from the
+reviewed grant `repair_limit` (D10). Explicit zero is refused for every repair
+reservation; clean refresh, evidence readback and observing an in-progress run
+spend none; a competing owner or second repair over the ceiling is refused.
+Local `ci-repair` consults the bound ceiling for an enrolled obligation and its
+per-fingerprint ledger is not cross-clone authority and cannot reset or replace
+that ceiling. `ci-repair` fails for the PR whose outbox packet is unreadable and,
+when an unreadable packet's PR cannot be determined, refuses every repair
+(`integration_enrolled_obligation_unavailable`).
+
+The exact D1–D12 Given/When/Then contracts are normative in the [runtime adapter
+reconciliation](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#target-turn-reconciliation-contracts).
+Enrolled production `final-push`, managed `ready()` and gateway `submit`
+publication claims and repair claims, claim hold/fence/release and managed-ready
+grant recheck follow that contract and [runtime
+serialization](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#cross-clone-turn-freeze-publication-and-repair-serialization);
+repair claim rules and no-read-only-reconciliation limit follow [coordinator
+repairs](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#sourceseries-repairs-and-completion).
+The guard allowlists admit the exact transition kinds; the real adapter observes
+push checks and writes completion; local completion does not require the
+test-merge object; HTTP 405 and disabled method map to definite no-effect with
+rejection reason in controller report. Completion order, observation window,
+terminal failed-check behavior, coordinator digests/proof and managed-route
+states follow
+[runtime completion](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#tracked-turn-and-524-accounting),
+[coordinator completion](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#ordinary-merge-commit-and-post-merge-completion)
+and [protected-ci behavior](../../specs/dbsctr_v3_lifecycle/features/protected-ci.md#behavior).
+Completion capacity, turn-record bound and archive bound follow
+[runtime durable state](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#durable-state-retention-and-revision-lifecycle)
+and [coordinator ledger](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#durable-repository-local-ledger).
+Repair ceiling is grant-derived with unreadable-outbox refusal. Ordinary local
+`final-push` of an unenrolled cycle
+([definition](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#cross-clone-turn-freeze-publication-and-repair-serialization))
+is exempt by decision: it keeps local-only custody, needs
+no new credential and is a known threat-model gap, and a claim-only publication
+credential remains a later GitHub pilot G2 qualification outside A3.
 
 ### Promotion checkpoint
 
@@ -325,10 +459,10 @@ hosted checks advisory. Reconcile Dagger INT-003, INT-011–014, INT-017
 and INT-024 with the following decision before publication or consumption.
 Keep the historical pins and recheck the authoritative versions at promotion.
 
-1. Keep `test (3.14)` from GitHub Actions app `15368` required with the
-   existing GitHub Actions producer. PR #524 (`1ffc0a81`) retired the four
-   legacy partition contexts and `push: [main]` test workflow; do not restore
-   them or run a redundant post-merge full suite. Keep current execution
+1. Keep the repository's current required protected check from GitHub Actions
+   required with the existing GitHub Actions producer. PR #524 (`1ffc0a81`)
+   retired the four legacy partition contexts and `push: [main]` test workflow;
+   do not restore them or run a redundant post-merge full suite. Keep current execution
    through parity, independent qualification, rollback rehearsal and explicit
    cutover approval.
 2. After cutover, the registered Dagger executor produces immutable evidence.
@@ -347,9 +481,9 @@ Keep the historical pins and recheck the authoritative versions at promotion.
    Execute changed or unproven work and its affected dependants. Cache hits,
    Git notes and stale green results confer no credit.
 4. Retain independent security, audit, current-base full-suite, hosted AMD64
-   and fallback obligations. At #509 `initiative_ci.py` still rejects reuse
-   with `ci_decision_reuse_unqualified`. Require a versioned producer and
-   consumer contract and negative tests before admitting reuse. A failed
+   and fallback obligations. Reuse is refused with
+   `ci_decision_reuse_unqualified` until a versioned producer and consumer
+   contract and negative tests qualify it. A failed
    or incomplete verification cannot become a successful skip.
 
 **INT-069 · Capacity before expensive work.** The validation owner measures
@@ -405,9 +539,9 @@ Linux rollout does not acquire their code, deployment or credential scope.
 
 | Owner | Required sequence and proof |
 | --- | --- |
-| [Moving base](../dbsctr-moving-base/README.md) | `ordinary-launch` delivered (#511 at `9c0c08c4`) → `target-turn` ready; `review-proof` deferred (`review_unavailable`) and not a prerequisite. Join `target-turn` with `managed-run` (#454) for sequential supervised and terminal-consented multi-worker `BEGIN`/`discovery-approval`/`draft-worker-batch` modes, disjoint claims, recovery and missing-coordinator exit 3. `swarm-view` and the separate moving-base Linux qualification follow `managed-run` before L3/L8. `linux-rollout-source` is a ready prerequisite source slice for the rollout and excludes `executable_dbsctrctl`. |
+| [Moving base](../dbsctr-moving-base/README.md) | `ordinary-launch` delivered (#511 at `9c0c08c4`) → `target-turn` ready; `review-proof` deferred (`review_unavailable`) and not a prerequisite. Join `target-turn` with `managed-run` (#454) for sequential supervised and terminal-consented multi-worker `BEGIN`/`discovery-approval`/`draft-worker-batch` modes, disjoint claims, recovery and missing-coordinator exit 3. `swarm-view` and the separate moving-base Linux qualification follow `managed-run` before L3/L8. `linux-rollout-source` is a delivered prerequisite source slice (#533 at `476e47e1`) for the rollout and excludes `executable_dbsctrctl`. |
 | Delivery Lifecycle (#452) | Verify local source delivery, then develop PR defaults, composition and evidence admission with exclusive ownership. Require all three before publication, Linux rollout of the wave feature and protected landing. Reconcile INT-067 and INT-072 with the individual and wave delivery contracts before adoption. S1 owns W1–W7 and C1–C3; W1 is active as `LOCAL-WAVE-SOURCE-001-R1`. |
-| Continuous Validation (#453) | Preserve V1's legacy `SCHEDULED-MATRIX-001` record/worktree untouched and non-blocking; PR #524 (`1ffc0a81`) supersedes the legacy matrix and satisfies V1 for V5. V2 parity → V3 publication → V4 status consumption → V5 cutover; S3 owns V1–V5. Prove executor handoff, actual aggregate/full coverage, single `test (3.14)` app `15368`, hosted AMD64, RHEL, systemd, audit, matched selection and telemetry. Keep existing enforcement during the pilot. |
+| Continuous Validation (#453) | Preserve V1's legacy `SCHEDULED-MATRIX-001` record/worktree untouched and non-blocking; PR #524 (`1ffc0a81`) supersedes the legacy matrix and satisfies V1 for V5. V2 parity delivered (merged in #534 at `c089cb2d`, included in S3 `d7b06718`) → V3 publication → V4 status consumption → V5 cutover; S3 owns V1–V5. Prove executor handoff, actual aggregate/full coverage, the repository's current required check, hosted AMD64, RHEL, systemd, audit, matched selection and telemetry. Keep existing enforcement during the pilot. |
 | Consumer repositories | Keep platform, access, coverage and CI policy local. Independently qualify immutable per-test branch evidence and safe dispatch with isolated export and trusted bootstrap. Both precede workflow integration. Require a real execution and independent readback; a development plan or matching tree alone is insufficient. |
 | [GitHub qualification](../dbsctr-auto-forge-parity/README.md#personal-github-pilot) and [tracker](../engineering-ticket-reconciliation/README.md) | S2 owns G1–G3 and T5–T8. G1 `GITHUB-QUALIFICATION-SOURCE-002` is completed; preserve completed `GITHUB-QUALIFICATION-SOURCE-001`. Correct #506's benchmark fingerprint and reject blocked, deferred or rejected waiting prerequisites under separate authority. Prove inert paired installation, credential separation, enrollment, a genuine dependent pair, restart recovery, ordinary merge and rollback. Tracker INT-019 must consume verified delivery before Wave 5; Waves 6–8 follow in order. Keep Wave 9 deferred. |
 
@@ -435,10 +569,25 @@ Both #511 and #513 passed their post-merge runs. Preserve the source,
 original failures, private process findings and receipts. Do not merge
 again or append replacement receipts. Independently verified source may
 satisfy a source prerequisite. The [completion DAG](COMPLETION-DAG.md)
-requires a fresh confirmed turn, separate protection-read and merge
-credentials, independent accounting authority and completed post-merge
-checks before writing a completion receipt. Test refusal of each missing
-guard before granting automatic delivery credit.
+requires tracked turn principal, reuse, `owner_changed`, first-CI-only `turn_ci`,
+closure and the 4,128-record `invalid_population` bound per
+[runtime tracked turn](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#tracked-turn-and-524-accounting)
+and [coordinator completion](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#ordinary-merge-commit-and-post-merge-completion).
+It also requires separate protection-read and merge credentials, independent
+accounting authority, completion order, observation window, push-check
+classification, coordinator digests/proof and managed-route states per
+[runtime completion](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#tracked-turn-and-524-accounting),
+[coordinator completion](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#ordinary-merge-commit-and-post-merge-completion)
+and [protected-ci behavior](../../specs/dbsctr_v3_lifecycle/features/protected-ci.md#behavior);
+completion capacity, turn-record bound and archive bound follow
+[runtime durable state](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#durable-state-retention-and-revision-lifecycle)
+and [coordinator ledger](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#durable-repository-local-ledger).
+Required checks derive from observed protection matched to enrolled
+`pull_request` producers; zero push producer, merge-queue, merge-only and
+malformed-enrollment refusal rules follow
+[runtime contracts](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#target-turn-reconciliation-contracts)
+and [protected-ci behavior](../../specs/dbsctr_v3_lifecycle/features/protected-ci.md#behavior).
+Test refusal of each missing guard before granting automatic delivery credit.
 
 ## Acceptance on Omarchy and RHEL
 
@@ -447,19 +596,54 @@ branch, plus an unrelated target. Race admission and callbacks from distinct
 clones. Advance the base before selection, during CI and across submission.
 Prove one active final candidate per target, fresh producer-bound checks
 and applicable native reviews for the tested object and parents. Prove one
-verified inclusion per delivered revision. Exercise stale heads, failed checks,
-conflicts, disabled enrollment, lost acknowledgements and an offline owner.
-Check that the unaffected target proceeds and that only the responsible
-sessions receive updates. Demonstrate a clean advance without any operator
-message forwarding, manual refresh or CI retry. With a refresh-only draft,
-prove that one new head receives fresh checks and keeps draft status,
-with zero merge reservations even after restart. Repeat with revoked and
-absent refresh permission and verify zero writes. Qualify sequential
-supervised execution and terminal-consented multi-worker `BEGIN`,
-`discovery-approval` and `draft-worker-batch` with disjoint claims, recovery
-and missing-coordinator `exit 3`. Keep A2 deferred and require no native
-issuer for A4. For L1–L4 run on Omarchy only and hold L5–L8 until RHEL IAP
-SSH authentication is restored.
+verified inclusion per delivered revision. Race duplicate freeze/turn claims
+and freeze against refresh, publication and repair across two clones through
+the remote exclusion ledger; exercise owner-identity binding (authority digest
+for authority-bound claims, stable repair principal for repair claims) and
+same-owner release, definite pre-effect release, uncertain
+retention, non-owner refusal and no elapsed-time release. Prove exact local
+fence/transition-kind admission for the admitted action kinds, guard refusal
+of unknown/mismatched kinds, target-turn enrolled publication (`final-push`) and
+repair entry points through the enrolled ledger client with the production
+freeze caller still absent, the ordinary unenrolled `final-push` exemption
+([definition](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#cross-clone-turn-freeze-publication-and-repair-serialization))
+keeping local-only custody with no shared claim or new credential and recorded
+as a known gap, and exercise the shared single-repair ceiling derived
+from the grant repair limit, explicit zero refusal, clean refresh/readback
+non-spend and local `ci-repair` consultation without cross-clone authority.
+Verify tracked turn, completion, push-check, claim-release and ledger-limit
+rules through
+[runtime tracked turn](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#tracked-turn-and-524-accounting),
+[runtime completion](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#tracked-turn-and-524-accounting),
+[coordinator completion](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#ordinary-merge-commit-and-post-merge-completion),
+[runtime serialization](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#cross-clone-turn-freeze-publication-and-repair-serialization),
+[runtime durable state](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#durable-state-retention-and-revision-lifecycle)
+and [protected-ci behavior](../../specs/dbsctr_v3_lifecycle/features/protected-ci.md#behavior).
+Exercise merge-settings preflight, `native_merge_queue_unsupported` from active
+rulesets or branch `merge_queue`, `native_push_checks_unenrolled` with no
+zero-check digest, HTTP 405/disabled-method no-effect with rejection reason,
+reconcile `NoEffect`, malformed-enrollment refusals, durable candidate-facts
+proof and completion order. Completion capacity, turn-record bound and archive
+bound, claim reuse and approval-change, repair claim rules and no-read-only
+limit, and `ci-repair` unreadable-outbox refusal with merge-only new
+enrollment/delivery and historical rebase decoding are covered by those linked
+contracts. Exercise
+stale heads, failed checks, conflicts, disabled enrollment, lost
+acknowledgements and an offline owner. Check that the unaffected target
+proceeds and that only the responsible sessions receive updates. Demonstrate a
+clean advance without any operator message forwarding, manual refresh or CI
+retry. With a refresh-only draft, prove that one new head receives fresh
+checks and keeps draft status, with zero merge reservations even after
+restart. Repeat with revoked and absent refresh permission and verify zero
+writes. Qualify sequential supervised execution and terminal-consented
+multi-worker `BEGIN`, `discovery-approval` and `draft-worker-batch` with
+disjoint claims, recovery and missing-coordinator `exit 3`. Keep A2 deferred
+and require no native issuer for A4. For L1–L4 run on Omarchy only and hold
+L5–L8 until RHEL IAP SSH authentication is restored. Source qualification
+requires production `GitHub`/production-construction-site tests with exact
+guard reasons and zero-effect assertions (D11), and identical base/HEAD `ty`
+comparison over changed source/test files with zero new diagnostics and no
+suppression (D12).
 
 Controlled tests establish source behavior. For operation use the
 [paired rollout](WORKER-EXECUTION.md#rollout-and-acceptance) and authorized
@@ -471,23 +655,24 @@ or installation alone cannot establish cross-host coordination.
 
 | Owner | Checkpoints | Current state and boundary |
 | --- | --- | --- |
-| Coordinator | A2–A5, L1–L8 | Primary owns this coordination and the ready `target-turn` + `linux-rollout-source` slices. A2 deferred `review_unavailable`; A4 depends only on A3; A5 before L3/L8; `linux-rollout-source` before L2–L8; L1–L4 Omarchy, L5–L8 RHEL IAP gate. Under #525 (`183bc33c`), target-turn owns both `executable_dbsctrctl` and its split `dot_local/share/dotfiles-ai/dbsctrctl_core.py` boundary. |
+| Coordinator | A2–A5, L1–L8 | Primary owns this coordination and the ready `target-turn` slice; `linux-rollout-source` is delivered (#533 at `476e47e1`). A2 deferred `review_unavailable`; A4 depends only on A3; A5 before L3/L8; delivered `linux-rollout-source` before L2–L8; L1–L4 Omarchy, L5–L8 RHEL IAP gate. Under #525 (`183bc33c`), target-turn owns both `executable_dbsctrctl` and its split `dot_local/share/dotfiles-ai/dbsctrctl_core.py` boundary. |
 | S1 | W1–W7, C1–C3 | Owns wave/lifecycle and consumer dispatch; W1 active `LOCAL-WAVE-SOURCE-001-R1`; share `executable_dbsctrctl` and `dbsctrctl_core.py` only under sequential writer. |
 | S2 | G1–G3, T5–T8 | Owns GitHub qualification and tracker phases; G1 completed `GITHUB-QUALIFICATION-SOURCE-002`; preserve completed G1-001. |
-| S3 | V1–V5 | Owns Continuous Validation; preserve `SCHEDULED-MATRIX-001` untouched/non-blocking; #524 (`1ffc0a81`) satisfies V1 for V5 and sets single `test (3.14)` app `15368`. |
+| S3 | V1–V5 | Owns Continuous Validation; V2 parity delivered via S3 `d7b06718` (merged in #534 at `c089cb2d`); preserve `SCHEDULED-MATRIX-001` untouched/non-blocking; #524 (`1ffc0a81`) satisfies V1 for V5 and sets the single required check. |
 
 1. Tasks carry outcome, target, prerequisite evidence, writable paths, shared
-   resources, validation authority, intended output and owner. Ready together:
+   resources, validation authority, intended output and owner. Ready now:
    `target-turn` (Lifecycle writer on `executable_dbsctrctl`, its #525
    `183bc33c` split core `dot_local/share/dotfiles-ai/dbsctrctl_core.py`,
-   `integration_coordinator/{github.py,runtime.py,controller.py,operator.py}`,
-   coordinator tests, benchmark fixture and lifecycle specs) and
-   `linux-rollout-source` (Distribution/OpenCode writer on
+   `integration_coordinator/{github.py,runtime.py,controller.py,operator.py,client.py,lifecycle.py,gitproof.py}`
+   for ordinary merge-commit proof decoding and completion accounting,
+   coordinator tests, benchmark fixture and lifecycle specs). The delivered
+   `linux-rollout-source` (#533 at `476e47e1`; Distribution/OpenCode writer on
    `executable_swarm-home`, `executable_dotfiles-ai-update`,
    `private_dot_config/opencode/commands/swarm.md`, relay project-binding
    modules, helper/updater tests, `docs/RHEL_INSTALL.md`, `docs/UPDATES.md`
-   and distribution/OpenCode specs). They share no source path;
-   `linux-rollout-source` excludes `executable_dbsctrctl`,
+   and distribution/OpenCode specs) had no shared source path with
+   `target-turn` and excluded `executable_dbsctrctl`,
    `dot_local/share/dotfiles-ai/dbsctrctl_core.py` and coordinator
    merge/accounting files.
 2. Keep one writer for every overlapping path, generated output, fixture or
@@ -512,9 +697,9 @@ or installation alone cannot establish cross-host coordination.
 | Concern | Decision |
 | --- | --- |
 | Boundary | required: owner and capability table, delegation handoff and owner map |
-| Interaction | required: direct and managed message table, competing PRs and notification sequence |
-| State | required: admission, selection, invalidation and uncertain outcome transitions |
-| Data/trust | required: private-to-shared handle mapping and native proof in the participation and transition rules |
+| Interaction | required: direct and managed message table, competing PRs, tracked turn and notification sequence |
+| State | required: admission, selection, freeze/turn/publication/repair exclusion, single repair reservation, invalidation and uncertain outcome transitions |
+| Data/trust | required: private-to-shared handle mapping, remote exclusion ledger ownership and native proof in the participation and transition rules |
 | Schema | required: refresh-only versus merge effects and the pinned landing evidence contract; physical records stay with their existing owners |
 | Dependency/deployment | required: owner handoff and delegation tables plus paired Omarchy-first/RHEL-gated acceptance sequence |
 | Quantitative | not_applicable: no throughput or CI savings estimate |

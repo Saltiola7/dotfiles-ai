@@ -1,12 +1,18 @@
 # Prove launch recovery and coordinated delivery
 
-**Discovery acceptance contract · `dotfiles_ai_distribution` owns paired
+**Captured acceptance contract · `dotfiles_ai_distribution` owns paired
 qualification.** Follow the existing [Product Intent](../../specs/dotfiles_ai_distribution/PRODUCT.md),
 [Linux rollout](../native-slice-builders/WORKER-EXECUTION.md#rollout-and-acceptance)
 and [integration rollout](../../specs/dotfiles_ai_distribution/features/integration-coordinator-rollout.md).
 Use the existing test, policy, installer, credential and deployment owners.
 No installation, live worker run, remote enrollment or protected write is
-authorized by this plan.
+authorized by this plan. Status: `linux-rollout-source` must deliver first;
+L1–L4 run on Omarchy only; L5–L8 are gated on restored RHEL IAP SSH
+authentication (currently offline, exit 255). A2 `review-proof` is deferred
+with `review_unavailable`; A3 `target-turn` is ready and A4 `managed-run`
+qualifies sequential supervised and terminal-consented multi-worker
+`BEGIN`/`discovery-approval`/`draft-worker-batch` modes before A5
+`swarm-view` and this qualification.
 
 ## Controlled acceptance before rollout
 
@@ -19,18 +25,53 @@ following are acceptance conditions, not measurements.
 |---|---|
 | Three ordinary launches reviewed at A; target becomes B then C | One verified review. Each clean eligible checkout advances directly to C at most once in its attempt. Exact current proofs, one cycle per member, zero terminal confirmations and zero publication or CI calls at launch. |
 | A further move during final check; repeated notifications and two resumptions | One waiting reason per affected group, no busy retry, no extra approval. A later authorized turn uses the newest eligible tip. Lost replies and crashes at every mutation boundary recover the existing effects or hold. |
+| A3 ordinary merge and completion proof | Prove merge settings/no-effect, derived required checks, tested-tree proof, completion order, observation window, push-check classification, coordinator digests/proof, managed-route states, completion capacity, turn-record bound and archive bound per [runtime contracts](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#target-turn-reconciliation-contracts), [runtime tracked turn](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#tracked-turn-and-524-accounting), [runtime durable state](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#durable-state-retention-and-revision-lifecycle), [coordinator ledger](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#durable-repository-local-ledger) and [protected-ci behavior](../../specs/dbsctr_v3_lifecycle/features/protected-ci.md#behavior); observation covers only enrolled plan `push` producers (default-setup code scanning results are not observed), failure reason is hashed into `failure_digest` and report carries `native_push_checks_failed`, and held no-row deliveries consume the observation window every tick; assert `completion_capacity`, next-admission `record_size_limit`, turn-record `invalid_population` at 4,128, `native_push_checks_unenrolled`, `native_merge_queue_unsupported`, `integration_publication_enrollment_digest_missing` and `integration_publication_strategy_not_merge`; accept no redundant post-merge full-suite rerun; hold unknown or mismatched tree/base; reject rebase-only or stale-shaped new submissions and prove new enrollment/delivery is merge-only while historical rebase decoding remains readable. |
+| A4 sequential and terminal-consented batch modes | Qualify supervised sequential execution and terminal-consented multi-worker `BEGIN`, `discovery-approval` and `draft-worker-batch` with disjoint claims, recovery and one terminal result per dispatch. Exercise missing coordinator `exit 3`; do not require deferred A2 review proof. |
+| Linux rollout source prerequisite | Deliver `linux-rollout-source` on Omarchy before L2–L8: explicit `--project` selection, scoped RHEL updater and preview-safe state-database guard. Rehearse from one fresh pin; preserve D8 and leave `executable_dbsctrctl` outside this slice. |
 | Fifty named requests, distinct checkouts and simultaneous contenders for the same members | Exercise concurrency with a controlled barrier. Keep all fifty in the denominator. Each member is registered once or has an explicit pending/held reason; duplicates cannot consume it twice. Once stable, all eligible members finish. Include a separate overlapping-write case, a dependency, a full queue and an oversized review. |
 | Fifty waiting PRs on one target, repeated advances, another target still active | No branch writes by waiters and no refresh fan-out. One final owner per target. One guarded update at most for a selected revision/base. Coalesce equivalent demand, preserve in-progress runs and let the other target advance independently. |
 | One check unaffected, another input changed, one missing receipt | Preserve the first execution under qualified policy, rerun the others and affected dependants. Reject stale current-candidate decisions even with a green status. Verify required native checks and fresh review. |
-| Freeze competes with refresh, publication or repair in both orders across two clones | One winner or proven disjoint refs. Hold on unknown visibility, credential loss, out-of-order callbacks, coordinator loss or ambiguous outcome. A late identical-tree receipt for a different landing commit cannot advance the local ref. |
+| Two clones race duplicate freeze/turn claims, or freeze against refresh, publication or repair in both orders | Exercise all four duplicate freeze/turn orderings plus either overlap order for every pair through the remote control-branch exclusion ledger over the existing expected-head CAS append path: exactly one CAS winner or provably disjoint full refs; loser exposes no local marker/checkpoint and makes no native effect; claim/release validate enrollment, policy, native guard, expected head, before-images and owner identity (authority digest for authority-bound claims, stable repair principal for repair claims); same owner/refs is idempotent; release is owner-only with the same owner identity; a definite pre-effect refusal releases only the matching claim while uncertain/ambiguous/unsettled outcomes retain it; no elapsed time releases; unavailable, credential-loss or unknown/empty visibility holds; local markers remain intra-clone only. Cover exact local-fence and transition-kind admission with binding refusals. |
+| Target-turn enrolled publication and repair entry points (and a separately implemented freeze caller; no production freeze caller exists in this tree) act on one target while another shared claim or reserved/uncertain effect exists | Enrolled local `final-push`, managed `ready()` and gateway `submit` claim the feature ref through enrolled ledger client before push/create/ready; repair claims repair ref through admitted transition kinds before reservation/effect; the publication claim is acquired before first effect held until release/settlement and not re-read from ledger per effect, with applicable initiative authority fence (managed/draft-batch: retained activation, delivered writer release, current grant operation, worker lineage) and required tree proof rechecked before each effect; shared freeze claim API (API-only here) requires all frozen member refs plus landing ref before local markers/checkpoint and release after closed/settled generation; claim/release retry bounded after control-tip move, failed release surfaced, retained completed publication releases via production settle; managed ready rechecks current grant before marking effect issued; repair claim rules and limit follow [runtime serialization](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#cross-clone-turn-freeze-publication-and-repair-serialization) and [coordinator repairs](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#sourceseries-repairs-and-completion); `command_batch_publish` pushes and creates draft outside shared exclusion after batch claim settles, as pre-existing batch flow outside this slice; clear, definite pre-effect refusal releases claim, uncertain effect retains it; local markers never substitute. |
+| Ordinary local `final-push` of an unenrolled cycle ([definition](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#cross-clone-turn-freeze-publication-and-repair-serialization)) runs while enrolled coordinator tasks or claims exist | It publishes using local-only custody | It writes no shared ledger claim, uses no new credential and keeps existing local publication behavior; it is explicitly not protected by shared exclusion as a known threat-model gap, so overlap is not refused by the ledger; a claim-only publication credential remains a later GitHub pilot G2 qualification outside A3. |
+| Confirmed failure repeats across retry, revision, clone or restart, or a reviewed plan sets default ceiling or explicit zero, or clean refresh/evidence readback occurs | One shared-ledger repair reservation per delivery obligation/authorization with obligation ceiling derived from the reviewed grant `repair_limit`; same authorization idempotent, competing owner refused, no second repair over the ceiling, explicit zero refuses all; clean refresh, evidence readback and observed in-progress runs spend none; local per-fingerprint `ci-repair` consults the bound ceiling for an enrolled obligation and is not cross-clone authority; `ci-repair` fails for the PR whose outbox packet is unreadable and refuses every repair when an unreadable packet's PR cannot be determined (`integration_enrolled_obligation_unavailable`); repair claim rules and limit follow [runtime serialization](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#cross-clone-turn-freeze-publication-and-repair-serialization) and [coordinator repairs](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#sourceseries-repairs-and-completion). |
+| Tracked turn crosses base movement, refusal, hold lifetime, one renewal, CI run observation, merge or unsettled effect | Turn principal, first-confirmation reuse without ledger append, `owner_changed` replacement, one-renewal 90-minute hold, reservation and native rechecks, closure, replayable ledger path, first-CI-only `turn_ci`, per-tick turn-directory reads and the 4,128-record `invalid_population` bound follow [runtime tracked turn](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#tracked-turn-and-524-accounting) and [coordinator completion](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#ordinary-merge-commit-and-post-merge-completion); base movement or expiry requires fresh confirmation/turn, strict current-base and administrator enforcement hold, and required checks derive from observed protection matched to enrolled `pull_request` producers via [protected-ci behavior](../../specs/dbsctr_v3_lifecycle/features/protected-ci.md#behavior). |
+| Target-turn source verification contracts D11–D12 | Tests construct the production `GitHub` adapter and production construction sites with controlled transports/Git fixtures, assert the exact guard/refusal reason and zero effects, and cover both overlap orders, claim admission before effect, proof/no-effect paths, owner authority binding, pre-effect release, tracked-turn replay and grant-derived ceiling, hosted-scan classification with once-only reporting, claim release retry/settle, completion capacity and turn-record bounds, malformed enrollment, merge-queue exposure, derived required checks, batch-publish outside claim coverage and unreadable-outbox refusal per [runtime contracts](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#target-turn-reconciliation-contracts), [runtime durable state](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#durable-state-retention-and-revision-lifecycle), [runtime tracked turn](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#tracked-turn-and-524-accounting) and [protected-ci behavior](../../specs/dbsctr_v3_lifecycle/features/protected-ci.md#behavior). Run the same `ty check --output-format concise --extra-search-path private_dot_config/dotfiles-ai --extra-search-path tests --extra-search-path dot_local/share/dotfiles-ai --extra-search-path .` at base and candidate HEAD over changed source/test files: normalized multiset yields zero new diagnostics for changed files with no suppression or weaker configuration. |
+| Frozen batch against a refresh, publication or repair with a late or ambiguous outcome | One owner or proven disjoint refs; unknown visibility, credential loss, coordinator loss and ambiguous outcome hold; a late identical-tree receipt for a different landing commit cannot advance the local ref. |
 | Shared suite fails, production trigger appears, approval is revoked, or clock jumps | Hold affected work before the next effect. Allow only proven disjoint progress. Exercise recovery under the same intent, material reapproval, expired technical proof, independent live authorization and durable revocation. Time alone never invalidates the new operator decision. |
 | A worker, controller or Swarm view disappears | No duplicate dispatch or admission, no prompt-based release and no dependency on the original conversation. Restore a consistent tally. A spoofed or absent hint cannot change state. |
 
 **Text Equivalent.** Count distinct decisions, attempts, check executions and
 verified outcomes. Pressure many launches independently, but force competing
-ref writers through the same owner. A failure must stay attributable rather
-than disappear from the denominator. A simulated population of fifty is not
-evidence of fifty live agents.
+ref writers through the same remote-ledger owner. Duplicate freeze/turn and
+overlapping publication or repair claims must have one CAS winner or disjoint
+full refs; owner identity binds enrollment and policy plus the grant/authority digest for authority-bound claims or the stable repair principal for repair claims, so release requires the same owner identity and does not distinguish one operator's competing
+clones; a definite pre-effect refusal releases the claim while uncertainty
+retains it and no elapsed time releases; missing, unavailable or
+credential-lost visibility holds, and local markers never arbitrate across
+clones or hosts. Target-turn enrolled publication and repair entry points, claim scope, claim
+hold/fence/release, repair claim rules and limit, tracked turn and completion
+behavior follow [runtime reconciliation contracts](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#target-turn-reconciliation-contracts),
+[runtime serialization](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#cross-clone-turn-freeze-publication-and-repair-serialization),
+[runtime tracked turn](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#tracked-turn-and-524-accounting),
+[coordinator repairs](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#sourceseries-repairs-and-completion),
+[coordinator completion](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#ordinary-merge-commit-and-post-merge-completion)
+and [protected-ci behavior](../../specs/dbsctr_v3_lifecycle/features/protected-ci.md#behavior): a publication claim reuses the frozen-approval owner and an approval change stops the retry before any ledger call at the retained `prepared` step, leaving the old claim to an invocation holding the old record; a single
+shared repair reservation per delivery obligation counts across retries and clones
+with its ceiling derived from the grant repair limit, refuses explicit zero,
+ignores clean refresh/readback, and local `ci-repair` consults that bound ceiling
+without cross-clone authority and refuses the PR whose outbox packet is unreadable
+or every repair when an unreadable packet's PR cannot be determined
+(`integration_enrolled_obligation_unavailable`). Merge preflight, merge-only
+enrollment, malformed-enrollment refusals, tested-tree proof, completion order,
+observation window, push-check classification and managed-route states follow the
+same contracts. Archive bound, completion capacity and turn-record bound follow
+[runtime durable state](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#durable-state-retention-and-revision-lifecycle)
+and [coordinator ledger](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md#durable-repository-local-ledger).
+Tests construct production adapters and construction sites with exact refusal
+assertions; `ty` has zero new diagnostics over changed files. A failure must stay
+attributable rather than disappear from the denominator. A simulated population of
+fifty is not evidence of fifty live agents.
 
 For source gates use the repository's frozen test group and PR Python target
 (`uv run --frozen --python 3.14 --group test pytest -q` with affected nodes).
@@ -58,17 +99,20 @@ behavioral cases to the existing owners:
 
 | Stage → next owner | Evidence required before proceeding |
 |---|---|
-| Reviewed source → distribution | Reconcile with `linux-worker-rollout`, the current Auto pilot and local Git owners. Require delivered source, accepted interfaces, exact review-proof capability and current rollout pins. Reuse compatible evidence; do not create another updater. |
-| One pinned generation → Omarchy and RHEL | With separate rollout approval, preview both managed targets, preserve local edits, preimages and worktrees. Verify installed bytes, activated policy, served model routes, permissions and session readback separately on each host. Never force an apply or restart an active service. A pending restart is inactive. |
-| Inert native proof → authorized pilot | Prove real operator attribution, grant isolation, revocation and rejection of programmatic approval. Test explicit false settings, missing enrollment and mixed versions. A missing reader is partial coverage. Runtime, credential, provider and target approvals are independent. |
+| Reviewed source → distribution | Reconcile with `linux-worker-rollout`, the current Auto pilot and local Git owners. Require `linux-rollout-source` delivered on Omarchy with explicit project selection, scoped RHEL updater and preview-safe state database, plus accepted interfaces, current rollout pins and #524 tested-tree/race-proof policy. Reuse compatible evidence; do not create another updater or restore retired partition checks. |
+| One pinned generation → Omarchy first, then RHEL | With separate rollout approval, preview both managed targets, preserve local edits, preimages and worktrees. Apply and verify Omarchy first (L1–L4); hold L5–L8 until RHEL IAP SSH authentication is restored. Verify installed bytes, activated policy, served model routes, permissions and session readback separately on each host. Never force an apply or restart an active service. A pending restart is inactive. |
+| Inert native proof → authorized pilot | Prove real operator attribution only if a qualified issuer exists; A2 is deferred with `review_unavailable` and existing exact approval routes continue. Test explicit false settings, missing enrollment and mixed versions. A missing reader is partial coverage. Runtime, credential, provider and target approvals are independent. |
 | Qualified pilot → bounded overlap | Use an expressly authorized non-production target. Observe two genuinely working, disjoint native writers, then controller restart with chat closed and a dependent launching exactly once on the verified predecessor. Exercise independent sessions, two hosts, offline recovery and the shared target fence. Keep serial operation until proof exists. |
 | Demonstrated capacity → further concurrency | Increase only within a reviewed resource budget. Retain the lower proven limit for each host and target. Claim fifty live workers only after observing fifty useful simultaneous assignments, exclusive ownership, recovery and accounted outcomes under an explicitly approved test. |
 | Verified delivery → maintenance | Read back native inclusion and permissions. Retain private counters for decisions, coalesced events, waits, fast-forwards, executed/reused checks, repair spend, wakes and uncertain outcomes by generation. Requalify on authority, service, protocol, policy or producer change. |
 
-**Text Equivalent.** Promote the same compatible source through both managed
-hosts. Qualify native decisions and a real protected pilot separately. Prove
-small overlap and restart before scaling. A partial installation, failed
-guard or incompatible reader stops affected launches and shared writes.
+**Text Equivalent.** Promote one compatible source through `linux-rollout-source`
+and the rollout first on Omarchy (L1–L4), and only after restored RHEL IAP
+authentication on RHEL (L5–L8). Qualify native decisions when an issuer exists
+and a real protected pilot separately; A2 is deferred and existing exact
+approval routes remain. Prove small overlap and restart before scaling. A
+partial installation, failed guard or incompatible reader stops affected
+launches and shared writes.
 
 On rollback, stop admission, preserve reservations, settle uncertain effects
 and restore only verified preimages through the existing owner. Older readers
@@ -83,4 +127,5 @@ Boundary, interaction, state, data/trust and dependency/deployment are
 no separate rollout record**. Quantitative is **not_applicable: fixture sizes
 are test inputs; no observed performance or capacity comparison**. Distribution
 maintains these tables and Text Equivalents with Lifecycle and OpenCode when
-the target set, acceptance boundary or recovery procedure changes.
+the target set, acceptance boundary, source prerequisite or recovery
+procedure changes.

@@ -562,7 +562,14 @@ class InitiativeService:
                     return replace(report, next_recheck_at=telemetry.next_recheck_at)
             if self.protected_tick is not None and report.state != "uncertain":
                 self._authorize_tick(activation, operation)
-                self.protected_tick(recipe, activation)
+                ticked = self.protected_tick(recipe, activation)
+                waiting = getattr(ticked, "status", None) == "waiting" and getattr(ticked, "detail", None)
+                if (report.reason == "native_push_checks_pending" and waiting
+                        and waiting != "native_push_checks_pending"):
+                    # The evidence reader sees only that the completion row is missing. The
+                    # coordinator's own tick knows whether that row is still expected, or is held
+                    # for a reason waiting can never clear.
+                    report = replace(report, reason=waiting)
         except (core.Unavailable, core.Conflict, core.Ambiguous, core.Invalid, OSError, ValueError) as error:
             reason = "initiative_protected_step_unverified"
             reason_code = str(error)
