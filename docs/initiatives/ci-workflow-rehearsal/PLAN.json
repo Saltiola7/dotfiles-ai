@@ -1,0 +1,25 @@
+{
+  "profile": "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {
+      "applicability": "not_applicable",
+      "reason": "The slice delivers a non-required rehearsal workflow, a renderer and verifier coverage mode inside the repository; it publishes no separately versioned artifact."
+    },
+    "deploy": {
+      "applicability": "not_applicable",
+      "reason": "The rehearsal workflow runs only on the published draft PR, after publication; its first hosted run is reviewed at the merge checkpoint before any merge."
+    },
+    "operate": {
+      "applicability": "not_applicable",
+      "reason": "The six-scenario rehearsal is exercised by GitHub Actions on the published draft PR; the coordinator verifies each scenario's mode and shard count from the hosted runs and the owner reviews them before merge."
+    },
+    "maintain_retire": {"applicability": "required"}
+  }
+}
