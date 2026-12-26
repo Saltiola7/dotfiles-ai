@@ -86,8 +86,8 @@ the operator-reviewed digest and resume its durable grant. See the
 [batch contract](../../initiatives/native-slice-builders/DRAFT-WORKER-BATCH.md).
 With `--source`, `--manifest`, `--base-branch`, `--github-account` and
 `--writer-agent`, the batch is draft-only: its recipe is derived from committed
-Discovery material, the native service is qualified live, and no owner recipe,
-qualification file or protected-delivery enrollment exists. New draft-only
+Discovery material, the native service is qualified live, and a single
+worker needs no owner recipe, capacity file or protected-delivery enrollment. New draft-only
 grants bind installed code and the exact-message protocol. The writer is
 not pinned to an OpenCode release. Each connection must prove the live
 service identity and version. Check the exact model and variant at review
@@ -103,8 +103,12 @@ and private itself or below a private ancestor. Run the opt-in
 recipe schema 6. Review the worker claims, including generated and imported
 paths, before accepting a grant. The controller advances disjoint assignments
 in one journal and reports each slice through `initiative-auto status`. Older
-recipes stay serial. Native multi-session admission remains a separate
-qualification: use a single worker while that permission is unavailable.
+recipes stay serial. For one qualified wave, select `--wave-limit N` at
+Auto Start or draft preview and acceptance. Review the members, limits,
+launch origins and delivery ceiling at the terminal. Continue with the
+original grant. Use one worker when service capacity, native permission or
+the exact interactive decision is unavailable. Live qualification remains
+separate from the controlled tests.
 
 After a lost reply, resume the same grant. Final Push retains separate
 claims for the feature push and PR creation. A missing or mismatched result

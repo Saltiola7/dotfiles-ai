@@ -12,6 +12,13 @@ owns protected target order. An assignment is one activation of one slice
 in one grant. A claim records intent before an effect; it is neither proof
 of success nor permission to repeat the effect.
 
+A wave is the closed set displayed at one interactive decision, including
+waiting members. The operator owns that decision; the native qualification
+owner attests service capacity and local resource limits. The admission
+owner counts every unresolved reservation against the smaller limit. A
+result is a verified observation tied to one assignment. Launch, consumption,
+worker outcome and protected inclusion are separate facts.
+
 ## Behavior
 
 | Given | When | Then |
@@ -19,6 +26,9 @@ of success nor permission to repeat the effect.
 | Two reviewed, independent assignments and a consumer | The originating conversation closes | Subsequent controller ticks can progress both producers. Only reverified protected inclusion releases the consumer. |
 | An ordinary `BEGIN` or retained Discovery approval | A second writer would overlap | Require the [exact wave decision](../../../initiatives/dbsctr-moving-base/COORDINATION.md#which-decision-permits-a-second-writer) and native command permission. Without them, preserve supervised sequential execution and make no parallel claim. |
 | A qualified wave at its limit | A third member becomes eligible or a concurrent tick races admission | Wait before checkout refresh or reservation. Recheck occupancy under the shared admission lock. Never count an unresolved worker as free. |
+| A saved permission, chat approval or redirected confirmation | A new wave is requested | Leave its workers unclaimed. Offer a supervised single worker. |
+| An exact registration or reusable Discovery decision | An enrolled operator selects a wave | Display each launch and a separate protected delivery decision. Reject a missing launch, changed scope or unqualified service before starting a worker. |
+| A pending release has no exact consumption proof | Another member is ready | Keep the reservation. Read issued effects before permitting new ones. A missing coordinator still gives `coordinator_missing` and exit 3 from Swarm home. |
 | A launch or release reply is uncertain | A controller reconnects | Read the original claims first. Suppress new effects in the affected wave while ambiguity remains. Allow sibling readback; separately authorized independent work still requires proven exclusion. |
 | The same terminal result arrives twice or conflicts with an earlier one | The controller reconciles the assignment | Persist one result under its original identity. Return it on exact replay. Hold on conflict and retain both observations. |
 | Shared paths, a shared resource, duplicate checkout or no ownership proof | The controller checks admission | Reject conflicting claims. Without the new proof, keep the existing serial route. |
@@ -43,6 +53,37 @@ branch and cycle are distinct per worker. Existing recipe digests and grant
 limits retain their meaning. A recipe alone never grants launch permission.
 
 ### Admission and assignment evidence
+
+Use `--wave-limit N` on both `draft-worker-batch preview` and `accept`,
+or on `initiative-auto start` with a GitHub worker recipe. Select 2–64
+members and a limit from two through the selected population. Omitting
+the option retains the original routes. The draft operator enters
+`ACCEPT <digest>` after reviewing the graph. Auto additionally requires
+each ordinary `BEGIN <cycle> <digest>` or `--discovery-approval <digest>`
+verified through fresh ordinary preflights, followed by the distinct
+`START <initiative> <digest>` for managed registration and delivery.
+No ordinary Cycle Record is created by that review. Recheck each member
+before managed Begin. An incompatible enrollment or moved exact launch
+requires a new review. Old approval formats cannot grant overlap.
+
+The private `initiative-native-qualification.json` version 2 extends the
+existing service witness with `project`, `common_digest` (canonical
+common Git directory), `native_capacity`, `resource_limit`, `valid_from`
+and `valid_until`. The qualification owner supplies measured capacity,
+resource allocation and the evidence digest. Neither CLI accepts these
+facts from a launch caller. Require current service, version, PID, project,
+code and time interval. A missing or changed witness blocks new effects.
+The existing supervised single-worker draft needs no capacity file.
+
+Grant schema 3 binds `wave` version 1, its origin, member launch digests,
+optional retained Discovery digest, project, technical witness digest and
+all three limits to the original proposal. Its operations are launch only
+for drafts and launch, admission and merge for Auto. The worker recipe
+has no repair entitlement. Persist the grant only after recomputing the
+review. Reopen it by digest. Keep the existing dispatch cursor; retain
+versioned outcomes and conflicting evidence in the same SQLite journal.
+An exact replay returns the original result. A contradiction holds the
+wave. Preserve old journals for observation without an implicit upgrade.
 
 For `managed-run` use an explicit version in the existing private grant
 and execution journal. Old approvals keep their original limits. Unknown
@@ -101,6 +142,7 @@ transition table with the controller, writer and Final Push contracts.
 | `awaiting_merge` under Auto | Frozen publication and coordinator outbox | Match the recorded PR number, URL and draft state to the snapshot. Bind one ticket to its digest and repository/PR pair. Verify that same pair, delivered ticket, obligation and native inclusion, then complete the Cycle Record before reporting delivery. |
 | Direct completion from `active` or `finalizing` | [External receipt](draft-merge-completion.md#operator-and-coordinator-interfaces) | Validate `external_completion` on read. It is separate from a frozen publication and its `merge_completion`; neither route can substitute for missing evidence on the other. |
 | `dispatched` / `admitted` | Protected ledger and provider | Exact admission and verified delivery. Reconcile an issued repair from its bound result. |
+| Final assignment result | Bound journal and the original provider or publication owner | Match the activation, grant, slice, cycle, session, message, writer and receipt. Record verified publication or delivery once. A final failed push check retains failure evidence and never releases a dependency. |
 
 **Text Equivalent.** The service reserves each effect once and records its
 observed result against the same assignment. Session activity, a missing
