@@ -186,5 +186,9 @@ shards.
   A refused gate may not leave a pending aggregate.
 - **Validation:** renderer, verifier and workflow tests written first, the
   hardening contract, and the existing suites for the gate, the shard runner
-  and the workflow inventory. Then the hosted rehearsal on the draft PR: the
-  coordinator records `deploy`, `operate` and `maintain_retire` from its runs.
+  and the workflow inventory. Then the hosted rehearsal on the draft PR. Its
+  evidence exists only after publication, so `deploy` and `operate` are not
+  applicable in the gate plan; the coordinator verifies each scenario's mode and
+  shard count from the hosted runs and the owner reviews them before any merge.
+  `maintain_retire` is required and is recorded from local evidence that the
+  retirement rule and the fixture tool's confinement hold.

@@ -33,9 +33,11 @@ on GitHub Actions, in both directions, without touching the required check.
 - **Does not touch:** `.github/workflows/test.yml`, branch protection, the `#453`
   records, the status publisher, the consumer and the three verifiers' decision logic.
 - **Live qualification:** the rehearsal runs on the slice's own draft PR through a
-  path-filtered `pull_request` trigger; no one dispatches it by hand. The
-  coordinator records `deploy`, `operate` and `maintain_retire` from the hosted
-  runs. The worker records the source gates.
+  path-filtered `pull_request` trigger; no one dispatches it by hand. The worker
+  records the source gates and the coordinator records `maintain_retire` from local
+  evidence of the retirement rule. `deploy` and `operate` are not applicable in the
+  gate plan: their evidence exists only after publication, so the coordinator verifies
+  each scenario from the hosted runs and the owner reviews them before any merge.
 - **Validation:** renderer and verifier tests written first; structural tests that
   tie the rehearsal workflow to the committed production render; then the hosted
   rehearsal itself.

@@ -1,4 +1,4 @@
-## CI-WORKFLOW-REHEARSAL-001 — Dagger CI thin-wrapper workflow rehearsal, renderer, and planned coverage
+## CI-WORKFLOW-REHEARSAL-002 — Dagger CI thin-wrapper workflow rehearsal, renderer, and planned coverage
 
 Deliver workstream **T**'s workflow rehearsal slice (`INT-001`..`INT-004`) to prove the
 proposed `.github/workflows/test.yml` cutover job sequence on GitHub Actions in both
@@ -44,9 +44,12 @@ Validated with `tests/test_cutover_workflow_rehearsal.py`, `tests/test_ci_shard.
 `test_public_tree_has_no_maintainer_identifiers`,
 `tests/test_opencode_control_plane.py`, `tests/test_dbsctr_lifecycle.py`,
 `unittest discover -s .github/ci`, and `ty check` under CPython 3.14. Delivery targets
-draft PR on branch `dbsctr/dbsctr_v3_lifecycle/CI-WORKFLOW-REHEARSAL-001`; hosted
-`deploy`, `operate`, and `maintain_retire` gates stay `pending` for coordinator
-recording from the draft PR's GitHub Actions runs.
+a draft PR on branch `dbsctr/dbsctr_v3_lifecycle/CI-WORKFLOW-REHEARSAL-002`. In the
+gate plan `deploy` and `operate` are not applicable, because the rehearsal's evidence
+exists only after publication; the coordinator verifies each scenario from the draft
+PR's GitHub Actions runs and the owner reviews them before any merge. `maintain_retire`
+is recorded from local evidence of the retirement rule. This cycle carries work first
+prepared under `CI-WORKFLOW-REHEARSAL-001`, unpublished, under a corrected gate plan.
 
 ## Visual Evidence
 
