@@ -178,25 +178,16 @@ if prefect is not None and "prefect_local" in mcp["servers"]:
 local["mcp"] = mcp
 config = merge(local, managed)
 {{ if .dotfiles_ai.remote_user_environment.enabled -}}
-{{- $idle := dig "idle_hold" false .dotfiles_ai.remote_user_environment }}
-{{- if not (kindIs "bool" $idle) }}{{ fail "remote_user_environment.idle_hold must be boolean" }}{{ end }}
+# Retire the personal-distribution idle-hold plugin while preserving external/workspace plugins.
 idle_plugin = {{ printf "%s/.config/dotfiles-ai/opencode-idle-hold" .chezmoi.homeDir | toJson }}
-idle_enabled = {{ if $idle }}True{{ else }}False{{ end }}
-if "plugins" in config or idle_enabled:
+if "plugins" in config:
     entries = config.get("plugins", [])
     if not isinstance(entries, list):
         sys.exit("OpenCode plugins must be an array; original left unchanged")
-    # Keep the existing position relative to Vertex and private server plugins.
-    config["plugins"] = []
-    installed = False
-    for entry in entries:
-        if entry == idle_plugin or (isinstance(entry, dict) and entry.get("package") == idle_plugin):
-            if not idle_enabled or installed:
-                continue
-            installed = True
-        config["plugins"].append(entry)
-    if idle_enabled and not installed:
-        config["plugins"].append({"package": idle_plugin})
+    config["plugins"] = [
+        entry for entry in entries
+        if not (entry == idle_plugin or (isinstance(entry, dict) and entry.get("package") == idle_plugin))
+    ]
 {{ end -}}
 # Retire the managed prompt injector while preserving unrelated native plugins.
 plugins = config.get("plugin")

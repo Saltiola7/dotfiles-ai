@@ -60,12 +60,7 @@ install-05-herdr-service.sh
 install-02-remote-tools.sh
 install-03-remote-mise.sh
 install-04-remote-opencode-service.sh
-.config/systemd/user/opencode-client-watchdog.service
-.config/systemd/user/opencode-idle-hold.service
-.config/systemd/user/opencode-idle-hold.timer
 .local/share/dotfiles-ai/opencode-shared-server.py
-.local/share/dotfiles-ai/opencode-idle-hold-tick.py
-.config/dotfiles-ai/opencode-idle-hold/**
 .config/dotfiles-ai/opencode-runtime-adapter/**
 .local/share/dotfiles-ai/dbsctr-native-runtime.py
 .local/bin/remote-mise
@@ -276,8 +271,6 @@ install-dbsctr-quality-services.sh
 !.config/dotfiles-ai/workflow-policy.json
 {{ end }}
 {{ if .dotfiles_ai.remote_user_environment.enabled }}
-!.config/dotfiles-ai/opencode-idle-hold
-!.config/dotfiles-ai/opencode-idle-hold/**
 !.config/dotfiles-ai/opencode-runtime-adapter
 !.config/dotfiles-ai/opencode-runtime-adapter/**
 {{ end }}

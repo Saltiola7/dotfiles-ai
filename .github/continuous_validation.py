@@ -103,7 +103,6 @@ OPENCODE_TESTS = [
     "tests/test_opencode_vertex.py",
     "tests/test_opencode_vertex_native.py",
     "tests/test_remote_opencode_service.py",
-    "tests/test_remote_idle_hold_plugin.py",
     "tests/test_handoff_relay.py",
     "tests/test_session_relay.py",
     "tests/test_relay_view.py",

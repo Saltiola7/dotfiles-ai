@@ -116,9 +116,6 @@ if [[ $shared_check == 1 ]]; then
     exec python3 -I "$helper" "$target" --check "$3"
 fi
 if [[ $interactive == 1 && $explicit_server == 0 ]]; then
-{{ if .dotfiles_ai.remote_user_environment.enabled -}}
-    export DOTFILES_AI_TRACK_SHARED_TUI=1
-{{ end -}}
     # Keep Python source out of the foreground process argv Herdr inventories.
     exec python3 -I "$helper" "$target" "$command_index" "$@"
 fi
