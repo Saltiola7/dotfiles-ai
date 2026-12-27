@@ -81,8 +81,9 @@ binds a protected retained-approval checkpoint to native Begin. No live startup
 trigger or fresh approval issuer is provided.
 
 For a prepared GitHub Initiative, `draft-worker-batch preview` binds the selected
-slices and worker routes to one expiring draft-only approval. Build may accept
-the operator-reviewed digest and resume its durable grant. See the
+slices and worker routes to one draft-only approval. Without a wave, the grant
+expires as before. Build may accept the operator-reviewed digest and resume
+its durable grant. See the
 [batch contract](../../initiatives/native-slice-builders/DRAFT-WORKER-BATCH.md).
 With `--source`, `--manifest`, `--base-branch`, `--github-account` and
 `--writer-agent`, the batch is draft-only: its recipe is derived from committed
@@ -103,20 +104,26 @@ and private itself or below a private ancestor. Run the opt-in
 recipe schema 6. Review the worker claims, including generated and imported
 paths, before accepting a grant. The controller advances disjoint assignments
 in one journal and reports each slice through `initiative-auto status`. Older
-recipes stay serial. For one qualified wave, select `--wave-limit N` at
-Auto Start or draft preview and acceptance. Review the members, limits,
-launch origins and delivery ceiling at the terminal. Continue with the
-original grant. Use one worker when service capacity, native permission or
-the exact interactive decision is unavailable. Live qualification remains
-separate from the controlled tests.
+recipes stay serial; supervised sequential execution is the default. For one
+qualified wave, select `--wave-limit N` at Auto Start or draft preview and
+acceptance. Review the members, limits, launch origins and delivery ceiling
+at the terminal. Schema 3 retains that
+exact operator decision in the original grant across reconnects. New effects
+require current technical proof and active native command permission. Only the
+independent qualification owner can renew the proof for the identical subject
+and unchanged limits; renewal cannot expand scope or bypass revocation. Use
+one worker when service capacity, native permission or the exact interactive
+decision is unavailable. Live qualification remains separate from the
+controlled tests.
 
 After a lost reply, resume the same grant. Final Push retains separate
 claims for the feature push and PR creation. A missing or mismatched result
-holds the claim. After expiry or revocation, the controller can verify
-issued effects and finish recording an existing publication. Only verified
-protected delivery releases a dependency. A native merge observation alone
-leaves a pending ledger reservation in place. On rollback, stop new effects
-and keep the journal, claims and receipts for a compatible reader.
+holds the claim. After legacy grant expiry, wave proof expiry or revocation,
+the controller can verify issued effects and finish recording an existing
+publication. Only verified protected delivery releases a dependency. A native
+merge observation alone leaves a pending ledger reservation in place. On
+rollback, stop new effects and keep the journal, claims and receipts for a
+compatible reader.
 
 Use [`dbsctrctl session-relay`](features/session-relay.md) to search
 authorized session metadata, inspect a task, preview an exchange or read
