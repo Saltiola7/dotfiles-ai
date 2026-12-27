@@ -45,11 +45,12 @@ contracts. Do not infer new rights for older records.
 | 1a · `review-proof` · `opencode_control_plane` | **Deferred (`review_unavailable`).** Establish whether an operator-only native issuer is available. The supported runtime cannot distinguish an operator from a programmatic reply, so preserve the delivered resolver, keep the new route disabled, and use existing exact approval routes. This slice does not block `target-turn`, `managed-run` or `swarm-view`. |
 | 1b · `ordinary-launch` · `dbsctr_v3_lifecycle` | [Launch recovery](LAUNCH.md). **Delivered in #511 (`9c0c08c4`).** Keep its source and regression evidence; assign the missing merge, exclusion, repair and accounting controls to `target-turn`. |
 | 2 · `target-turn` · `dbsctr_v3_lifecycle` | **Delivered in #542 (`36059ab4`).** [One refresh owner](COORDINATION.md), ordinary protected merge, shared exclusion and tested-tree accounting. Preserve the [D1–D12 contracts](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#target-turn-reconciliation-contracts) and the completion limits below. |
-| 3 · `managed-run` · `dbsctr_v3_lifecycle` | **Ready after 2.** Connect the Initiative controller to [one terminal-consented wave](COORDINATION.md#which-decision-permits-a-second-writer). Default to supervised sequential execution. Qualify `BEGIN`, `discovery-approval` and `draft-worker-batch` with disjoint claims, bounded admission, recovery, one result per dispatch and missing-coordinator exit 3. |
+| 3 · `managed-run` · `dbsctr_v3_lifecycle` | **Registered after 2.** Continue `MANAGED-RUN-001` at the [evidence hold](QUALIFICATION.md#managed-run-evidence-handoff). Connect the Initiative controller to [one terminal-consented wave](COORDINATION.md#which-decision-permits-a-second-writer). Default to supervised sequential execution. Qualify `BEGIN`, `discovery-approval` and `draft-worker-batch` with disjoint claims, bounded admission, recovery, one result per dispatch and missing-coordinator exit 3. |
 | 4 · `swarm-view` · `opencode_control_plane` | **Captured after 3.** Expose [one read-only projection and grouped decisions](OPENCODE.md) through existing session and relay interfaces before `linux-qualification`. Qualify permissions and message readback; no write, dispatch or approval rights. |
 | 5 · `linux-qualification` · `dotfiles_ai_distribution` | **Captured after 4.** [Qualify both hosts](QUALIFICATION.md) through the existing Linux rollout owner. Verify #533 before L2. Run L1–L4 on Omarchy; require fresh RHEL access and drift evidence before L5–L8. Each live operation needs its own applicable authority. |
 
-**Text Equivalent — who can start?** Only `managed-run` is ready here.
+**Text Equivalent — who can start?** The only `ready` slice here,
+`managed-run`, already has an active cycle. Preserve that registration.
 It depends on delivered `target-turn`. `swarm-view` follows A4 before
 L3 and `linux-qualification`. The original rollout can collect L1 evidence.
 Serialize edits to the shared
@@ -57,6 +58,13 @@ Serialize edits to the shared
 fixtures, skills, context README/CHANGELOG and coordinator contracts. Keep
 unmerged owners' work intact, recheck overlapping work before each promotion,
 and consume equivalent delivered proof instead of duplicating it.
+
+Follow the [35-checkpoint handoff](../native-slice-builders/COMPLETION-DAG.md#delegation-handoff).
+The original Astra Max conversation owns Discovery and independent
+acceptance. Sol Medium workers handle implementation and technical review.
+Existing owners retain local waves, consumer wrap-up, GitHub qualification,
+trackers and Dagger CI. The coordinator verifies dependencies without
+starting duplicate work.
 
 ### Ordinary merge commit and completion
 
@@ -121,9 +129,9 @@ merge completion. The plan describes the required outcome, not consent to merge.
 | [Lifecycle source](LIFECYCLE.plan.json) | Python, Security; launch, recovery and protected coordination | Kernel, Review/Integrate and Maintain/Retire required. |
 | [Paired qualification](QUALIFICATION.plan.json) | Python, Security, Cloud; managed Linux targets only | Same gates plus Deploy and Operate required. |
 
-Each plan enumerates every gate and the reasons for exclusions. Required
-results are pending; inapplicable gates are not run. No exceptions. Keep
-completion evidence with Build. Reopen readiness on a material interface,
+Each plan enumerates every gate and the reasons for exclusions. Read actual
+gate results from the original Cycle Record. No exceptions. Keep completion
+evidence with Build. Reopen readiness on a material interface,
 scope, trust, compatibility or deployment finding. The later slices wait for
 verified predecessor delivery and a fresh manifest decision. A controlled
 source result cannot close an installed qualification.
@@ -131,10 +139,17 @@ source result cannot close an installed qualification.
 At each promotion check the full publication inventory, including carried
 documents, with `tests/test_portable_distribution.py::test_public_tree_has_no_maintainer_identifiers`.
 Run `dbsctrctl initiative-check --manifest docs/initiatives/dbsctr-moving-base/MANIFEST.json --json`.
-Build obtains a fresh committed `initiative-receipt` for the selected slice
-and exact `begin --preflight` in a clean linked checkout at the selected
-upstream. Use today's explicit launch approval until the new path is qualified.
-Neither this map nor a successful check registers work.
+Build obtains a fresh committed `initiative-receipt` for the selected slice.
+For new work use `begin --preflight` in a clean linked checkout at the
+selected upstream. For the active A4 proposal, stop at
+[`initiative-amend --preflight`](../../specs/dbsctr_v3_lifecycle/features/initiative-authority-amendment.md#interface-and-consent)
+in the existing registered checkout. Compare the proposed document set
+with the current Gate Commit and preserve the newer worker contract.
+The preview leaves the effective receipt, implementation and gates intact.
+Applying this amendment would require separate exact approval, reset the
+eight required gates to pending and require a new Gate Commit establishing
+the complete approved document set. Do not repeat Begin or launch a worker
+from this preview.
 
 ## Visual Evidence
 

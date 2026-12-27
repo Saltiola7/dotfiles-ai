@@ -78,6 +78,11 @@ owner when action is needed. The existing assignment protocol carries work;
 synthetic text can only hint that a newer view exists. An unavailable service
 produces a visible coverage gap and leaves ownership intact.
 
+The coordinator may separately prepare [direct informational handoffs](../native-slice-builders/SESSION-COORDINATION.md#direct-and-managed-messages)
+for existing owners. These use the OpenCode API outside the Swarm read
+path. A `/synthetic` message cannot release a queued `/prompt`, authorize
+work, wake a paused owner or stand in for verified consumption.
+
 ### Read a consistent snapshot without waking workers
 
 `swarm-view` follows [managed-run](COORDINATION.md#continue-one-approved-run).
@@ -177,6 +182,14 @@ concurrent work; a lost allow can require permission again but cannot
 transfer rights. Preserve Plan, General, provider and reviewer boundaries.
 
 ## Acceptance
+
+For this selection, keep A5 Discovery in the original conversation.
+After verified A4 and fresh readiness, scope the Sol implementation to
+the read-only projection in `integration_coordinator/relay_view.py`,
+its reader interfaces and the affected tests below. Confirm exact paths
+and ownership before dispatch. Treat any required writer, shared CLI,
+runtime identity or permission change as a separate review. Keep
+`swarm-view` captured until the owner promotes it.
 
 Exercise the managed runtime and contract fixtures in
 `tests/test_native_opencode_permissions.py`, `tests/test_opencode_control_plane.py`,

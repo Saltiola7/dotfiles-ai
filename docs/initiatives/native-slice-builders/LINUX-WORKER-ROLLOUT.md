@@ -63,6 +63,25 @@ fixtures. Verified source delivery
 and fresh pin precede L2–L8; this rollout retains only documentation,
 activation evidence, runbook and test changes.
 
+### D8 source review
+
+The [coordinating primary](COMPLETION-DAG.md#coordinator-and-owner-map)
+owns this separate, read-only L1 assessment (INT-079, INT-081). Use the
+existing owners' evidence and return one bounded proposal or an explicit
+hold for each gap. Keep the original rollout and #533 records intact.
+
+| Finding | Review with the source owner | Stop condition |
+| --- | --- | --- |
+| Omarchy ARM reports `archarm` on `aarch64`. The relay compares the raw OS ID with `omarchy` and `rhel`. | OpenCode: establish how the local reader and search can verify the managed role consistently and reject unsupported or ambiguous hosts. Preserve project, consent and permission checks. | `relay_host_unavailable` remains a gap. No runtime alias or host change is approved. |
+| A scoped RHEL update can stop after target and state changes but before recording `after` and `state_after`. | Distribution: identify a supported restoration procedure for both preimages. Require isolated partial-failure and intervening-edit proof before relying on rollback. | Without proof, retain the prior generation and all evidence and block live use. Never infer a missing postimage or overwrite a later edit. |
+| #533 lacks a verified link for the correction after the frozen head. | Lifecycle: look for the original authorized follow-up and validate the full chain under the [delivery contract](../../specs/dbsctr_v3_lifecycle/features/draft-merge-completion.md#refresh-and-follow-up-segments). | If unavailable, keep delivery pending and L2 blocked. No reconstruction, replacement cycle or replay. |
+
+**Text Equivalent.** The primary can assess all three gaps alongside A4.
+Completing the assessment leaves any unresolved prerequisite in force.
+Runtime and updater fixes require separate source scope and approval.
+Keep Codex targets and projection scripts excluded, preserve human edits
+and verify that the exclusion is safe before rehearsal.
+
 ## Source change after the canary
 
 The following changes landed in order on protected `main`:
@@ -251,8 +270,8 @@ The three 9A investigations can inform each other without host writes.
 | 9A scope (INT-060) | Canary findings | Distribution maps each worker dependency to a rendered destination, mode, source and managed owner on both roles. Account for parent directories, hooks and generated outputs. Prove a pinned preview and matching scoped apply are supported, including on RHEL. |
 | 9A runtime (INT-061) | Service transition | OpenCode owner verifies the serving instance, effective routes, permissions and session continuity through supported read-only interfaces. Hold on ambiguous ownership. |
 | 9A drift (INT-062) | Projection refusal | Codex owner compares managed fields privately. Exclude projection, Graphify, unrelated installers and update scripts only with proof of independence. If required, resolve through the respective owner before rehearsal. |
-| 9B rehearsal (INT-063) | All 9A scope and ownership decisions | Distribution proves the proposed target list and rollback in isolation for both roles. Unsupported scoping returns to the updater owner. |
-| 9C review (INT-064–065) | Verified `managed-run` source, fresh pin and renewed 9A–9B proof | Reconcile changed authority with the active cycle, obtain operator acceptance and independent exact-head review before live work. |
+| 9B rehearsal (INT-063) | L1 decisions, verified `managed-run` and `linux-rollout-source`, fresh pin and renewed 9A | Distribution proves the proposed target list and rollback in isolation for both roles. Unsupported scoping returns to the updater owner. |
+| 9C review (INT-064–065) | L2 plus verified `swarm-view` on the same merged generation | Repeat 9A–9B if the pin changed. Reconcile changed authority with the active cycle, obtain operator acceptance and independent exact-head review before live work. |
 | 10–11 canary and second host | 9C and fresh paired previews, preimages and deployment approval | Verify Omarchy first. Any drift or failure stops the wave before RHEL. |
 | 12–14 qualification and delivery | Both installations | Observe effective activation on both hosts, then production acceptance, independent review and verified merge under separate authorities. |
 
@@ -376,7 +395,7 @@ On `main` at `89842205`, after #504:
 | Part | Change |
 | --- | --- |
 | `docs/initiatives/native-slice-builders/LINUX-WORKER-ROLLOUT.md` | This contract: decisions, activation boundary, acceptance, rollback and evidence. |
-| `docs/initiatives/native-slice-builders/LINUX-ROLLOUT-SOURCE.md` | Ready prerequisite source slice: explicit project selection, scoped RHEL updater, preview-safe state database and disjoint write set. |
+| `docs/initiatives/native-slice-builders/LINUX-ROLLOUT-SOURCE.md` | Merged prerequisite source awaiting delivery correspondence: explicit project selection, scoped RHEL updater, preview-safe state database and disjoint write set. |
 | `docs/RHEL_INSTALL.md` | Scoped retry runbook under update and rollback: pinned clean worktree, exact targets, explicit project selection, isolated preview state, complete preimage, apply with explicit umask, verification, legacy retirement and rollback. |
 | `docs/specs/dotfiles_ai_distribution/PROFILE.md` | Current-cycle overrides: critical risk, Omarchy-first L1–L4, RHEL-gated L5–L8 after IAP restoration, Deploy and Operate required, no restart, preservation and activation evidence. |
 | `docs/specs/dotfiles_ai_distribution/PRODUCT.md` | The paired rollout outcome: one reviewed revision on both hosts, Omarchy first and RHEL gated on restored IAP auth, installed and active behavior verified separately, local work preserved, managed rollback. |

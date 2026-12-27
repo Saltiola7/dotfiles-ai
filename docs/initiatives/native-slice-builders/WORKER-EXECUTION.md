@@ -52,6 +52,15 @@ operations. While a capability is unavailable, use only an explicitly
 permitted existing route. Group missing approvals in the original primary.
 The native timer and direct messages cannot attest an operator decision.
 
+For this selection, [INT-080–081](COMPLETION-DAG.md#delegation-handoff)
+keep Discovery and acceptance in the original `openai/gpt-6.3-astra#max`
+conversation. Only implementation work, including fixes, tests and technical
+review, goes to `build` sessions on `openai/gpt-6.2-sol#medium`. Supervise
+one at a time by default. Hold if the exact route is unavailable. Other
+provider options below remain available to separately reviewed selections.
+Keep [direct informational handoffs](SESSION-COORDINATION.md#direct-and-managed-messages)
+separate from managed dispatch.
+
 Apply explicit task overrides before the managed defaults for new selections.
 The effective mode belongs in the exact launch review. A changed selection
 invalidates its preview. `reuse_discovery_approval = false` disables reuse

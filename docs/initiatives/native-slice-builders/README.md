@@ -8,6 +8,7 @@ one question at the responsible conversation when work needs a decision.
 | I want to… | Discovery contract |
 | --- | --- |
 | Review the remaining work once and know when coordination stops | [Completion DAG, owners and limits](COMPLETION-DAG.md) · INT-074–078 |
+| Resume the existing work without duplicating other sessions | [Discovery and Build responsibilities](COMPLETION-DAG.md#delegation-handoff) · [informational handoffs](SESSION-COORDINATION.md#direct-and-managed-messages) · INT-080–081 |
 | Start disjoint workers and recover them after closing the chat | [Worker execution and automatic handoffs](WORKER-EXECUTION.md) · INT-015–INT-023, INT-036, INT-038 |
 | Keep independently opened sessions in sync when `main` moves | [CI coordination and frozen landing claims](SESSION-COORDINATION.md) · INT-024–INT-027, INT-034, INT-037 |
 | Share one current CI result across sessions on this repository | [Local Dagger evidence and fallback](SESSION-COORDINATION.md#local-dagger-evidence-for-dotfiles-ai) · INT-039 |
@@ -21,6 +22,12 @@ their release groups and delivery evidence. Checkpoints within a slice never
 create another cycle. These are Discovery decisions. The [manifest](MANIFEST.json) and declared
 artifacts control readiness. No preference, message or coordinator pane
 enrolls work or authorizes an effect.
+
+For this 35-checkpoint selection the original conversation owns all Discovery
+and verifies the results. Its remaining work covers managed workers, Swarm
+visibility and the paired Linux rollout. The [existing owners](COMPLETION-DAG.md#coordinator-and-owner-map)
+retain local waves and consumer wrap-up, GitHub and tracker qualification,
+and Dagger CI. Pause at DBSCTR preflight before any new effect.
 
 The [same-repository marker test](CHILD-WRITER-READINESS.md#marker-test-routing-overlap-and-feedback)
 verified concurrent work and result collection for two Herdr-launched

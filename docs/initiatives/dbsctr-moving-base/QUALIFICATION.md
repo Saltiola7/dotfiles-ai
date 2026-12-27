@@ -102,6 +102,42 @@ behavioral cases to the existing owners:
   Report unavailable/skipped capabilities explicitly. A passing source suite
   does not establish an installed result.
 
+### Managed-run evidence handoff
+
+`MANAGED-RUN-001` has four passing gates through Contract. Test-driven
+implementation failed. Refactor, Review/Integrate and Maintain/Retire
+remain pending. Recheck the effective receipt and actual gate results on
+continuation. Preserve the failed attempts and withheld evidence.
+
+The protected diagnostic passed 517 of 521 selected cases. In the
+protected namespace, host-owned Git and Bubblewrap appear under the
+overflow UID. Keep the production checks intact. The four affected IDs are:
+
+- `tests/test_draft_batch_enroll.py::test_draft_wave_requires_exact_pull_claim_on_first_observation_and_recheck`
+  requires nested isolation.
+- `tests/test_initiative_forgejo.py::test_managed_forgejo_begin_and_verified_local_completion_use_schema_six`
+  requires trusted Git ownership for `[osxkeychain]`, `[systemd]` and
+  `[late-branch-switch]`.
+
+1. The primary first reconciles the interrupted host attempt. Its result
+   is unknown. Verify whether the evidence authority can bind complementary
+   results to the exact same candidate before scheduling any rerun. If it
+   cannot, hold the gate and return the gap to Discovery.
+2. If admitted, a Sol implementation worker proves the exact 517 protected
+   IDs and the four host integration IDs separately. Use disposable Git
+   state, isolated approval custody, no live credentials or external access.
+   Verify unchanged inputs and preserve all prior observations. A diagnostic
+   or a worker's report cannot satisfy the gate.
+3. An independent technical reviewer verifies that the sets are disjoint
+   and cover exactly the original 521 IDs. Separately reconcile the 21
+   corrected variants with the other 4,522 affected cases, retained skips
+   and the individually rechecked Node result. Keep each execution's
+   provenance. Never report a single clean run across these attempts.
+4. The primary verifies the actual protected gate record under the
+   [Lifecycle plan](LIFECYCLE.plan.json). Stop on a missing binding,
+   contradictory outcome or input change. Keep tracker turn, publication,
+   merge, managed operation and deployment approvals separate.
+
 ## Paired qualification and rollback
 
 **Review question: which proof permits the next step?**
