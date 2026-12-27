@@ -1,5 +1,31 @@
 # dotfiles-ai Distribution Changelog
 
+## OCIDLE-RETIRE-001 — Retire host idle-hold units and client watchdog from personal distribution
+
+Retire host-specific VM idle-hold timers, the idle-hold OpenCode plugin, and
+`opencode-client-watchdog.service` from `dotfiles-ai` so guest idle-shutdown
+observation and client verification live exclusively in host/workspace
+repositories while `dotfiles-ai` retains `opencode-shared.service`, its managed
+launcher, `opencode-upgrade`, and internal read-only runtime helpers.
+
+- Remove `private_dot_config/systemd/user/opencode-idle-hold.{service,timer}`,
+  `private_dot_config/systemd/user/opencode-client-watchdog.service`,
+  `dot_local/share/dotfiles-ai/opencode-idle-hold-tick.py`,
+  `private_dot_config/dotfiles-ai/opencode-idle-hold/*`, and
+  `tests/test_remote_idle_hold_plugin.py`.
+- Update `run_after_install-04-remote-opencode-service.sh.tmpl` to disable/stop
+  retired legacy units without restarting a healthy `opencode-shared.service`,
+  update `private_dot_config/opencode/modify_private_opencode.json.tmpl` to
+  strip legacy `~/.config/dotfiles-ai/opencode-idle-hold` entries while
+  preserving external plugins, remove `.attach` receipt writes from
+  `opencode-shared-client.py`, and clear `REMOTE_UNITS` in `opencode-upgrade.py`.
+- Validation: red-first unit check (`ev-66dcd927...`), affected pytest suites
+  (`test_remote_opencode_service.py`, `test_rhel_target.py`,
+  `test_opencode_distribution.py`, `test_opencode_upgrade.py`,
+  `test_remote_agent_hold.py`, `test_remote_agent_watchdog.py`,
+  `test_ci_shard.py`, and publication hygiene), `ty check`, and `py_compile`.
+  Intended Final Push target: `draft_pr` to `main`.
+
 ## LINUX-ROLLOUT-SOURCE-001 — Explicit project binding and scoped RHEL updates
 
 Bind `swarm-home`, `/swarm`, and saved-permission relay routes (`GET /api/permission/saved?projectID=<project>` and `DELETE /api/permission/saved/{id}`) to an explicit validated `--project` selection with read-back verification of service identity, operator role, session project, and coordinator directory; preserve legacy records and other-project entries while failing closed without writes or replay on missing, malformed, or mismatched bindings.
