@@ -104,39 +104,76 @@ behavioral cases to the existing owners:
 
 ### Managed-run evidence handoff
 
-`MANAGED-RUN-001` has four passing gates through Contract. Test-driven
-implementation failed. Refactor, Review/Integrate and Maintain/Retire
-remain pending. Recheck the effective receipt and actual gate results on
-continuation. Preserve the failed attempts and withheld evidence.
+**Discovery proposal for `MANAGED-RUN-001` · awaiting adoption.** Follow
+the [A3 precedent](../../specs/dbsctr_v3_lifecycle/CHANGELOG.md#target-turn-001--ordinary-merge-commits-shared-exclusions-and-post-merge-accounting):
+require independent verification of four native integration tests before
+the primary records the 525 protected tests for Test-driven implementation
+(TDD). All 529 must pass on the same frozen candidate. The installed
+controller records only the protected run. The primary enforces the native
+prerequisite separately; there is no combined gate receipt.
 
-The protected diagnostic passed 517 of 521 selected cases. In the
-protected namespace, host-owned Git and Bubblewrap appear under the
-overflow UID. Keep the production checks intact. The four affected IDs are:
+Four gates through Contract passed under the current authority. TDD is
+pending after earlier failures. Keep the hold, failed attempts and withheld
+evidence. This draft authorizes no execution. Adopting it requires committed
+Discovery and a separately approved amendment. Recheck the effective receipt
+and revalidate all eight required gates in order under the [Lifecycle plan](LIFECYCLE.plan.json).
+
+**Why four tests need the host.** The earlier protected diagnostic passed
+517 of 521 cases. The outer sandbox disables nested user namespaces and
+reports unmapped owners for Git and Bubblewrap. Keep the original tests,
+executable ownership checks and production sandbox intact:
 
 - `tests/test_draft_batch_enroll.py::test_draft_wave_requires_exact_pull_claim_on_first_observation_and_recheck`
-  requires nested isolation.
+  creates evidence in a disposable cycle before checking the pull claim.
 - `tests/test_initiative_forgejo.py::test_managed_forgejo_begin_and_verified_local_completion_use_schema_six`
-  requires trusted Git ownership for `[osxkeychain]`, `[systemd]` and
-  `[late-branch-switch]`.
+  checks trusted Git in `[osxkeychain]`, `[systemd]` and `[late-branch-switch]`.
+  The first two also capture evidence. The last must refuse registration
+  after the branch changes.
 
-1. The primary first reconciles the interrupted host attempt. Its result
-   is unknown. Verify whether the evidence authority can bind complementary
-   results to the exact same candidate before scheduling any rerun. If it
-   cannot, hold the gate and return the gap to Discovery.
-2. If admitted, a Sol implementation worker proves the exact 517 protected
-   IDs and the four host integration IDs separately. Use disposable Git
-   state, isolated approval custody, no live credentials or external access.
-   Verify unchanged inputs and preserve all prior observations. A diagnostic
-   or a worker's report cannot satisfy the gate.
-3. An independent technical reviewer verifies that the sets are disjoint
-   and cover exactly the original 521 IDs. Separately reconcile the 21
-   corrected variants with the other 4,522 affected cases, retained skips
-   and the individually rechecked Node result. Keep each execution's
-   provenance. Never report a single clean run across these attempts.
-4. The primary verifies the actual protected gate record under the
-   [Lifecycle plan](LIFECYCLE.plan.json). Stop on a missing binding,
-   contradictory outcome or input change. Keep tracker turn, publication,
-   merge, managed operation and deployment approvals separate.
+**Which cases count?** Collect the retained 16 pytest selectors afresh.
+The two selectors above identify the four native cases. The other 14
+must select the original 517 plus eight journal regressions: two variants
+of `test_a4_journal_custody_auto_confirmation` and six of
+`test_a4_journal_custody_admission_requires_verified_idle`. Reject duplicate
+IDs before hashing. Include parameter suffixes and compute SHA-256 over
+`json.dumps(sorted(nodeids), ensure_ascii=True).encode("utf-8")` with
+default separators and no trailing newline.
+
+| Expected selection | IDs | SHA-256 |
+|---|---:|---|
+| Original, excluding the eight journal cases | 521 | `fed388360e0481c501066e4b8a3a24965e96f674e9baee69f293caaf6600e5d6` |
+| Native prerequisite | 4 | `1c681b5da53b7615b8358b8ad400cb444f913527fd005eee7ca6de64ff049f86` |
+| Protected TDD | 525 | `b8a2749df8510e00c800616ecb863f5f12f99dba10289991f094b31a2dcc50d4` |
+| Disjoint union | 529 | `6566f479dc4fad3ed50e6e701dfd79e13580cc3d1f904741b940697221d8c086` |
+
+These are expected populations. Verify actual collection and execution as follows:
+
+1. Before any retry, the primary reconciles the interrupted host attempt
+   with its original owner. Its outcome remains unknown. Preserve the
+   original observations and require separate execution approval.
+2. Freeze HEAD, refs, index, working changes, modes, absences, relevant
+   untracked inputs, toolchain and declared environment. Verify these
+   inputs before and after collection and each run. Require a qualified
+   offline environment on the same Linux host with disposable Git state,
+   isolated approval storage, no live credentials or external access and
+   no writes to the real checkout or controller state by tests or descendants.
+3. A Sol implementation worker runs the four native cases unchanged. An
+   independent technical reviewer checks the candidate, isolation, disjoint
+   selections and original per-case results, including setup, call and
+   teardown. Require all four passes before the primary invokes `record-evidence`.
+   A diagnostic or worker summary cannot establish this prerequisite.
+4. The primary rechecks the candidate and records one protected pytest
+   invocation for the 525 cases within the existing 600-second limit.
+   Verify the actual TDD gate record and output paths. Independently
+   reconcile both executions against all 529 IDs. Hold on missing isolation,
+   input drift, missing or extra cases, skips, failures, contradictory
+   results or uncertainty. Preserve each attempt separately.
+
+Keep affected-suite QA separate. Reconcile the 21 corrected variants with
+the other 4,522 historical cases, retained skips and individual Node recheck.
+Reassess changed inputs. Before merge, verify required hosted CI for the
+exact candidate, including per-case passes for all 529 IDs. Keep tracker
+turn, publication, merge, managed operation and deployment approvals separate.
 
 ## Paired qualification and rollback
 
