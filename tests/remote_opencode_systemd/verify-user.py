@@ -385,7 +385,7 @@ def verify_quiet_shell_hold(pid, server):
                 if command.poll() is None:
                     command.terminate()
         require(sample(state, spool, request, now + 601) == 'idle', 'settled fixture not idle')
-        require(request.read_bytes() == b'0\n', 'idle observation renewed hold')
+        require(not request.exists(), 'idle observation renewed hold')
 
 
 def verify_provider_wait_hold(pid, server):
