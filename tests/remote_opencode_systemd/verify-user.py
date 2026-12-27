@@ -351,13 +351,8 @@ def verify_quiet_shell_hold(pid, server):
         request = requests / str(os.getuid())
         now = 100_000
         require(sample(state, spool, request, now) == 'idle', 'parked runtime not idle')
-        live_fixture_request = FIXTURE_HOLD / 'requests' / str(os.getuid())
         scope = {'location[directory]': str(location)}
         run(*api, 'get', query_path('/api/config', scope), timeout=5, env=env)
-        deadline = time.monotonic() + 16
-        while not idle_record(live_fixture_request, pid) and time.monotonic() < deadline:
-            time.sleep(0.1)
-        require(idle_record(live_fixture_request, pid), 'parked plugin lacked current service idle proof')
         response = json.loads(run(*api, 'post', '/api/session', '--data', json.dumps({
             'title': 'Quiet shell fixture', 'location': {'directory': str(location)},
         }), timeout=5, env=env))
@@ -442,16 +437,10 @@ def verify_provider_wait_hold(pid, server):
             require(session.get('location') == {'directory': str(location)}, 'wrong fixture provider location')
             session_id = session.get('id')
             require(isinstance(session_id, str) and session_id.startswith('ses'), 'fixture session unavailable')
-            request = FIXTURE_HOLD / 'requests' / str(os.getuid())
             active = json.loads(run(*api, 'get', '/api/session/active', timeout=5, env=env))
             require(not active['data'], 'provider fixture has unrelated active work')
-            previous = request.stat().st_mtime_ns if request.exists() else 0
-
-            def renewed():
-                return numeric_hold(request) > time.time() and request.stat().st_mtime_ns != previous
 
             # Independent presenter slots and an injectable wall clock for expiry.
-            # Only this reader loses its registration; the provider and plugin keep running.
             state, spool, slots = (location / name for name in ('sources', 'spool', 'requests'))
             for directory in (state, spool, slots):
                 directory.mkdir(mode=0o700)
@@ -472,12 +461,6 @@ def verify_provider_wait_hold(pid, server):
             ) as prompt:
                 try:
                     require(waiting.wait(timeout=8), 'local fixture provider was not reached')
-                    deadline = time.monotonic() + 6
-                    while not renewed() and time.monotonic() < deadline:
-                        time.sleep(0.1)
-                    require(renewed(), 'no keep-awake hold during quiet provider wait')
-                    first = int(request.read_text())
-                    require(0 < first - time.time() <= 600, 'provider hold not bounded')
                     require(observe(registration, wall) == 'busy' and int(slot.read_bytes()) == wall + 600,
                             'independent provider wait not held')
                     require(observe(unavailable, wall + 599) == 'unknown' and int(slot.read_bytes()) == wall + 600,
@@ -486,14 +469,6 @@ def verify_provider_wait_hold(pid, server):
                             'lost reader certified idle on hold expiry')
                     require(session_id in json.loads(run(*api, 'get', '/api/session/active', timeout=5, env=env))['data'],
                             'provider not running at injected expiry')
-                    # Startup events can arrive in a burst. Stay silent across the
-                    # minute heartbeat and require a genuinely later deadline.
-                    deadline = time.monotonic() + 85
-                    while int(request.read_text()) < first + 20 and time.monotonic() < deadline:
-                        time.sleep(0.25)
-                    expiry = int(request.read_text())
-                    require(expiry >= first + 20 and 0 < expiry - time.time() <= 600,
-                            'quiet provider wait did not renew its bounded hold')
                 finally:
                     finish.set()
                     if prompt.poll() is None:

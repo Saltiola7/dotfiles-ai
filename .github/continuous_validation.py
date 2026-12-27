@@ -187,7 +187,7 @@ DISTRIBUTION_TESTS = [
 TRIGGERS = ("edit", "affected", "checkpoint", "manual", "commit")
 BASES = ("affected", "broad", "full")
 OWNERSHIP = "validation-ownership.json"
-OWNERSHIP_DIGEST = "3f827ec2f0f5a8b7fb5b4132b4ad4bf4a05e5a0ae9bdb64069b4ed1c4523efa7"
+OWNERSHIP_DIGEST = "7672d2a868fa9fe523bd03007508eb1c701f53f8da507df2e018e910b9f48a32"
 OWNERSHIP_FIELDS = {"schema_version", "components", "dependencies", "broad_check_ids"}
 # Changed paths that select the broad set even when a later table maps them.
 ALWAYS_BROAD = (".github/workflows/**", ".github/actions/**", "uv.lock", "pyproject.toml",
