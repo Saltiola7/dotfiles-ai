@@ -369,11 +369,10 @@ def verify_quiet_shell_hold(pid, server):
         ) as command:
             try:
                 deadline = time.monotonic() + 15
-                while not numeric_hold(live_fixture_request) and command.poll() is None and time.monotonic() < deadline:
+                while sample(state, spool, request, now) != 'busy' and command.poll() is None and time.monotonic() < deadline:
                     time.sleep(0.2)
-                require(live_fixture_request.is_file(), 'native shell event did not renew fixture hold')
-                expiry = int(live_fixture_request.read_text())
-                require(0 < expiry - time.time() <= 600, 'plugin hold expiry is not bounded')
+                require(request.is_file() and int(request.read_text()) == now + 600,
+                        'running shell did not renew bounded hold')
                 default = json.loads(run(*api, 'get', '/api/shell', timeout=5, env=env))
                 other = json.loads(run(*api, 'get', query_path('/api/shell', scope), timeout=5, env=env))
                 require(not any(s['status'] == 'running' for s in default['data'])
@@ -385,8 +384,8 @@ def verify_quiet_shell_hold(pid, server):
                 release.touch(exist_ok=True)
                 if command.poll() is None:
                     command.terminate()
-        require(sample(state, spool, request, now + 1) == 'idle', 'settled fixture not idle')
-        require(not request.exists(), 'idle observation renewed hold')
+        require(sample(state, spool, request, now + 601) == 'idle', 'settled fixture not idle')
+        require(request.read_bytes() == b'0\n', 'idle observation renewed hold')
 
 
 def verify_provider_wait_hold(pid, server):
