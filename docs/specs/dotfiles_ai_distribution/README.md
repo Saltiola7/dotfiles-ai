@@ -160,19 +160,14 @@ owns when graphical login requests the unit. The
 `opencode-upgrade` for these desktops and RHEL remote users: keep the address
 stable, refuse busy or uncertain transitions and verify reconnection in the
 original terminals. See the [delivery and rollout gates](../../initiatives/opencode-managed-upgrades/README.md).
-The [remote agent idle contract](features/remote-agent-idle.md) covers stable
-attachment, report-only orphan detection, and bounded holds for active work.
-On an enrolled host, a separate opt-in distinguishes a fresh idle observation
-of the current service from a failed observation. An expired hold alone cannot.
-Each activity request writes only the fixed method token before proving the
-connected peer, so observation time does not grow with loaded locations. A failed
-or slow sample reports a bounded reason class. A user systemd timer bound to
-`opencode-shared.service` sustains the one-minute enrolled observation when zero
-project locations are loaded at startup or after idle location eviction, while the
-The plugin supplies immediate event-driven holds. Sessions blocked solely on
-unanswered `permission` or `form` prompts stop renewing the agent hold while
-unstreamed turns, non-empty inboxes, sibling running tools, jobs and shells
-stay protected.
+The [remote agent idle contract](features/remote-agent-idle.md) records the
+retirement of host-specific idle-hold timers, the idle-hold OpenCode plugin,
+and `opencode-client-watchdog.service` from the personal distribution: guest
+idle-stop observation and client verification belong to the host/workspace
+owner, while the personal distribution retains `opencode-shared.service`, its
+managed launcher, `opencode-upgrade`, and internal read-only runtime helpers.
+Reapply disables and strips the retired legacy units and plugin entry without
+restarting a healthy `opencode-shared.service` or modifying external plugins.
 
 The [remote Worktrunk policy](features/remote-worktrunk-policy.md) supplies the
 shared remote storage guard's policy. Explicit remote apply initializes absent
