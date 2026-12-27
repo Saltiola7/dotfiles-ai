@@ -92,7 +92,7 @@ def test_desktop_service_condition_uses_workstation_state(native_host_fixture, r
     assert 'synthetic-private' not in result.stdout + result.stderr
 
 
-def test_only_remote_tui_tracks_verified_backend(native_host_fixture, request):
+def test_remote_tui_attaches_without_writing_watchdog_receipts(native_host_fixture):
     _, _, scripts = native_host_fixture
     home = Path(os.environ['HOME'])
     observer = home / '.local/share/dotfiles-ai/remote-agent-watchdog.py'
@@ -104,10 +104,7 @@ def test_only_remote_tui_tracks_verified_backend(native_host_fixture, request):
                             text=True, capture_output=True, timeout=10)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)[:2] == ['--server', 'http://127.0.0.1:12345']
-    if sys.platform == 'linux' and request.node.callspec.params['native_host_fixture'][2] == 'remote':
-        assert (home / 'attached').read_text() == '123:12345'
-    else:
-        assert not (home / 'attached').exists()
+    assert not (home / 'attached').exists()
 
 
 @pytest.mark.parametrize('argv,interactive,paced', [

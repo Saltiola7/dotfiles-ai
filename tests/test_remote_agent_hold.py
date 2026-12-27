@@ -464,14 +464,10 @@ def test_each_sample_reports_one_bounded_reason(native, reason):
     assert note['locations'] == (1 if reason == 'location_changed' else 0)
 
 
-def test_diagnostic_vocabulary_matches_the_contract_and_plugin():
+def test_diagnostic_vocabulary_matches_the_contract():
     spec = (ROOT / 'docs/specs/dotfiles_ai_distribution/features/remote-agent-idle.md').read_text()
     listed = spec.split('`REASON` is one of', 1)[1].split('.', 1)[0]
     assert tuple(re.findall(r'`([a-z_]+)`', listed)) == REASONS
-    plugin = ROOT / 'private_dot_config/dotfiles-ai/opencode-idle-hold'
-    grammar = re.search(r'reason=\(([a-z_|]+)\)', (plugin / 'diagnostics.ts').read_text())
-    assert grammar is not None and tuple(grammar[1].split('|')) == REASONS
-    assert 'nextObserverState(state, Boolean(error), stderr)' in (plugin / 'index.ts').read_text()
 
 
 def test_idle_marker_uses_start_of_complete_sample_and_yields_to_every_deadline(paths, native):
@@ -581,150 +577,6 @@ def test_presenter_digest_remains_pinned_for_host_writers():
     assert sha256(presenter.read_bytes()).hexdigest() == (
         'c6d26df04ff08b89c370ce7f1c519a1e8d87a2a124903ddf2bdef6b1d4b62f39'
     )
-
-
-def test_heartbeat_tick_is_inert_without_complete_opt_in(tmp_path):
-    tick = ROOT / 'dot_local/share/dotfiles-ai/opencode-idle-hold-tick.py'
-    assert tick.is_file()
-    base = {
-        'HOME': str(tmp_path),
-        'DOTFILES_AI_IDLE_HOLD_ENABLED': '1',
-        'DOTFILES_AI_IDLE_HOLD_STATE': str(tmp_path / 'state'),
-        'DOTFILES_AI_IDLE_HOLD_SPOOL': str(tmp_path / 'spool'),
-        'DOTFILES_AI_IDLE_HOLD_REQUESTS': str(tmp_path / 'requests'),
-        'DOTFILES_AI_IDLE_HOLD_REGISTRATION': str(tmp_path / 'service.json'),
-    }
-    for change in (
-        {'DOTFILES_AI_IDLE_HOLD_ENABLED': '0'},
-        {'DOTFILES_AI_IDLE_HOLD_ENABLED': ''},
-        {'DOTFILES_AI_IDLE_HOLD_STATE': 'relative/state'},
-        {'DOTFILES_AI_IDLE_HOLD_REGISTRATION': ''},
-    ):
-        result = subprocess.run(
-            [sys.executable, '-I', str(tick)],
-            env=base | change, text=True, capture_output=True, check=False,
-        )
-        assert result.returncode == 0
-        assert result.stdout == '' and result.stderr == ''
-    assert not list(tmp_path.iterdir())
-
-
-def test_heartbeat_tick_publishes_zero_location_marker_and_logs_only_state_transitions(tmp_path):
-    from http.server import BaseHTTPRequestHandler, HTTPServer
-
-    tick_path = ROOT / 'dot_local/share/dotfiles-ai/opencode-idle-hold-tick.py'
-    assert tick_path.is_file()
-    tick = runpy.run_path(str(tick_path))
-    steps = [
-        (False, 'observation=idle reason=none elapsed_ms=812 locations=0\n'),
-        (True, 'observation=unknown reason=deadline elapsed_ms=15012 locations=0\n'),
-        (True, 'observation=unknown reason=deadline elapsed_ms=15020 locations=0\n'),
-        (False, 'observation=idle reason=none elapsed_ms=8100 locations=0\n'),
-        (False, 'observation=busy reason=none elapsed_ms=900 locations=0\n'),
-        (True, 'Traceback: /home/fixture/private observation=unknown reason=peer elapsed_ms=3 locations=0\n'),
-        (False, 'fixture-unparsed-output\n'),
-    ]
-    state_name = 'ok'
-    messages = []
-    for failed, stderr in steps:
-        state_name, message = tick['next_observer_state'](state_name, failed, stderr)
-        messages.append(message)
-    assert messages == [
-        None,
-        'OpenCode idle hold unavailable (reason=deadline, elapsed_ms=15012, locations=0)',
-        None,
-        'OpenCode idle observation slow (elapsed_ms=8100 of 15000, locations=0)',
-        'OpenCode idle hold restored (elapsed_ms=900, locations=0)',
-        'OpenCode idle hold unavailable (reason=unreported)',
-        'OpenCode idle hold restored',
-    ]
-
-    home = tmp_path / 'home'
-    share = home / '.local/share/dotfiles-ai'
-    share.mkdir(parents=True, mode=0o700)
-    (share / 'remote-agent-hold.py').write_bytes(
-        (ROOT / 'dot_local/share/dotfiles-ai/remote-agent-hold.py').read_bytes()
-    )
-    state, spool, requests = (tmp_path / name for name in ('state', 'spool', 'requests'))
-    for directory in (state, spool, requests):
-        directory.mkdir(mode=0o700)
-
-    class ZeroLocations(BaseHTTPRequestHandler):
-        def log_message(self, format: str, *_args: object) -> None:
-            pass
-
-        def do_GET(self):
-            bodies = {
-                '/api/info': {'pid': os.getpid(), 'version': '2.4.6'},
-                '/api/session/active': {'data': {}},
-                '/api/debug/location': [],
-                '/api/experimental/job?status=running': {'data': []},
-            }
-            payload = json.dumps(bodies[self.path]).encode()
-            self.send_response(200)
-            self.send_header('Content-Type', 'application/json')
-            self.send_header('Content-Length', str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
-
-    registration = tmp_path / 'service.json'
-    env = {
-        'HOME': str(home),
-        'DOTFILES_AI_IDLE_HOLD_ENABLED': '1',
-        'DOTFILES_AI_IDLE_HOLD_OBSERVATION_V1': '1',
-        'DOTFILES_AI_IDLE_HOLD_V1_IGNORE': '1',
-        'DOTFILES_AI_IDLE_OBSERVATION_V1': '1',
-        'DOTFILES_AI_IDLE_HOLD_STATE': str(state),
-        'DOTFILES_AI_IDLE_HOLD_SPOOL': str(spool),
-        'DOTFILES_AI_IDLE_HOLD_REQUESTS': str(requests),
-        'DOTFILES_AI_IDLE_HOLD_REGISTRATION': str(registration),
-    }
-    slot = requests / str(os.getuid())
-    with HTTPServer(('127.0.0.1', 0), ZeroLocations) as server:
-        worker = Thread(target=server.serve_forever, daemon=True)
-        worker.start()
-        try:
-            registration.write_text(json.dumps({
-                'pid': os.getpid(),
-                'url': f'http://127.0.0.1:{server.server_port}',
-                'password': 'fixture-zero-location-password',
-            }))
-            registration.chmod(0o600)
-            first = subprocess.run([sys.executable, '-I', str(tick_path)],
-                                   env=env, text=True, capture_output=True, check=False)
-            assert first.returncode == 0 and first.stderr == ''
-            assert re.fullmatch(r'idle-v1 [0-9a-f]{32} \d+\n', slot.read_text())
-
-            registration.unlink()
-            second = subprocess.run([sys.executable, '-I', str(tick_path)],
-                                    env=env, text=True, capture_output=True, check=False)
-            assert second.returncode == 0
-            assert slot.read_bytes() == b'0\n'
-            assert re.fullmatch(
-                r'OpenCode idle hold unavailable \(reason=registration, elapsed_ms=\d+, locations=0\)\n',
-                second.stderr,
-            )
-            third = subprocess.run([sys.executable, '-I', str(tick_path)],
-                                   env=env, text=True, capture_output=True, check=False)
-            assert third.returncode == 0 and third.stderr == ''
-
-            registration.write_text(json.dumps({
-                'pid': os.getpid(),
-                'url': f'http://127.0.0.1:{server.server_port}',
-                'password': 'fixture-zero-location-password',
-            }))
-            registration.chmod(0o600)
-            fourth = subprocess.run([sys.executable, '-I', str(tick_path)],
-                                   env=env, text=True, capture_output=True, check=False)
-            assert fourth.returncode == 0
-            assert re.fullmatch(
-                r'OpenCode idle hold restored \(elapsed_ms=\d+, locations=0\)\n',
-                fourth.stderr,
-            )
-            assert re.fullmatch(r'idle-v1 [0-9a-f]{32} \d+\n', slot.read_text())
-        finally:
-            server.shutdown()
-            worker.join()
 
 
 def _blocked_session(kind, message_id='msg_1', call_id='call_1', extra_content=()):

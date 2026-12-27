@@ -20,7 +20,7 @@ from urllib.parse import urlencode
 
 UNIT = "opencode-shared.service"
 SYSTEMCTL = ("/usr/bin/systemctl", "--user")
-REMOTE_UNITS = ("opencode-client-watchdog.service", "opencode-idle-hold.timer")
+REMOTE_UNITS: tuple[str, ...] = ()
 PROC = Path("/proc")
 Version = tuple[int, int, int]
 ERRORS = (OSError, ValueError, TypeError, KeyError, IndexError, HTTPException, subprocess.SubprocessError)
