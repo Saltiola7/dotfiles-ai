@@ -1,0 +1,25 @@
+{
+  "profile": "docs/specs/dotfiles_ai_distribution/PROFILE.md",
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {
+      "applicability": "not_applicable",
+      "reason": "Source-only draft PR expanding portable Markdown playbooks and offline router fixtures inside ci-toolkit; publishes no external package."
+    },
+    "deploy": {
+      "applicability": "not_applicable",
+      "reason": "Source-only draft PR; installing updated skills to host ~/.agents/skills/ happens separately via operator-approved chezmoi apply after merge."
+    },
+    "operate": {
+      "applicability": "not_applicable",
+      "reason": "Static Markdown guidance and offline tests introduce no running service, background job, or telemetry endpoint."
+    },
+    "maintain_retire": {"applicability": "required"}
+  }
+}

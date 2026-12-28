@@ -1,0 +1,25 @@
+{
+  "profile": "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {
+      "applicability": "not_applicable",
+      "reason": "Source-only draft PR extending workflow-policy and offline draft-worker-batch planning inside the repository; publishes no external package."
+    },
+    "deploy": {
+      "applicability": "not_applicable",
+      "reason": "Source-only draft PR; host chezmoi apply to ~/.local/bin/workflow-policy and installed dbsctrctl helpers happens separately after verified merge."
+    },
+    "operate": {
+      "applicability": "not_applicable",
+      "reason": "Both new surfaces (workflow-policy explain and draft-worker-batch plan) are strictly read-only CLI commands; no host service or Worktrunk activation is modified."
+    },
+    "maintain_retire": {"applicability": "required"}
+  }
+}
