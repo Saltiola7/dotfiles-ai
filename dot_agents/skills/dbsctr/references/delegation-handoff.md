@@ -95,7 +95,10 @@ checkout and Cycle Record before continuing. Verify gate evidence and the
 published head before accepting delivery. Publish drafts serially; if main
 advances, reconcile and verify fresh exact-candidate CI before protected merge.
 
-For top-level slice workers, select the route from the orchestrating agent.
+For top-level slice workers, use the exact worker route in the reviewed
+claim. A different model or variant requires a fresh preview and approval.
+Keep the primary's settings and existing grants unchanged. When preparing
+a claim without an explicit worker override, use these defaults.
 From `build-claude`, start each worker as `build-claude` with an explicit
 `google-vertex/claude-sonnet-5-5@default` model override and medium variant;
 the orchestrator keeps its Opus default. From native `build`, start `build`
