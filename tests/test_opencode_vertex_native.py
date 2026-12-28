@@ -130,8 +130,6 @@ def test_retained_and_fresh_vertex_with_ordinary_work_tools(tmp_path, location, 
                    project="local-ai" if remote else "fixture-ai", location="global" if remote else location,
                    credentials="" if remote and not explicit else str(isolated))
     config = install(home, **options)
-    if remote:
-        chezmoi(home, "apply", str(home / PACKAGE.with_name("opencode-idle-hold")), **options)
     (home / "work.py").write_text(WORK)
     config["mcp"] = {"servers": {"fixture": {"type": "local", "disabled": False,
                       "command": [sys.executable, "-IB", str(home / "work.py"), "mcp"]}}}

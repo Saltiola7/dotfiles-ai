@@ -108,7 +108,8 @@ def test_remote_machine_fields_migrate_and_bind_independently(tmp_path, machine)
     assert config["providers"]["google-vertex"]["settings"] == {**route, "transport": "http", "accessToken": MARKER}
     assert "google-vertex" not in config["provider"] and str(tmp_path / ADC) not in path.read_text()
     assert config["model"].startswith("openai/")
-    assert config["plugins"] == [*plugins, {"package": str(tmp_path / PACKAGE)}]
+    expected_kept = [plugins[0], plugins[2]]
+    assert config["plugins"] == [*expected_kept, {"package": str(tmp_path / PACKAGE)}]
     assert install(tmp_path, idle=True, **options) == config
     binding = json.loads((tmp_path / PACKAGE / "binding.json").read_text())
     assert binding["project"] == (machine.get("GOOGLE_VERTEX_PROJECT") or "fixture-ai")
@@ -116,10 +117,8 @@ def test_remote_machine_fields_migrate_and_bind_independently(tmp_path, machine)
     assert binding["credentials"] == str(tmp_path / ADC)
     assert binding["projectFromEnv"] is bool(machine.get("GOOGLE_VERTEX_PROJECT"))
     assert binding["locationFromEnv"] is bool(machine.get("GOOGLE_VERTEX_LOCATION"))
-    assert configure(tmp_path, **options)["plugins"] == [p for p in config["plugins"] if p != idle]
-    assert configure(tmp_path, remote=True, workstation=False, project="", idle=True)["plugins"] == [
-        plugins[0], plugins[2], idle,
-    ]
+    assert configure(tmp_path, **options)["plugins"] == config["plugins"]
+    assert configure(tmp_path, remote=True, workstation=False, project="", idle=True)["plugins"] == expected_kept
 
 
 @pytest.mark.parametrize("answers", [

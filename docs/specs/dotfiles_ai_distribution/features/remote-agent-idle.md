@@ -1,12 +1,12 @@
 # Remote OpenCode: stable attachment and bounded activity
 
-**Status: numeric holds, the report-only watchdog and the default-off enrolled idle
-observation shipped. [Observation latency, peer verification and diagnostics](#observation-latency-peer-verification-and-diagnostics)
-shipped in PR #461. [Location-independent heartbeat and eviction continuity](#location-independent-heartbeat-and-eviction-continuity)
-shipped in PR #464. [Prompt-blocked session idle classification](#prompt-blocked-session-idle-classification)
-is specified; its Build awaits registration approval.** The distribution owns the user service, managed launcher,
-user-level orphan watchdog and OpenCode activity plugin on the generic RHEL target. The host
-owner decides whether to consume a hold or stop the guest. The [Engineering Profile](../PROFILE.md),
+**Status: host-specific VM idle-hold timers, the idle-hold plugin, and the client
+watchdog service are retired from the personal distribution (`OCIDLE-RETIRE-001`);
+host/workspace repositories own guest idle-stop observation and client verification.**
+The distribution retains only `opencode-shared.service`, its managed launcher
+(`opencode-shared-server.py`, `opencode-shared-client.py`), `opencode-upgrade`, and
+the internal read-only runtime helpers imported by `opencode-upgrade` and
+`dbsctr-native-runtime.py`. The [Engineering Profile](../PROFILE.md),
 [Product Intent](../PRODUCT.md) and [boot service contract](remote-opencode-service.md) apply.
 This is an elevated-risk, draft-PR change. A silent client must be able to wait for a provider
 without losing its run; leaving clients parked must not require leaving a machine on indefinitely.
