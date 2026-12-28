@@ -34344,8 +34344,11 @@ def relay_checkout(root, record):
 
 def command_session_relay(args):
     if args.relay_action == "send":
-        # A refusal must reach the operator with its reason, not the generic read diagnostic.
-        from integration_coordinator import relay_cli
+        try:
+            integration_lifecycle_owner()
+            from integration_coordinator import relay_cli
+        except (OSError, RuntimeError, ValueError, ImportError) as error:
+            fail("session relay send unavailable: " + str(error)[:200])
 
         try:
             report = relay_cli.send(args)

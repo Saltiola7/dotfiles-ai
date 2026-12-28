@@ -1,0 +1,25 @@
+{
+  "profile": "docs/specs/dotfiles_ai_distribution/PROFILE.md",
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {
+      "applicability": "not_applicable",
+      "reason": "Source-only draft PR authoring portable gitops-toolkit and flux-gitops Markdown skills and offline evaluation fixtures; publishes no external package."
+    },
+    "deploy": {
+      "applicability": "not_applicable",
+      "reason": "Source-only draft PR; host installation into ~/.agents/skills/ follows verified merge through explicit operator-approved chezmoi apply."
+    },
+    "operate": {
+      "applicability": "not_applicable",
+      "reason": "Self-authored Markdown skills and offline routing tests activate no live cluster connection, controller, or host service."
+    },
+    "maintain_retire": {"applicability": "required"}
+  }
+}

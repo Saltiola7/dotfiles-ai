@@ -1,0 +1,25 @@
+{
+  "profile": "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {
+      "applicability": "not_applicable",
+      "reason": "Source-only draft PR fixing dbsctrctl_core.py session-relay owner loading; publishes no separately versioned package or artifact."
+    },
+    "deploy": {
+      "applicability": "not_applicable",
+      "reason": "Source-only draft PR; host chezmoi apply to installed ~/.local/share/dotfiles-ai/dbsctrctl_core.py is a separate operator-approved action after verified merge."
+    },
+    "operate": {
+      "applicability": "not_applicable",
+      "reason": "No background service or runtime configuration is activated inside this source cycle; live host verification follows operator-approved deployment."
+    },
+    "maintain_retire": {"applicability": "required"}
+  }
+}

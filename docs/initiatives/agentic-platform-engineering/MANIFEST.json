@@ -1,0 +1,363 @@
+{
+  "schema_version": 1,
+  "id": "agentic-platform-engineering",
+  "title": "Agentic Platform Engineering: Relay Import Fix, Skill Routers, and Worktrunk/DAG Ergonomics",
+  "state": "ready",
+  "coordinator_repository": "Saltiola7/dotfiles-ai",
+  "contexts": [
+    {
+      "id": "dbsctr_v3_lifecycle",
+      "repository": "Saltiola7/dotfiles-ai",
+      "status": "ready",
+      "depends_on": []
+    },
+    {
+      "id": "dotfiles_ai_distribution",
+      "repository": "Saltiola7/dotfiles-ai",
+      "status": "ready",
+      "depends_on": []
+    }
+  ],
+  "statements": [
+    {
+      "id": "INT-001",
+      "kind": "constraint",
+      "text": "Preserve routing defaults: never modify agent, model, provider, or permission routing defaults anywhere in Saltiola7/dotfiles-ai.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/agentic-platform-engineering/README.md"
+      ]
+    },
+    {
+      "id": "INT-002",
+      "kind": "constraint",
+      "text": "Enforce public-content hygiene across all new docs, skills, fixtures, and tests with zero private hostnames, cluster identifiers, internal URLs, credentials, or machine paths.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/agentic-platform-engineering/README.md"
+      ]
+    },
+    {
+      "id": "INT-003",
+      "kind": "constraint",
+      "text": "Keep root requires-python at >=3.14,<3.15 while preserving RHEL 10 Python 3.12 bootstrap safety and isolated third-party lockfiles.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/agentic-platform-engineering/README.md"
+      ]
+    },
+    {
+      "id": "INT-004",
+      "kind": "constraint",
+      "text": "Deliver all five slices as source-only draft PRs; host chezmoi apply, service restarts, and verified-merge completion receipts remain separate operator-approved actions.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/agentic-platform-engineering/README.md"
+      ]
+    },
+    {
+      "id": "INT-005",
+      "kind": "requirement",
+      "text": "Initialize integration_lifecycle_owner() inside the send branch of command_session_relay before importing relay_cli, failing closed without ambient sys.path mutation.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/specs/dbsctr_v3_lifecycle/features/session-relay-send-owner.md"
+      ]
+    },
+    {
+      "id": "INT-006",
+      "kind": "requirement",
+      "text": "Verify isolated python -IB CLI invocation of dbsctrctl session-relay send across source-checkout, installed-layout, and missing-owner failure paths, and refresh cli_workloads.json digests.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/specs/dbsctr_v3_lifecycle/features/session-relay-send-owner.md"
+      ]
+    },
+    {
+      "id": "INT-007",
+      "kind": "decision",
+      "text": "Package cicd-observability and agentic-cicd-scaffold as internal playbooks under dot_agents/skills/ci-toolkit/references/ routed from ci-toolkit/SKILL.md.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/specs/dotfiles_ai_distribution/features/ci-toolkit-expansion.md"
+      ]
+    },
+    {
+      "id": "INT-008",
+      "kind": "requirement",
+      "text": "cicd-observability covers CI telemetry and latency attribution, flake budgets, critical-path measurement, and secret/log redaction without prescribing or installing a hosted backend.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/specs/dotfiles_ai_distribution/features/ci-toolkit-expansion.md"
+      ]
+    },
+    {
+      "id": "INT-009",
+      "kind": "requirement",
+      "text": "agentic-cicd-scaffold covers deterministic PR vs full gates, fail-closed affected-scope fallback, structured failure outputs, bounded repair limits, and untrusted-evidence prompt-injection boundaries.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/specs/dotfiles_ai_distribution/features/ci-toolkit-expansion.md"
+      ]
+    },
+    {
+      "id": "INT-010",
+      "kind": "decision",
+      "text": "Package GitOps guidance as a top-level gitops-toolkit router plus a sibling flux-gitops specialist, self-authored Markdown only with offline router-eval fixtures.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/specs/dotfiles_ai_distribution/features/gitops-flux-toolkit.md"
+      ]
+    },
+    {
+      "id": "INT-011",
+      "kind": "requirement",
+      "text": "flux-gitops covers headless Flux v2.10+ sources, Kustomization, HelmRelease, ImageUpdateAutomation, and CEL readiness checks with read-only-first diagnosis before any cluster mutation.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/specs/dotfiles_ai_distribution/features/gitops-flux-toolkit.md"
+      ]
+    },
+    {
+      "id": "INT-012",
+      "kind": "decision",
+      "text": "Package RSI hill-climbing guidance as a self-authored top-level autoresearch-toolkit router with internal playbooks and offline router-eval fixtures, with no background daemon or auto-merge authority.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/specs/dotfiles_ai_distribution/features/autoresearch-toolkit.md"
+      ]
+    },
+    {
+      "id": "INT-013",
+      "kind": "requirement",
+      "text": "autoresearch-toolkit mandates a fixed reproducible oracle, append-only experiment ledger, deterministic keep/revert rules, hard wall-time/iteration/cost caps, held-out anti-reward-hacking separation, and human promotion review.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/specs/dotfiles_ai_distribution/features/autoresearch-toolkit.md"
+      ]
+    },
+    {
+      "id": "INT-014",
+      "kind": "requirement",
+      "text": "Expand workflow-policy managed step.copy-ignored.exclude defaults to skip heavy rebuildable cache and build trees while preserving user-added exclusions, pre-switch/pre-remove guards, and pinned wt versions.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/specs/dbsctr_v3_lifecycle/features/worktrunk-bootstrap-and-dag-plan.md"
+      ]
+    },
+    {
+      "id": "INT-015",
+      "kind": "requirement",
+      "text": "Add read-only workflow-policy explain reporting sanitized effective worktree root class, managed exclusions, activation state, and wt compatibility without mutating host state.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/specs/dbsctr_v3_lifecycle/features/worktrunk-bootstrap-and-dag-plan.md"
+      ]
+    },
+    {
+      "id": "INT-016",
+      "kind": "requirement",
+      "text": "Add offline read-only dbsctrctl draft-worker-batch plan validating CLAIMS.json or claims/ against MANIFEST.json and emitting deterministic topological execution waves and conflict diagnostics without requiring checkouts or a live service.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/specs/dbsctr_v3_lifecycle/features/worktrunk-bootstrap-and-dag-plan.md"
+      ]
+    },
+    {
+      "id": "INT-017",
+      "kind": "non-goal",
+      "text": "Do not vendor third-party skill repositories, bundle executable runtime scripts inside the new Markdown skill routers, change wt version pins, or alter protected-delivery or merge-queue custody schemas.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/agentic-platform-engineering/README.md"
+      ]
+    },
+    {
+      "id": "INT-018",
+      "kind": "risk",
+      "text": "Shared test, specialist-index, and executable touchpoints must retain a single active writer per wave to prevent merge conflicts and workload digest drift.",
+      "disposition": "ready",
+      "artifacts": [
+        "docs/initiatives/agentic-platform-engineering/README.md"
+      ]
+    }
+  ],
+  "slices": [
+    {
+      "id": "session-relay-send-owner",
+      "context": "dbsctr_v3_lifecycle",
+      "state": "ready",
+      "execution_owner": "build",
+      "requirements": [
+        "INT-001",
+        "INT-002",
+        "INT-003",
+        "INT-004",
+        "INT-005",
+        "INT-006",
+        "INT-017",
+        "INT-018"
+      ],
+      "depends_on": [],
+      "release_group": "relay-import-fix",
+      "artifacts": [
+        "docs/initiatives/agentic-platform-engineering/README.md",
+        "docs/initiatives/agentic-platform-engineering/SESSION-RELAY-IMPORT.plan.json",
+        "docs/specs/dbsctr_v3_lifecycle/features/session-relay-send-owner.md",
+        "docs/specs/dbsctr_v3_lifecycle/PROFILE.md"
+      ],
+      "deferred_documents": {
+        "schema_version": 1,
+        "documents": [
+          {
+            "path": "docs/specs/dotfiles_ai_distribution/features/autoresearch-toolkit.md",
+            "owner": "autoresearch-toolkit"
+          },
+          {
+            "path": "docs/specs/dotfiles_ai_distribution/features/ci-toolkit-expansion.md",
+            "owner": "ci-toolkit-expansion"
+          },
+          {
+            "path": "docs/specs/dotfiles_ai_distribution/features/gitops-flux-toolkit.md",
+            "owner": "gitops-flux-toolkit"
+          },
+          {
+            "path": "docs/specs/dbsctr_v3_lifecycle/features/worktrunk-bootstrap-and-dag-plan.md",
+            "owner": "dbsctr-worktrunk-dag"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ci-toolkit-expansion",
+      "context": "dotfiles_ai_distribution",
+      "state": "captured",
+      "execution_owner": "build",
+      "requirements": [
+        "INT-001",
+        "INT-002",
+        "INT-003",
+        "INT-004",
+        "INT-007",
+        "INT-008",
+        "INT-009",
+        "INT-017",
+        "INT-018"
+      ],
+      "depends_on": [
+        "session-relay-send-owner"
+      ],
+      "release_group": "portable-skill-routers",
+      "artifacts": [
+        "docs/initiatives/agentic-platform-engineering/README.md",
+        "docs/initiatives/agentic-platform-engineering/CI-TOOLKIT-EXPANSION.plan.json",
+        "docs/specs/dotfiles_ai_distribution/features/ci-toolkit-expansion.md",
+        "docs/specs/dotfiles_ai_distribution/PROFILE.md"
+      ]
+    },
+    {
+      "id": "gitops-flux-toolkit",
+      "context": "dotfiles_ai_distribution",
+      "state": "captured",
+      "execution_owner": "build",
+      "requirements": [
+        "INT-001",
+        "INT-002",
+        "INT-003",
+        "INT-004",
+        "INT-010",
+        "INT-011",
+        "INT-017",
+        "INT-018"
+      ],
+      "depends_on": [
+        "ci-toolkit-expansion"
+      ],
+      "release_group": "portable-skill-routers",
+      "artifacts": [
+        "docs/initiatives/agentic-platform-engineering/README.md",
+        "docs/initiatives/agentic-platform-engineering/GITOPS-FLUX-TOOLKIT.plan.json",
+        "docs/specs/dotfiles_ai_distribution/features/gitops-flux-toolkit.md",
+        "docs/specs/dotfiles_ai_distribution/PROFILE.md"
+      ]
+    },
+    {
+      "id": "autoresearch-toolkit",
+      "context": "dotfiles_ai_distribution",
+      "state": "captured",
+      "execution_owner": "build",
+      "requirements": [
+        "INT-001",
+        "INT-002",
+        "INT-003",
+        "INT-004",
+        "INT-012",
+        "INT-013",
+        "INT-017",
+        "INT-018"
+      ],
+      "depends_on": [
+        "gitops-flux-toolkit"
+      ],
+      "release_group": "portable-skill-routers",
+      "artifacts": [
+        "docs/initiatives/agentic-platform-engineering/README.md",
+        "docs/initiatives/agentic-platform-engineering/AUTORESEARCH-TOOLKIT.plan.json",
+        "docs/specs/dotfiles_ai_distribution/features/autoresearch-toolkit.md",
+        "docs/specs/dotfiles_ai_distribution/PROFILE.md"
+      ]
+    },
+    {
+      "id": "dbsctr-worktrunk-dag",
+      "context": "dbsctr_v3_lifecycle",
+      "state": "captured",
+      "execution_owner": "build",
+      "requirements": [
+        "INT-001",
+        "INT-002",
+        "INT-003",
+        "INT-004",
+        "INT-014",
+        "INT-015",
+        "INT-016",
+        "INT-017",
+        "INT-018"
+      ],
+      "depends_on": [
+        "session-relay-send-owner"
+      ],
+      "release_group": "lifecycle-worktrunk-dag",
+      "artifacts": [
+        "docs/initiatives/agentic-platform-engineering/README.md",
+        "docs/initiatives/agentic-platform-engineering/DBSCTR-WORKTRUNK-DAG.plan.json",
+        "docs/specs/dbsctr_v3_lifecycle/features/worktrunk-bootstrap-and-dag-plan.md",
+        "docs/specs/dbsctr_v3_lifecycle/PROFILE.md"
+      ]
+    }
+  ],
+  "release_groups": [
+    {
+      "id": "relay-import-fix",
+      "state": "ready",
+      "members": [
+        "session-relay-send-owner"
+      ]
+    },
+    {
+      "id": "portable-skill-routers",
+      "state": "planning",
+      "members": [
+        "ci-toolkit-expansion",
+        "gitops-flux-toolkit",
+        "autoresearch-toolkit"
+      ]
+    },
+    {
+      "id": "lifecycle-worktrunk-dag",
+      "state": "planning",
+      "members": [
+        "dbsctr-worktrunk-dag"
+      ]
+    }
+  ]
+}
