@@ -3,10 +3,15 @@
 Parked, released and delivered are proven from the session inbox and exact
 message, so these checks script native resources rather than an event log.
 """
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from copy import copy
 from dataclasses import replace
 import json
 from pathlib import Path
 import sys
+from threading import Barrier
+from urllib.parse import urlencode
 
 import pytest
 
@@ -77,6 +82,17 @@ def session_for(activation, **changes):
         "location": {"directory": CHECKOUT}, **changes}})
 
 
+def location_route(directory):
+    return "/api/location?" + urlencode({"location[directory]": directory})
+
+
+def location(directory, project):
+    return native.Response(200, {
+        "directory": directory,
+        "project": {"id": project, "directory": "/fixture/repo", "canonical": "/fixture/repo"},
+    })
+
+
 def item_for(activation, **changes):
     text, metadata = native._prompt(activation)
     return {"id": activation.message_id, "sessionID": activation.session_id, "type": "user", "delivery": "queue",
@@ -140,6 +156,25 @@ def test_writer_qualification_binds_native_service_process():
     assert service != replace(service, pid=4101)
 
 
+@pytest.mark.parametrize("project", [None, "other"])
+def test_wave_writer_refuses_a_wrong_project_before_parking(project):
+    transport = ScriptedTransport(("GET", f"/api/session/{MANAGED.session_id}", session_for(MANAGED, projectID=project)))
+    agent = native.OpenCodeWriter(transport.witness, transport, managed=True, session_project=lambda _: "project1")
+    with pytest.raises(core.Ambiguous, match="project_changed"):
+        agent.dispatch(MANAGED)
+    assert [method for method, *_ in transport.calls] == ["GET"]
+
+
+def test_wave_missing_message_after_release_requires_readback():
+    steps = list(released(MANAGED, started=False))
+    steps[0] = ("GET", steps[0][1], session_for(MANAGED, projectID="project1"))
+    transport = ScriptedTransport(*steps)
+    agent = native.OpenCodeWriter(transport.witness, transport, managed=True, session_project=lambda _: "project1")
+    with pytest.raises(core.Ambiguous, match="release_unconfirmed"):
+        agent.observe_release(MANAGED)
+    assert [method for method, *_ in transport.calls] == ["GET"] * 3
+
+
 def test_numeric_loopback_transport_allows_only_the_exact_release_route(monkeypatch):
     calls = []
 
@@ -190,14 +225,94 @@ def test_activation_is_bound_to_the_qualified_writer_before_transport(activation
     assert transport.calls == []
 
 
-def test_create_uses_bound_id_directory_agent_and_independent_readback(activation):
-    transport = ScriptedTransport(("POST", "/api/session", session()), ("GET", SESSION, session()))
-    result = writer(transport).create_session(activation)
-    assert (result.session_id, result.checkout, result.agent) == (SID, CHECKOUT, AGENT)
+@pytest.mark.parametrize("managed_activation", [False, True])
+def test_create_uses_bound_id_directory_agent_and_independent_readback(activation, managed_activation):
+    if managed_activation:
+        activation = MANAGED
+    sid = activation.session_id
+    path = f"/api/session/{sid}"
+    row = session_for(activation)
+    transport = ScriptedTransport(("POST", "/api/session", row), ("GET", path, row))
+    agent = native.OpenCodeWriter(transport.witness, transport, managed=managed_activation,
+                                  session_project=(lambda _: None) if managed_activation else None)
+    result = agent.create_session(activation)
+    assert (result.session_id, result.checkout, result.agent) == (sid, CHECKOUT, AGENT)
     assert transport.calls == [
-        ("POST", "/api/session", {"id": SID, "agent": AGENT, "location": {"directory": CHECKOUT}}),
-        ("GET", SESSION, None),
+        ("POST", "/api/session", {"id": sid, "agent": AGENT, "location": {"directory": CHECKOUT}}),
+        ("GET", path, None),
     ]
+
+
+@pytest.mark.parametrize(("directory", "project", "reason"), [
+    (CHECKOUT, "other", "opencode_worker_project_changed"),
+    ("/wrong", "project1", "opencode_worker_location_unconfirmed"),
+])
+def test_wave_create_refuses_worker_location_or_project_mismatch(directory, project, reason):
+    path = location_route(CHECKOUT)
+    transport = ScriptedTransport(("GET", path, location(directory, project)))
+    writer = native.OpenCodeWriter(transport.witness, transport, managed=True, session_project=lambda _: "project1")
+    with pytest.raises(core.Ambiguous, match=reason):
+        writer.create_session(MANAGED)
+    assert transport.calls == [("GET", path, None)]
+
+
+def test_wave_location_is_last_remote_read_and_local_guard_runs_before_create():
+    path = location_route(CHECKOUT)
+    session_path = f"/api/session/{MANAGED.session_id}"
+    row = session_for(MANAGED, projectID="project1")
+    transport = ScriptedTransport(("GET", "/api/model", native.Response(200, {"data": []})),
+                                  ("GET", path, location(CHECKOUT, "project1")),
+                                  ("POST", "/api/session", row), ("GET", session_path, row))
+    checks = []
+
+    def before_issue(activation):
+        assert activation == MANAGED
+        transport.request("GET", "/api/model")
+        return lambda: checks.append(list(transport.calls))
+
+    writer = native.OpenCodeWriter(transport.witness, transport, managed=True,
+                                   session_project=lambda _: "project1", before_issue=before_issue)
+    assert writer.create_session(MANAGED).session_id == MANAGED.session_id
+    assert checks == [[("GET", "/api/model", None), ("GET", path, None)]]
+    assert transport.calls == [
+        ("GET", "/api/model", None),
+        ("GET", path, None),
+        ("POST", "/api/session", {"id": MANAGED.session_id, "agent": AGENT, "location": {"directory": CHECKOUT}}),
+        ("GET", session_path, None),
+    ]
+
+
+def test_worker_remapped_during_remote_issue_guard_is_never_created():
+    path = location_route(CHECKOUT)
+    transport = ScriptedTransport(("GET", "/api/model", native.Response(200, {"data": []})),
+                                  ("GET", path, location(CHECKOUT, "other")))
+
+    def before_issue(_):
+        transport.request("GET", "/api/model")
+
+    writer = native.OpenCodeWriter(transport.witness, transport, managed=True,
+                                   session_project=lambda _: "project1", before_issue=before_issue)
+    with pytest.raises(core.Ambiguous, match="opencode_worker_project_changed"):
+        writer.create_session(MANAGED)
+    assert transport.calls == [("GET", "/api/model", None), ("GET", path, None)]
+
+
+@pytest.mark.parametrize("wrong_at", ["create", "readback"])
+@pytest.mark.parametrize("project", [None, "other"])
+def test_matching_wave_location_cannot_replace_created_session_project(wrong_at, project):
+    path = location_route(CHECKOUT)
+    session_path = f"/api/session/{MANAGED.session_id}"
+    good = session_for(MANAGED, projectID="project1")
+    bad = session_for(MANAGED, **({} if project is None else {"projectID": project}))
+    steps = [("GET", path, location(CHECKOUT, "project1")),
+             ("POST", "/api/session", bad if wrong_at == "create" else good)]
+    if wrong_at == "readback":
+        steps.append(("GET", session_path, bad))
+    transport = ScriptedTransport(*steps)
+    writer = native.OpenCodeWriter(transport.witness, transport, managed=True, session_project=lambda _: "project1")
+    with pytest.raises(core.Ambiguous, match="opencode_session_create_unconfirmed"):
+        writer.create_session(MANAGED)
+    assert [(method, path) for method, path, _ in transport.calls] == [(method, path) for method, path, _ in steps]
 
 
 @pytest.mark.parametrize("changed", [{"id": "ses_foreign"}, {"location": {"directory": "/wrong"}},
@@ -427,6 +542,190 @@ def test_loopback_reads_only_the_exact_message_and_never_an_event_log(monkeypatc
         with pytest.raises(core.Invalid):
             transport.request("GET", refused)
     assert paths == [f"{SESSION}/message/{MID}"]
+
+
+def test_loopback_location_allows_only_one_bounded_canonically_encoded_directory(monkeypatch):
+    directory = "/fixture/space & café"
+    expected = location(directory, "project1")
+    path = "/api/location?location%5Bdirectory%5D=%2Ffixture%2Fspace+%26+caf%C3%A9"
+    calls = []
+
+    class FakeConnection:
+        def __init__(self, host, port, *, timeout):
+            pass
+
+        def request(self, method, path, *, body=None, headers):
+            calls.append((method, path, body))
+
+        def getresponse(self):
+            return FakeHTTP(200, json.dumps(expected.value).encode(), "application/json")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(native.http.client, "HTTPConnection", FakeConnection)
+    transport = native.LoopbackTransport(native.Qualification(SERVICE, 4100, VERSION, DIGEST), "fixture")
+    assert transport.request("GET", path) == expected
+    for refused in (
+        "/api/location", path + "&extra=1", path + "&location%5Bdirectory%5D=%2Fother",
+        path.replace("%2F", "/"), path.replace("+", "%20"), path + "#fragment", path + "%FF",
+        location_route("relative"), location_route("/fixture/../other"), location_route("/x\n"),
+        location_route("/" + "x" * 4096),
+    ):
+        with pytest.raises(core.Invalid):
+            transport.request("GET", refused)
+    with pytest.raises(core.Invalid):
+        transport.request("GET", path, {})
+    with pytest.raises(core.Invalid):
+        transport.request("POST", path, {})
+    assert calls == [("GET", path, None)]
+
+
+def test_approved_wave_overlaps_and_recovers_exact_native_delivery(monkeypatch, tmp_path):
+    # Import here because the registration fixture uses this module's writer fixtures.
+    from test_draft_worker_batch import NOW, batch
+    from test_initiative_managed_registration import Registration
+    from test_worker_continuation import approved_wave
+
+    runtime = approved_wave(tmp_path, monkeypatch, capacity=3, limit=2)
+    grant = runtime.grant
+    graph = batch.read_graph(runtime, grant)
+    proposal, scope = batch.authority.read_grant(runtime.custody, grant)
+    project = proposal["wave"]["project"]
+    approval = batch.authority.CustodyAuthority._review(grant, proposal, scope, None)
+    activations = {
+        key: controller.Activation.from_launch(approval, key, runtime.launch(grant, graph, key), managed=True)
+        for key in ("first", "independent")
+    }
+    by_session = {activation.session_id: activation for activation in activations.values()}
+    identities = {(activation.session_id, activation.message_id) for activation in activations.values()}
+    missing = activations["independent"].session_id
+    qualification = native.Qualification(SERVICE, 4100, VERSION, approval.writer_digest)
+    sessions, waiting, consumed, jobs = {}, {}, {}, {}
+    mutations = Counter()
+    readbacks = set()
+    locations = {location_route(a.launch.checkout): a.launch.checkout for a in activations.values()}
+    location_reads = Counter()
+    overlap = Barrier(2, timeout=5)
+
+    def work(activation, message):
+        output = Path(activation.launch.checkout) / "src" / activation.slice_id
+        output.parent.mkdir(parents=True)
+        overlap.wait()
+        output.write_text(message["id"])
+
+    def exchange(method, path, body):
+        if (method, path) == ("GET", "/api/info"):
+            return 200, {"pid": qualification.pid, "version": qualification.version}
+        if method == "GET" and path in locations:
+            directory = locations[path]
+            location_reads[directory] += 1
+            return 200, location(directory, project).value
+        if (method, path) == ("POST", "/api/session"):
+            sid = body["id"]
+            activation = by_session[sid]
+            assert body == {"id": sid, "agent": activation.launch.agent,
+                            "location": {"directory": activation.launch.checkout}}
+            assert location_reads[activation.launch.checkout] == 1
+            mutations[sid, "create"] += 1
+            sessions[sid] = {**body, "projectID": project}
+            return 200, {"data": sessions[sid]}
+        if (method, path) == ("GET", "/api/session/active"):
+            return 200, {"data": {sid: {} for sid, job in jobs.items() if not job.done()}}
+
+        sid, *tail = path.removeprefix("/api/session/").split("/")
+        activation = by_session[sid]
+        mid = activation.message_id
+        if method == "GET" and not tail:
+            if sid not in sessions:
+                return 404, {"_tag": "SessionNotFoundError", "sessionID": sid, "message": "missing"}
+            return 200, {"data": sessions[sid]}
+        if method == "GET" and tail == ["inbox"]:
+            return 200, {"data": [waiting[sid]] if sid in waiting else []}
+        if method == "POST" and tail == ["prompt"]:
+            assert body["id"] == mid and body["delivery"] == "queue" and body["resume"] is False
+            assert body["metadata"] == {"dbsctrInitiativeActivation": activation.activation_id}
+            mutations[sid, "park"] += 1
+            waiting[sid] = {"id": mid, "sessionID": sid, "type": "user", "delivery": "queue",
+                            "payload": {"text": body["text"], "metadata": body["metadata"]}}
+            return 200, {"data": waiting[sid]}
+        if method == "PATCH" and tail == ["inbox", mid]:
+            assert body == {"delivery": "steer"}
+            mutations[sid, "release"] += 1
+            item = waiting.pop(sid)
+            message = {"id": item["id"], "type": item["type"], "time": {"created": 1000}, **item["payload"]}
+            consumed[sid, mid] = message
+            jobs[sid] = pool.submit(work, activation, message)
+            return 204, None
+        if method == "GET" and tail == ["message", mid]:
+            readbacks.add((sid, mid))
+            if sid == missing:
+                return 404, {"_tag": "MessageNotFoundError"}
+            return 200, {"data": consumed[sid, mid]}
+        raise AssertionError((method, path))
+
+    class Connection:
+        def __init__(self, host, port, *, timeout):
+            assert (host, port) == ("127.0.0.1", 43822)
+
+        def request(self, method, path, *, body=None, headers):
+            self.pending = method, path, json.loads(body) if body is not None else None
+
+        def getresponse(self):
+            status, value = exchange(*self.pending)
+            return FakeHTTP(status, b"" if value is None else json.dumps(value).encode(), "application/json")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(native.http.client, "HTTPConnection", Connection)
+
+    def wave_writer(_item=None):
+        return native.OpenCodeWriter(qualification, native.LoopbackTransport(qualification, "fixture-only"),
+                                     managed=True, session_project=lambda _: project)
+
+    runtime.worker_writer = wave_writer
+    runtime.registrars = {key: Registration(wave_writer()) for key in activations}
+
+    def restart():
+        readbacks.clear()
+        return batch.build(copy(runtime), grant, lambda: NOW)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = restart()
+        assert first["second"]["reason"] == "worker_capacity"
+        assert first["independent"]["state"] == "uncertain"
+        assert not waiting and set(jobs) == set(by_session)
+        for job in jobs.values():
+            job.result(timeout=6)
+
+        store = batch.journal(runtime.custody, grant, "independent")
+        activation = activations["independent"]
+        before = store.history(activation.activation_id)
+        assert before[-1].state == "release_claimed"
+        held = restart()
+        assert readbacks == identities
+        assert held["first"]["state"] == "dispatched"
+        assert held["independent"]["state"] == "uncertain"
+        assert held["second"]["reason"] == "wave_uncertain"
+        assert store.history(activation.activation_id) == before
+
+        missing = None
+        recovered = restart()
+        assert readbacks == identities
+        assert recovered["second"]["reason"] == "worker_capacity"
+        assert restart() == recovered
+        assert readbacks == identities
+
+    assert batch.journal(runtime.custody, grant, "second").execution(grant, "second") is None
+    assert location_reads == Counter({a.launch.checkout: 1 for a in by_session.values()})
+    assert mutations == Counter({(sid, stage): 1 for sid in by_session for stage in ("create", "park", "release")})
+    for key, activation in activations.items():
+        assert recovered[key] == {"state": "dispatched", "session_id": activation.session_id}
+        assert runtime.registrars[key].calls == [activation]
+        execution = batch.journal(runtime.custody, grant, key).execution(grant, key)
+        assert execution.activation == activation and execution.state == "dispatched"
+        assert (tmp_path / key / "src" / key).read_text() == activation.message_id
 
 
 class FakeHTTP:

@@ -7,10 +7,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 import http.client
 import json
+from pathlib import PurePosixPath
 import re
 import time
 from typing import Protocol
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from . import core
 from .initiative_controller import Activation, NativeDispatch, NativeRelease, NativeSession
@@ -25,6 +26,9 @@ _SESSION_ROUTE = rf"/api/session/{_SESSION_ID}"
 _ACTIVE_ROUTE = "/api/session/active"
 _INBOX_ROUTE = _SESSION_ROUTE + "/inbox"
 _MODEL_ROUTE = "/api/model"
+_LOCATION_ROUTE = "/api/location"
+_LOCATION_DIRECTORY = "location[directory]"
+_MAX_DIRECTORY = 4096
 _MESSAGE_ROUTE = _SESSION_ROUTE + "/message/" + _MESSAGE_ID
 _PAGE = r"\?limit=16(?:&cursor=[A-Za-z0-9_=-]{1,512})?"
 _INVENTORY_ROUTE = r"/api/session" + _PAGE + r"(?:&archived=true)?"
@@ -41,6 +45,28 @@ def project_id(value: object) -> str:
                   "opencode_project_id")
     assert isinstance(value, str)
     return value
+
+
+def _location_route(directory: str) -> str:
+    return _LOCATION_ROUTE + "?" + urlencode({_LOCATION_DIRECTORY: directory})
+
+
+def _is_location_route(path: str) -> bool:
+    # At most four UTF-8 bytes per character, each possibly percent-encoded.
+    if len(path) > 12 * _MAX_DIRECTORY + 64 or not path.startswith(_LOCATION_ROUTE + "?") or not path.isascii():
+        return False
+    try:
+        params = parse_qsl(path.partition("?")[2], strict_parsing=True, max_num_fields=1, errors="strict")
+    except ValueError:
+        return False
+    if len(params) != 1 or params[0][0] != _LOCATION_DIRECTORY:
+        return False
+    directory = params[0][1]
+    if not 0 < len(directory) <= _MAX_DIRECTORY or any(ord(char) < 32 or ord(char) == 127 for char in directory):
+        return False
+    checkout = PurePosixPath(directory)
+    return (checkout.is_absolute() and checkout.as_posix() == directory and ".." not in checkout.parts
+            and path == _location_route(directory))
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,6 +95,22 @@ class Transport(Protocol):
     def qualification(self) -> Qualification: ...
 
     def request(self, method: str, path: str, payload: dict[str, object] | None = None) -> Response: ...
+
+
+def require_worker_location(request: Callable[[str, str], Response], directory: str, project: str) -> None:
+    """Prove the exact checkout and project on the caller's qualified service."""
+    project = project_id(project)
+    try:
+        path = _location_route(directory)
+    except UnicodeError:
+        raise core.Invalid("opencode_worker_location_unconfirmed") from None
+    response = request("GET", path)
+    data = response.value
+    if response.status != 200 or not isinstance(data, dict) or data.get("directory") != directory:
+        raise core.Ambiguous("opencode_worker_location_unconfirmed")
+    assigned = data.get("project")
+    if not isinstance(assigned, dict) or assigned.get("id") != project:
+        raise core.Ambiguous("opencode_worker_project_changed")
 
 
 def _endpoint(origin: str) -> tuple[str, int]:
@@ -127,6 +169,7 @@ class LoopbackTransport:
         if method == "GET":
             saved = self._project is not None and path == SAVED_ROUTE + "?projectID=" + self._project
             core._require(payload is None and (path in {"/api/info", _MODEL_ROUTE, _ACTIVE_ROUTE} or saved
+                          or _is_location_route(path)
                           or any(re.fullmatch(route, path) is not None
                                  for route in (_SESSION_ROUTE, _INBOX_ROUTE, _MESSAGE_ROUTE,
                                                _INVENTORY_ROUTE, _ANSWERS_ROUTE))), "opencode_writer_route")
@@ -232,12 +275,14 @@ class OpenCodeWriter:
     """
 
     def __init__(self, approved: Qualification, transport: Transport, *, managed: bool = False,
-                 before_issue: Callable[[Activation], None] | None = None) -> None:
+                 session_project: Callable[[Activation], str | None] | None = None,
+                 before_issue: Callable[[Activation], Callable[[], None] | None] | None = None) -> None:
         core._require(type(approved) is Qualification and type(managed) is bool, "opencode_writer_unqualified")
         self._approved = approved
         self._transport = transport
         self._managed = managed
         self._before_issue = before_issue
+        self._session_project = session_project
 
     def _check(self, activation: Activation) -> None:
         core._require(type(activation) is Activation, "opencode_writer_activation_unqualified")
@@ -259,13 +304,31 @@ class OpenCodeWriter:
             raise core.Unavailable("opencode_native_response_unavailable")
         return response
 
+    def _issue_authority(self, activation: Activation) -> Callable[[], None] | None:
+        if self._before_issue is None:
+            return None
+        try:
+            return self._before_issue(activation)
+        except (RuntimeError, OSError, ValueError, KeyError):
+            raise core.Unavailable("opencode_issue_authority_unavailable") from None
+
     def _issue(self, activation: Activation, method: str, path: str, payload: dict[str, object]) -> Response:
-        if self._before_issue is not None:
-            try:
-                self._before_issue(activation)
-            except (RuntimeError, OSError, ValueError, KeyError):
-                raise core.Unavailable("opencode_issue_authority_unavailable") from None
+        self._issue_authority(activation)
         return self._request(method, path, payload)
+
+    def _expected_project(self, activation: Activation) -> str | None:
+        if self._session_project is None:
+            return None
+        try:
+            return self._session_project(activation)
+        except (OSError, RuntimeError, ValueError, KeyError):
+            raise core.Unavailable("opencode_session_project_unavailable") from None
+
+    def _session(self, data: dict[str, object], activation: Activation) -> NativeSession:
+        project = self._expected_project(activation)
+        if project is not None and data.get("projectID") != project:
+            raise core.Ambiguous("opencode_session_project_changed")
+        return _session(data, activation)
 
     def observe_session(self, activation: Activation) -> NativeSession | None:
         self._check(activation)
@@ -274,22 +337,32 @@ class OpenCodeWriter:
         if (response.status == 404 and isinstance(native, dict) and native.get("_tag") == "SessionNotFoundError"
                 and native.get("sessionID") == activation.session_id and isinstance(native.get("message"), str)):
             return None
-        return _session(_data(response), activation)
+        return self._session(_data(response), activation)
 
     def create_session(self, activation: Activation) -> NativeSession:
         self._check(activation)
+        project = self._expected_project(activation)
         payload: dict[str, object] = {
             "id": activation.session_id,
             "agent": activation.launch.agent,
             "location": {"directory": activation.launch.checkout},
         }
         try:
-            _session(_data(self._issue(activation, "POST", "/api/session", payload)), activation)
+            recheck = self._issue_authority(activation)
+        except core.Unavailable:
+            raise core.Ambiguous("opencode_session_create_unconfirmed") from None
+        if project is not None:
+            require_worker_location(self._request, activation.launch.checkout, project)
+        try:
+            # The authority callback returns only local checks to run after the final remote read.
+            if recheck is not None:
+                recheck()
+            self._session(_data(self._request("POST", "/api/session", payload)), activation)
             confirmed = self.observe_session(activation)
             if confirmed is None:
                 raise core.Ambiguous("opencode_session_identity_unconfirmed")
             return confirmed
-        except (core.Ambiguous, core.Conflict, core.Invalid, core.Unavailable):
+        except (RuntimeError, OSError, ValueError, KeyError):
             raise core.Ambiguous("opencode_session_create_unconfirmed") from None
 
     def _inbox(self, activation: Activation) -> list[dict[str, object]]:
@@ -363,8 +436,11 @@ class OpenCodeWriter:
         entry = self._queued(activation)
         if entry is not None and entry.get("delivery") == "queue":
             return None
-        return NativeRelease(activation.session_id, activation.message_id, activation.activation_id,
-                             entry is None and self._started(activation))
+        delivered = entry is None and self._started(activation)
+        if (entry is None and not delivered and self._session_project is not None
+                and self._session_project(activation) is not None):
+            raise core.Ambiguous("opencode_release_unconfirmed")
+        return NativeRelease(activation.session_id, activation.message_id, activation.activation_id, delivered)
 
     def release(self, activation: Activation) -> NativeRelease:
         if not self._managed or self.observe_dispatch(activation) is None:

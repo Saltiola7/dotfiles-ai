@@ -240,6 +240,27 @@ def test_only_verified_completion_retires_shared_resources(ordinary_pair):
     cycle.update(state="completed", completed_at="2026-12-20T00:00:00Z")
     draft.cycle_record.write_text(json.dumps(cycle))
     assert owner.run(next_request)["status"] == "waiting_claim"
+    store = journal_store(owner, draft)
+    assert owner.run(request) == original
+    assert_managed_hold(owner.api, store, owner.api.core.Conflict)
     owner.completed.add(("cycle-draft", cycle["initiative_approval"]["authorization_digest"]))
+    assert owner.run(request) == original
+    with owner.api.batch.claim_lock(store):
+        assert not list(owner.api.pending(store))
     assert owner.run(next_request)["status"] == "registered"
     assert owner.run(request) == original
+
+
+def test_disjoint_ordinary_registration_cannot_use_a_draft_slot(ordinary_pair, monkeypatch):
+    runtime, _, draft = ordinary_pair
+    owner = Owner(runtime)
+    request = owner.approve(owner.member(draft))
+    batch = owner.api.batch
+    worker = {"plan": {"cycle_id": "another", "checkout": {"branch": "another"}},
+              "checkout": "/another", "shared_resources": [], "write_set": ["unrelated"]}
+    monkeypatch.setattr(batch, "retained_workers", lambda store: [("a" * 64, "other", worker)])
+    monkeypatch.setattr(batch, "settled_claim", lambda *_: False)
+    assert owner.run(request)["status"] == "waiting_claim"
+    assert not draft.cycle_record.exists()
+    monkeypatch.setattr(batch, "settled_claim", lambda *_: True)
+    assert owner.run(request)["status"] == "registered"

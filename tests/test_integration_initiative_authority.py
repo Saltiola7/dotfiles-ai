@@ -57,10 +57,29 @@ def selected_snapshot(value: dict | None = None, *, selected: tuple[str, ...] = 
                                        oid if blobs is None else blobs, commit=oid(commit))
 
 
-def proposal(snapshot: dict, **overrides) -> dict:
-    inputs = {"binding": binding(), "operator_id": "operator-1", "approved_at": APPROVED_AT,
-              "expires_at": EXPIRES, "allowed_operations": ("launch", "admit", "merge"), "repair_limit": 0}
-    return authority.grant_proposal(snapshot, **(inputs | overrides))
+def proposal(
+    snapshot: dict,
+    *,
+    repository_binding: dict | None = None,
+    expires_at: str = EXPIRES,
+    allowed_operations: tuple[str, ...] = ("launch", "admit", "merge"),
+    repair_limit: int = 0,
+    ci_policy: Policy | None = None,
+    repair_policy: l.InitiativeRepairPolicy | None = None,
+    wave: dict | None = None,
+) -> dict:
+    return authority.grant_proposal(
+        snapshot,
+        binding=binding() if repository_binding is None else repository_binding,
+        operator_id="operator-1",
+        approved_at=APPROVED_AT,
+        expires_at=expires_at,
+        allowed_operations=allowed_operations,
+        repair_limit=repair_limit,
+        ci_policy=ci_policy,
+        repair_policy=repair_policy,
+        wave=wave,
+    )
 
 
 @pytest.fixture
@@ -211,7 +230,7 @@ def test_custody_rejects_wrong_repository_and_changed_snapshot(approved):
     other = binding()
     other["repository"]["repository"] = "fixture/other"
     with pytest.raises(ValueError):
-        proposal(snapshot, binding=other)
+        proposal(snapshot, repository_binding=other)
 
 
 def test_a_repair_must_fit_the_approved_attempt_limit(approved):
@@ -242,18 +261,26 @@ SOURCE_PATH = "code/first.py"
 OTHER_PATH = "code/independent.py"
 
 
-def repair_policy():
+def repair_policy() -> l.InitiativeRepairPolicy:
     return {
         "class_qualifications": {"source_fix": SOURCE_QUALIFICATION, "infrastructure_retry": INFRA_QUALIFICATION},
         "writable_paths": {"first": [SOURCE_PATH], "independent": [OTHER_PATH]},
     }
 
 
-def repair_proposal(snapshot, **overrides):
-    return proposal(snapshot, **({
-        "allowed_operations": ("launch", "admit", "merge", "repair"), "repair_limit": 1,
-        "ci_policy": CI_POLICY, "repair_policy": repair_policy(),
-    } | overrides))
+def repair_proposal(
+    snapshot: dict,
+    *,
+    ci_policy: Policy | None = CI_POLICY,
+    policy: l.InitiativeRepairPolicy | None = None,
+) -> dict:
+    return proposal(
+        snapshot,
+        allowed_operations=("launch", "admit", "merge", "repair"),
+        repair_limit=1,
+        ci_policy=ci_policy,
+        repair_policy=repair_policy() if policy is None else policy,
+    )
 
 
 @pytest.fixture
@@ -280,6 +307,8 @@ def test_enrolled_zero_repair_retains_diagnostics_without_repair_authority(appro
     assert enrolled["schema_version"] == 2 and enrolled["repair_policy"] is None
     assert l.initiative_ci_policy(enrolled["ci_policy"]) == CI_POLICY
     assert require((custody, snapshot, enrolled, identity)) == enrolled
+    with pytest.raises(ValueError, match="initiative_grant_inactive"):
+        require((custody, snapshot, enrolled, identity), now=EXPIRES)
     with pytest.raises(ValueError, match="initiative_operation_unapproved"):
         repair((custody, snapshot, enrolled, identity))
 
@@ -293,7 +322,7 @@ def test_approval_binds_exact_diagnostics_and_per_class_routes(approved_repair):
     assert repair(approved_repair, slice_id="independent", repair_paths=(OTHER_PATH,)) == grant
     changed_policy = repair_policy()
     changed_policy["class_qualifications"]["source_fix"] = "c" * 64
-    changed_qualification = repair_proposal(snapshot, repair_policy=changed_policy)
+    changed_qualification = repair_proposal(snapshot, policy=changed_policy)
     changed_diagnostics = repair_proposal(snapshot, ci_policy=replace(CI_POLICY, retention_seconds=3_600))
     for changed in (changed_qualification, changed_diagnostics):
         assert l.digest(changed) != l.digest(grant)
@@ -321,8 +350,10 @@ def test_repair_rechecks_class_route_and_exact_slice_paths(approved_repair, over
 
 def test_approval_can_select_only_the_qualified_infrastructure_route(approved):
     custody, snapshot, _, _ = approved
-    policy = {"class_qualifications": {"infrastructure_retry": INFRA_QUALIFICATION}, "writable_paths": {}}
-    grant = repair_proposal(snapshot, repair_policy=policy)
+    policy: l.InitiativeRepairPolicy = {
+        "class_qualifications": {"infrastructure_retry": INFRA_QUALIFICATION}, "writable_paths": {},
+    }
+    grant = repair_proposal(snapshot, policy=policy)
     entry = (custody, snapshot, grant,
              authority.store_grant(custody, snapshot, grant, expected_approval_digest=l.digest(grant)))
     assert repair(entry, repair_class="infrastructure_retry", repair_qualification_digest=INFRA_QUALIFICATION,
@@ -336,18 +367,129 @@ def test_repair_approval_rejects_unselected_paths_and_malformed_policy():
     policy = repair_policy()
     policy["writable_paths"]["predecessor"] = [OTHER_PATH]
     with pytest.raises(ValueError, match="initiative_repair_slice_scope_unapproved"):
-        repair_proposal(snapshot, repair_policy=policy)
+        repair_proposal(snapshot, policy=policy)
     for path in ("../code/FIX.py", "code/../FIX.py", ".git/config", "/code/FIX.py", "./code/FIX.py"):
         policy = repair_policy()
         policy["writable_paths"]["first"] = [path]
         with pytest.raises(ValueError, match="initiative_repair_writable_path_invalid"):
-            repair_proposal(snapshot, repair_policy=policy)
+            repair_proposal(snapshot, policy=policy)
     invalid = repair_proposal(snapshot)
     invalid["ci_policy"]["recheck_seconds"] = True
     with pytest.raises(ValueError, match="initiative_ci_policy_invalid"):
         l.validate("initiative_grant", invalid)
     with pytest.raises(ValueError, match="initiative_repair_policy_required"):
         repair_proposal(snapshot, ci_policy=None)
+
+
+# The initial witness outlives the approval window, so the two cutoffs are observable separately.
+INITIAL_PROOF = {"valid_from": APPROVED_AT, "valid_until": "2026-11-24T20:30:00Z", "evidence_digest": "a" * 64}
+RENEWED_PROOF = {"valid_from": EXPIRES, "valid_until": "2026-11-24T21:00:00Z", "evidence_digest": "b" * 64}
+
+
+def wave_qualification(proof):
+    return {"project": "fixture", "witness_digest": "c" * 64, "native_capacity": 3,
+            "resource_limit": 4, "proof": proof.copy()}
+
+
+def wave(members=SELECTED):
+    return {**wave_qualification(INITIAL_PROOF), "schema_version": 1, "origin": "BEGIN",
+            "discovery_approval": None, "reviewed_limit": 2, "launches": {key: l.digest(key) for key in members}}
+
+
+def test_wave_grant_rejects_unknown_and_mixed_schemas():
+    snapshot = selected_snapshot()
+    legacy = proposal(snapshot)
+    enrolled = proposal(snapshot, ci_policy=CI_POLICY)
+    managed = proposal(snapshot, wave=wave())
+    assert managed["schema_version"] == 3
+    for invalid in (legacy | {"schema_version": 4}, legacy | {"schema_version": 3}, legacy | {"wave": wave()},
+                    enrolled | {"wave": wave()}, enrolled | managed, managed | {"schema_version": 3.0},
+                    managed | {"schema_version": 4}):
+        with pytest.raises(ValueError):
+            l.validate("initiative_grant", invalid)
+
+
+@pytest.mark.parametrize("change", (
+    {"schema_version": True}, {"schema_version": 2}, {"extra": None}, {"origin": "unknown"},
+    {"origin": "discovery-approval"}, {"discovery_approval": "d" * 64}, {"project": "bad/id"},
+    {"witness_digest": "short"}, {"proof": None}, {"proof": INITIAL_PROOF | {"extra": None}},
+    {"proof": INITIAL_PROOF | {"valid_until": APPROVED_AT}}, {"proof": INITIAL_PROOF | {"evidence_digest": "bad"}},
+    {"reviewed_limit": 1}, {"reviewed_limit": 4}, {"native_capacity": 3.0}, {"resource_limit": 65},
+    {"launches": {"first": "a" * 64, "second": "a" * 64}}, {"launches": {"first": "bad", "second": "b" * 64}},
+    {"launches": {f"s{i}": l.digest(i) for i in range(65)}},
+))
+def test_grant_parser_rejects_malformed_waves(change):
+    grant = proposal(selected_snapshot(), wave=wave())
+    with pytest.raises(ValueError):
+        l.validate("initiative_grant", grant | {"wave": wave() | change})
+
+
+@pytest.mark.parametrize("members", (SELECTED[:2], (*SELECTED, "predecessor"), ("first", "second", "predecessor")))
+def test_wave_must_cover_exactly_the_selected_slices(approved, members):
+    custody, snapshot, _, _ = approved
+    with pytest.raises(ValueError, match="initiative_wave_selection_changed"):
+        proposal(snapshot, wave=wave(members))
+    invalid = proposal(snapshot, wave=wave()) | {"wave": wave(members)}
+    with pytest.raises(ValueError, match="initiative_wave_selection_changed"):
+        authority.store_grant(custody, snapshot, invalid, expected_approval_digest=l.digest(invalid))
+    identity = custody.write("initiative_grant", invalid)
+    with pytest.raises(ValueError, match="initiative_wave_selection_changed"):
+        authority.read_grant(custody, identity)
+
+
+@pytest.mark.parametrize(("origin", "operations", "limit"), (
+    ("draft-worker-batch", ["launch", "admit", "merge"], 0), ("BEGIN", ["launch"], 0),
+    ("BEGIN", ["launch", "merge", "admit"], 0), ("BEGIN", ["launch", "admit", "merge", "repair"], 1),
+))
+def test_wave_operations_are_fixed_by_origin(origin, operations, limit):
+    grant = proposal(selected_snapshot(), wave=wave())
+    grant["wave"]["origin"] = origin
+    with pytest.raises(ValueError, match="initiative_wave_operation_invalid"):
+        l.validate("initiative_grant", grant | {"allowed_operations": operations, "repair_limit": limit})
+
+
+@pytest.mark.parametrize("change", (
+    {"project": "other"}, {"witness_digest": "d" * 64}, {"resource_limit": 3}, {"reviewed_limit": 2},
+    {"proof": RENEWED_PROOF | {"valid_from": APPROVED_AT}},
+    {"proof": RENEWED_PROOF | {"valid_until": INITIAL_PROOF["valid_until"]}},
+    {"proof": RENEWED_PROOF | {"evidence_digest": INITIAL_PROOF["evidence_digest"]}},
+))
+def test_wave_renewal_requires_same_subject_and_newer_evidence(change):
+    grant = proposal(selected_snapshot(), wave=wave())
+    with pytest.raises(ValueError, match="initiative_wave_qualification_changed"):
+        authority.require_wave(grant, lambda: wave_qualification(RENEWED_PROOF) | change, lambda: EXPIRES)
+
+
+def test_wave_requires_live_qualification_even_for_numerically_equal_capacity():
+    grant = proposal(selected_snapshot(), wave=wave())
+    with pytest.raises(ValueError, match="initiative_wave_qualification_changed"):
+        authority.require_wave(grant, None, lambda: NOW)
+    observed = wave_qualification(RENEWED_PROOF) | {"native_capacity": 3.0}
+    with pytest.raises(ValueError, match="initiative_wave_capacity_unavailable"):
+        authority.require_wave(grant, lambda: observed, lambda: EXPIRES)
+
+
+@pytest.mark.parametrize(("proof", "now", "expires"), (
+    (INITIAL_PROOF, EXPIRES, EXPIRES), (INITIAL_PROOF, INITIAL_PROOF["valid_until"], RENEWED_PROOF["valid_until"]),
+    (RENEWED_PROOF, NOW, EXPIRES), (RENEWED_PROOF, RENEWED_PROOF["valid_until"], EXPIRES),
+))
+def test_wave_rejects_inactive_proof(proof, now, expires):
+    grant = proposal(selected_snapshot(), wave=wave(), expires_at=expires)
+    with pytest.raises(ValueError, match="initiative_wave_qualification_inactive"):
+        authority.require_wave(grant, lambda: wave_qualification(proof), lambda: now)
+
+
+def test_wave_renewal_preserves_review_and_cannot_override_revocation(approved):
+    custody, snapshot, _, _ = approved
+    grant = proposal(snapshot, wave=wave())
+    identity = authority.store_grant(custody, snapshot, grant, expected_approval_digest=l.digest(grant))
+    entry = (custody, snapshot, grant, identity)
+    assert authority.require_wave(grant, lambda: wave_qualification(RENEWED_PROOF), lambda: EXPIRES) == 2
+    assert require(entry, operation="merge", now=EXPIRES) == grant
+    assert authority.read_grant(custody, identity) == (grant, snapshot)
+    authority.revoke_grant(custody, identity, reason_digest="e" * 64, revoked_at=EXPIRES)
+    with pytest.raises(ValueError, match="initiative_grant_revoked"):
+        require(entry, operation="merge", now=EXPIRES)
 
 
 def test_custody_rejects_unclosed_or_cyclic_snapshot(approved):

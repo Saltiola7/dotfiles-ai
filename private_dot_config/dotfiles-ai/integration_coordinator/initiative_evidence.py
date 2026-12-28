@@ -82,6 +82,13 @@ class Evidence:
             """, (grant_id, slice_id, proved))
         return proved
 
+    def reverified_delivery(self, activation: controller.Activation) -> None:
+        with self.journal._connect(write=True) as database:
+            database.execute("""
+                DELETE FROM initiative_progress WHERE grant_id=? AND slice_id=? AND activation_id=?
+                AND reason='worker_delivery_unverified'
+            """, (activation.grant_id, activation.slice_id, activation.activation_id))
+
     @staticmethod
     def _ci(database: Connection, activation_id: str) -> ci.Telemetry | None:
         row = database.execute("SELECT payload FROM initiative_ci WHERE activation_id=?", (activation_id,)).fetchone()
@@ -122,6 +129,14 @@ class Evidence:
                             execution is not None and execution.activation.activation_id == row["activation_id"]):
                         reports[identifier] = controller.Report(row["state"], identifier or None,
                                                                 row["activation_id"], row["reason"])
+            if "worker_result" in tables:
+                for key, execution in executions.items():
+                    if self.journal._result_conflicts(database, execution):
+                        reports[key] = controller.Report("uncertain", key, execution.activation.activation_id,
+                                                          "worker_result_conflict")
+                    elif self.journal._failed_delivery(database, execution):
+                        reports[key] = controller.Report("blocked", key, execution.activation.activation_id,
+                                                          controller.PUSH_FAILURE_REASON)
             telemetry = {}
             if "initiative_ci" in tables:
                 telemetry = {key: value for key, execution in executions.items()
