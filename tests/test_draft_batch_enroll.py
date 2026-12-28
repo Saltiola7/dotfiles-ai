@@ -1813,6 +1813,35 @@ def test_preview_selects_exact_native_route_among_backend_aliases(enrolled):
     assert not runtime.custody.directory.exists()
 
 
+def test_review_binds_exact_worker_model_and_variant(enrolled):
+    helper, fixture, request, spec, service, _ = enrolled
+    service.models = [dict(ROUTE, providerID="openai", id="gpt-6.2-sol"),
+                      dict(ROUTE, providerID="zai-coding-plan", id="glm-5.4",
+                           variants=[{"id": "low"}, {"id": "high"}, {"id": "max"}])]
+    runtime = helper.DraftWorkerRuntime(fixture.native_task, request=request)
+    spec["slice-a"].update(model="openai/gpt-6.2-sol")
+    sol = batch.prepare(runtime, spec, APPROVED_AT, EXPIRES)
+    spec["slice-a"].update(model="zai-coding-plan/glm-5.4", variant="high")
+    high = batch.prepare(runtime, spec, APPROVED_AT, EXPIRES)
+    with pytest.raises(ValueError, match="approval changed"):
+        batch.accept(runtime, spec, APPROVED_AT, EXPIRES, sol["approval_digest"], lambda: NOW)
+    spec["slice-a"]["variant"] = "max"
+    with pytest.raises(ValueError, match="approval changed"):
+        batch.accept(runtime, spec, APPROVED_AT, EXPIRES, high["approval_digest"], lambda: NOW)
+    spec["slice-a"]["variant"] = "high"
+    grant = batch.accept(runtime, spec, APPROVED_AT, EXPIRES, high["approval_digest"], lambda: NOW)
+    worker = batch.read_retained_graph(runtime.custody, grant)["workers"]["slice-a"]
+    assert (worker["agent"], worker["model"], worker["variant"]) == ("build", "zai-coding-plan/glm-5.4", "high")
+
+
+@pytest.mark.parametrize("variant", [None, False, 1, [], {}, "", " high", "high\n", "high/max", "x" * 257])
+def test_claim_requires_one_bounded_variant_id(variant):
+    spec = selection()
+    spec["first"]["variant"] = variant
+    with pytest.raises(ValueError):
+        batch.claims(spec)
+
+
 @pytest.mark.parametrize("catalog", [
     [dict(ROUTE, id="model-fast")], [dict(ROUTE, enabled=False)], [dict(ROUTE, enabled="true")],
     [{k: v for k, v in ROUTE.items() if k != "enabled"}],
@@ -1839,8 +1868,12 @@ def test_model_without_exact_variant_cannot_enter_preview(enrolled, variants):
     assert not runtime.custody.directory.exists()
 
 
-def test_disappearing_variant_before_prompt_holds_existing_session(enrolled, monkeypatch):
+@pytest.mark.parametrize("variant", ["medium", "high"])
+def test_disappearing_variant_before_prompt_holds_existing_session(enrolled, monkeypatch, variant):
     helper, fixture, request, spec, service, task = enrolled
+    spec["slice-a"]["variant"] = variant
+    route = dict(ROUTE, variants=[{"id": variant}, {"id": "low"}])
+    service.models = [route]
     runtime = helper.DraftWorkerRuntime(fixture.native_task, request=request)
     _, grant = accept(runtime, spec)
     store = batch.journal(runtime.custody, grant, "slice-a")
@@ -1850,7 +1883,7 @@ def test_disappearing_variant_before_prompt_holds_existing_session(enrolled, mon
 
     def disappear(activation):
         session = create(activation)
-        service.models = [dict(ROUTE, variants=[])]
+        service.models = [dict(ROUTE, variants=[{"id": "low"}])]
         return session
 
     monkeypatch.setattr(writer, "create_session", disappear)
@@ -1860,7 +1893,7 @@ def test_disappearing_variant_before_prompt_holds_existing_session(enrolled, mon
     retained = store.execution(grant, "slice-a")
     assert retained is not None and retained.state == "session_ready"
     assert not helper.resolved_active_path(task).exists()
-    service.models = [ROUTE]
+    service.models = [route]
     assert batch.build(runtime, grant, lambda: NOW)["slice-a"]["state"] == "release_accepted"
     assert len(writer.created) == len(writer.prompted) == 1
 

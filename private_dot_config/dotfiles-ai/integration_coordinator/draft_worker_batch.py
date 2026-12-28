@@ -135,10 +135,13 @@ def claims(value):
                 re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", l.text(item["cycle_id"], 64)) is None
                 or item["risk"] not in ("routine", "elevated", "critical")):
             raise ValueError("a prepared cycle and risk are claimed together for every slice")
-        if item["agent"] not in ("build", "build-gpt", "build-claude") or item["variant"] != "medium":
-            raise ValueError("expected an exact approved Build agent and medium variant")
+        if item["agent"] not in ("build", "build-gpt", "build-claude"):
+            raise ValueError("expected an exact approved Build agent")
         if not re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9.@_-]+", l.text(item["model"])):
             raise ValueError("expected provider/model route")
+        # The qualified service determines which variants this exact route serves.
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", l.text(item["variant"])):
+            raise ValueError("expected an explicit worker variant identifier")
         writes, shared = item["write_set"], item["shared_resources"]
         if not isinstance(writes, list) or not 1 <= len(writes) <= 256 or not isinstance(shared, list):
             raise ValueError("invalid draft write set")

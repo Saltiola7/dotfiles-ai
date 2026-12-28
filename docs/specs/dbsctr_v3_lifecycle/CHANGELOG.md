@@ -1,5 +1,14 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## WORKER-VARIANT-001-R1 — Document worker variant decisions
+
+The publication check on PR #546 found that the original changelog lacked
+visual evidence. The [decision table and text equivalent](changelog.d/WORKER-VARIANT-001.md#visual-evidence)
+now describe when a worker can proceed, must wait or needs fresh approval.
+This follow-up updates only the two changelog files. Verify the publication
+requirements and exact worker selection before updating PR #546. Local
+deployment follows merge once active grants are clear.
+
 ## MANAGED-RUN-001-R1 — Worker gate hook caller identity
 
 Restore native hook forwarding for a nested Git whose executable is a separate byte-identical file. The Ubuntu `git` package ships `/usr/bin/git` and `/usr/lib/git-core/git` as two equal binaries, so a configured post-commit `git notes` hook resolved to the second inode, the managed worker wave interposer refused it as `worker gate hook caller is not Git` and aborted the notes transaction on hosted CI (attempt 52353445141/1, job 161926715977). The issuing Git PID remains the only approval authority. A different-inode caller now forwards native hooks only when both `/proc` executables are readable, non-deleted regular files of equal size and SHA-256 digest whose identity is unchanged after comparison; every other caller is refused as before. Validate with a protected red/green interposer regression, the end-to-end configured-hook cases, the unchanged 525 protected population plus the three new cases, downstream suites, typing parity (202 known diagnostics), the CLI benchmark pin and hosted CI as the authority. One supervised repair was reserved for this delivery; the original publication and failed attempt are preserved. Intended Final Push target: update draft PR #544.
