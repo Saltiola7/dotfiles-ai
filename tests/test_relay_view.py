@@ -2,6 +2,9 @@
 from argparse import Namespace
 from dataclasses import asdict, replace
 import json
+import os
+import runpy
+import shutil
 import subprocess
 import sys
 
@@ -357,3 +360,54 @@ def test_cli_read_only_task_outside_of_a_cycle_and_missing_status(tmp_path):
     assert str(tmp_path) not in result.stdout
     assert subprocess.run([*cli, "status", "e" * 64], cwd=tmp_path, capture_output=True).returncode != 0
     assert not (tmp_path / ".git/dbsctr").exists()
+
+
+@pytest.mark.parametrize(
+    ("layout", "reason"),
+    [
+        ("source", "relay_send_text"),
+        ("installed", "relay_send_text"),
+        ("missing-owner", "integration_owner_unavailable"),
+    ],
+)
+def test_cli_send_loads_managed_owner_before_validating_input(tmp_path, layout, reason):
+    home = tmp_path / "home"
+    home.mkdir()
+    package_root = ROOT / "private_dot_config/dotfiles-ai"
+    launcher = ROOT / "dot_local/bin/executable_dbsctrctl"
+    if layout != "source":
+        launcher = home / ".local/bin/dbsctrctl"
+        launcher.parent.mkdir(parents=True)
+        shutil.copyfile(ROOT / "dot_local/bin/executable_dbsctrctl", launcher)
+        core_dir = home / ".local/share/dotfiles-ai"
+        core_dir.mkdir(parents=True)
+        shutil.copyfile(ROOT / "dot_local/share/dotfiles-ai/dbsctrctl_core.py", core_dir / "dbsctrctl_core.py")
+        if layout == "installed":
+            shutil.copytree(
+                package_root / "integration_coordinator",
+                home / ".config/dotfiles-ai/integration_coordinator",
+                ignore=shutil.ignore_patterns("__pycache__"),
+            )
+
+    env = {**os.environ, "HOME": str(home)}
+    env.pop("PYTHONPATH", None)
+    result = subprocess.run(
+        [sys.executable, "-IB", str(launcher), "session-relay", "send",
+         "--to", A, "--request", "fixture", "--purpose", "test"],
+        cwd=tmp_path, env=env, input="", capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr == f"dbsctrctl: session relay send unavailable: {reason}\n"
+
+
+def test_cli_send_preserves_structured_refusal(monkeypatch):
+    helper = runpy.run_path(str(ROOT / "dot_local/bin/executable_dbsctrctl"))
+
+    def send(_args):
+        raise relay_cli.Refused("relay_project_mismatch", {"session": A})
+
+    monkeypatch.setattr(relay_cli, "send", send)
+    with pytest.raises(RuntimeError) as refused:
+        helper["command_session_relay"](Namespace(relay_action="send"))
+    assert str(refused.value) == f'session relay send refused: relay_project_mismatch {{"session": "{A}"}}'
