@@ -8,6 +8,8 @@ import hashlib
 import io
 import json
 import shlex
+import shutil
+import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
@@ -2160,10 +2162,13 @@ def test_registered_draft_gate_commit_recovers_failed_record_save(enrolled, monk
 @pytest.mark.parametrize("case", [
     "valid", "unvalidated-stage", "native-ref-veto", "prepared-expiry", "post-commit-stage", "configured-ref-hook",
     "configured-post-commit-notes", "configured-post-commit-python-notes",
+    "configured-post-commit-copied-git-notes", "configured-post-commit-nonmatching-git-notes",
 ])
 def test_registered_draft_gate_commit_honors_native_hooks(enrolled, monkeypatch, capsys, tmp_path, case):
     helper, fixture, request, spec, _, task = enrolled
-    notes_cases = {"configured-post-commit-notes", "configured-post-commit-python-notes"}
+    copied_git_cases = {"configured-post-commit-copied-git-notes", "configured-post-commit-nonmatching-git-notes"}
+    nonmatching_git = case == "configured-post-commit-nonmatching-git-notes"
+    notes_cases = {"configured-post-commit-notes", "configured-post-commit-python-notes"} | copied_git_cases
     if case == "configured-ref-hook" or case in notes_cases:
         version = helper.git(task, "version").stdout.split()[2]
         if tuple(map(int, version.split(".")[:2])) < (2, 56):
@@ -2211,6 +2216,22 @@ def test_registered_draft_gate_commit_honors_native_hooks(enrolled, monkeypatch,
                 "subprocess.run(['git', 'notes', 'add', '-m', 'configured post-commit note', 'HEAD'], check=True)\n"
             )
             command = shlex.join([sys.executable, str(script)])
+        elif case in copied_git_cases:
+            git_path = shutil.which("git", path=helper.GIT_REPOSITORY_ENV.get("PATH", helper.os.defpath))
+            assert git_path is not None
+            nested_git = tmp_path / "git"
+            shutil.copyfile(git_path, nested_git)
+            nested_git.chmod(0o700)
+            assert not nested_git.samefile(git_path)
+            if nonmatching_git:
+                # A trailer changes the file bytes without changing Linux ELF execution.
+                with nested_git.open("ab") as executable:
+                    executable.write(b"\nnonmatching Git fixture\n")
+            note_args = ["add", "-m", "configured post-commit note", "HEAD"]
+            subprocess.run([str(nested_git), "notes", "--ref=refs/notes/native-control", *note_args],
+                           cwd=task, env=helper.GIT_REPOSITORY_ENV, check=True)
+            command = shlex.join([str(nested_git), "notes", *note_args])
+            command += " 2>" + shlex.quote(str(hooks / "nested-git-errors"))
         helper.git(task, "config", "--local", "hook.fixture-notes.command", command)
         helper.git(task, "config", "--local", "hook.fixture-notes.event", "post-commit")
     if case == "post-commit-stage":
@@ -2266,7 +2287,20 @@ def test_registered_draft_gate_commit_honors_native_hooks(enrolled, monkeypatch,
             assert {"prepared", "committed"} <= set(phases) <= {"preparing", "prepared", "committed", "aborted"}, phases
         if case in notes_cases:
             note = helper.git(task, "notes", "show", "HEAD", check=False)
-            assert note.returncode == 0 and note.stdout == "configured post-commit note\n", (note.stderr, output)
+            diagnostic = (hooks / "nested-git-errors").read_text() if case in copied_git_cases else ""
+            if nonmatching_git:
+                assert note.returncode == 1 and not note.stdout, (note, output)
+                assert "worker gate hook caller is not Git" in diagnostic, diagnostic
+            else:
+                assert note.returncode == 0 and note.stdout == "configured post-commit note\n", (
+                    note.stderr, diagnostic, output)
+        if case in copied_git_cases:
+            note_updates = [row.split() for row in prepared if row.split()[-1] == "refs/notes/commits"]
+            if nonmatching_git:
+                assert not note_updates, prepared
+            else:
+                note_tip = helper.git(task, "rev-parse", "refs/notes/commits").stdout.strip()
+                assert note_updates == [["0" * len(note_tip), note_tip, "refs/notes/commits"]], prepared
         if case == "configured-post-commit-python-notes":
             assert any(row.split()[-1] == "refs/notes/commits" for row in prepared), prepared
     else:
@@ -2285,6 +2319,83 @@ def test_registered_draft_gate_commit_honors_native_hooks(enrolled, monkeypatch,
             assert (task / extra).read_bytes() == b"unvalidated hook edit\n"
         else:
             assert not (task / extra).exists()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the worker hook interposer uses Linux procfs")
+@pytest.mark.parametrize("case", ["same", "copied", "nonmatching"])
+def test_worker_gate_hooks_match_running_git_bytes(tmp_path, case):
+    from runpy import run_path
+
+    core_path = fixtures.SCRIPT.parents[2] / "dot_local/share/dotfiles-ai/dbsctrctl_core.py"
+    helper = SimpleNamespace(**run_path(str(core_path)))
+    version = helper.git(tmp_path, "version").stdout.split()[2]
+    if tuple(map(int, version.split(".")[:2])) < (2, 56):
+        pytest.skip("configured Git hooks require Git 2.56")
+    git = shutil.which("git", path=helper.GIT_REPOSITORY_ENV.get("PATH", helper.os.defpath))
+    assert git is not None
+    git = str(Path(git).absolute())
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    helper.git(root, "init", "--template=", "--initial-branch=fixture")
+    helper.git(root, "config", "--local", "user.name", "Fixture")
+    helper.git(root, "config", "--local", "user.email", "fixture@example.org")
+    helper.git(root, "config", "--local", "commit.gpgsign", "false")
+    helper.git(root, "config", "--local", "core.hooksPath", str(hooks))
+    helper.git(root, "commit", "--allow-empty", "-m", "base")
+    old = helper.git(root, "rev-parse", "HEAD").stdout.strip()
+
+    note_args = ["add", "-m", "configured post-commit note", "HEAD"]
+    nested_git = git
+    if case != "same":
+        copy = tmp_path / "git"
+        shutil.copyfile(git, copy)
+        copy.chmod(0o700)
+        assert copy.read_bytes() == Path(git).read_bytes()
+        assert not copy.samefile(git)
+        nested_git = str(copy)
+        if case == "nonmatching":
+            with copy.open("ab") as executable:
+                executable.write(b"\nnonmatching Git fixture\n")
+            subprocess.run([nested_git, "notes", "--ref=refs/notes/native-control", *note_args],
+                           cwd=root, env=helper.GIT_REPOSITORY_ENV, check=True)
+
+    prepared_refs = hooks / "prepared-refs"
+    reference = hooks / "reference-transaction"
+    reference.write_text(
+        '#!/bin/sh\nset -eu\n[ "$1" = prepared ] || exit 0\n'
+        f"cat >> {shlex.quote(str(prepared_refs))}\n"
+    )
+    reference.chmod(0o755)
+    helper.git(root, "config", "--local", "hook.fixture-notes.command", shlex.join([nested_git, "notes", *note_args]))
+    helper.git(root, "config", "--local", "hook.fixture-notes.event", "post-commit")
+
+    guard = tmp_path / "guard"
+    guard.mkdir()
+    branch = "refs/heads/fixture"
+    env = helper.worker_gate_commit_hooks(root, guard, branch, helper.GIT_REPOSITORY_ENV)
+    requests = []
+    outcome = helper.worker_gate_process([git, "commit", "--allow-empty", "-m", "candidate"], root, env, requests.append)
+    assert outcome.returncode == 0, outcome.stderr
+    new = helper.git(root, "rev-parse", "HEAD").stdout.strip()
+    assert new != old
+    assert requests == [[old, new]]
+    prepared = [line.split() for line in prepared_refs.read_text().splitlines()]
+    assert [row for row in prepared if row[-1] == branch] == [[old, new, branch]]
+
+    notes_ref = "refs/notes/commits"
+    note = helper.git(root, "notes", "show", "HEAD", check=False)
+    notes_updates = [row for row in prepared if row[-1] == notes_ref]
+    if case == "nonmatching":
+        assert note.returncode == 1 and not note.stdout, note
+        assert not notes_updates, prepared
+        assert "worker gate hook caller is not Git" in outcome.stderr, outcome.stderr
+    else:
+        assert note.returncode == 0 and note.stdout == "configured post-commit note\n", outcome.stderr
+        notes_tip = helper.git(root, "rev-parse", notes_ref).stdout.strip()
+        assert notes_updates == [["0" * len(notes_tip), notes_tip, notes_ref]], prepared
 
 
 def test_worker_gate_commit_retries_refusal_after_receipt_expiry(enrolled, monkeypatch, capsys, tmp_path):

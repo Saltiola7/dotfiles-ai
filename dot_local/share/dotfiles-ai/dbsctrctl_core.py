@@ -25665,8 +25665,48 @@ def worker_gate_commit_hooks(root, directory, branch_ref, environment):
     driver = directory / "commit-hook.py"
     driver.write_text(
         f"original, branch = {str(hooks)!r}, {branch_ref!r}\n"
-        """import os, socket, subprocess, sys
+        """import contextlib, hashlib, os, socket, stat, subprocess, sys
 from pathlib import Path
+
+
+def executable_stamp(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_nlink,
+            info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def matches_issuing_git(caller, issuer):
+    try:
+        with contextlib.ExitStack() as opened:
+            executables = []
+            for pid in (caller, issuer):
+                # Keep the original proc directory even if its PID is recycled.
+                process = os.open(f"/proc/{pid}", os.O_RDONLY | os.O_DIRECTORY)
+                opened.callback(os.close, process)
+                fd = os.open("exe", os.O_RDONLY, dir_fd=process)
+                executable = opened.enter_context(os.fdopen(fd, "rb"))
+                info = os.fstat(fd)
+                if (not stat.S_ISREG(info.st_mode) or not info.st_nlink
+                        or os.readlink("exe", dir_fd=process).endswith(" (deleted)")):
+                    return False
+                executables.append((process, executable, info))
+
+            (_, caller_file, caller_info), (_, issuer_file, issuer_info) = executables
+            if not os.path.samestat(caller_info, issuer_info):
+                if caller_info.st_size != issuer_info.st_size:
+                    return False
+                caller_digest = hashlib.file_digest(caller_file, "sha256").digest()
+                if caller_digest != hashlib.file_digest(issuer_file, "sha256").digest():
+                    return False
+
+            # Check that procfs still points to each unchanged file we opened.
+            return all(
+                executable_stamp(os.stat("exe", dir_fd=process)) == executable_stamp(info)
+                and not os.readlink("exe", dir_fd=process).endswith(" (deleted)")
+                for process, _, info in executables
+            )
+    except OSError:
+        return False
+
 
 for key in ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"):
     os.environ.pop(key, None)
@@ -25681,7 +25721,7 @@ issuer = int(Path(__file__).with_name("issuer-pid").read_text(encoding="ascii"))
 caller = os.getppid()
 # Configured hooks can start another Git which inherits core.hooksPath.
 # Forward its native hooks, but reserve approval for the issuing Git.
-if caller != issuer and not os.path.samefile(f"/proc/{caller}/exe", f"/proc/{issuer}/exe"):
+if caller != issuer and not matches_issuing_git(caller, issuer):
     sys.exit("worker gate hook caller is not Git")
 if caller == issuer and name == "reference-transaction" and args == ["prepared"]:
     descriptor = int(descriptor)
