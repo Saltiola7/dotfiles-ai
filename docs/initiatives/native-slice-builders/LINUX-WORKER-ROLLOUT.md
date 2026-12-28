@@ -1,8 +1,8 @@
 # Paired Linux worker rollout
 
-**Blocked on prerequisite `linux-rollout-source` delivery, native worker
-admission (#454) through `managed-run`, and restored RHEL IAP SSH
-authentication for L5–L8.** The #509 pin is for scope review and isolated
+**L1 evidence collection only.** L2 requires verified delivery of
+`linux-rollout-source` and `managed-run` (#454); L3 also requires `swarm-view`.
+The #509 pin is for scope review and isolated
 Omarchy rehearsal only. Owner: dotfiles-ai Distribution with the OpenCode and
 DBSCTR Lifecycle owners. Profile:
 `../../specs/dotfiles_ai_distribution/PROFILE.md`. Risk: `critical`: the
@@ -12,20 +12,23 @@ wrong revision, an apply over local edits, an accidental enrollment or an
 unobserved service state can disrupt sessions or grant unintended authority.
 The rollout installs the already merged worker generation; it adds no new
 runtime feature, enrollment, credential or merge path. L1–L4 run on Omarchy;
-L5–L8 wait for restored RHEL IAP auth (currently exit 255).
+L5–L8 require fresh RHEL access and verified Omarchy results. IAP SSH
+worked again on 2026-12-26. The CLI and updater differed from the prior
+inventory. Recheck both against the reviewed pin before use. SSH reachability
+does not establish OpenCode permissions or authorize an apply.
 
 ## Decisions
 
 The first deployment and rollback approvals covered the canary only. The
 active cycle adopted the #507 amendment. This proposal preserves that
-record. It changes the Discovery baseline and identifies a missing source
-prerequisite. A future deployment needs a fresh pin, amendment, rehearsal,
+record. The new baseline has a pending source verification. A future
+deployment needs a fresh pin, amendment, rehearsal,
 independent review, paired previews and preimages, and separate approval.
 
 | # | Decision |
 | --- | --- |
-| D1 | Use protected `main` at `1ffc0a81` (#524) as the Round 2 review baseline and `1b384d7c` (#509) for scope review and isolated Omarchy rehearsal only. Deliver the ready `linux-rollout-source` slice on Omarchy first. After `linux-rollout-source` and [managed worker admission](#native-worker-admission) land, return to Discovery and pin one exact merged revision for both hosts. Recheck protected `main` before Build, each apply and merge. Stop on movement. |
-| D2 | Run one paired wave: L1–L4 preview, preimage and apply Omarchy first and verify it; L5–L8 preview, preimage and apply RHEL only after restored RHEL IAP SSH authentication and Omarchy verification. Stop before RHEL on Omarchy failure, auth gap or drift. Both hosts receive the same reviewed revision through their existing managed update owners. |
+| D1 | Retain `1ffc0a81` (#524) and `1b384d7c` (#509) as historical baselines. Resolve [source correspondence](#prerequisite-source-slice) and verify [managed worker admission](#native-worker-admission) before L2. Include `swarm-view` by L3 and repeat affected 9A–9B checks on any changed pin. Bind one exact merged revision for both hosts. Recheck protected `main` before Build, each apply and merge. Stop on movement. |
+| D2 | Capture both previews and preimages before either apply. Verify Omarchy first (L1–L4). Renew RHEL IAP SSH, scope and drift checks before the RHEL apply (L5–L8). Stop on failure, access gap or drift. Both hosts receive the same reviewed revision through their existing managed update owners. |
 | D3 | After separate deployment approval, install without restarting the system or the running OpenCode service. Verify installed bytes, rendered policy, helper and CLI identity, and active behavior that needs no service start. Record OpenCode agent, permission and command changes as installed but inactive until the next legitimate service start; verify them then. Deploy evidence is recorded at installation; Operate evidence for those surfaces is recorded only after the active observation. The slice is not delivered until both are recorded. |
 | D4 | Do not enable Auto or protected-delivery enrollment, credentials or merge authority. `.github/dbsctr-integration.json` stays disabled. Draft delivery is the default acceptance route; protected delivery requires separate approval and enrollment. |
 | D5 | Preserve local edits, sessions, worktrees, private preimages and evidence. Preview exact rendered deltas, refuse unrelated drift, retain the previous coherent generation, and roll back only through the managed update owners without replacing new edits. On a partial failure stop new launches and retain evidence. |
@@ -35,9 +38,14 @@ independent review, paired previews and preimages, and separate approval.
 
 ## Prerequisite source slice
 
-**Ready `linux-rollout-source` slice.** Decision [L1 fixes](README.md#linux-delivery-order)
-keeps D8 intact by putting the three missing source changes in one clean PR
-before this rollout runs L2–L8:
+**#533 merged at `476e47e1`; completion is pending.** The published
+`8b59efdd` was followed by smoke-test correction `0bbe4916`, then base
+merge `f6145306`. The retained observation reports
+`head_changed_beyond_base_refresh`. Preserve the original publication,
+correction and observation. Require supported [delivery correspondence](../../specs/dbsctr_v3_lifecycle/features/draft-merge-completion.md#refresh-and-follow-up-segments)
+before L2; hold if the recorded follow-up is missing. Do not register the
+same work again, reconstruct a receipt or count ancestry as completion.
+The [source owner](LINUX-ROLLOUT-SOURCE.md) supplied three controls under D8:
 
 1. explicit `--project` selection and readback in `swarm-home` and the
    project-bound saved-permission helper, preserving saved permissions and
@@ -51,9 +59,28 @@ before this rollout runs L2–L8:
 
 The slice's [contract and write set](LINUX-ROLLOUT-SOURCE.md) exclude
 `executable_dbsctrctl`, the coordinator merge/accounting path and their shared
-fixtures. It is ready on Omarchy and can run beside `target-turn`. Its delivery
+fixtures. Verified source delivery
 and fresh pin precede L2–L8; this rollout retains only documentation,
 activation evidence, runbook and test changes.
+
+### D8 source review
+
+The [coordinating primary](COMPLETION-DAG.md#coordinator-and-owner-map)
+owns this separate, read-only L1 assessment (INT-079, INT-081). Use the
+existing owners' evidence and return one bounded proposal or an explicit
+hold for each gap. Keep the original rollout and #533 records intact.
+
+| Finding | Review with the source owner | Stop condition |
+| --- | --- | --- |
+| Omarchy ARM reports `archarm` on `aarch64`. The relay compares the raw OS ID with `omarchy` and `rhel`. | OpenCode: establish how the local reader and search can verify the managed role consistently and reject unsupported or ambiguous hosts. Preserve project, consent and permission checks. | `relay_host_unavailable` remains a gap. No runtime alias or host change is approved. |
+| A scoped RHEL update can stop after target and state changes but before recording `after` and `state_after`. | Distribution: identify a supported restoration procedure for both preimages. Require isolated partial-failure and intervening-edit proof before relying on rollback. | Without proof, retain the prior generation and all evidence and block live use. Never infer a missing postimage or overwrite a later edit. |
+| #533 lacks a verified link for the correction after the frozen head. | Lifecycle: look for the original authorized follow-up and validate the full chain under the [delivery contract](../../specs/dbsctr_v3_lifecycle/features/draft-merge-completion.md#refresh-and-follow-up-segments). | If unavailable, keep delivery pending and L2 blocked. No reconstruction, replacement cycle or replay. |
+
+**Text Equivalent.** The primary can assess all three gaps alongside A4.
+Completing the assessment leaves any unresolved prerequisite in force.
+Runtime and updater fixes require separate source scope and approval.
+Keep Codex targets and projection scripts excluded, preserve human edits
+and verify that the exclusion is safe before rehearsal.
 
 ## Source change after the canary
 
@@ -94,9 +121,9 @@ The following changes landed in order on protected `main`:
 
 ## Native worker admission
 
-**INT-065 · Why is this generation blocked?** At D1,
+**INT-065 · Why is this generation blocked?** At #542,
 `ManagedInitiativeRuntime.require_worker_selection` in
-`dot_local/bin/executable_dbsctrctl` refuses more than one selected worker.
+`dot_local/share/dotfiles-ai/dbsctrctl_core.py` refuses more than one selected worker.
 `DraftWorkerRuntime` inherits that check. `tests/test_draft_batch_enroll.py`
 requires refusal before reservation and preserves readback. A native shell
 prompt, a successful exchange between existing sessions or a passing
@@ -104,7 +131,7 @@ controller fixture cannot meet D6.
 
 The [moving-base owner](../dbsctr-moving-base/README.md#ownership-and-delivery-order)
 owns #454 through `managed-run`. `ordinary-launch` is delivered and
-`target-turn` is ready; `review-proof` is deferred with `review_unavailable`
+`target-turn` merged in #542; `review-proof` is deferred with `review_unavailable`
 and is not a prerequisite. `managed-run` depends only on `target-turn`.
 Require evidence of sequential supervised execution and terminal-consented
 multi-worker `BEGIN`, `discovery-approval` and `draft-worker-batch`, refusal
@@ -115,9 +142,8 @@ competing grants to avoid the guard.
 
 Require `linux-rollout-source` delivery and a new pin before live
 installation. The distribution owner may continue L1 scope work on Omarchy and
-isolated preparation. Repeat 9A–9C on the new pin. RHEL L5–L8 wait until RHEL
-IAP SSH authentication is restored (exit 255); preserve its prior inventory
-and custody. Installed overlap and recovery still require their own
+isolated preparation. Repeat 9A–9C on the new pin. Recheck IAP SSH access
+before L5 and preserve prior inventory and custody. Installed overlap and recovery still require their own
 observations after activation. The [later moving-base qualification](../dbsctr-moving-base/QUALIFICATION.md)
 can use matching evidence; its installed result is not a source prerequisite.
 The rollout retains draft acceptance and does not enable protected delivery.
@@ -154,8 +180,8 @@ incomplete. Recheck the serving process, service-local API, installed files,
 effective permissions (including saved allows), model variants, commands and
 session bindings together on each host. An existing session's explicit
 model selection cannot establish the default. RHEL still needs its own proof.
-As of the Round 2 readback RHEL IAP SSH authentication is offline (exit 255);
-L5–L8 hold until it is restored and a fresh inventory is read.
+Retain the Round 2 IAP SSH failure (exit 255) alongside the later successful
+readback. Reconcile drift and independently verify the serving instance.
 
 ## Scoped retry implementation
 
@@ -174,7 +200,9 @@ runtime or updater change (D8).
 | `.agents/skills/handoff-relay` | directory `755` | Explicit directory target from #490; contains `SKILL.md` `644`. |
 | `.config/dotfiles-ai/integration_coordinator` | directory `755` | All 38 managed Python files at D1, including `review_proof.py`, mode `644`. Re-enumerate on a new pin. Preserve unmanaged descendants. |
 | `.config/dotfiles-ai/workflow-policy.json` | file `600` | Rendered policy generation, including Linux worker preferences from #470. |
-| `.local/bin/dbsctrctl` | executable `755` | Lifecycle and worker CLI from the merged slices. |
+| `.local/bin/dbsctrctl` | executable `755` | Lifecycle wrapper; verify together with its split core from #525. |
+| `.local/share/dotfiles-ai/dbsctrctl_core.py` | file `644` | Verify the matching core, enclosing directories and installed import path. Hold a mixed generation. |
+| `.local/bin/dotfiles-ai-update` | RHEL executable `755` | Verify the existing RHEL updater and its bootstrap provenance before preview. A needed updater replacement requires its own approved scope. Omarchy uses its managed chezmoi owner. |
 | `.local/bin/workflow-policy` | executable `755` | Policy reader from #470. |
 | `.local/bin/swarm-home` | executable `755` | One-home helper from #501 with the #505 missing-coordinator hold. |
 | `.config/opencode/opencode.json` | file `600` | Rendered OpenCode configuration from #496/#501/#503. |
@@ -242,8 +270,8 @@ The three 9A investigations can inform each other without host writes.
 | 9A scope (INT-060) | Canary findings | Distribution maps each worker dependency to a rendered destination, mode, source and managed owner on both roles. Account for parent directories, hooks and generated outputs. Prove a pinned preview and matching scoped apply are supported, including on RHEL. |
 | 9A runtime (INT-061) | Service transition | OpenCode owner verifies the serving instance, effective routes, permissions and session continuity through supported read-only interfaces. Hold on ambiguous ownership. |
 | 9A drift (INT-062) | Projection refusal | Codex owner compares managed fields privately. Exclude projection, Graphify, unrelated installers and update scripts only with proof of independence. If required, resolve through the respective owner before rehearsal. |
-| 9B rehearsal (INT-063) | All 9A scope and ownership decisions | Distribution proves the proposed target list and rollback in isolation for both roles. Unsupported scoping returns to the updater owner. |
-| 9C review (INT-064–065) | Verified `managed-run` source, fresh pin and renewed 9A–9B proof | Reconcile changed authority with the active cycle, obtain operator acceptance and independent exact-head review before live work. |
+| 9B rehearsal (INT-063) | L1 decisions, verified `managed-run` and `linux-rollout-source`, fresh pin and renewed 9A | Distribution proves the proposed target list and rollback in isolation for both roles. Unsupported scoping returns to the updater owner. |
+| 9C review (INT-064–065) | L2 plus verified `swarm-view` on the same merged generation | Repeat 9A–9B if the pin changed. Reconcile changed authority with the active cycle, obtain operator acceptance and independent exact-head review before live work. |
 | 10–11 canary and second host | 9C and fresh paired previews, preimages and deployment approval | Verify Omarchy first. Any drift or failure stops the wave before RHEL. |
 | 12–14 qualification and delivery | Both installations | Observe effective activation on both hosts, then production acceptance, independent review and verified merge under separate authorities. |
 
@@ -317,7 +345,12 @@ On `main` at `89842205`, after #504:
 - **Managed update owner.** Each host previews the exact rendered delta, applies
   through its existing owner, and can roll back to the previous coherent
   generation. Verify source and destination drift separately before writing;
-  do not assume an updater enforces both. The rollout never forces an apply.
+  do not assume an updater enforces both. Bind the reviewed preview to the
+  full revision, explicit targets, rendered bytes, modes and preimages.
+  RHEL preview can fetch the remote tip. Its apply-time snapshot alone
+  cannot prove agreement with the earlier preview. Recompare before apply,
+  including updater identity, and stop on any mismatch. The rollout never
+  forces an apply.
 - **Activation receipt.** A private receipt records the host role, revision,
   preimage digests, installed bytes and modes, active and inactive surfaces,
   verification commands and results, and operator feedback. It stays outside
@@ -339,7 +372,7 @@ On `main` at `89842205`, after #504:
 
 | Given | When | Then |
 | --- | --- | --- |
-| Both hosts and the pinned revision | The wave starts | Preview and preimage Omarchy through the managed owner, including the preview-safe state path. Apply L1–L4 on Omarchy and verify it. Hold L5–L8 until RHEL IAP SSH authentication is restored, then apply the same revision through RHEL's managed owner. A failed Omarchy verification stops before RHEL. |
+| Both hosts and the pinned revision | The wave starts | Capture both previews and preimages through the managed owners with isolated preview state. Apply and verify Omarchy first. Recheck RHEL IAP access, drift and pin before RHEL. A failed Omarchy verification stops the wave. |
 | A host has local source changes, unrelated drift or a conflicting managed target | Preview or apply runs | Refuse and change nothing; name the drift and its owner. Never force an apply or replace a local edit. |
 | The previous coherent generation and private preimages | Apply begins | Retain them until the new generation is verified; record their digests in the activation receipt. |
 | Installed bytes, modes, rendered policy, helper and CLI identity | Apply finishes | Verify each against the pinned revision. A mismatch is a failed Deploy, not a partial success. |
@@ -362,11 +395,11 @@ On `main` at `89842205`, after #504:
 | Part | Change |
 | --- | --- |
 | `docs/initiatives/native-slice-builders/LINUX-WORKER-ROLLOUT.md` | This contract: decisions, activation boundary, acceptance, rollback and evidence. |
-| `docs/initiatives/native-slice-builders/LINUX-ROLLOUT-SOURCE.md` | Ready prerequisite source slice: explicit project selection, scoped RHEL updater, preview-safe state database and disjoint write set. |
+| `docs/initiatives/native-slice-builders/LINUX-ROLLOUT-SOURCE.md` | Merged prerequisite source awaiting delivery correspondence: explicit project selection, scoped RHEL updater, preview-safe state database and disjoint write set. |
 | `docs/RHEL_INSTALL.md` | Scoped retry runbook under update and rollback: pinned clean worktree, exact targets, explicit project selection, isolated preview state, complete preimage, apply with explicit umask, verification, legacy retirement and rollback. |
 | `docs/specs/dotfiles_ai_distribution/PROFILE.md` | Current-cycle overrides: critical risk, Omarchy-first L1–L4, RHEL-gated L5–L8 after IAP restoration, Deploy and Operate required, no restart, preservation and activation evidence. |
 | `docs/specs/dotfiles_ai_distribution/PRODUCT.md` | The paired rollout outcome: one reviewed revision on both hosts, Omarchy first and RHEL gated on restored IAP auth, installed and active behavior verified separately, local work preserved, managed rollback. |
-| `docs/initiatives/native-slice-builders/README.md` | Delivery table and text equivalent: prerequisite `linux-rollout-source` ready, rollout blocked, activation boundary stated. |
+| `docs/initiatives/native-slice-builders/README.md` | Delivery table and text equivalent: prerequisite `linux-rollout-source` verification pending, rollout blocked, activation boundary stated. |
 | `docs/initiatives/native-slice-builders/WORKER-EXECUTION.md` | Ownership table and acceptance reference for the prerequisite source slice and paired rollout. |
 | `docs/initiatives/native-slice-builders/MANIFEST.json` | Rollout decisions, slice state and contract artifacts. |
 | Host activation surfaces, not edited here | Managed update owners, chezmoi templates, OpenCode agents, permissions, commands and model routes, `swarm-home`, `workflow-policy`, the integration coordinator, relay modules and `dbsctrctl` (the three known fixes are in the separate `linux-rollout-source` slice). |
@@ -385,10 +418,10 @@ On `main` at `89842205`, after #504:
   same reviewed default-branch revision directly through their managed update
   owners.
 - **Pass when:**
-  1. `linux-rollout-source` is delivered on Omarchy and the source prerequisite
-     is pinned with `managed-run`. Both hosts receive the same newly pinned
+  1. `linux-rollout-source` is verified and the source prerequisite
+     is pinned with `managed-run` and `swarm-view`. Both hosts receive the same newly pinned
      revision; `main` was rechecked before Build, each apply and merge. L1–L4
-     pass on Omarchy; L5–L8 wait for restored RHEL IAP SSH auth.
+     pass on Omarchy; L5–L8 require fresh RHEL IAP SSH access.
   2. Installed bytes, modes, rendered policy, helper and CLI identity match the
      pinned generation on each verified host; preimages and the previous
      coherent generation are retained.
@@ -453,18 +486,16 @@ On `main` at `89842205`, after #504:
 
 One production primary owns the rollout and its host state. A second writer
 would race the same preimages, managed targets and activation receipts. An
-independent assessor reviews read-only. One Lifecycle writer owns
-`target-turn` (`executable_dbsctrctl` and coordinator merge/accounting);
-`linux-rollout-source` uses a separate Distribution/OpenCode writer and is
-disjoint from `executable_dbsctrctl`, so both ready slices can begin in
-parallel checkouts. Serialize shared documentation and fixtures.
+independent assessor reviews read-only. Lifecycle retains #542 and A4.
+Distribution retains #533 and the existing rollout. Serialize shared
+documentation and fixtures.
 
 | Task | Can start | Why |
 | --- | --- | --- |
-| `linux-rollout-source` | Ready now, parallel with `target-turn` | Distribution/OpenCode write set covers helper project selection, RHEL updater and Omarchy preview guard; no `executable_dbsctrctl` or coordinator merge/accounting path. |
-| `target-turn` | Ready now, parallel with `linux-rollout-source` | Lifecycle owns `executable_dbsctrctl`, `github.py`, coordinator/runtime/operator and CLI tests; absorbs ordinary merge, base-race, exclusion, repair and #524 accounting controls. |
-| `linux-worker-rollout` | Existing cycle retained; L1 Omarchy discovery only; L2–L8 blocked | Fresh pin after `linux-rollout-source` and `managed-run`; L1–L4 Omarchy only; L5–L8 after RHEL IAP auth restoration; preserve 9A evidence and separate approval. |
-| `managed-run` | After ready `target-turn` | Qualifies sequential supervised and terminal-consented multi-worker batch modes; A2 deferred; disjoint claims, recovery and exit 3. |
+| `linux-rollout-source` | #533 merged, proof pending | Resolve the retained observation with the source owner. No new dispatch. |
+| `target-turn` | #542 merged at `36059ab4` | Lifecycle verifies delivery before A4. |
+| `linux-worker-rollout` | Existing cycle retained; L1 Omarchy discovery only; L2–L8 blocked | L2 requires L1, A4 and verified #533 delivery. L3 adds A5. Renew 9A–9C, paired previews, preimages and approval on the final pin. Verify Omarchy before RHEL. |
+| `managed-run` | After verified `target-turn` | Qualifies sequential supervised and terminal-consented multi-worker batch modes; A2 deferred; disjoint claims, recovery and exit 3. |
 | Independent assessment | With Build | Reviews overlap, identity, terminal outcomes and recovery evidence without dispatch or edits. |
 | A missing runtime or updater change | Before deployment | Returns to its source owner (`linux-rollout-source` or later slice); the rollout does not add it (D8). |
 | Dagger `dagger-ci-parity` and `dagger-ci-status-consumption` | Independently | Owns producer execution; shares no rollout write set. Preserve V1 legacy record; #524 satisfies V1 for V5. |
@@ -477,12 +508,11 @@ The original import marked `protected-ci` delivered and the rollout ready.
 The active cycle retains the #504 retry (`4ef7b1ed`) and reconciled Build
 commit `2f50159d`. The adopted #507 Discovery revision `e2d105d6` has no
 matching authority checkpoint. Keep that history and all original evidence.
-Round 2 adds the ready `linux-rollout-source` prerequisite slice under D8,
-records `ordinary-launch` delivered (#511 at `9c0c08c4`) and A2 deferred
-(`review_unavailable`), with target-turn ready and #524 (`1ffc0a81`)
-satisfying V1 for V5. RHEL IAP auth is offline (exit 255), so this blocked
-proposal grants no replacement receipt, registration, L5–L8 work or
-deployment. The release group remains in planning.
+Round 2 added the `linux-rollout-source` prerequisite under D8, recorded
+`ordinary-launch` delivered (#511 at `9c0c08c4`), deferred A2
+(`review_unavailable`) and accepted #524 (`1ffc0a81`) for V1. The source
+and access updates above grant no replacement receipt, registration, L5–L8
+work or deployment. The release group remains in planning.
 
 ## Visual Evidence
 
@@ -499,17 +529,17 @@ deployment. The release group remains in planning.
 ```mermaid
 flowchart TD
     accTitle: One paired Linux rollout without a service restart
-    accDescr: Deliver the linux-rollout-source prerequisite on Omarchy, reconcile managed-run source delivery with target-turn and defer review-proof, then pin the merged revision. Preview and preimage Omarchy with an isolated state path, apply L1-L4 and verify. Hold L5-L8 until RHEL IAP auth is restored, then preview and apply RHEL and verify. Record installed bytes and active behavior separately; config-dependent surfaces wait for the next legitimate service start. Draft delivery and operator work provide acceptance evidence while Auto and protected delivery stay disabled.
-    S[Deliver linux-rollout-source on Omarchy] --> M[Reconcile target-turn and managed-run source; A2 deferred]
-    M --> P[Re-pin and repeat scope, runtime and drift checks]
+    accDescr: Resolve source correspondence and verify managed-run before L2. Include swarm-view before L3. Preview both targets and capture preimages before either apply. Verify Omarchy first, then recheck RHEL access and drift. Verify installed and active behavior separately without restarting services. Exercise draft delivery with Auto and protected delivery disabled.
+    S[L1 inventory and verified source correspondence] --> M[Verify managed-run before L2]
+    M --> P[Include swarm-view by L3 and renew checks on final pin]
     P --> B[Rehearse rollback and review amendment]
-    B --> V[Preview and preimage Omarchy with isolated state DB]
+    B --> V[Preview both hosts and capture preimages with isolated state DB]
     V --> O[Approved Omarchy apply L1-L4 through managed owner]
     O --> Q{Omarchy verification}
     Q -->|fail| X[Stop before RHEL; retain evidence and prior generation]
-    Q -->|pass| G{RHEL IAP auth restored?}
+    Q -->|pass| G{RHEL access current and preview unchanged?}
     G -->|no| H[Hold L5-L8; preserve historical evidence]
-    G -->|yes| R[Preview and apply RHEL L5-L8 through managed owner]
+    G -->|yes| R[Apply RHEL L5-L8 through managed owner]
     R --> T{RHEL installation verified?}
     T -->|no| F[Stop and recover through owners]
     T -->|yes| U[Verify both active generations after legitimate starts]
@@ -518,11 +548,11 @@ flowchart TD
     Y --> Z[Deploy and Operate evidence recorded; enrollment stays off]
 ```
 
-**Text Equivalent.** Deliver `linux-rollout-source` on Omarchy and pin one
-merged revision with `target-turn`/`managed-run` source; A2 is deferred. Recheck
-the pin before Build, each apply and merge. Preview and preimage Omarchy with
-an isolated preview state path, apply and verify L1–L4. Hold L5–L8 until RHEL
-IAP SSH auth is restored, then preview, apply and verify the same revision on
+**Text Equivalent.** Verify #533 and `managed-run` before L2. Include
+`swarm-view` by L3; A2 is deferred. Recheck the pin before Build, each
+apply and merge. Preview and preimage both hosts with isolated state.
+Apply and verify Omarchy first. Recheck RHEL IAP SSH and drift before
+L5–L8, then apply and verify the same revision on
 RHEL. Verify installed bytes, rendered policy, helper and CLI identity on each
 host. Record OpenCode agent, permission and command changes as installed
 but inactive until the next legitimate service start, and verify them then;

@@ -1,15 +1,18 @@
 """One reviewed launch-only grant, one durable dispatch cursor per worker."""
 from __future__ import annotations
 
-from collections.abc import Callable
-from contextlib import contextmanager
+from collections.abc import Callable, Generator
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import asdict
 import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import sqlite3
 import stat
+import tempfile
+from threading import local
 
 from . import core, initiative_authority as authority, initiative_controller as controller, lifecycle as l
 from .gitproof import GitObjects
@@ -187,7 +190,7 @@ def recipe_document(recipe):
                        for item in recipe.slices}}
 
 
-def prepare(runtime, selection, approved_at, expires_at):
+def _prepare(runtime, selection, approved_at, expires_at, *, wave_limit):
     chosen = tuple(sorted(claims(selection)))
     recipe = runtime.recipe()
     if recipe.forgejo is not None:
@@ -217,12 +220,32 @@ def prepare(runtime, selection, approved_at, expires_at):
         if len(heads) != 1:
             raise ValueError("draft batch workers must share one approved base")
         graph["root_oid"] = heads.pop()
-        runtime.adopt(graph)
+        if wave_limit is None:
+            runtime.adopt(graph)
+        else:
+            runtime.adopt(graph, wave=True)
     runtime.require_routes(graph["workers"])
+    wave = None
+    if wave_limit is not None:
+        wave = {**runtime.wave_qualification(), "schema_version": 1, "origin": "draft-worker-batch",
+                "reviewed_limit": wave_limit, "discovery_approval": None,
+                "launches": {key: l.digest(worker["plan"]) for key, worker in graph["workers"].items()}}
     proposal = authority.grant_proposal(scope, binding=binding(runtime, recipe, graph),
                                         operator_id=runtime.operator_identity(), approved_at=approved_at,
-                                        expires_at=expires_at, allowed_operations=("launch",), repair_limit=0)
+                                        expires_at=expires_at, allowed_operations=("launch",), repair_limit=0, wave=wave)
     return {"graph": graph, "scope": scope, "proposal": proposal, "approval_digest": l.digest(proposal)}
+
+
+def _require_wave_locations(runtime, review):
+    checkouts = tuple(worker["checkout"] for worker in review["graph"]["workers"].values())
+    runtime.require_wave_locations(checkouts, review["proposal"]["wave"]["project"])
+
+
+def prepare(runtime, selection, approved_at, expires_at, *, wave_limit=None):
+    review = _prepare(runtime, selection, approved_at, expires_at, wave_limit=wave_limit)
+    if wave_limit is not None:
+        _require_wave_locations(runtime, review)
+    return review
 
 
 def _directory(custody, identity, create=False):
@@ -243,15 +266,79 @@ def journal(custody, grant, key, create=False):
     return open_execution(_Journal(custody, grant, key, create), create=create)
 
 
+def _commit_batch(custody, grant, review, native, approval):
+    """Expose the claim inventory only when every private receipt and anchor exists."""
+    path = custody.directory / ("draft-batch-" + l.hex_value(grant))
+    expected = review["approval_digest"]
+    confirmation = l.canonical({"method": approval, "approval_digest": expected})
+    if os.path.lexists(path):
+        if (read_retained_graph(custody, grant) != review["graph"]
+                or custody._read(path / "confirmation.json") != confirmation):
+            raise ValueError("draft batch receipt changed")
+        for key in review["graph"]["workers"]:
+            journal(custody, grant, key)
+        return grant
+    with tempfile.TemporaryDirectory(dir=custody.directory, prefix=".draft-batch-") as staging:
+        directory = Path(staging)
+        custody._write(directory / "graph.json", l.canonical(review["graph"]))
+        custody._write(directory / "native.json", l.canonical(native))
+        custody._write(directory / "confirmation.json", confirmation)
+        for key in review["graph"]["workers"]:
+            child = l.Custody(custody.common)
+            child.directory = directory / l.digest({"slice": key})
+            custody._directory(child.directory, True)
+            open_execution(child, create=True)
+        identity = authority.store_grant(custody, review["scope"], review["proposal"],
+                                         expected_approval_digest=expected)
+        if identity != grant:
+            raise core.Conflict("initiative_grant_identity_changed")
+        directory.rename(path)
+        parent = os.open(custody.directory, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            os.fsync(parent)
+        finally:
+            os.close(parent)
+    return grant
+
+
+_claim_owner = local()
+
+
 @contextmanager
-def claim_lock(custody, *, ordinary=False):
-    """Auto and draft writers cannot refresh across a pending ordinary effect."""
-    with authority.initiative_effect_lock(custody, l.digest("draft-batch-acceptance")):
+def claim_lock(custody: l.Custody, *, ordinary: bool = False, timeout: float = 2.0,
+               before_create: Callable[[], None] | None = None) -> Generator[None]:
+    """Serialize shared ownership; checks for ordinary work apply to new effects."""
+    with ExitStack() as claim, ExitStack() as creation:
+        created, timeout = creation.enter_context(
+            authority.prepare_claim_custody(custody, timeout, before_create=before_create))
+        # Once custody already exists, wait only on the historical lock.
+        if not created:
+            creation.close()
+        claim.enter_context(authority.initiative_effect_lock(
+            custody, l.digest("draft-batch-acceptance"), timeout=timeout))
+        creation.close()
         if not ordinary and os.path.lexists(custody.directory / "ordinary-launch"):
             from .ordinary_launch import pending
-            if any(event["status"] != "registered" for _, _, event in pending(custody)):
+            # A registered ordinary member still owns its work. Only its
+            # qualified owner can attest settlement; registration alone cannot.
+            if any(pending(custody)):
                 raise core.Conflict("ordinary_launch_pending")
+        owned = getattr(_claim_owner, "directories", ())
+        _claim_owner.directories = (*owned, custody.directory)
+        try:
+            yield
+        finally:
+            _claim_owner.directories = owned
+
+
+@contextmanager
+def result_guard(custody: l.Custody) -> Generator[None]:
+    """Record evidence even when new work is blocked, reusing a claim on this thread."""
+    if custody.directory in getattr(_claim_owner, "directories", ()):
         yield
+    else:
+        with claim_lock(custody, ordinary=True):
+            yield
 
 
 def retained_workers(custody, skip=None):
@@ -259,78 +346,177 @@ def retained_workers(custody, skip=None):
         old = prior.name.removeprefix("draft-batch-")
         if old == skip:
             continue
-        graph = json.loads(custody._read(prior / "graph.json"), object_pairs_hook=l.no_duplicates)
-        proposal, scope = authority.read_grant(custody, old)
-        native = l.hex_value(json.loads(custody._read(prior / "native.json")))
-        if (proposal["binding"]["qualification_digest"] != l.digest({"draft_worker_batch": graph, "native": native})
-                or set(graph["workers"]) != set(scope["selected"]) or proposal["allowed_operations"] != ["launch"]):
-            raise ValueError("retained draft claims changed")
+        graph = read_retained_graph(custody, old)
         for key, worker in graph["workers"].items():
             yield old, key, worker
 
 
+def _revoked_unused(custody, grant, key, worker, store):
+    if custody.optional_link("initiative_revocation", grant) is None:
+        return False
+    graph, proposal = _retained_graph_and_grant(custody, grant)
+    if "wave" not in proposal or graph["workers"].get(key) != worker:
+        return False
+    confirmation = _directory(custody, grant) / "confirmation.json"
+    if custody._read(confirmation) != l.canonical({"method": "interactive", "approval_digest": l.digest(proposal)}):
+        return False
+
+    # Admission already holds shared ownership. Take the grant lock in the
+    # same order as reservation, so revocation has finished publishing its link.
+    with authority.initiative_effect_lock(custody, grant):
+        revocation = custody.linked("initiative_revocation", grant)
+        if (revocation["grant_digest"] != grant
+                or l.initiative_time(revocation["revoked_at"]) < l.initiative_time(proposal["approved_at"])):
+            return False
+        for suffix in ("-journal", "-wal", "-shm"):
+            try:
+                store.path.with_name(store.path.name + suffix).lstat()
+            except FileNotFoundError:
+                continue
+            return False
+        # This anchored per-member database is staged with the accepted wave.
+        # The dispatch owner only appends history. Require its initial schema
+        # and no evidence anywhere, including superseded rows and orphan events.
+        with store._connect() as db:
+            db.execute("BEGIN")
+            schema = dict(db.execute("SELECT name, type FROM sqlite_schema"))
+            if (schema != {"activation": "table", "sqlite_autoindex_activation_1": "index",
+                           "retained_slice": "index", "event": "table"}
+                    or db.execute("PRAGMA schema_version").fetchone()[0] != 3
+                    or db.execute("PRAGMA integrity_check(1)").fetchone()[0] != "ok"):
+                return False
+            return db.execute("SELECT 1 FROM activation UNION ALL SELECT 1 FROM event LIMIT 1").fetchone() is None
+
+
+def settled_claim(custody, grant, key, worker, terminal):
+    store = journal(custody, grant, key)
+    try:
+        state = store.execution(grant, key)
+        if state is None:
+            return _revoked_unused(custody, grant, key, worker, store)
+        retained = store.result(state.activation)
+    except sqlite3.Error:
+        raise core.Unavailable("initiative_execution_journal_unavailable") from None
+    if terminal is None or state.state not in {"stopped", "dispatched"}:
+        return False
+    store.require_uncontested()
+    if state.state == "stopped":
+        return retained is not None and retained[0] == "stopped"
+    return terminal(state.activation, worker) is True
+
+
+def _auto_busy(custody):
+    retained = any(os.path.lexists(custody.directory / name)
+                   for name in ("initiative-execution.json", "initiative-execution.sqlite"))
+    if not retained:
+        return False
+    store = open_execution(custody)
+    try:
+        store.require_uncontested(check_structure=True)
+    except core.Conflict:
+        return True
+    return store.worker_busy()
+
+
+def _require_foreign_claims(runtime, grant, cycles):
+    """Called under the admission lock for acceptance and every issuing step."""
+    custody = runtime.custody
+    if _auto_busy(custody):
+        raise ValueError("draft batch conflicts with retained Auto claims")
+    terminal = getattr(runtime, "terminal_delivery", None)
+    for old, key, worker in retained_workers(custody, skip=grant):
+        if worker["plan"]["cycle_id"] in cycles:
+            raise ValueError("draft batch cycle identity already retained")
+        # Separate grants never constitute one permission-bearing wave,
+        # even when each requests just one disjoint checkout.
+        if not settled_claim(custody, old, key, worker, terminal):
+            raise ValueError("draft batch conflicts with retained worker claims")
+
+
+def require_idle(custody, terminal, *, cycle_id):
+    """Called under the admission lock before registering a separate writer."""
+    if _auto_busy(custody):
+        raise core.Conflict("registration conflicts with retained worker claims")
+    for grant, key, worker in retained_workers(custody):
+        if worker["plan"]["cycle_id"] == cycle_id or not settled_claim(custody, grant, key, worker, terminal):
+            raise core.Conflict("registration conflicts with retained worker claims")
+
+
 def accept(runtime, selection, approved_at, expires_at, expected, now, *, approval="interactive",
-           verify_selection=None):
+           verify_selection=None, wave_limit=None):
     custody = runtime.custody
     if approval not in {"interactive", "agent-confirmed"}:
         raise ValueError("unknown draft approval method")
-    with claim_lock(custody):
+    if wave_limit is not None:
+        if approval != "interactive":
+            raise ValueError("initiative_wave_interactive_review_required")
+        preview = prepare(runtime, selection, approved_at, expires_at, wave_limit=wave_limit)
+        if preview["approval_digest"] != l.hex_value(expected):
+            raise ValueError("draft batch approval changed")
+        if verify_selection:
+            verify_selection(preview)
+        authority.confirm_wave(preview, ["ACCEPT " + expected])
+    # A first acceptance must prove the ordinary slot is free before creating
+    # integration custody. The full review still runs under the claim lock.
+    with claim_lock(custody, before_create=getattr(runtime, "require_no_ordinary_initiative", None)):
         if verify_selection:
             verify_selection()
-        review = prepare(runtime, selection, approved_at, expires_at)
+        if wave_limit is None:
+            review = prepare(runtime, selection, approved_at, expires_at)
+        else:
+            # Verify locations once, after the remaining live acceptance checks below.
+            review = _prepare(runtime, selection, approved_at, expires_at, wave_limit=wave_limit)
         if (l.hex_value(expected) != review["approval_digest"]
                 or not l.initiative_time(approved_at) <= l.initiative_time(now()) < l.initiative_time(expires_at)):
             raise ValueError("draft batch approval changed or expired")
         # Do not strand a sequential fallback behind an unlaunchable graph.
-        runtime.require_worker_selection(review["scope"]["selected"])
+        if wave_limit is None:
+            runtime.require_worker_selection(review["scope"]["selected"])
         grant = l.digest({"schema_version": 1, "kind": "initiative_grant", "value": review["proposal"]})
-        if any((custody.directory / name).exists() for name in ("initiative-execution.json", "initiative-execution.sqlite")):
-            if open_execution(custody).worker_busy():
-                raise ValueError("draft batch conflicts with retained Auto claims")
         cycles = {item["plan"]["cycle_id"] for item in review["graph"]["workers"].values()}
-        for old, key, other in retained_workers(custody, skip=grant):
-            if other["plan"]["cycle_id"] in cycles:
-                raise ValueError("draft batch cycle identity already retained")
-            # Separate grants never constitute one permission-bearing wave,
-            # even when each requests just one disjoint checkout.
-            state = journal(custody, old, key).execution(old, key)
-            if (state is None or state.state != "dispatched"
-                    or runtime.terminal_delivery(state.activation, other) is not True):
-                raise ValueError("draft batch conflicts with retained worker claims")
-        native = runtime.binding(runtime.recipe())["qualification_digest"]
+        _require_foreign_claims(runtime, grant, cycles)
         if verify_selection:
             verify_selection(review)
+        native = runtime.binding(runtime.recipe())["qualification_digest"]
         if (review["proposal"]["binding"]["qualification_digest"] != l.digest({"draft_worker_batch": review["graph"],
                 "native": native}) or l.initiative_time(now()) >= l.initiative_time(expires_at)):
             raise ValueError("draft approval changed before acceptance")
-        path = _directory(custody, grant, True)
-        custody._write(path / "graph.json", l.canonical(review["graph"]))
-        custody._write(path / "native.json", l.canonical(native))
-        custody._write(path / "confirmation.json", l.canonical({"method": approval, "approval_digest": expected}))
-        # The append-only graph is the claim inventory. Never replace an old
-        # cycle identity or infer that expiration/revocation ended a worker.
-        for key in review["graph"]["workers"]:
-            journal(custody, grant, key, True)
-        return authority.store_grant(custody, review["scope"], review["proposal"], expected_approval_digest=expected)
+        if wave_limit is not None:
+            qualified = runtime.wave_qualification()
+            _require_wave_locations(runtime, review)
+            authority.require_wave(review["proposal"], runtime.wave_local_qualification, now, initial=True,
+                                   observed=qualified)
+        return _commit_batch(custody, grant, review, native, approval)
 
 
-def read_retained_graph(custody, grant):
+def _retained_graph_and_grant(custody, grant):
     """Authenticate the immutable graph independently of today's launch capability."""
     proposal, scope = authority.read_grant(custody, grant)
     directory = _directory(custody, grant)
     graph = json.loads(custody._read(directory / "graph.json"), object_pairs_hook=l.no_duplicates)
     native = l.hex_value(json.loads(custody._read(directory / "native.json")))
     draft_only = graph.get("enrollment") == "draft_only"
+    wave = proposal.get("wave")
+    if wave and (wave["origin"] != "draft-worker-batch" or wave["launches"] != {
+            key: l.digest(worker["plan"]) for key, worker in graph["workers"].items()}):
+        raise ValueError("draft batch wave changed")
     if (graph["schema_version"] != (3 if draft_only else 2) or proposal["allowed_operations"] != ["launch"]
             or proposal["binding"]["qualification_digest"] != l.digest({"draft_worker_batch": graph, "native": native})
             or graph["intent"] != "draft_pr" or set(scope["selected"]) != set(graph["workers"])):
         raise ValueError("draft batch binding changed")
-    return graph
+    return graph, proposal
+
+
+def read_retained_graph(custody, grant):
+    return _retained_graph_and_grant(custody, grant)[0]
 
 
 def retained_graph(runtime, grant):
-    graph = read_retained_graph(runtime.custody, grant)
-    runtime.adopt(graph)
+    graph, proposal = _retained_graph_and_grant(runtime.custody, grant)
+    if graph.get("enrollment") == "draft_only" and "wave" in proposal:
+        runtime.adopt(graph, wave=True)
+    else:
+        runtime.adopt(graph)
     return graph
 
 
@@ -354,13 +540,14 @@ def authorize(runtime, grant, graph, key, now):
 class DraftController(controller.InitiativeController):
     verified_dependency: Callable[[controller.Approval, str], bool]
 
-    def _dependency_delivered(self, approval, selected, dependency):
-        # A dispatched draft never unlocks its consumers. Re-read a
-        # separately protected delivery receipt even for an in-batch producer.
+    def _dependency_delivered(self, approval: controller.Approval, selected: set[str], dependency: str,
+                              verified: set[str] | None = None) -> bool:
+        # Re-read the protected delivery receipt even for an in-batch
+        # producer; neither draft dispatch nor Auto's tick cache is proof.
         return self.verified_dependency(approval, dependency)
 
 
-def _step(runtime, grant, graph, key, now, store, execution):
+def _step(runtime, grant, graph, key, now, store, execution, *, wave, stores, observe_only=False):
     """Observe issued work before asking for authority to do anything new."""
     recipe = runtime.recipe()
     item = graph["workers"][key]
@@ -369,13 +556,24 @@ def _step(runtime, grant, graph, key, now, store, execution):
         current_scope=lambda k: runtime.committed_scope(recipe, (k,)),
         plan=lambda k: runtime.launch(grant, graph, k),
         prior_delivery=lambda ap, k, scope: runtime.prior_delivery(recipe, ap, k, scope), clock=now)
-    approval = port.approval(grant)
-    stop = approval.mutation_stop
-    if execution is None or execution.state in {"reserved", "session_ready", "held", "registered"}:
-        if stop:
-            return {"state": "blocked", "reason": stop}
-        authorize(runtime, grant, graph, key, now)
+    approval = None
+    stop = None
+    issue = execution is None or execution.state in controller.ISSUE_STATES
+    if issue:
+        if observe_only:
+            return {"state": "blocked", "reason": "observe_only"}
+        approval = port.approval(grant)
+        if approval.mutation_stop:
+            return {"state": "blocked", "reason": approval.mutation_stop}
+        proposal = authorize(runtime, grant, graph, key, now)
         runtime.require_routes({key: item})
+        if wave:
+            authority.require_wave(proposal, runtime.wave_qualification, now)
+    elif not observe_only:
+        # Readback needs only the retained grant's stop status. Live binding
+        # (including the GitHub actor) is checked when the next effect is due.
+        retained, _ = authority.read_grant(runtime.custody, grant)
+        stop = authority._grant_stop(runtime.custody, grant, retained, now())
 
     def verified_dependency(approval, dep):
         _, scope = authority.read_grant(runtime.custody, grant)
@@ -384,68 +582,157 @@ def _step(runtime, grant, graph, key, now, store, execution):
         except FileNotFoundError:
             return False
 
-    if execution is None:
-        if not all(verified_dependency(approval, dep) for dep in item["depends_on"]):
-            return {"state": "waiting", "depends_on": item["depends_on"]}
-        with authority.initiative_effect_lock(runtime.custody, grant):
-            launch = port.preflight(approval, key)
-            if launch is None:
-                raise ValueError("draft batch launch scope changed")
-            activation = controller.Activation.from_launch(approval, key, launch, managed=True)
-            if not store._reserve(activation):
-                return {"state": "uncertain", "reason": "execution_changed"}
-            execution = store.execution(grant, key)
-    activation = execution.activation
-    reconcile = getattr(runtime, "reconcile_publication", None)
-    if execution.state == "dispatched" and reconcile is not None:
-        reconcile(activation)
-    ctl = DraftController(store, port, runtime.worker_writer(item), runtime.provider, registration=runtime,
-                          launch_guard=lambda grant_id: authority.initiative_effect_lock(runtime.custody, grant_id))
-    ctl.verified_dependency = verified_dependency
-    if execution.state == "dispatched":
-        assert ctl.managed_writer is not None
-        released = ctl.managed_writer.observe_release(activation)
-        if (released is None or not controller._release_matches(activation, released) or not released.delivered
-                or not controller._registration_matches(activation, runtime.observed(activation))):
-            raise ValueError("draft batch reattachment unverified")
-        row = {"state": "dispatched", "session_id": activation.session_id}
-    else:
-        report = ctl._advance_active(execution)
-        row = {**asdict(report), "session_id": activation.session_id}
+    if execution is None and not all(verified_dependency(approval, dep) for dep in item["depends_on"]):
+        return {"state": "waiting", "depends_on": item["depends_on"]}
+    # Keep shared ownership across preflight, reservation and issue. The
+    # controller and runtime take the per-grant lock for their own effects.
+    with claim_lock(runtime.custody) if issue else nullcontext():
+        if issue:
+            cycles = {worker["plan"]["cycle_id"] for worker in graph["workers"].values()}
+            _require_foreign_claims(runtime, grant, cycles)
+        if execution is None:
+            assert approval is not None
+            with authority.initiative_effect_lock(runtime.custody, grant):
+                if wave:
+                    limit = authority.require_wave(proposal, runtime.wave_qualification, now)
+                    occupied = sum(1 for sibling in stores.values() for row in sibling.active(grant)
+                                   if sibling.result(row.activation) is None)
+                    if occupied >= limit:
+                        return {"state": "waiting", "reason": "worker_capacity"}
+                if store.execution(grant, key) is not None:
+                    return {"state": "uncertain", "reason": "execution_changed"}
+                launch = port.preflight(approval, key)
+                if launch is None:
+                    raise ValueError("draft batch launch scope changed")
+                activation = controller.Activation.from_launch(approval, key, launch, managed=True)
+                # Launch reads remote refs; recheck authority before recording a claim.
+                proposal = authorize(runtime, grant, graph, key, now)
+                runtime.require_routes({key: item})
+                if wave:
+                    qualified = runtime.wave_qualification()
+                    runtime.require_wave_checkout(launch.checkout, wave["project"])
+                    current, _ = authority.read_grant(runtime.custody, grant)
+                    if current != proposal:
+                        raise core.Conflict("initiative_grant_identity_changed")
+                stop = authority._grant_stop(runtime.custody, grant, proposal, now())
+                if stop:
+                    return {"state": "blocked", "reason": stop}
+                if _auto_busy(runtime.custody):
+                    raise ValueError("draft batch conflicts with retained Auto claims")
+                if wave:
+                    authority.require_wave(proposal, runtime.wave_local_qualification, now, observed=qualified)
+                if not store._reserve(activation):
+                    return {"state": "uncertain", "reason": "execution_changed"}
+                execution = store.execution(grant, key)
+        activation = execution.activation
+        if execution.state == "dispatched":
+            terminal = _observe_publication(runtime, store, activation, item, wave=wave)
+            if terminal is not None:
+                return {"state": terminal, "session_id": activation.session_id}
+        ctl = DraftController(store, port, runtime.worker_writer(item), runtime.provider, registration=runtime,
+                              launch_guard=lambda grant_id: authority.initiative_effect_lock(runtime.custody, grant_id))
+        ctl.verified_dependency = verified_dependency
+        if execution.state == "dispatched":
+            assert ctl.managed_writer is not None
+            released = ctl.managed_writer.observe_release(activation)
+            if (released is None or not controller._release_matches(activation, released) or not released.delivered
+                    or not controller._registration_matches(activation, runtime.observed(activation))):
+                raise ValueError("draft batch reattachment unverified")
+            row = {"state": "dispatched", "session_id": activation.session_id}
+        else:
+            report = ctl._advance_active(execution)
+            row = {**asdict(report), "session_id": activation.session_id}
     if stop:
         row["reason"] = stop
     return row
 
 
-def build(runtime, grant, now, *, handoffs=None):
+def _observe_publication(runtime, store, activation, worker, *, wave):
+    previous = store.result(activation) if wave else None
+    if wave:
+        published = runtime.terminal_evidence(activation, worker)
+        terminal_stop = getattr(runtime, "terminal_stop", None)
+        stopped = terminal_stop(activation, worker) if terminal_stop is not None else None
+        if published is not None or stopped is not None:
+            # The exact empty-stop proof requires absent publication custody and
+            # an absent checkout. Reconciliation of a live checkout is inapplicable.
+            # Commit both observations under the same lock used by other writers.
+            with claim_lock(runtime.custody, ordinary=True):
+                if published is not None:
+                    store.record_result(activation, "published", published)
+                if stopped is not None:
+                    store.record_result(activation, "stopped", stopped)
+            return "published" if published is not None else "stopped"
+    reconcile = getattr(runtime, "reconcile_publication", None)
+    if reconcile is not None:
+        reconcile(activation)
+    if previous is not None:
+        raise core.Conflict("worker_publication_unverified")
+    return None
+
+
+def build(runtime, grant, now, *, handoffs=None, observe_only=False):
     """Round-robin dispatch. Native workers run concurrently after release.
 
     Begin owns process-wide cwd; never register checkouts on Python threads.
     Re-entering after any claimed effect only observes the same native ID.
+    An observation-only tick reads issued effects without admitting work or collecting handoffs.
     """
+    proposal, _ = authority.read_grant(runtime.custody, grant)
+    wave = proposal.get("wave")
+    if wave:
+        with authority.initiative_effect_lock(runtime.custody, l.digest(["wave-tick", grant])):
+            return _build(runtime, grant, now, handoffs, wave, observe_only=observe_only)
+    return _build(runtime, grant, now, handoffs, None, observe_only=observe_only)
+
+
+def _build(runtime, grant, now, handoffs, wave, *, observe_only=False):
     graph = retained_graph(runtime, grant)
     workers = graph["workers"]
     reports = {}
     stores = {key: journal(runtime.custody, grant, key) for key in workers}
+    if observe_only:
+        handoffs = None
     visited = set()
     for key, store in stores.items():
         collect_handoffs(handoffs, store, grant, (key,), visited)
-    if all(store.execution(grant, key) is None for key, store in stores.items()):
+    if not observe_only and all(store.execution(grant, key) is None for key, store in stores.items()):
         read_graph(runtime, grant)
     settled = set()
     observing = False
     for _ in range(8):
         changed = False
-        for key, store in stores.items():
+        def needs_issue(key):
+            row = stores[key].execution(grant, key)
+            return row is None or row.state in controller.ISSUE_STATES
+
+        for key in sorted(stores, key=needs_issue):
             if key in settled:
                 continue
+            store = stores[key]
             execution = store.execution(grant, key)
-            if observing and (execution is None or execution.state in {"reserved", "session_ready", "held", "registered"}):
+            if (observe_only or observing) and (execution is None or execution.state in controller.ISSUE_STATES):
+                reports.setdefault(key, {"state": "blocked", "reason": "observe_only" if observe_only else "wave_uncertain"})
                 continue
             try:
-                row = _step(runtime, grant, graph, key, now, store, execution)
-            except (OSError, ValueError, RuntimeError):
-                row = {"state": "blocked", "reason": "draft_worker_unverified"}
+                row = _step(runtime, grant, graph, key, now, store, execution,
+                            wave=wave, stores=stores, observe_only=observe_only)
+                # A release can already be consumed, and its worker may have
+                # started Final Push. Read through those claims before yielding
+                # to a sibling that could issue another effect.
+                while ((wave or observe_only) and row["state"] in {"release_accepted", "dispatched"}
+                       and (execution is None or row["state"] != execution.state)):
+                    retained = store.execution(grant, key)
+                    if retained is None or retained.state != row["state"]:
+                        raise core.Conflict("execution_changed")
+                    execution = retained
+                    row = _step(runtime, grant, graph, key, now, store, execution,
+                                wave=wave, stores=stores, observe_only=observe_only)
+            except (OSError, ValueError, RuntimeError) as error:
+                reason = "worker_result_conflict" if str(error) == "worker_result_conflict" else "draft_worker_unverified"
+                row = {"state": "blocked", "reason": reason}
+                if execution is not None or (wave and store.execution(grant, key) is not None):
+                    observing = True
             reports[key] = row
             if row["state"] == "uncertain" and row.get("reason") not in {
                     "initiative_grant_inactive", "initiative_grant_revoked", "initiative_qualification_changed",
@@ -453,7 +740,7 @@ def build(runtime, grant, now, *, handoffs=None):
                 # Hold new effects after an ambiguous reply, but do not strand
                 # already-issued siblings behind the first missing observation.
                 observing = True
-            if (row.get("reason") or row["state"] in {"waiting", "blocked", "reprepare", "discovery_reopened"}
+            if (row.get("reason") or row["state"] in {"waiting", "blocked", "published", "stopped", "reprepare", "discovery_reopened"}
                     or execution is not None and row["state"] == execution.state):
                 settled.add(key)
             else:

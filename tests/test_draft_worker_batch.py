@@ -1,12 +1,16 @@
 """Recover a three-worker handoff using actual private grants and SQLite journals."""
 from collections.abc import Callable
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 import json
 import os
 import random
+import sqlite3
 import subprocess
+import sys
+from threading import Event, current_thread
 from types import SimpleNamespace
 
 import pytest
@@ -14,6 +18,7 @@ import pytest
 from test_integration_initiative_authority import APPROVED_AT, NOW, EXPIRES, SELECTED, binding, manifest, oid, selected_snapshot, l
 from test_initiative_managed_registration import HeldWriter, Registration, ic, Provider
 from test_initiative_local_launch import launch
+from test_initiative_service import managed as enrolled
 from integration_coordinator import draft_worker_batch as batch, initiative_opencode as native
 
 
@@ -304,7 +309,450 @@ def test_singleton_grants_wait_for_terminal_delivery_even_if_disjoint(tmp_path, 
     with pytest.raises(ValueError, match="retained worker claims"):
         accept(second)
     fixture.terminal_delivery = lambda act, worker: act == writer.created[0] and worker["plan"]["cycle_id"] == "first"
-    assert accept(second) != fixture.grant
+    later = accept(second)
+    assert later != fixture.grant
+    fixture.grant = later
+    assert batch.build(fixture, later, lambda: NOW)[next(iter(second))]["state"] == "release_accepted"
+
+
+class SupervisedFallback(Fixture):
+    def preview_slice(self, recipe, key):
+        return super().preview_slice(recipe, "fallback-" + key)
+
+    def launch(self, grant, graph, key):
+        return replace(super().launch(grant, graph, key), cycle_id=graph["workers"][key]["plan"]["cycle_id"])
+
+    def worker_writer(self, item):
+        return super().worker_writer({"plan": {"cycle_id": item["plan"]["cycle_id"].removeprefix("fallback-")}})
+
+    def accept_fallback(self):
+        spec = {"first": {**selection()["first"], "write_set": ["src/fallback"], "shared_resources": ["fallback"]}}
+        review = batch.prepare(self, spec, APPROVED_AT, EXPIRES)
+        return batch.accept(self, spec, APPROVED_AT, EXPIRES, review["approval_digest"], lambda: NOW)
+
+
+def test_revoked_wave_before_first_build_allows_disjoint_supervised_fallback(tmp_path, monkeypatch):
+    from test_worker_continuation import approved_wave
+
+    wave = approved_wave(tmp_path, monkeypatch)
+    custody, grant = wave.custody, wave.grant
+    original = batch.authority.read_grant(custody, grant)
+    later = SupervisedFallback(tmp_path)
+    with pytest.raises(ValueError, match="retained worker claims"):
+        later.accept_fallback()
+
+    batch.authority.revoke_grant(custody, grant, reason_digest="f" * 64, revoked_at=NOW)
+    with batch.claim_lock(custody, ordinary=True):
+        batch.require_idle(custody, None, cycle_id="ordinary-fallback")
+        with pytest.raises(batch.core.Conflict, match="retained worker claims"):
+            batch.require_idle(custody, None, cycle_id="first")
+    later.grant = later.accept_fallback()
+    assert batch.build(later, later.grant, lambda: NOW)["first"]["state"] == "release_accepted"
+    assert batch.authority.read_grant(custody, grant) == original
+    assert {row["reason"] for row in batch.build(wave, grant, lambda: NOW).values()} == {"initiative_grant_revoked"}
+    assert not wave.workers
+    assert all(batch.journal(custody, grant, key).execution(grant, key) is None for key in selection())
+
+
+@pytest.mark.parametrize("attempted_create", [False, True], ids=["crash-after-claim", "lost-create-reply"])
+def test_revoked_wave_holds_uncertain_member_but_clears_unused_siblings(tmp_path, monkeypatch, attempted_create):
+    from test_worker_continuation import approved_wave
+
+    wave = approved_wave(tmp_path, monkeypatch)
+    custody, grant = wave.custody, wave.grant
+    graph = batch.read_graph(wave, grant)
+    writer = wave.worker_writer(graph["workers"]["first"])
+
+    def uncertain_create(activation):
+        if attempted_create:
+            create(activation)
+        raise batch.core.Ambiguous("fixture_lost_create_reply")
+
+    create = writer.create_session
+    with monkeypatch.context() as patch:
+        patch.setattr(writer, "create_session", uncertain_create)
+        assert batch.build(wave, grant, lambda: NOW)["first"]["state"] == "uncertain"
+    claimed = writer.store.execution(grant, "first")
+    assert claimed.state == "session_claimed"
+    assert set(wave.workers) == {"first"}
+
+    batch.authority.revoke_grant(custody, grant, reason_digest="f" * 64, revoked_at=NOW)
+    with batch.claim_lock(custody, ordinary=True):
+        assert not batch.settled_claim(custody, grant, "first", graph["workers"]["first"], lambda *_: True)
+        for key in ("independent", "second"):
+            assert batch.settled_claim(custody, grant, key, graph["workers"][key], None)
+        with pytest.raises(batch.core.Conflict, match="retained worker claims"):
+            batch.require_idle(custody, None, cycle_id="ordinary-fallback")
+    with pytest.raises(ValueError, match="retained worker claims"):
+        SupervisedFallback(tmp_path).accept_fallback()
+    assert writer.store.execution(grant, "first") == claimed
+    assert len(writer.created) == int(attempted_create)
+
+
+@pytest.mark.parametrize("evidence", ["expired", "permission_lost", "legacy", "wrong_revocation",
+                                      "missing_confirmation", "missing_anchor", "missing_event",
+                                      "orphan_event", "reserved", "superseded"])
+def test_disjoint_fallback_requires_unambiguous_unused_wave_evidence(tmp_path, monkeypatch, evidence):
+    from test_worker_continuation import Wave, approved_wave
+
+    if evidence == "legacy":
+        wave = Fixture(tmp_path)
+        digest = batch.prepare(wave, selection(), APPROVED_AT, EXPIRES)["approval_digest"]
+        wave.grant = batch.accept(wave, selection(), APPROVED_AT, EXPIRES, digest, lambda: NOW)
+    else:
+        wave = approved_wave(tmp_path, monkeypatch)
+    custody, grant = wave.custody, wave.grant
+    key = "first"
+    store = batch.journal(custody, grant, key)
+    if evidence == "wrong_revocation":
+        # Valid revocation object bound to a different grant under this link.
+        digest = custody.write("initiative_revocation", {"grant_digest": "e" * 64, "reason_digest": "f" * 64,
+                                                        "revoked_at": NOW})
+        custody.link("initiative_revocation", grant, digest)
+
+    if evidence == "missing_confirmation":
+        (store.path.parent.parent / "confirmation.json").unlink()
+    elif evidence == "missing_anchor":
+        store.path.with_suffix(".json").unlink()
+    elif evidence == "missing_event":
+        with store._connect(write=True) as db:
+            db.execute("DROP TABLE event")
+    elif evidence in {"orphan_event", "reserved", "superseded"}:
+        # Seed the claim at the controller boundary, as if a prior tick had
+        # crashed there. Corrupt only the cursor for the orphan-event case.
+        proposal, scope = batch.authority.read_grant(custody, grant)
+        approval = batch.authority.CustodyAuthority._review(grant, proposal, scope, None)
+        graph = batch.read_retained_graph(custody, grant)
+        activation = ic.Activation.from_launch(approval, key, wave.launch(grant, graph, key), managed=True)
+        assert store._reserve(activation)
+        if evidence == "orphan_event":
+            db = sqlite3.connect(store.path)
+            try:
+                db.execute("PRAGMA foreign_keys = OFF")
+                db.execute("DELETE FROM activation")
+                db.commit()
+            finally:
+                db.close()
+        elif evidence == "superseded":
+            assert store._append(store.execution(grant, key), "superseded", reason="fixture_reprepare")
+    elif evidence == "expired":
+        assert {row["state"] for row in batch.build(wave, grant, lambda: EXPIRES).values()} == {"blocked"}
+    elif evidence == "permission_lost":
+        assert isinstance(wave, Wave)
+        wave.capacity += 1
+        assert {row["state"] for row in batch.build(wave, grant, lambda: NOW).values()} == {"blocked"}
+
+    if evidence not in {"expired", "permission_lost", "wrong_revocation"}:
+        batch.authority.revoke_grant(custody, grant, reason_digest="f" * 64, revoked_at=NOW)
+    with pytest.raises((ValueError, OSError, batch.core.Unavailable)):
+        SupervisedFallback(tmp_path).accept_fallback()
+
+
+def test_dispatched_wave_with_missing_event_table_blocks_disjoint_fallback(tmp_path, monkeypatch):
+    from test_worker_continuation import approved_wave
+
+    wave = approved_wave(tmp_path, monkeypatch, capacity=3)
+    custody, grant = wave.custody, wave.grant
+    batch.build(wave, grant, lambda: NOW)
+    for writer in wave.workers.values():
+        writer.release_receipt = replace(writer.release_receipt, delivered=True)
+    wave.receipts = dict.fromkeys(selection(), "a" * 64)
+    assert {row["state"] for row in batch.build(wave, grant, lambda: NOW).values()} == {"published"}
+    batch.authority.revoke_grant(custody, grant, reason_digest="f" * 64, revoked_at=NOW)
+    later = SupervisedFallback(tmp_path)
+    later.terminal_delivery = lambda activation, worker: wave.terminal_evidence(activation, worker) == "a" * 64
+    with batch.claim_lock(custody, ordinary=True):
+        batch.require_idle(custody, later.terminal_delivery, cycle_id="fallback-first")
+
+    store = batch.journal(custody, grant, "first")
+    with store._connect(write=True) as db:
+        db.execute("DROP TABLE event")
+    execution = store.execution(grant, "first")
+    assert execution.state == "dispatched"
+    assert store.result(execution.activation) == ("published", "a" * 64)
+    with pytest.raises(batch.core.Unavailable, match="initiative_execution_journal_unavailable"):
+        later.accept_fallback()
+
+
+@pytest.mark.parametrize("later_state", ["unreserved", "reserved", "session_claimed"])
+def test_foreign_wave_result_conflict_holds_later_serial_grant(tmp_path, monkeypatch, later_state):
+    from test_worker_continuation import approved_wave
+
+    wave = approved_wave(tmp_path, monkeypatch, capacity=3)
+    batch.build(wave, wave.grant, lambda: NOW)
+    for writer in wave.workers.values():
+        writer.release_receipt = replace(writer.release_receipt, delivered=True)
+    wave.receipts = dict.fromkeys(selection(), "a" * 64)
+    assert {row["state"] for row in batch.build(wave, wave.grant, lambda: NOW).values()} == {"published"}
+
+    class Later(Fixture):
+        def preview_slice(self, recipe, key):
+            return super().preview_slice(recipe, "later-" + key)
+
+        def worker_writer(self, item):
+            return writer
+
+    later = Later(tmp_path)
+    later.terminal_delivery = lambda activation, worker: wave.receipts[activation.slice_id] == "a" * 64
+    key = "first"
+    spec = {key: {**selection()[key], "write_set": ["src/later"], "shared_resources": ["later"]}}
+    review = batch.prepare(later, spec, APPROVED_AT, EXPIRES)
+    later.grant = batch.accept(later, spec, APPROVED_AT, EXPIRES, review["approval_digest"], lambda: NOW)
+    store = batch.journal(later.custody, later.grant, key)
+    writer = HeldWriter(store)
+    later.registrars[key] = Registration(writer)
+    if later_state != "unreserved":
+        proposal, scope = batch.authority.read_grant(later.custody, later.grant)
+        approval = batch.authority.CustodyAuthority._review(later.grant, proposal, scope, None)
+        activation = ic.Activation.from_launch(approval, key, later.launch(later.grant, review["graph"], key), managed=True)
+        assert store._reserve(activation)
+        if later_state == "session_claimed":
+            assert store._append(store.execution(later.grant, key), "session_claimed")
+            writer.create_session(activation)
+    before = store.execution(later.grant, key)
+    wave.receipts[key] = "b" * 64
+    assert batch.build(wave, wave.grant, lambda: NOW)[key]["reason"] == "worker_result_conflict"
+    # The later runtime cannot dismiss a durable conflict by trusting a new
+    # read of the publication.
+    later.terminal_delivery = lambda activation, worker: True
+    launches = []
+    launch = later.launch
+
+    def preflight(*args):
+        launches.append(args)
+        return launch(*args)
+
+    monkeypatch.setattr(later, "launch", preflight)
+    report = batch.build(later, later.grant, lambda: NOW)[key]
+    if later_state == "session_claimed":
+        assert store.execution(later.grant, key).state == "session_ready"
+        assert writer.created == [activation]
+        assert not writer.prompted
+    else:
+        assert store.execution(later.grant, key) == before
+        assert not writer.created
+    assert report == {"state": "blocked", "reason": "worker_result_conflict"}
+    assert not launches
+
+
+@pytest.mark.parametrize("reader", ["resume", "reopened"])
+def test_auto_result_commit_serializes_with_serial_draft_issue(enrolled, monkeypatch, reader):
+    from test_worker_continuation import Terminal, Wave, WaveRegistrations, WaveWriters, seed
+
+    custody, path, recipe, _, _, build = enrolled
+    keys = ("first", "independent")
+    original_plan = recipe["slices"]["independent"]
+    recipe.update(schema_version=6, workers={key: selection()[key] for key in keys},
+                  slices={key: dict(original_plan, branch="dbsctr/auto-" + key, cycle_id="auto-" + key) for key in keys})
+    path.write_text(json.dumps(recipe))
+    writers = {key: HeldWriter(None) for key in keys}
+    registrations = {key: Registration(writer) for key, writer in writers.items()}
+    auto = build(lambda store: WaveWriters(writers), registration=WaveRegistrations(registrations))
+    auto.preflight = lambda r, g, k: ic.Launch(l.digest(k), oid("base"), str(path.parent / k), "auto-" + k, "build")
+    Wave(custody.common).configure_auto(auto)
+    review = auto.preview(keys, operator_id="fixture", expires_at=EXPIRES, wave_limit=2, discovery_approval="e" * 64)
+    monkeypatch.setattr(sys, "stdin", Terminal(review.confirmation))
+    grant = auto.confirm(review)
+    store = batch.open_execution(custody)
+    approval = batch.authority.CustodyAuthority._review(grant, review.proposal, review.snapshot, None)
+    for key in keys:
+        writer = writers[key]
+        writer.store = store
+        activation = ic.Activation.from_launch(approval, key, auto.preflight(review.recipe, grant, key), managed=True)
+        seed(store, activation, writer, registrations[key], auto.provider, "admitted", disjoint=frozenset(keys))
+    assert auto.resume(grant, observe_only=True).state == "delivered"
+    key = "independent"
+    original = store.execution(grant, key)
+    assert original is not None and original.delivery is not None
+    activation = original.activation
+    conflicting = replace(original.delivery, merge_oid=oid("contradictory-merge"))
+    auto.provider.deliveries[activation.activation_id] = conflicting
+
+    draft = Fixture(custody.common)
+    spec = {"first": selection()["first"]}
+    digest = batch.prepare(draft, spec, APPROVED_AT, EXPIRES)["approval_digest"]
+    draft.grant = batch.accept(draft, spec, APPROVED_AT, EXPIRES, digest, lambda: NOW)
+    draft_writer = draft.worker_writer({"plan": {"cycle_id": "first"}})
+    create = draft_writer.create_session
+    issuing, continue_issue, commit_attempted_or_finished = Event(), Event(), Event()
+    draft_thread = None
+
+    def pause_at_issue(current):
+        nonlocal draft_thread
+        draft_thread = current_thread()
+        issuing.set()
+        assert continue_issue.wait(5)
+        return create(current)
+
+    @contextmanager
+    def signal_claim_attempt(root, identity, **kwargs):
+        if (issuing.is_set() and current_thread() != draft_thread
+                and identity == l.digest("draft-batch-acceptance")):
+            commit_attempted_or_finished.set()
+        with effect_lock(root, identity, **kwargs):
+            yield
+
+    def reverify():
+        try:
+            if reader == "resume":
+                assert auto.resume(grant).reason == "worker_result_conflict"
+            else:
+                reopened = batch.open_execution(l.Custody(custody.common))
+                with pytest.raises(ic.core.Conflict, match="worker_result_conflict"):
+                    ic.verify_delivery(reopened, auto.provider, original)
+        finally:
+            commit_attempted_or_finished.set()
+
+    def results():
+        with store._connect() as db:
+            return store._results(db, activation)
+
+    effect_lock = batch.authority.initiative_effect_lock
+    monkeypatch.setattr(batch.authority, "initiative_effect_lock", signal_claim_attempt)
+    monkeypatch.setattr(draft_writer, "create_session", pause_at_issue)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        issue = pool.submit(batch.build, draft, draft.grant, lambda: NOW)
+        try:
+            assert issuing.wait(5)
+            observe = pool.submit(reverify)
+            assert commit_attempted_or_finished.wait(5)
+            during_issue = results()
+        finally:
+            continue_issue.set()
+        observe.result()
+        issue.result()
+    assert during_issue == [("delivered", original.delivery.receipt_digest)]
+    assert len(draft_writer.created) == 1
+    assert len(results()) == 2
+    with store._connect() as db:
+        row = db.execute("SELECT proof FROM worker_delivery_conflict WHERE activation_id=?",
+                         (activation.activation_id,)).fetchone()
+        assert ic._load_proof(ic.Delivery, row["proof"]) == conflicting
+
+
+def test_wave_retains_empty_stop_that_contradicts_publication(tmp_path, monkeypatch):
+    from test_worker_continuation import approved_wave
+
+    runtime = approved_wave(tmp_path, monkeypatch, capacity=3)
+    grant = runtime.grant
+    batch.build(runtime, grant, lambda: NOW)
+    for writer in runtime.workers.values():
+        writer.release_receipt = replace(writer.release_receipt, delivered=True)
+    runtime.receipts = dict.fromkeys(selection(), "a" * 64)
+    assert {row["state"] for row in batch.build(runtime, grant, lambda: NOW).values()} == {"published"}
+    writer = runtime.workers["first"]
+    activation = writer.created[0]
+    assert not Path(activation.launch.checkout).exists()
+    monkeypatch.setattr(runtime, "terminal_stop",
+                        lambda current, worker: "b" * 64 if current == activation else None, raising=False)
+
+    def unexpected(*args):
+        pytest.fail("an exact terminal observation used live checkout or transport")
+
+    monkeypatch.setattr(runtime, "worker_writer", unexpected)
+    monkeypatch.setattr(runtime, "reconcile_publication", unexpected, raising=False)
+    row = batch.build(runtime, grant, lambda: NOW, observe_only=True)["first"]
+    assert row == {"state": "blocked", "reason": "worker_result_conflict"}
+    with writer.store._connect() as db:
+        assert set(map(tuple, db.execute("SELECT outcome, receipt FROM worker_result"))) == {
+            ("published", "a" * 64), ("stopped", "b" * 64)}
+
+
+@pytest.mark.parametrize("admission", ["draft", "standalone"])
+@pytest.mark.parametrize("structure", ["healthy", "missing-event", "failed-integrity"])
+def test_a4_journal_custody_admission_requires_verified_idle(tmp_path, monkeypatch, admission, structure):
+    runtime = Fixture(tmp_path)
+    custody = runtime.custody
+    custody._directory(custody.directory, True)
+    path = custody.directory / "initiative-execution.sqlite"
+    path.touch(mode=0o600)
+    info = path.stat()
+    custody._write(path.with_suffix(".json"), l.canonical({
+        "schema_version": 1, "device": info.st_dev, "inode": info.st_ino,
+    }))
+
+    # Model an empty claim inventory independently of the structure checks.
+    class Cursor(list):
+        def fetchone(self):
+            return next(iter(self), None)
+
+        def fetchall(self):
+            return list(self)
+
+    def execute(sql, _parameters=()):
+        query = " ".join(sql.lower().split())
+        if query.startswith("select name from sqlite_schema"):
+            rows = [("activation",)] if structure == "missing-event" else [("activation",), ("event",)]
+        elif query.startswith(("pragma quick_check", "pragma integrity_check")):
+            rows = [("fixture integrity failure" if structure == "failed-integrity" else "ok",)]
+        else:
+            rows = []
+        return Cursor(rows)
+
+    def connect(store, *, write=False):
+        assert store.path == path and not write
+        return nullcontext(SimpleNamespace(execute=execute))
+
+    monkeypatch.setattr(batch.controller.ExecutionStore, "_connect", connect)
+    monkeypatch.setattr(batch, "claim_lock", lambda *args, **kwargs: nullcontext())
+    committed = []
+
+    def commit(_custody, grant, *_args):
+        committed.append(grant)
+        return grant
+
+    monkeypatch.setattr(batch, "_commit_batch", commit)
+    if admission == "draft":
+        spec = {"first": selection()["first"]}
+        digest = batch.prepare(runtime, spec, APPROVED_AT, EXPIRES)["approval_digest"]
+
+        def admit():
+            return batch.accept(runtime, spec, APPROVED_AT, EXPIRES, digest, lambda: NOW)
+
+        refusal = ValueError
+    else:
+        def admit():
+            with batch.claim_lock(custody, ordinary=True):
+                batch.require_idle(custody, None, cycle_id="standalone")
+
+        refusal = batch.core.Conflict
+
+    if structure == "healthy":
+        result = admit()
+        assert committed == ([result] if admission == "draft" else [])
+    else:
+        with pytest.raises((batch.core.Unavailable, refusal)):
+            admit()
+        assert not committed
+
+
+@pytest.mark.parametrize("auto_during_preflight", [False, True])
+def test_draft_rechecks_auto_journal_before_reservation(tmp_path, monkeypatch, auto_during_preflight):
+    runtime = Fixture(tmp_path)
+    key = "first"
+    spec = {key: selection()[key]}
+    review = batch.prepare(runtime, spec, APPROVED_AT, EXPIRES)
+    grant = runtime.grant = batch.accept(runtime, spec, APPROVED_AT, EXPIRES, review["approval_digest"], lambda: NOW)
+    approval = batch.authority.CustodyAuthority._review(grant, review["proposal"], review["scope"], None)
+    launch = runtime.launch
+    activation = ic.Activation.from_launch(approval, key, launch(grant, review["graph"], key), managed=True)
+    auto = batch.open_execution(runtime.custody, create=True)
+    # Inject the now-busy Auto journal at the boundary, bypassing Auto's own
+    # reservation guard so this test exercises the draft-side check directly.
+    if not auto_during_preflight:
+        assert auto._reserve(activation)
+    launches = []
+
+    def preflight(*args):
+        launches.append(args)
+        assert auto._reserve(activation)
+        return launch(*args)
+
+    monkeypatch.setattr(runtime, "launch", preflight)
+    assert batch.build(runtime, grant, lambda: NOW)[key]["state"] == "blocked"
+    assert len(launches) == int(auto_during_preflight)
+    assert batch.journal(runtime.custody, grant, key).execution(grant, key) is None
+    assert not runtime.workers
 
 
 def test_cli_chat_confirmation_binds_exact_preview_without_reading_stdin(launch, tmp_path, monkeypatch, capsys):
@@ -347,6 +795,237 @@ def test_lost_registration_response_stops_batch_and_only_observes_claim_on_resum
     assert result["second"]["state"] == "waiting"
     assert result["first"]["state"] == result["independent"]["state"] == "release_accepted"
     assert len(fixture.registrars["first"].calls) == 1
+
+
+def test_draft_consumer_requires_independent_protected_delivery_proof(tmp_path, monkeypatch):
+    runtime = Fixture(tmp_path)
+    spec = {key: selection()[key] for key in ("first", "second")}
+    runtime.raw["slices"][2]["depends_on"] = ["first"]
+    review = batch.prepare(runtime, spec, APPROVED_AT, EXPIRES)
+    grant = runtime.grant = batch.accept(runtime, spec, APPROVED_AT, EXPIRES, review["approval_digest"], lambda: NOW)
+    verified = False
+    checks = []
+
+    def prior_delivery(_recipe, approval, dependency, scope):
+        assert approval.grant_id == grant
+        assert dependency == "first" and scope == review["scope"]["slices"]["first"]
+        checks.append(verified)
+        return verified
+
+    monkeypatch.setattr(runtime, "prior_delivery", prior_delivery)
+    assert batch.build(runtime, grant, lambda: NOW)["second"]["state"] == "waiting"
+    producer = runtime.workers["first"]
+    producer.release_receipt = replace(producer.release_receipt, delivered=True)
+    report = batch.build(runtime, grant, lambda: NOW)
+    assert report["first"]["state"] == "dispatched"
+    assert report["second"]["state"] == "waiting"
+    assert "second" not in runtime.workers
+    assert checks and not any(checks)
+
+    verified = True
+    checks.clear()
+    assert batch.build(runtime, grant, lambda: NOW)["second"]["state"] == "release_accepted"
+    consumer = runtime.workers["second"]
+    assert len(consumer.prompted) == len(consumer.release_calls) == 1
+    assert len(checks) > 1 and all(checks)
+
+
+@pytest.mark.parametrize(("initial", "ambiguous"), [
+    ("registered", "publication"), ("release_claimed", "publication"), ("release_accepted", "publication"),
+    ("release_accepted", "sibling"),
+])
+def test_wave_reads_newly_dispatched_publication_before_issuing_sibling_effects(tmp_path, monkeypatch, initial, ambiguous):
+    from test_worker_continuation import approved_wave
+
+    runtime = approved_wave(tmp_path, monkeypatch, capacity=3)
+    grant = runtime.grant
+    graph = batch.read_graph(runtime, grant)
+    wave = batch.authority.read_grant(runtime.custody, grant)[0]["wave"]
+    stores = {key: batch.journal(runtime.custody, grant, key) for key in selection()}
+
+    def step(key):
+        store = stores[key]
+        return batch._step(runtime, grant, graph, key, lambda: NOW, store, store.execution(grant, key),
+                           wave=wave, stores=stores)["state"]
+
+    assert [step("first") for _ in range(3)] == ["session_ready", "held", "registered"]
+    assert step("independent") == "session_ready"
+    independent = runtime.workers["independent"]
+    dispatch = independent.dispatch
+
+    def lost_dispatch(activation):
+        dispatch(activation)
+        raise batch.core.Ambiguous("fixture_lost_dispatch_reply")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(independent, "dispatch", lost_dispatch)
+        assert step("independent") == "uncertain"
+    independent.hide_dispatches = ambiguous == "sibling"
+
+    first = runtime.workers["first"]
+    if initial == "registered":
+        release = first.release
+
+        def consumed(activation):
+            first.release_receipt = replace(release(activation), delivered=True)
+            return first.release_receipt
+
+        monkeypatch.setattr(first, "release", consumed)
+    else:
+        first.lose_release = initial == "release_claimed"
+        assert step("first") == ("uncertain" if first.lose_release else "release_accepted")
+        first.release_receipt = replace(first.release_receipt, delivered=True)
+    assert first.store.execution(grant, "first").state == initial
+
+    publications = []
+    unresolved = ambiguous == "publication"
+
+    def reconcile(activation):
+        publications.append(activation)
+        if unresolved and activation.slice_id == "first":
+            raise batch.core.Unavailable("initiative_publication_unresolved")
+
+    monkeypatch.setattr(runtime, "reconcile_publication", reconcile, raising=False)
+    before = []
+    launch = runtime.launch
+
+    def preflight(grant_id, reviewed_graph, key):
+        before.append(key)
+        return launch(grant_id, reviewed_graph, key)
+
+    monkeypatch.setattr(runtime, "launch", preflight)
+    report = batch.build(runtime, grant, lambda: NOW)
+    original = first.created[0]
+    assert publications == [original]
+    assert report["first"]["state"] == ("blocked" if unresolved else "dispatched")
+    assert report["independent"]["state"] == ("held" if unresolved else "uncertain")
+    assert report["second"]["reason"] == "wave_uncertain"
+    assert set(before) <= {"first"}
+    assert not runtime.registrars["independent"].calls
+    assert batch.journal(runtime.custody, grant, "second").execution(grant, "second") is None
+    assert first.store.execution(grant, "first").activation == original
+    assert first.store.result(original) is None
+
+    unresolved = False
+    independent.hide_dispatches = False
+    report = batch.build(runtime, grant, lambda: NOW)
+    assert report["first"]["state"] == "dispatched"
+    assert report["independent"]["state"] == report["second"]["state"] == "release_accepted"
+    assert first.created == first.release_calls == [original]
+
+
+@pytest.mark.parametrize("loss", ["binding", "route", "capacity", "saved_allow", "expiry"])
+def test_wave_rechecks_authority_after_final_preflight_before_reserving(tmp_path, monkeypatch, loss):
+    from test_worker_continuation import approved_wave
+
+    runtime = approved_wave(tmp_path, monkeypatch)
+    grant = runtime.grant
+    launch, qualify = runtime.launch, runtime.wave_qualification
+    ready = True
+
+    def final_preflight(*args):
+        nonlocal ready
+        result = launch(*args)
+        ready = False
+        return result
+
+    def require_routes(workers):
+        assert all(row["variant"] == "medium" for row in workers.values())
+        if not ready and loss == "route":
+            raise ValueError("fixture exact model variant removed")
+
+    def qualify_wave():
+        if not ready and loss == "saved_allow":
+            raise ValueError("fixture saved native command allow")
+        current = qualify()
+        return {**current, "native_capacity": 3} if not ready and loss == "capacity" else current
+
+    monkeypatch.setattr(runtime, "launch", final_preflight)
+    monkeypatch.setattr(runtime, "require_routes", require_routes)
+    monkeypatch.setattr(runtime, "wave_qualification", qualify_wave)
+    monkeypatch.setattr(runtime, "binding", lambda _: {
+        **binding(), **({"qualification_digest": "e" * 64} if not ready and loss == "binding" else {})
+    })
+    result = batch.build(runtime, grant, lambda: EXPIRES if not ready and loss == "expiry" else NOW)
+    assert not ready
+    assert result["first"]["state"] == "blocked"
+    assert not runtime.workers
+    assert all(batch.journal(runtime.custody, grant, key).execution(grant, key) is None for key in selection())
+
+
+@pytest.mark.parametrize("claimed", ["session", "release"])
+def test_observe_only_reconciles_issued_claims_without_dispatching_or_collecting_handoffs(tmp_path, monkeypatch, claimed):
+    if claimed == "release":
+        from test_worker_continuation import approved_wave
+
+        runtime = approved_wave(tmp_path, monkeypatch)
+    else:
+        runtime = Fixture(tmp_path)
+        spec = selection()
+        digest = batch.prepare(runtime, spec, APPROVED_AT, EXPIRES)["approval_digest"]
+        runtime.grant = batch.accept(runtime, spec, APPROVED_AT, EXPIRES, digest, lambda: NOW)
+    grant = runtime.grant
+    graph = batch.read_graph(runtime, grant)
+    writer = runtime.worker_writer(graph["workers"]["first"])
+    writer.lost_create = claimed == "session"
+    writer.lose_release = claimed == "release"
+    assert batch.build(runtime, grant, lambda: NOW)["first"]["state"] == "uncertain"
+    active = writer.store.execution(grant, "first")
+    assert active.state == f"{claimed}_claimed"
+    if claimed == "release":
+        writer.release_receipt = replace(writer.release_receipt, delivered=True)
+    reconciled = []
+    monkeypatch.setattr(runtime, "reconcile_publication", reconciled.append, raising=False)
+    before = {key: (len(item.created), len(item.prompted), len(runtime.registrars[key].calls), len(item.release_calls))
+              for key, item in runtime.workers.items()}
+
+    def unexpected(*args):
+        pytest.fail("observation used mutation authority or collected a new handoff")
+
+    monkeypatch.setattr(runtime, "binding", unexpected)
+    result = batch.build(runtime, grant, lambda: NOW, handoffs=unexpected, observe_only=True)
+    expected = "session_ready" if claimed == "session" else "dispatched"
+    assert result["first"]["state"] == expected
+    assert not result["first"].get("reason")
+    assert writer.store.execution(grant, "first").activation == active.activation
+    assert writer.store.execution(grant, "first").state == expected
+    assert reconciled == ([active.activation] if claimed == "release" else [])
+    assert {key: (len(item.created), len(item.prompted), len(runtime.registrars[key].calls), len(item.release_calls))
+            for key, item in runtime.workers.items()} == before
+    assert batch.journal(runtime.custody, grant, "second").execution(grant, "second") is None
+
+
+@pytest.mark.parametrize("revoked", [False, True])
+def test_build_reads_issued_wave_without_live_binding(tmp_path, monkeypatch, revoked):
+    from test_worker_continuation import approved_wave
+
+    runtime = approved_wave(tmp_path, monkeypatch, capacity=3)
+    grant = runtime.grant
+    started = batch.build(runtime, grant, lambda: NOW)
+    assert set(started) == set(selection())
+    assert all(row["state"] == "release_accepted" for row in started.values())
+    original = [writer.created[0] for writer in runtime.workers.values()]
+    for writer in runtime.workers.values():
+        writer.release_receipt = replace(writer.release_receipt, delivered=True)
+    if revoked:
+        batch.authority.revoke_grant(runtime.custody, grant, reason_digest="f" * 64, revoked_at=NOW)
+
+    def forbidden(_recipe):
+        pytest.fail("issued-wave readback fetched live mutation binding")
+
+    reconciled = []
+    monkeypatch.setattr(runtime, "binding", forbidden)
+    monkeypatch.setattr(runtime, "reconcile_publication", reconciled.append, raising=False)
+    reports = batch.build(runtime, grant, lambda: NOW)
+    for activation in original:
+        key = activation.slice_id
+        assert reports[key]["state"] == "dispatched"
+        assert reports[key]["session_id"] == activation.session_id
+        assert reports[key].get("reason") == ("initiative_grant_revoked" if revoked else None)
+        writer = runtime.workers[key]
+        assert writer.store.execution(grant, key).activation == activation
+        assert writer.created == writer.prompted == writer.release_calls == [activation]
+    assert reconciled == original
 
 
 def test_runtime_registers_reviewed_projection_in_real_git_checkout(launch, monkeypatch):

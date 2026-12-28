@@ -269,6 +269,42 @@ def initiative_time(value: object) -> datetime:
     return datetime.fromisoformat(timestamp(value).replace("Z", "+00:00"))
 
 
+def wave_limit(value: object) -> int:
+    """Validate the closed launch set, including those waiting for a slot."""
+    from .initiative_opencode import project_id
+
+    wave = object_value(value)
+    if (set(wave) != {"schema_version", "origin", "launches", "discovery_approval", "project",
+                      "reviewed_limit", "native_capacity", "resource_limit", "witness_digest", "proof"}
+            or type(wave["schema_version"]) is not int or wave["schema_version"] != 1
+            or wave["origin"] not in ("BEGIN", "discovery-approval", "draft-worker-batch")):
+        raise ValueError("initiative_wave_invalid")
+    project_id(wave["project"])
+    hex_value(wave["witness_digest"])
+    proof = object_value(wave["proof"])
+    if (set(proof) != {"valid_from", "valid_until", "evidence_digest"}
+            or initiative_time(proof["valid_from"]) >= initiative_time(proof["valid_until"])):
+        raise ValueError("initiative_wave_proof_invalid")
+    hex_value(proof["evidence_digest"])
+    if wave["origin"] == "discovery-approval":
+        hex_value(wave["discovery_approval"])
+    elif wave["discovery_approval"] is not None:
+        raise ValueError("initiative_wave_origin_invalid")
+    launches = object_value(wave["launches"])
+    for key, launch in launches.items():
+        initiative_slice_id(key)
+        hex_value(launch)
+    limits = []
+    for name in ("reviewed_limit", "native_capacity", "resource_limit"):
+        limit = wave[name]
+        if type(limit) is not int or not 2 <= limit <= 64:
+            raise ValueError("initiative_wave_capacity_unavailable")
+        limits.append(limit)
+    if (not limits[0] <= len(launches) <= 64 or len(set(launches.values())) != len(launches)):
+        raise ValueError("initiative_wave_members_invalid")
+    return min(limits)
+
+
 def _validate_initiative_grant(value: Mapping[str, object]) -> None:
     hex_value(value["snapshot_digest"])
     initiative_binding(value["binding"])
@@ -282,6 +318,12 @@ def _validate_initiative_grant(value: Mapping[str, object]) -> None:
     core._integer(repair_limit, minimum=0)
     if ("repair" in operations) != (repair_limit != 0):
         raise ValueError("initiative_grant_repair_limit_invalid")
+    if value["schema_version"] == 3:
+        wave = object_value(value["wave"])
+        wave_limit(wave)
+        draft = wave["origin"] == "draft-worker-batch"
+        if operations != (("launch",) if draft else ("launch", "admit", "merge")) or repair_limit:
+            raise ValueError("initiative_wave_operation_invalid")
     if value["schema_version"] == 2:
         initiative_ci_policy(value["ci_policy"])
         policy = value["repair_policy"]
@@ -297,11 +339,13 @@ def validate(kind: str, value: Mapping[str, object]) -> None:
     expected = set(_FIELDS[kind].split())
     if kind == "initiative_grant" and value.get("schema_version") == 2:
         expected |= {"ci_policy", "repair_policy"}
+    if kind == "initiative_grant" and value.get("schema_version") == 3:
+        expected.add("wave")
     if set(value) != expected:
         raise ValueError("integration_private_fields_invalid")
     if kind in {"initiative_snapshot", "initiative_grant"}:
         version = value["schema_version"]
-        if type(version) is not int or not (version == 1 or kind == "initiative_grant" and version == 2):
+        if type(version) is not int or not (version == 1 or kind == "initiative_grant" and version in (2, 3)):
             raise ValueError("initiative_schema_invalid")
         if kind == "initiative_snapshot":
             _validate_initiative_snapshot(value)

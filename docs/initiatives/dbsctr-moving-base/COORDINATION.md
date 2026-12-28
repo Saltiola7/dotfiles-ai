@@ -1,9 +1,8 @@
 # Coordinate work across an advancing target
 
-**Ready contract · `dbsctr_v3_lifecycle` · `target-turn`; captured larger
-run for `managed-run`.** `target-turn` is ready after delivered
-`ordinary-launch`; `review-proof` is deferred with `review_unavailable` and is
-not a prerequisite. Many sessions can prepare changes. Only one owner may
+**Lifecycle · `target-turn` merged in #542 at `36059ab4`.** Verify its
+delivery before starting `managed-run`. `review-proof` stays deferred with
+`review_unavailable`. Many sessions can prepare changes. Only one owner may
 change a given source, and one final candidate per protected target may be
 qualified for landing. No need to keep every checkout at the latest tip.
 
@@ -81,10 +80,8 @@ completion accounting), `tests/test_dbsctrctl.py`,
 `tests/benchmarks/fixtures/cli_workloads.json`, the coordinator/protected-delivery
 tests and the linked lifecycle specs.
 Treat the wrapper and split core as one shared-CLI boundary with their
-benchmark/test fixtures. The ready `linux-rollout-source` slice excludes all
-of those paths, including `executable_dbsctrctl` and `dbsctrctl_core.py`, so
-both slices can begin in independent checkouts; after A3, `managed-run`
-follows only this slice.
+benchmark/test fixtures. The separate `linux-rollout-source` change (#533)
+excluded both CLI files. Its pending correspondence holds L2 independently.
 
 ### Ordinary merge and completion accounting
 
@@ -144,15 +141,16 @@ and [coordinator ledger](../../specs/dbsctr_v3_lifecycle/features/integration-co
 
 Preserve [input-bound gates](../../specs/dbsctr_v3_lifecycle/features/workflow-evidence-bindings.md)
 and the [Dagger handoff](../native-slice-builders/SESSION-COORDINATION.md#local-dagger-evidence-for-dotfiles-ai).
-At the reviewed baseline the pinned frozen-batch and Dagger contracts still
-match Git blobs `36e1f2a083f36e82d4386d2262ffe0f1bd473128` and
-`b0f19a74b6173a80a1dba3be57bb7a864bf68bd4` respectively. Recheck the pins
-against current owner decisions before promotion. Missing producer
-qualification means use existing required checks, not inferred savings.
+Keep the historical frozen-batch and Dagger pins in the handoff. At
+`36059ab4` the coordinator contract is blob `b0d6cbbc8a28fb3a9f68bdfea6b2be185a02f25b`
+and the Dagger README is `4766e51602ff37ffdef2fbe9b3f82fe7ebc7c930`.
+Use the shared exclusion and completion rules above. Dagger execution
+still requires independent qualification; retain the required hosted
+verifier. Recheck both contracts on movement.
 
 ## Continue one approved run
 
-**Captured · `managed-run` depends only on ready `target-turn`.** It does not
+**`managed-run` (#454) depends only on verified `target-turn`.** It does not
 wait for deferred `review-proof`; `swarm-view` follows it before L3 and
 `linux-qualification`. It composes the verified turn, existing
 [Initiative Auto](../dbsctr-auto-forge-parity/INITIATIVE-AUTO.md) and
@@ -194,6 +192,48 @@ Unqualified targets stop with a reason. A preference cannot upgrade a draft.
    green check alone. Explicit local and publication-only selections keep
    their own ceilings. Report which further authority would be needed.
 
+### Which decision permits a second writer?
+
+Default to supervised sequential execution. Keep the existing single-worker
+and ordinary local paths available. For the new version, show one closed
+wave, every waiting member, the exact launch mode, capacity and stop points
+before accepting any overlap. Only the named wave can use that decision.
+It survives reconnection; additional members or another wave require fresh
+consent. Continuation preferences cannot expand it.
+
+| Route | Exact decision and limits |
+|---|---|
+| `BEGIN` | Preserve `BEGIN <cycle> <digest>` for one exact registration. Bind each approved launch to its own member. A collection of registrations cannot authorize parallel dispatch. |
+| `discovery-approval` | Preserve `APPROVE DISCOVERY <digest>` and a fresh launch preflight per eligible ordinary member. Reuse covers unchanged scope only. It cannot authorize protected delivery or an additional worker. |
+| Managed admission for either origin | Require a separate exact wave decision before overlapping launches. Use the existing interactive `START <initiative> <digest>` boundary for enrolled Auto. Verify the applicable member authority independently; keep ordinary and managed registration distinct. If the selected route lacks a compatible grant, hold before any checkout change. |
+| `draft-worker-batch` | Include the wave in the existing interactive `ACCEPT <digest>` review. `build` consumes that retained grant. Require publication-only member plans. Never pass this Initiative's `verified_merge` plan as a draft batch member. |
+
+**Text Equivalent.** A registration decision covers its own launch. An
+operator using the existing trusted local terminal must separately approve
+overlap for the displayed set. Terminal input follows the existing local
+operator trust model; it offers no independent proof of human identity and
+cannot satisfy A2. Never automate the prompt. Reject a missing or changed
+binding, cancellation, redirected input, `agent-confirmed` alone, a saved
+allow or a message as authority for overlap. Keep native command permission
+and project checks in force. If the local terminal or service cannot be
+trusted, offer the supervised route before claiming anything.
+
+### What does Build own?
+
+One Lifecycle primary owns the split CLI, its benchmark fingerprint and the
+`private_dot_config/dotfiles-ai/integration_coordinator/` grant and journal
+paths: `initiative_authority.py`, `initiative_service.py`,
+`initiative_controller.py`, `initiative_opencode.py`, `draft_worker_batch.py`
+and their existing status, custody and registration interfaces. Serialize
+shared files with the wave and GitHub owners. Keep registration serial in
+the controller process; overlap occurs in separate native sessions. Preserve
+the queued request and consumption protocol, permission owner, policy
+defaults, target-turn adapter and protected slot. Use the [source
+matrix](QUALIFICATION.md#controlled-acceptance-before-rollout), lifecycle
+specs, tests, benchmark and publication checks. Source delivery uses a
+critical-risk draft PR with verified merge. Live enrollment, credentials,
+host updates and the real overlap demonstration require separate authority.
+
 ## Impact and recovery
 
 Before every launch, publication, repair, refresh and merge, compare the
@@ -218,8 +258,8 @@ state, evidence freshness, reason, owner and next action for every member.
 
 ## Visual Evidence
 
-Boundary, interaction and state are **required: ownership and impact tables**.
-Data/trust is **required: evidence transfer table**. Schema is
+Boundary, interaction and state are **required: ownership, decision and impact tables**.
+Data/trust is **required: decision and evidence transfer tables**. Schema is
 **not_applicable: existing activation, evidence and ticket contracts own their
 records; new membership is defined in [launch](LAUNCH.md)**. Dependency/
 deployment is **not_applicable: see [paired qualification](QUALIFICATION.md)**.

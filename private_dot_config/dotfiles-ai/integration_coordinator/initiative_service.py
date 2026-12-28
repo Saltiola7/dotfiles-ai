@@ -288,18 +288,31 @@ class StartPreview:
 
 
 def open_execution(custody: l.Custody, *, create: bool = False) -> controller.ExecutionStore:
+    from . import draft_worker_batch as batch
+
     path = custody.directory / "initiative-execution.sqlite"
     anchor = custody.directory / "initiative-execution.json"
+    # Draft and ordinary child journals have their own owners. Auto's common
+    # journal must use the shared claim even when reopened by a dependency read.
+    result_guard = None
+    if custody.directory == custody.common / "dbsctr/integration":
+        result_guard = lambda: batch.result_guard(custody)
     try:
         recorded = custody._read(anchor)
     except FileNotFoundError:
         if not create:
             raise
-        database = controller.ExecutionStore(path)
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            raise core.Unavailable("initiative_execution_journal_changed") from None
+        database = controller.ExecutionStore(path, result_guard=result_guard)
         info = path.lstat()
         custody._write(anchor, l.canonical({"schema_version": 1, "device": info.st_dev, "inode": info.st_ino}))
         return database
-    database = controller.ExecutionStore(path, initialize=False)
+    database = controller.ExecutionStore(path, initialize=False, result_guard=result_guard)
     info = path.lstat()
     if recorded != l.canonical({"schema_version": 1, "device": info.st_dev, "inode": info.st_ino}):
         raise core.Unavailable("initiative_execution_journal_changed")
@@ -345,7 +358,11 @@ class InitiativeService:
                  review_selection: Callable[[RuntimeRecipe, tuple[str, ...]], None] | None = None,
                  reconcile_publication: Callable[[controller.Activation], None] | None = None,
                  terminal_draft: Callable[[controller.Activation, dict], bool] | None = None,
-                 handoffs: Handoffs | None = None) -> None:
+                 handoffs: Handoffs | None = None,
+                 wave_qualification: Callable[[], dict] | None = None,
+                 wave_launch: Callable[[RuntimeRecipe, str, str | None], tuple[str, str]] | None = None,
+                 wave_locations: Callable[[tuple[str, ...], str], None] | None = None,
+                 wave_local_qualification: Callable[[], dict] | None = None) -> None:
         if protected_tick is not None and registration is None:
             raise core.Invalid("initiative_protected_registration_required")
         self.custody = custody
@@ -358,6 +375,8 @@ class InitiativeService:
         self.reconcile_publication = reconcile_publication
         self.terminal_draft = terminal_draft
         self.handoffs = handoffs
+        self.wave_qualification, self.wave_launch = wave_qualification, wave_launch
+        self.wave_locations, self.wave_local_qualification = wave_locations, wave_local_qualification
 
     def _reviewed_repair(self, recipe: RuntimeRecipe, snapshot: dict, requested: tuple[str, ...]) -> l.InitiativeRepairPolicy | None:
         if requested == ("none",) or not requested and recipe.ci_policy is None:
@@ -377,7 +396,8 @@ class InitiativeService:
                                    if repair.SOURCE in selected and key in snapshot["selected"]}}
 
     def _prepare(self, selected: tuple[str, ...], operator_id: str, approved_at: str, expires_at: str,
-                 requested: tuple[str, ...] = ()) -> StartPreview:
+                 requested: tuple[str, ...] = (), *, wave_limit: int | None = None,
+                 discovery_approval: str | None = None, confirming: bool = False) -> StartPreview:
         recipe = read_recipe(self.custody)
         chosen = [recipe.slice(identifier) for identifier in selected]
         if recipe.workers is not None and self.registration is None:
@@ -401,22 +421,57 @@ class InitiativeService:
             raise ValueError("initiative_ci_capability_unavailable")
         repair_policy = self._reviewed_repair(recipe, snapshot, requested)
         operations = ("launch", "admit", "merge") + (("repair",) if repair_policy is not None else ())
+        wave = None
+        checkouts: tuple[str, ...] = ()
+        if wave_limit is not None:
+            if (recipe.workers is None or self.wave_qualification is None or self.wave_launch is None
+                    or self.wave_locations is None or self.wave_local_qualification is None
+                    or recipe.forgejo is not None or recipe.ci_policy is not None):
+                raise ValueError("initiative_wave_qualification_unavailable")
+            launches = {key: self.wave_launch(recipe, key, discovery_approval) for key in selected}
+            checkouts = tuple(checkout for _, checkout in launches.values())
+            wave = {**self.wave_qualification(), "schema_version": 1, "reviewed_limit": wave_limit,
+                     "origin": "discovery-approval" if discovery_approval is not None else "BEGIN",
+                     "discovery_approval": discovery_approval,
+                     "launches": {key: digest for key, (digest, _) in launches.items()}}
+        elif discovery_approval is not None:
+            raise ValueError("initiative_wave_limit_required")
+        elif recipe.workers is not None and len(selected) > 1:
+            raise ValueError("initiative_wave_review_required: select a single worker")
         proposal = authority.grant_proposal(snapshot, binding=binding, operator_id=operator_id,
                                             approved_at=approved_at, expires_at=expires_at,
                                             allowed_operations=operations, repair_limit=int(repair_policy is not None),
-                                            ci_policy=recipe.ci_policy, repair_policy=repair_policy)
+                                            ci_policy=recipe.ci_policy, repair_policy=repair_policy, wave=wave)
         grant_digest = l.digest({"schema_version": 1, "kind": "initiative_grant", "value": proposal})
+        if wave is not None:
+            assert self.wave_locations is not None
+            project = wave["project"]
+            assert isinstance(project, str)
+            self.wave_locations(checkouts, project)
+            if not confirming:
+                authority.require_wave(proposal, self.wave_local_qualification, self.clock, initial=True)
         return StartPreview(recipe, snapshot, proposal, l.digest(proposal), grant_digest)
 
     def preview(self, selected: tuple[str, ...], *, operator_id: str, expires_at: str,
-                repair_classes: tuple[str, ...] = ()) -> StartPreview:
-        return self._prepare(selected, operator_id, self.clock(), expires_at, repair_classes)
+                repair_classes: tuple[str, ...] = (), wave_limit: int | None = None,
+                discovery_approval: str | None = None) -> StartPreview:
+        return self._prepare(selected, operator_id, self.clock(), expires_at, repair_classes,
+                             wave_limit=wave_limit, discovery_approval=discovery_approval)
 
-    def confirm(self, preview: StartPreview, input_line: str) -> str:
+    def confirm(self, preview: StartPreview, input_line: str | None = None) -> str:
         """Accept the exact operator line, then revalidate before recording the grant."""
-        if input_line != preview.confirmation:
-            raise ValueError("initiative_confirmation_refused")
         proposal = preview.proposal
+        wave = proposal.get("wave", {})
+        if wave:
+            if input_line is not None:
+                raise ValueError("initiative_wave_interactive_review_required")
+            lines = []
+            if wave["origin"] == "BEGIN":
+                lines = [f"BEGIN {preview.recipe.slice(key).cycle_id} {wave['launches'][key]}"
+                         for key in preview.snapshot["selected"]]
+            authority.confirm_wave(preview.review, [*lines, preview.confirmation])
+        elif input_line != preview.confirmation:
+            raise ValueError("initiative_confirmation_refused")
         lock = l.digest({"kind": "initiative-journal-initialization"})
         with authority.initiative_effect_lock(self.custody, lock):
             now = l.initiative_time(self.clock())
@@ -425,10 +480,14 @@ class InitiativeService:
             repair_policy = proposal.get("repair_policy")
             requested = ("none",) if repair_policy is None else tuple(repair_policy["class_qualifications"])
             fresh = self._prepare(tuple(preview.snapshot["selected"]), proposal["operator_id"],
-                                  proposal["approved_at"], proposal["expires_at"], requested)
+                                  proposal["approved_at"], proposal["expires_at"], requested,
+                                  wave_limit=wave.get("reviewed_limit"), discovery_approval=wave.get("discovery_approval"),
+                                  confirming=True)
             if fresh != preview:
                 raise ValueError("initiative_confirmation_changed")
-            if l.initiative_time(self.clock()) >= l.initiative_time(proposal["expires_at"]):
+            if wave:
+                authority.require_wave(proposal, self.wave_local_qualification, self.clock, initial=True)
+            elif l.initiative_time(self.clock()) >= l.initiative_time(proposal["expires_at"]):
                 raise ValueError("initiative_confirmation_inactive")
             open_execution(self.custody, create=True)
             identity = authority.store_grant(self.custody, fresh.snapshot, fresh.proposal,
@@ -438,7 +497,7 @@ class InitiativeService:
             return identity
 
     @contextmanager
-    def _reserve_guard(self, grant_id: str, slice_id: str) -> Generator[None]:
+    def _reserve_guard(self, _grant_id: str, slice_id: str) -> Generator[None]:
         from . import draft_worker_batch as batch
 
         with batch.claim_lock(self.custody):
@@ -447,29 +506,40 @@ class InitiativeService:
                 for grant, key, worker in batch.retained_workers(self.custody):
                     if worker["plan"]["cycle_id"] == cycle_id:
                         raise core.Conflict("initiative_cycle_already_retained")
-                    state = batch.journal(self.custody, grant, key).execution(grant, key)
-                    if (self.terminal_draft is None or state is None or state.state != "dispatched"
-                            or self.terminal_draft(state.activation, worker) is not True):
+                    if not batch.settled_claim(self.custody, grant, key, worker, self.terminal_draft):
                         raise core.Conflict("initiative_draft_claim_pending")
-            except (OSError, RuntimeError, ValueError, KeyError):
+            except (OSError, RuntimeError, ValueError, KeyError) as error:
+                if isinstance(error, core.Conflict) and str(error) == "worker_result_conflict":
+                    raise
                 raise core.Unavailable("initiative_draft_claim_unverified") from None
-            # Preflight may refresh a prepared checkout. Cover it as well as the
-            # SQLite insert, with the grant checked inside both locks.
-            with authority.initiative_effect_lock(self.custody, grant_id):
-                yield
+            yield
 
-    def resume(self, grant_digest: str, *, wakeup: bool = False) -> controller.Report:
+    def resume(self, grant_digest: str, *, wakeup: bool = False, observe_only: bool = False) -> controller.Report:
+        """Reconcile retained claims; issue new effects only with a fresh launch decision."""
         proposal, snapshot = authority.read_grant(self.custody, grant_digest)
+        if "wave" in proposal and proposal["wave"]["origin"] == "draft-worker-batch":
+            raise ValueError("initiative_wave_operation_invalid")
+        # Keep readback, follow-up decisions and report writes in one tick per grant.
+        with authority.initiative_effect_lock(self.custody, l.digest(["wave-tick", grant_digest])):
+            return self._resume(grant_digest, proposal, snapshot, wakeup, observe_only=observe_only)
+
+    def _resume(self, grant_digest: str, proposal: dict, snapshot: dict, wakeup: bool, *,
+                observe_only: bool) -> controller.Report:
         store = open_execution(self.custody)
         visited: set[str] = set()
         selected = tuple(snapshot["selected"])
-        collect_handoffs(self.handoffs, store, grant_digest, selected, visited)
+        handoffs = None if observe_only else self.handoffs
+        collect_handoffs(handoffs, store, grant_digest, selected, visited)
         evidence = Evidence(store)
         evidence.initialize()
         recipe = read_recipe(self.custody)
 
         def dependency(approval: controller.Approval, slice_id: str, scope: dict) -> bool:
-            checked = self.prior_delivery(recipe, approval, slice_id, scope) is True
+            try:
+                checked = self.prior_delivery(recipe, approval, slice_id, scope) is True
+            except controller._OBSERVATION_ERRORS:
+                evidence.dependency(grant_digest, slice_id, False)
+                raise
             return evidence.dependency(grant_digest, slice_id, checked)
 
         port = authority.CustodyAuthority(
@@ -481,17 +551,42 @@ class InitiativeService:
         runtime = controller.InitiativeController(store, port, self.writer(store), self.provider,
             registration=self.registration, reserve_guard=self._reserve_guard,
             launch_guard=lambda identity: authority.initiative_effect_lock(self.custody, identity))
-        reports = runtime.advance_wave(grant_digest, frozenset(recipe.workers or ()))
+        wave = proposal.get("wave")
+
+        def capacity() -> int:
+            if wave is None:
+                raise core.Unavailable("initiative_wave_qualification_missing")
+            try:
+                return authority.require_wave(proposal, self.wave_qualification, self.clock)
+            except (ValueError, RuntimeError, OSError):
+                raise core.Unavailable("initiative_wave_qualification_changed") from None
+
+        disjoint = frozenset(selected) if wave else frozenset()
+        if not observe_only:
+            disjoint = disjoint.intersection(recipe.workers or ())
+        reports = runtime.advance_wave(grant_digest, disjoint, capacity=capacity if wave and not observe_only else None,
+                                        reconcile_publication=self.reconcile_publication,
+                                        reverified_delivery=evidence.reverified_delivery if wave else None,
+                                        observe_only=observe_only)
+        uncertain = any(report.state == "uncertain" for report in reports)
         settled = []
         for report in reports:
-            if report.activation_id is not None and report.state in {"dispatched", "admitted", "uncertain"}:
+            if (not observe_only and not (wave and uncertain) and report.activation_id is not None
+                    and report.reason != "worker_result_conflict"
+                    and report.state in {"dispatched", "admitted", "uncertain"}):
                 active = store.activation(report.activation_id)
                 if (active is not None and active.activation.grant_id == grant_digest
                         and (active.state == report.state or active.state == "admitted" and "ci_policy" in proposal)):
                     report = self._advance_protected(recipe, proposal, evidence, active, report, wakeup)
+                    uncertain |= report.state == "uncertain"
             evidence.report(grant_digest, report)
             settled.append(report)
-        collect_handoffs(self.handoffs, store, grant_digest, selected, visited)
+        collect_handoffs(handoffs, store, grant_digest, selected, visited)
+        if (wave or observe_only) and uncertain:
+            return next(row for row in settled if row.state == "uncertain")
+        if observe_only:
+            # A sibling's permission hold must not hide recovered evidence from the caller.
+            return next((row for row in settled if row.reason != "initiative_launch_decision_unavailable"), settled[0])
         # Keep the single-report CLI compatible. A held sibling cannot end
         # --watch while another assignment can still make progress.
         runnable = [row for row in settled if row.state not in {"blocked", "discovery_reopened", "delivered"}]
@@ -504,9 +599,20 @@ class InitiativeService:
         stopped = authority._grant_stop(self.custody, activation.grant_id, proposal, self.clock())
         if stopped:
             raise ValueError(stopped)
+        if "wave" in proposal:
+            try:
+                authority.require_wave(proposal, self.wave_qualification, self.clock)
+            except (OSError, RuntimeError, ValueError):
+                raise core.Unavailable("initiative_qualification_changed") from None
         recipe = read_recipe(self.custody)
+        try:
+            binding = bind_recipe(recipe, self.live_binding(recipe))
+        except (OSError, RuntimeError, ValueError):
+            if activation.managed:
+                raise core.Unavailable("initiative_authority_unavailable") from None
+            raise
         authority.require_grant(
-            self.custody, activation.grant_id, binding=bind_recipe(recipe, self.live_binding(recipe)),
+            self.custody, activation.grant_id, binding=binding,
             current=self.committed_scope(recipe, (activation.slice_id,)), slice_id=activation.slice_id,
             operation=operation, now=self.clock(),
         )
@@ -531,8 +637,6 @@ class InitiativeService:
         activation = active.activation
         telemetry = None
         try:
-            if active.admission is None and self.reconcile_publication is not None:
-                self.reconcile_publication(activation)
             if self.protected_tick is None and "ci_policy" not in proposal:
                 return report
             recovery = repair.Recovery(self.custody, evidence, self.repair_route, self._authorize_repair)
@@ -543,8 +647,8 @@ class InitiativeService:
                 # invoking a CI reader that may also issue work.
                 return recovery.advance(active, None, proposal) or report
             operation = "admit" if active.admission is None else "merge"
-            self._authorize_tick(activation, operation)
             if active.admission is not None and "ci_policy" in proposal:
+                self._authorize_tick(activation, operation)
                 policy = ci.Policy(**proposal["ci_policy"])
                 now = int(l.initiative_time(self.clock()).timestamp())
                 previous = evidence.telemetry(activation.activation_id)
@@ -576,6 +680,8 @@ class InitiativeService:
             if reason_code in {"initiative_material_changed", "initiative_repair_paths_unapproved",
                                "initiative_repair_correction_ambiguous"}:
                 return replace(report, state="discovery_reopened", reason="initiative_execution_material_drift")
+            if activation.managed and reason_code in controller.TEMPORARY_AUTHORITY_HOLDS:
+                return replace(report, state="reconciling", reason=reason_code)
             if reason_code in {"initiative_grant_inactive", "initiative_grant_revoked", "initiative_qualification_changed",
                               "initiative_repair_capability_unavailable", "initiative_repair_qualification_changed"}:
                 return replace(report, state="blocked", reason=reason_code)

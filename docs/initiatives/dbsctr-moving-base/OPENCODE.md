@@ -78,8 +78,33 @@ owner when action is needed. The existing assignment protocol carries work;
 synthetic text can only hint that a newer view exists. An unavailable service
 produces a visible coverage gap and leaves ownership intact.
 
-`swarm-view` consumes the [controller projection](COORDINATION.md) through
-existing status and relay readers. Show the selected total, per-state counts,
+The coordinator may separately prepare [direct informational handoffs](../native-slice-builders/SESSION-COORDINATION.md#direct-and-managed-messages)
+for existing owners. These use the OpenCode API outside the Swarm read
+path. A `/synthetic` message cannot release a queued `/prompt`, authorize
+work, wake a paused owner or stand in for verified consumption.
+
+### Read a consistent snapshot without waking workers
+
+`swarm-view` follows [managed-run](COORDINATION.md#continue-one-approved-run).
+At #542 the Initiative reader has retained counts and reasons, but no queue
+position. Relay observations are checkout-scoped. Opening a Swarm home can
+start a session, and the `initiative-auto status` command can remove saved
+permissions at grant end. Neither command belongs in the view's read path.
+
+| Question for one selected run | Authoritative input | On disagreement or loss |
+|---|---|---|
+| Which members need attention? | Use `initiative_service.read_status` and the retained assignment journal at one verified generation. Match the selected set, activation and owner before joining relay facts. | Recheck the generation after reading. Withhold a mixed snapshot. A missing owner remains unavailable. A checkout HEAD alone cannot establish a shared generation. |
+| Who can act on this target? | Read queue, exclusions and tracked turns at the same pinned control tip for the enrolled target. Read turns explicitly if the control reader omits them. | Report missing fields as unobserved, including position and holder. Never infer an empty queue, a free ref or delivery. |
+| Who should receive a decision? | Group by originating decision owner, target, generation and reason. Include affected members, evidence and freshness, missing proof and next action. Use the original decision reference for resolution. | Coalesce duplicate and late notices. No alternate recipient, approval by reply, implicit dispatch or new wake from a refresh. |
+
+**Text Equivalent.** Join only matching observations. A missing field stays
+unknown and a changed generation invalidates the join. The view reads a
+bounded, sanitized page; it never ticks the controller, opens a home, sends a
+prompt, cleans up permissions or releases a claim. The controller still runs
+with no Swarm home. OpenCode maintains this table when the Initiative, relay
+or control-branch readers change.
+
+Show the selected total, per-state counts,
 queue owner, observed generation and freshness, pending decisions, actual
 check reuse/reruns, remaining repair budget, shared exclusion holder and exact
 ref domain, tracked turn state, hold expiry and next action. For shared
@@ -158,18 +183,30 @@ transfer rights. Preserve Plan, General, provider and reviewer boundaries.
 
 ## Acceptance
 
+For this selection, keep A5 Discovery in the original conversation.
+After verified A4 and fresh readiness, scope the Sol implementation to
+the read-only projection in `integration_coordinator/relay_view.py`,
+its reader interfaces and the affected tests below. Confirm exact paths
+and ownership before dispatch. Treat any required writer, shared CLI,
+runtime identity or permission change as a separate review. Keep
+`swarm-view` captured until the owner promotes it.
+
 Exercise the managed runtime and contract fixtures in
 `tests/test_native_opencode_permissions.py`, `tests/test_opencode_control_plane.py`,
 `tests/test_session_relay.py`, `tests/test_handoff_relay.py`,
-`tests/test_integration_initiative_opencode.py` and `tests/test_swarm_home.py`.
+`tests/test_integration_initiative_opencode.py`, `tests/test_initiative_status.py`,
+`tests/test_relay_view.py` and `tests/test_swarm_home.py`.
 Include wrong recipients, two services, mixed generations, an offline host,
 an operator stop during dispatch, out-of-order notices and restart with no
-Swarm session. Verify no extra wakeups and no effects from status or replay.
+Swarm session. Change the control tip between reads, withhold only the turn
+record, and read a terminal grant with remembered permissions. Assert no
+mixed result, no duplicate decision and zero permission changes, journal
+writes, launches, controller ticks or wakeups from status or replay.
 
 ## Visual Evidence
 
 Boundary, interaction, schema and data/trust are **required: decision flow
-table**. State is **required: delivery behavior table**. Dependency/deployment
+table and snapshot inputs**. State is **required: delivery behavior and snapshot tables**. Dependency/deployment
 is **not_applicable: the paired proof is specified in [qualification](QUALIFICATION.md)**.
 Quantitative is **not_applicable: no performance comparison**. The OpenCode
 owner updates both tables and their Text Equivalents here when the protocol,

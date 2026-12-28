@@ -1,6 +1,10 @@
 # Linux rollout prerequisite source slice
 
-**Ready source slice · `linux-rollout-source` · `dotfiles_ai_distribution`.**
+**Merged, verification blocked · `linux-rollout-source` · `dotfiles_ai_distribution`.**
+PR #533 merged at `476e47e1`. The smoke-test correction after publication
+leaves [delivery correspondence pending](LINUX-WORKER-ROLLOUT.md#prerequisite-source-slice).
+Retain the original cycle and its observation. Do not issue another launch.
+
 Owner: Distribution with the OpenCode and DBSCTR Lifecycle owners. Risk:
 critical: the slice changes the helper's project binding, the RHEL update
 owner's scoped operations and the preview safety guard on Omarchy. It is the
@@ -12,9 +16,8 @@ activation, credential, enrollment, review-proof or merge authority.
 The rollout contract keeps
 [D8](LINUX-WORKER-ROLLOUT.md#decisions): the rollout cycle changes only
 documents, activation evidence, the runbook and their tests. The three
-missing runtime/update controls land here, in one reviewed source PR, rather
-than inside `LINUX-WORKER-ROLLOUT-001`. This slice is ready to run beside
-`target-turn`: its write set excludes `dot_local/bin/executable_dbsctrctl`,
+runtime/update controls landed in #533. This source was disjoint from
+`target-turn`: its write set excluded `dot_local/bin/executable_dbsctrctl`,
 the coordinator merge/accounting path and their shared fixtures.
 
 ## Required outcomes and write set
@@ -51,10 +54,10 @@ the old generation, permissions and evidence unchanged.
 
 ## Acceptance and validation
 
-The source PR changes only the owned paths above and its plans. Validate with:
+Retain the original source validation and launch authority:
 
 - `dbsctrctl initiative-check --manifest docs/initiatives/native-slice-builders/MANIFEST.json --json`
-  and a fresh `initiative-receipt` for `linux-rollout-source`;
+  and the original `initiative-receipt` for `linux-rollout-source`;
 - `uv run --frozen --python 3.14 --group test pytest tests/test_swarm_home.py tests/test_session_relay.py tests/test_rhel_target.py tests/test_portable_distribution.py -q`
   plus the RHEL smoke where available and Python compilation of changed helpers;
 - rendered configuration and helper checks proving explicit project binding,
@@ -71,9 +74,9 @@ recorded.
 
 | Task | Can start | Target, evidence and owner |
 |---|---|---|
-| `linux-rollout-source` | Ready now, in parallel with `target-turn` | Distribution owner in one Omarchy checkout. Deliver the three reviewed controls and tests listed above; validation authority is the affected pytest suites, Python compilation, rendered helper/runbook checks and repository publication checks. Intended output is one merged source revision with no `executable_dbsctrctl` changes. |
-| `target-turn` | Ready separately | Lifecycle owner owns `executable_dbsctrctl`, its #525 (`183bc33c`) split core `dot_local/share/dotfiles-ai/dbsctrctl_core.py`, coordinator merge/accounting modules and their tests. Do not share files with this slice. |
-| `linux-worker-rollout` | Blocked after this slice and `managed-run` delivery | Distribution uses this merged source and a new pin for L2–L8; L1–L4 run on Omarchy and L5–L8 wait for restored RHEL IAP auth. |
+| `linux-rollout-source` | #533 verification blocked | Distribution retains source and test evidence. Require supported correspondence to the published head. |
+| `target-turn` | Delivered in #542 | Lifecycle owns `executable_dbsctrctl`, its #525 split core, coordinator merge/accounting modules and their tests. |
+| `linux-worker-rollout` | L1 evidence only | L2 requires verified #533 and `managed-run` delivery. L3 adds `swarm-view`. Verify Omarchy before RHEL and recheck IAP access. |
 
 ## Visual Evidence
 
@@ -86,27 +89,27 @@ IAP auth.
 ```mermaid
 flowchart LR
     accTitle: Linux rollout prerequisite source slice boundaries
-    accDescr: One Omarchy source slice delivers explicit project selection for the helper and relay, scoped RHEL updater support, and a preview-safe state database guard. It is disjoint from target-turn, executable_dbsctrctl and the #525 split core dbsctrctl_core.py. After source delivery and a new pin, the paired rollout runs L1-L4 on Omarchy and waits for restored RHEL IAP auth before L5-L8.
-    S[linux-rollout-source ready slice] --> P[Explicit --project helper binding]
+    accDescr: The three controls merged in PR 533. Verify correspondence and managed-run before L2 and include swarm-view before L3. Verify Omarchy before RHEL and recheck IAP access.
+    S[linux-rollout-source merged] --> P[Explicit --project helper binding]
     S --> U[Scoped RHEL dotfiles-ai-update]
     S --> D[Preview-safe state DB guard on Omarchy]
-    P --> R[linux-worker-rollout after fresh pin]
+    P --> R[Verify correspondence and pin with managed-run]
     U --> R
     D --> R
-    R --> O[L1-L4 Omarchy]
-    R --> G{RHEL IAP auth restored?}
+    R --> O[L2-L4 Omarchy with swarm-view by L3]
+    O --> G{Omarchy verified and RHEL IAP current?}
     G -->|no| H[Hold L5-L8; preserve evidence]
     G -->|yes| E[L5-L8 RHEL and recovery]
     T["target-turn: executable_dbsctrctl + dbsctrctl_core.py"] -. disjoint write set .-> S
 ```
 
-**Text Equivalent.** One ready source slice on Omarchy owns explicit
+**Text Equivalent.** The merged source slice on Omarchy owns explicit
 `--project` selection, scoped RHEL updater support and the preview-safe state
 database guard. Its write set is disjoint from `target-turn`,
 `executable_dbsctrctl` and its #525 split `dbsctrctl_core.py`. Once it is
-delivered and a new pin is recorded, the
-rollout runs L1–L4 on Omarchy and holds L5–L8 until RHEL IAP authentication is
-restored. Canonical source: this page and the linked helper/updater contracts.
+verified and a new pin includes `managed-run`, L2 can follow L1 on Omarchy.
+L3 adds `swarm-view`. L5–L8 require verified Omarchy and current RHEL IAP
+access. Canonical source: this page and the linked helper/updater contracts.
 Owner: Distribution maintainer with OpenCode and Lifecycle owners. Change
 trigger: a change in project binding, updater scope, preview state handling,
 or rollout dependencies.

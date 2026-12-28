@@ -12,8 +12,12 @@ transport and delivery owners without requiring the operator to run a batch.
 
 ## Execution policy
 
-For a new managed generation on these targets, resolve omitted preferences
-as follows. Keep private overrides in `chezmoi.toml`:
+For the new [A4 admission procedure](../dbsctr-moving-base/COORDINATION.md#which-decision-permits-a-second-writer),
+default to supervised sequential execution. Only explicit terminal consent
+for one displayed wave permits overlap, subject to native permissions and
+verified capacity. The existing workspace preferences below remain unchanged.
+They control reuse, continuation and requested delivery within the authority
+already granted. Keep private overrides in `chezmoi.toml`:
 
 ```toml
 [data.dotfiles_ai.workspaces]
@@ -48,6 +52,15 @@ operations. While a capability is unavailable, use only an explicitly
 permitted existing route. Group missing approvals in the original primary.
 The native timer and direct messages cannot attest an operator decision.
 
+For this selection, [INT-080–081](COMPLETION-DAG.md#delegation-handoff)
+keep Discovery and acceptance in the original `openai/gpt-6.3-astra#max`
+conversation. Only implementation work, including fixes, tests and technical
+review, goes to `build` sessions on `openai/gpt-6.2-sol#medium`. Supervise
+one at a time by default. Hold if the exact route is unavailable. Other
+provider options below remain available to separately reviewed selections.
+Keep [direct informational handoffs](SESSION-COORDINATION.md#direct-and-managed-messages)
+separate from managed dispatch.
+
 Apply explicit task overrides before the managed defaults for new selections.
 The effective mode belongs in the exact launch review. A changed selection
 invalidates its preview. `reuse_discovery_approval = false` disables reuse
@@ -56,10 +69,11 @@ for eligible ordinary registration. A new approval is needed for changed
 material scope. Reuse, worker launch and protected delivery are distinct
 decisions. No preference issues a grant or enrolls a target.
 
-The launch decision is OpenCode's own permission prompt on the commands
-that create worker sessions. In YOLO the operator may answer `always`, which
+OpenCode's native command permission still applies to commands that
+create worker sessions. In YOLO the operator may answer `always`, which
 the runtime remembers for the whole repository until the helper removes it
-at the end of the grant. Supervised mode always answers `once`. The
+at grant end. Supervised mode requires `once`. Neither answer can
+authorize another wave or replace exact terminal consent. The
 [permission contract](WORKER-PERMISSION.md) names the commands, the rules
 and the lifetime.
 
@@ -76,16 +90,13 @@ and the lifetime.
    [Initiative Auto Start](../dbsctr-auto-forge-parity/INITIATIVE-AUTO.md)
    under their existing owners. Show scope, operations, expiry, repair
    budget, execution and delivery mode before approval. Keep Plan read-only.
-3. Offer sequential execution in the current primary. For parallel execution
-   require an explicit OpenCode native permission request tied to the reviewed
-   launch set **before** allocating a second session. Denial, cancellation
-   or unavailable native prompting leaves the launch unperformed. Do not
-   emulate consent in chat or use an unconditional shell allow. Separate
-   permission-bearing admission from readback and bounded advancement:
-   a blanket ask on every `build` cannot distinguish starting from reconnecting.
-   Supervised admission covers only the displayed wave. YOLO covers subsequent
-   eligible workers in the same approved scope. A read-only reconnect needs
-   neither grant renewal nor another launch prompt.
+3. Offer sequential execution in the current primary. For A4, require
+   interactive approval of the exact wave and effective native command
+   permission before any parallel claim or checkout refresh. Refuse a
+   missing, cancelled, changed or stale decision. Never manufacture terminal
+   input or rely on a saved allow for overlap. Reconnecting reads the original
+   journal without new launch authority. Even when YOLO is enabled, a further
+   wave requires its own review.
 4. Reserve each admitted slice once in the existing private execution journal.
    Bind a distinct top-level session before first dispatch, a Worktrunk checkout
    and a Cycle Record. Verify explicit working directory, branch, agent, model
@@ -115,13 +126,13 @@ and the lifetime.
 | Given | When | Required result |
 | --- | --- | --- |
 | An accepted graph with two disjoint writers and a dependent | Both routes qualify | The two can work concurrently; the dependent waits for its declared evidence. |
-| The initiating conversation closes | The next slice becomes eligible | YOLO continues under the same grant. Supervised mode waits for native permission before another launch. |
+| The initiating conversation closes | The next slice becomes eligible | Continue only within the same approved wave, subject to current permissions. A later wave waits for explicit consent. |
 | A dispatch, registration, push or merge response is lost | Two wakeups or “continue” race | Recover one existing effect or report an unresolved reservation. Never duplicate a session, cycle, publication or terminal result. |
 | Authority expires, is revoked or changes materially | New work or a repair is eligible | Block new effects in the affected scope; allow reconciliation. Reopen Discovery for material drift. |
 | Trusted CI fails | The shared repair limit is exhausted or the class is unqualified | Hold the obligation with its reason. Preserve an explicit zero limit. |
 | A resume finds a previous generation | Only preferences changed | Preserve recorded choices and recheck live authority; incompatible helper or scope changes require review. |
 
-**Implementation concurrency is separate from target order.** At #509,
+**Implementation concurrency is separate from target order.** At #542,
 `ExecutionStore.active` returns all active records and `initiative_service`
 resumes them through `advance_wave`. `_reserve` permits disjoint workers in
 one reviewed grant and target with distinct cycles and checkouts. It migrates
@@ -242,8 +253,8 @@ out of Git. Reassign any shared edit explicitly before it starts.
 | `worker-permission` | OpenCode: the ask rules for the three dispatch commands and the ordinary send, the Plan rules for three read-only lookups, the lifetime of a remembered allow, the `session-relay send` command in the helper, and tests | After the handoff relay. Follow the [permission contract](WORKER-PERMISSION.md). Verify with the stock permission engine, transport doubles and grant fixtures: ask, refusal, sequential choice, supervised waves, YOLO, reconnect, recipient limits and role boundaries. |
 | `swarm-primary` | OpenCode and distribution: the `swarm` primary, legacy profile retirement, one Herdr home per host, restoration, and tests | After permissions. Prove that selection changes no default and starts no batch, that the legacy profile leaves new selections without disturbing a live or restorable session, and that each home opens and restores once. |
 | `protected-ci` | Lifecycle integration owner: `operator`, `controller`, `runtime`, GitHub adapter, operation bindings, CI status and effect tests | After relay **and** the [landing checkpoint](SESSION-COORDINATION.md#promotion-checkpoint). Exercise individual PR admission, shared exclusion, guarded refresh, refresh-only completion and exact-candidate proof with controlled transports. No batch writer or CI producer. |
-| `linux-rollout-source` | Distribution, OpenCode and Codex: `executable_swarm-home`, `private_dot_config/opencode/commands/swarm.md`, relay project-binding modules, `executable_dotfiles-ai-update`, `docs/RHEL_INSTALL.md`, `docs/UPDATES.md`, matching specs and helper/updater tests | Ready prerequisite source slice on Omarchy before rollout L2–L8. Deliver explicit `--project` helper/relay selection, scoped RHEL updater support and preview-safe state-database guard. No `executable_dbsctrctl`, coordinator merge/accounting path or shared fixture edits; disjoint from `target-turn`. |
-| `linux-worker-rollout` | Distribution: managed destinations, one Herdr home per host, restoration, target runbooks, private preimages, activation receipts and operator feedback | After `linux-rollout-source`, `managed-run` and all eight earlier source changes land. Follow the [rollout contract](LINUX-WORKER-ROLLOUT.md): one exact merged revision, Omarchy first (L1–L4), RHEL only after IAP SSH auth is restored (L5–L8), installed and active behavior verified separately without a restart, Auto and protected delivery disabled, draft delivery and real operator work for acceptance, and preimages retained for managed rollback. D8 keeps runtime/updater fixes outside this cycle. |
+| `linux-rollout-source` | Distribution, OpenCode and Codex: `executable_swarm-home`, `private_dot_config/opencode/commands/swarm.md`, relay project-binding modules, `executable_dotfiles-ai-update`, `docs/RHEL_INSTALL.md`, `docs/UPDATES.md`, matching specs and helper/updater tests | #533 merged. Resolve `head_changed_beyond_base_refresh` through the source owner before L2. Preserve the original cycle. |
+| `linux-worker-rollout` | Distribution: managed destinations, one Herdr home per host, restoration, target runbooks, private preimages, activation receipts and operator feedback | L2 requires L1, verified `linux-rollout-source` and `managed-run`. L3 adds `swarm-view`. Follow the [rollout contract](LINUX-WORKER-ROLLOUT.md): one exact merged revision, Omarchy first (L1–L4), fresh RHEL access (L5–L8), installed and active behavior verified separately without a restart, Auto and protected delivery disabled, draft delivery and real operator work for acceptance, and preimages retained for managed rollback. D8 keeps runtime/updater fixes outside this cycle. |
 
 Recovery and relay share the journal, writer and CLI; land them in that
 order. The handoff relay, then permissions, then the Swarm primary form
@@ -293,15 +304,12 @@ exceptions. Reopen readiness if the implementation needs broader authority.
 
 ## Rollout and acceptance
 
-**Discovery baseline `1b384d7c`; `linux-rollout-source` is the ready
-prerequisite source slice and live deployment stays blocked on its delivery,
-`managed-run` and restored RHEL IAP auth for L5–L8.** The
+**Keep `1b384d7c` for the historical rehearsal only.** The
 [exact targets and runbook](LINUX-WORKER-ROLLOUT.md#scoped-retry-implementation)
-include the #509 resolver. Deliver `linux-rollout-source` first on Omarchy
-(explicit project selection, scoped RHEL updater and preview-safe state
-database), then repeat the isolated rehearsal at the new pin after
-`managed-run` source delivery. Keep prior evidence: L1–L4 run on Omarchy;
-L5–L8 stay held while RHEL IAP SSH authentication is unavailable (exit 255).
+include the #509 resolver. Verify #533 correspondence, then repeat the
+isolated rehearsal at the new pin after `managed-run` source delivery.
+Include `swarm-view` before deployment. L1–L4 run on Omarchy. Preserve the
+earlier RHEL IAP failure (exit 255) and the 2026-12-26 recovery observation.
 Verify runtime identity and effective configuration independently of unit
 status. Reconcile with each update owner and obtain independent review, fresh
 paired previews, preimages and deployment approval.
@@ -322,8 +330,8 @@ effective permissions on each host. Neither the system nor the running
 OpenCode service may be restarted. If a change needs a restart, report it as
 installed but inactive. On a partial failure stop new launches, retain
 evidence and use the reviewed preimages to recover the prior coherent
-generation without replacing new edits. Hold L5–L8 until RHEL IAP SSH auth is
-restored; do not infer RHEL state from Omarchy or from a historical inventory.
+generation without replacing new edits. Recheck RHEL access and drift before
+L5–L8; do not infer RHEL state from Omarchy or from a historical inventory.
 
 Use operator-selected production work through ordinary Plan and Build.
 Record the launch decision, mode, grant and dispatch correlation privately.

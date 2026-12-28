@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
+from dataclasses import asdict
 import fnmatch
 import hashlib
-import json
 import os
 from pathlib import Path
 import platform
@@ -15,10 +16,10 @@ import subprocess
 import sys
 import time
 
-from . import core, draft_worker_batch, initiative_opencode as wire, initiative_service as service
+from . import core, draft_worker_batch, initiative_authority, initiative_opencode as wire, initiative_service as service
 from . import lifecycle as l, relay_view as view, session_relay as relay
 from .initiative_controller import Activation
-from .relay_native import HOSTS, UNAVAILABLE, Native
+from .relay_native import HOSTS, UNAVAILABLE, Native, Route
 
 
 def _local_reader(recipe: service.RuntimeRecipe | None = None) -> view.Reader:
@@ -164,7 +165,7 @@ class Refused(ValueError):
         self.code, self.detail = code, detail
 
 
-def _connected(reader: view.Reader | None):
+def _connected(reader: view.Reader | None) -> Native:
     """The native client of a reader, after one service identity check."""
     client = (reader or _local_reader()).client
     client.transport.qualification()
@@ -175,7 +176,7 @@ def _home_record() -> dict:
     default = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "dbsctr/swarm-home.json"
     path = Path(os.environ.get("SWARM_HOME_STATE") or default)
     try:
-        value = l.object_value(json.loads(path.read_text()))
+        value = l.object_value(wire._json(path.read_bytes()))
     except FileNotFoundError:
         raise core.Invalid("relay_project_unavailable") from None
     except (OSError, ValueError):
@@ -183,7 +184,7 @@ def _home_record() -> dict:
     return value
 
 
-def _verified_project(client, record: dict) -> str:
+def _verified_coordinator(client: Native, record: dict) -> tuple[Route, str]:
     project = wire.project_id(record.get("project"))
     session = record.get("session")
     if not isinstance(session, str) or re.fullmatch(wire._SESSION_ID, session) is None:
@@ -201,13 +202,13 @@ def _verified_project(client, record: dict) -> str:
             or Path(observed).resolve() != Path(directory).resolve()
             or record.get("service") not in (None, route.service)):
         raise core.Invalid("relay_project_mismatch")
-    return project
+    return route, project
 
 
 def _selected_project(client, project: str | None = None) -> str:
     if project is not None:
         return wire.project_id(project)
-    return _verified_project(client, _home_record())
+    return _verified_coordinator(client, _home_record())[1]
 
 
 def _bind_project(client, project: str) -> str:
@@ -261,17 +262,64 @@ def dispatch_allows(reader: view.Reader | None = None, project: str | None = Non
 def forget_dispatch_allows(reader: view.Reader | None = None, project: str | None = None) -> dict:
     """Remove every saved allow that matches a dispatch command. Each outcome is reported."""
     client = _connected(reader)
-    selected = _selected_project(client, project)
+    return _forget_dispatch_allows(client, _selected_project(client, project))
+
+
+def _forget_dispatch_allows(client: Native, selected: str, recheck: Callable[[], None] | None = None) -> dict:
     _bind_project(client, selected)
     removed, failed = [], []
     for row in _saved_allows(client, selected, DISPATCH_COMMANDS)["matched"]:
         client.transport.qualification()
+        if recheck is not None:
+            recheck()
         response = client.transport.request("DELETE", wire.SAVED_ROUTE + "/" + row["id"])
         client.transport.qualification()
         (removed if response.status in (200, 204) else failed).append({**row, "status": response.status})
     left = _saved_allows(client, selected, DISPATCH_COMMANDS)
     return {"removed": removed, "failed": failed, "remaining": left["matched"],
             "unrecognized": left["unrecognized"]}
+
+
+def wave_witness_subject(witness: dict) -> dict:
+    """The stable portion of the capacity witness bound into the grant."""
+    return {key: value for key, value in witness.items()
+            if key not in {"evidence_digest", "valid_from", "valid_until"}}
+
+
+def _wave_coordinator(client: Native, project: str) -> Route:
+    record = _home_record()
+    if record.get("project") != project or record.get("service") != client.service:
+        raise core.Invalid("relay_wave_coordinator_mismatch")
+    route, _ = _verified_coordinator(client, record)
+    if _home_record() != record:
+        raise core.Invalid("relay_wave_coordinator_changed")
+    return route
+
+
+def forget_grant_dispatch_allows(custody: l.Custody, grant: str, reader: view.Reader | None = None) -> dict:
+    """Only an authenticated non-wave grant may use legacy cleanup."""
+    proposal, _ = initiative_authority.read_grant(custody, grant)
+    if "wave" not in proposal:
+        return forget_dispatch_allows(reader)
+    wave = proposal["wave"]
+    project = wire.project_id(wave["project"])
+    witness = l.object_value(wire._json(custody._read(custody.directory / "initiative-native-qualification.json")))
+    if (witness.get("schema_version") != 2 or witness.get("project") != project
+            or witness.get("common_digest") != l.digest(str(custody.common))
+            or l.digest(wave_witness_subject(witness)) != wave["witness_digest"]):
+        raise core.Invalid("relay_wave_witness_mismatch")
+    # Expiry and revocation stop launches; neither erases the service identity reviewed by the wave.
+    client = _connected(reader)
+    qualified = asdict(client.witness)
+    if qualified != {key: witness[key] for key in qualified}:
+        raise core.Invalid("relay_wave_service_mismatch")
+    coordinator = _wave_coordinator(client, project)
+
+    def recheck() -> None:
+        if _wave_coordinator(client, project) != coordinator:
+            raise core.Invalid("relay_wave_coordinator_changed")
+
+    return _forget_dispatch_allows(client, project, recheck)
 
 
 def send(args: argparse.Namespace, reader: view.Reader | None = None,

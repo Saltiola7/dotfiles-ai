@@ -202,7 +202,15 @@ LOCAL_COMPLETION_GIT: contextvars.ContextVar[dict | None] = contextvars.ContextV
 # One raw Git view for everything that reads or applies a frozen claim's retained candidate.
 BATCH_CLAIM_GIT: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
     "batch_claim_git", default=None)
-INITIATIVE_PUBLICATION_DEADLINE = contextvars.ContextVar("initiative_publication_deadline", default=None)
+INITIATIVE_PUBLICATION_DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "initiative_publication_deadline", default=None)
+_PUBLICATION_WAVE: contextvars.ContextVar[bool] = contextvars.ContextVar("publication_wave", default=False)
+_PUBLICATION_EXCLUSION_RELEASE: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "publication_exclusion_release", default=None)
+_PUBLICATION_EXECUTABLE: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "publication_executable", default=None)
+_GATE_COMMIT_INDEX: contextvars.ContextVar[Path | None] = contextvars.ContextVar(
+    "gate_commit_index", default=None)
 FORGEJO_SYSTEMD_LOCATOR: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "forgejo_systemd_locator", default=None)
 # The two role credentials a personal GitHub pilot's transient user service gives its controller.
@@ -230,34 +238,87 @@ def batch_claim_git_context():
         BATCH_CLAIM_GIT.reset(token)
 
 
+class _PublicationDeadlineElapsed(RuntimeError):
+    """The local deadline expired before a subprocess could be started."""
+
+
+class _PublicationNotSent(RuntimeError):
+    """A deadline refusal from the launch of this exact native effect."""
+
+
+@contextlib.contextmanager
+def _publication_command_launch(executable):
+    # Scope this to the single effect command, never its later readback.
+    token = _PUBLICATION_EXECUTABLE.set(executable)
+    try:
+        yield
+    except _PublicationDeadlineElapsed as error:
+        raise _PublicationNotSent(str(error)) from error
+    finally:
+        _PUBLICATION_EXECUTABLE.reset(token)
+
+
+def _publication_subprocess(command, **kwargs):
+    try:
+        return subprocess.run(command, **kwargs)
+    except (FileNotFoundError, PermissionError) as error:
+        if (command[0] == _PUBLICATION_EXECUTABLE.get() == error.filename
+                and error.errno in {errno.ENOENT, errno.EACCES, errno.EPERM}):
+            raise _PublicationNotSent(f"managed Initiative publication could not start {command[0]}") from error
+        raise
+
+
+@contextlib.contextmanager
+def _publication_authority_read():
+    try:
+        yield
+    except (subprocess.TimeoutExpired, _PublicationDeadlineElapsed):
+        fail("managed Initiative publication authority read timed out")
+
+
 def initiative_publication_timeout(default=None):
     deadline = INITIATIVE_PUBLICATION_DEADLINE.get()
     if deadline is None:
         return default
     left = deadline - time.monotonic()
     if left <= 0:
-        fail("managed Initiative publication deadline elapsed")
+        raise _PublicationDeadlineElapsed("managed Initiative publication deadline elapsed")
     return left if default is None else min(left, default)
 
 
 def git_environment(environment):
     for selected in (LOCAL_COMPLETION_GIT.get(), BATCH_CLAIM_GIT.get()):
         if selected is not None:
-            return selected
+            environment = selected
+            break
+    index = _GATE_COMMIT_INDEX.get()
+    if index is not None:
+        return {**(GIT_REPOSITORY_ENV if environment is None else environment), "GIT_INDEX_FILE": str(index)}
     return environment
 
 
 @contextlib.contextmanager
-def local_completion_git_context():
+def local_completion_git_context(*, scratch=True, effective_config=False):
     """Keep completion reads offline and suppress configured command execution."""
-    with tempfile.TemporaryDirectory(prefix="dbsctr-local-read-") as directory:
+    home = tempfile.TemporaryDirectory(prefix="dbsctr-local-read-") if scratch else contextlib.nullcontext("/var/empty")
+    with home as directory:
         environment = _forgejo_environment(Path(directory))
+        if effective_config:
+            # Match ordinary repository Git's config lookup without passing its ambient environment.
+            for key in ("HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"):
+                environment.pop(key, None)
+            for key in ("HOME", "XDG_CONFIG_HOME", "GIT_ATTR_NOSYSTEM"):
+                if key in GIT_REPOSITORY_ENV:
+                    environment[key] = GIT_REPOSITORY_ENV[key]
+            environment["GIT_PAGER"] = ""
         environment.update(GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1",
                            GIT_OPTIONAL_LOCKS="0", GIT_ALLOW_PROTOCOL="")
         settings = {"core.fsmonitor": "false", "core.hooksPath": os.devnull,
                     "core.attributesFile": os.devnull, "core.sshCommand": "false",
                     "credential.helper": "", "diff.external": "", "gc.auto": "0",
                     "maintenance.auto": "false", "protocol.allow": "never"}
+        if effective_config:
+            settings.pop("core.attributesFile")
         environment["GIT_CONFIG_COUNT"] = str(len(settings))
         for index, (key, value) in enumerate(settings.items()):
             environment[f"GIT_CONFIG_KEY_{index}"] = key
@@ -269,7 +330,7 @@ def local_completion_git_context():
             LOCAL_COMPLETION_GIT.reset(token)
 
 
-def require_local_read_filters(root, seen=None):
+def require_local_read_filters(root, seen=None, *, allow_unused=False):
     """Refuse executable filters, including initialized nested submodules."""
     seen = set() if seen is None else seen
     root = root.resolve()
@@ -279,10 +340,28 @@ def require_local_read_filters(root, seen=None):
     top = inspect_git_bytes(root, "rev-parse", "--show-toplevel")
     if not top.endswith(b"\n") or Path(os.fsdecode(top[:-1])).resolve() != root:
         fail("local completion repository worktree is redirected")
-    filters = git(root, "config", "--get-regexp", r"^filter\..*\.(clean|smudge|process)$", check=False)
-    if filters.returncode not in (0, 1) or filters.stdout.strip():
+    config_options = ("--null", "--name-only") if allow_unused else ()
+    filters = git(root, "config", *config_options, "--get-regexp", r"^filter\..*\.(clean|smudge|process)$", check=False)
+    if filters.returncode not in (0, 1) or (not allow_unused and filters.stdout.strip()):
         fail("local completion requires executable Git filters to be disabled")
     entries = inspect_git_bytes(root, "ls-files", "--stage", "-z").split(b"\0")
+    if allow_unused and filters.stdout:
+        drivers = {os.fsencode(key.removeprefix("filter.").rsplit(".", 1)[0])
+                   for key in filters.stdout.split("\0") if key}
+        paths = list(dict.fromkeys(entry.partition(b"\t")[2] for entry in entries
+                                   if entry and not entry.startswith(b"160000 ")))
+        if paths:
+            stdin = b"\0".join(paths) + b"\0"
+            for options in ((), ("--cached",)):
+                # Attribute lookup does not invoke filters. Check the index and working-tree views.
+                raw = inspect_git_bytes(root, "check-attr", *options, "-z", "--stdin", "filter", input=stdin)
+                attributes = raw.split(b"\0")
+                if (attributes[-1] != b"" or attributes[:-1:3] != paths
+                        or attributes[1:-1:3] != [b"filter"] * len(paths)
+                        or len(attributes) != 3 * len(paths) + 1):
+                    fail("local completion could not verify Git filter attributes")
+                if drivers.intersection(attributes[2:-1:3]):
+                    fail("local completion requires executable Git filters to be disabled for tracked paths")
     for entry in entries:
         if not entry.startswith(b"160000 "):
             continue
@@ -290,16 +369,19 @@ def require_local_read_filters(root, seen=None):
         if child.is_symlink() or not child.resolve().is_relative_to(root):
             fail("local completion submodule path is unsafe")
         if (child / ".git").exists():
-            require_local_read_filters(child, seen)
+            require_local_read_filters(child, seen, allow_unused=allow_unused)
 
 
-def git(root, *args, check=True, env=None):
-    timeout = initiative_publication_timeout()
+def git(root, *args, check=True, env=None, prepared_gate=None, timeout=None):
+    timeout = initiative_publication_timeout(timeout)
     bounds = {} if timeout is None else {"timeout": timeout}
-    result = subprocess.run(
-        ["git", *args], cwd=root, text=True, capture_output=True,
-        env=git_environment(GIT_REPOSITORY_ENV if env is None else env), **bounds,
-    )
+    environment = git_environment(GIT_REPOSITORY_ENV if env is None else env)
+    if prepared_gate is not None:
+        result = worker_gate_process(["git", *args], root, environment, prepared_gate)
+    else:
+        result = _publication_subprocess(
+            ["git", *args], cwd=root, text=True, capture_output=True, env=environment, **bounds,
+        )
     if check and result.returncode:
         fail(result.stderr.strip() or f"git {' '.join(args)} failed")
     return result
@@ -322,8 +404,9 @@ def inspect_git(root, *args, check=True):
     return result
 
 
-def inspect_git_bytes(root, *args):
-    result = subprocess.run(["git", *args], cwd=root, capture_output=True, env=git_environment(INSPECT_ENV))
+def inspect_git_bytes(root, *args, input=None):
+    result = subprocess.run(["git", *args], cwd=root, input=input, capture_output=True,
+                            env=git_environment(INSPECT_ENV), timeout=initiative_publication_timeout())
     if result.returncode:
         fail(result.stderr.decode(errors="replace").strip() or f"git {' '.join(args)} failed")
     return result.stdout
@@ -3567,14 +3650,15 @@ def exclusive_json(path, value):
             temp.unlink(missing_ok=True)
 
 
-def status_paths(root, read_only=False):
+def status_paths(root, read_only=False, *, show_untracked=False, allow_unused_filters=False):
     if LOCAL_COMPLETION_GIT.get() is not None:
-        require_local_read_filters(root)
+        require_local_read_filters(root, allow_unused=allow_unused_filters)
     env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"} if read_only else None
     result = subprocess.run(
         ["git", "status", "--porcelain=v1", "-z",
+         *(["--untracked-files=all"] if show_untracked else []),
          *(["--ignore-submodules=none"] if LOCAL_COMPLETION_GIT.get() is not None else [])],
-        cwd=root, capture_output=True, env=git_environment(env)
+        cwd=root, capture_output=True, env=git_environment(env), timeout=initiative_publication_timeout(),
     )
     if result.returncode:
         fail(result.stderr.decode(errors="replace").strip() or "git status failed")
@@ -3592,6 +3676,12 @@ def status_paths(root, read_only=False):
                 paths.append(os.fsdecode(entries[index]))
                 index += 1
     return paths
+
+
+def require_clean_wave_checkout(root):
+    with local_completion_git_context(scratch=False, effective_config=True):
+        if status_paths(root, read_only=True, show_untracked=True, allow_unused_filters=True):
+            fail("cycle must start with a clean worktree; review `git status` and preserve staged, unstaged, and untracked work before retrying")
 
 
 def branch(root):
@@ -5969,7 +6059,8 @@ def push_github_branch(root, url, remote_branch, env, head, before_issue):
     require_canonical_github_url(root, url, env)
     if before_issue is not None:
         before_issue()
-    git(root, "push", url, f"{head}:refs/heads/{remote_branch}", env=env)
+    with _publication_command_launch("git"):
+        git(root, "push", url, f"{head}:refs/heads/{remote_branch}", env=env)
 
 
 def normalize_begin_delivery(root, args, delivery_branch):
@@ -9469,7 +9560,26 @@ def require_native_checkout(root, args, *, clean=True):
             fail("DVC registration requires an explicit external reflink-only cache; run worktree-dvc-setup --cache PATH")
 
 
-def require_registration_available(root, cycle_id):
+def active_registration_records(root, directory):
+    for index, candidate in enumerate((directory / "cycles").glob("*.json")):
+        if index >= 10000:
+            fail("active cycle inventory exceeds its bound")
+        record = read_cycle_record(root, candidate, historical=True)
+        if record.get("state") in {"active", "finalizing"}:
+            yield record
+
+
+def require_managed_worker_slot(record):
+    if "initiative" in record and record.get("initiative_approval", {}).get("method") != "initiative_auto":
+        fail("ordinary Initiative registration still owns the worker slot")
+
+
+def require_no_ordinary_initiative(root):
+    for record in active_registration_records(root, cycle_dir(root)):
+        require_managed_worker_slot(record)
+
+
+def require_registration_available(root, cycle_id, *, managed=False):
     directory = cycle_dir(root)
     active = active_path(root)
     if active.exists() or legacy_active_path(root).exists() or (legacy_cycle_dir(root) / "active").exists():
@@ -9477,12 +9587,9 @@ def require_registration_available(root, cycle_id):
     record_path = directory / "cycles" / f"{cycle_id}.json"
     if record_path.exists():
         fail(f"cycle record already exists: {cycle_id}")
-    for index, candidate in enumerate((directory / "cycles").glob("*.json")):
-        if index >= 10000:
-            fail("active cycle inventory exceeds its bound")
-        existing = read_cycle_record(root, candidate, historical=True)
-        if existing.get("state") not in {"active", "finalizing"}:
-            continue
+    for existing in active_registration_records(root, directory):
+        if managed:
+            require_managed_worker_slot(existing)
         if native_workspace_execution(existing):
             same_checkout = native_git_directory(root, existing) == git_dir(root).resolve()
         else:
@@ -9512,8 +9619,44 @@ def registration_lock(root, args, *, reviewed=False):
         yield
 
 
+@contextlib.contextmanager
+def initiative_registration_claim(root, cycle_id):
+    # The common Git directory is the creation barrier also used by managed
+    # claims. Without integration custody, keep it locked through registration
+    # so the first managed claim rechecks against the published Cycle Record.
+    common = common_git_dir(root).resolve(strict=True)
+    descriptor = os.open(common, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            fail("initiative_effect_lock_busy")
+        if not os.path.samestat(os.fstat(descriptor), common.lstat()):
+            fail("initiative_effect_lock_changed")
+        directory = common / "dbsctr"
+        if not safe_directory(common, directory):
+            fail("managed DBSCTR directory is unavailable")
+        try:
+            custody = (directory / "integration").lstat()
+        except FileNotFoundError:
+            custody = None
+        if custody is None:
+            yield
+            return
+    finally:
+        os.close(descriptor)
+
+    # Established custody uses the historical claim lock and idle check.
+    runtime = DraftWorkerRuntime(root)
+    from integration_coordinator import draft_worker_batch as batch
+    with batch.claim_lock(runtime.custody, ordinary=True, timeout=0):
+        batch.require_idle(runtime.custody, runtime.terminal_delivery, cycle_id=cycle_id)
+        yield
+
+
 def start_cycle(root, args, plan, git_env=None, discovery_import=None, initiative=None, initiative_approval=None,
-                follow_up=None, auto_base=None, approved_comparison=None, stacked_on=None, proof_launch=None):
+                follow_up=None, auto_base=None, approved_comparison=None, stacked_on=None, proof_launch=None,
+                before_issue=None):
     require_native_checkout(root, args)
     forge = forgejo_selection(args)
     if forge is not None:
@@ -9709,6 +9852,8 @@ def start_cycle(root, args, plan, git_env=None, discovery_import=None, initiativ
                                 "attempts": [], "frozen": None}
         validate_tree_proof_record(root, record)
     active = cycle_dir(root) / "worktrees" / record["worktree"]["id"] / "active"
+    if before_issue is not None:
+        before_issue()
     exclusive_json(record_path, record)
     try:
         write_active_pointer(root, active, args.cycle_id)
@@ -9765,8 +9910,11 @@ def check_discovery_publication(root, commit):
             fail("committed Discovery publication privacy check unavailable")
 
 
-def initiative_import_plan(source, authority, receipt, plan, target, args, *, ordinary_review=False):
-    base = git(source, "rev-parse", target).stdout.strip()
+def initiative_import_plan(source, authority, receipt, plan, target, args, *, ordinary_review=False,
+                           comparison_head=None, object_store=None):
+    base = comparison_head if comparison_head is not None else git(source, "rev-parse", target).stdout.strip()
+    objects = source if object_store is None else object_store
+    object_env = None if comparison_head is None else {**INSPECT_ENV, "GIT_NO_LAZY_FETCH": "1"}
     result = {"base_head": base, "source_commit": receipt["manifest_commit"],
               "receipt": receipt, "plan_digest": args.expected_plan_digest,
               "repository": expected_repository(args, receipt["schema_version"]), "base_branch": args.base_branch,
@@ -9784,7 +9932,7 @@ def initiative_import_plan(source, authority, receipt, plan, target, args, *, or
             fail("Discovery deferral requires same-repository source custody")
         return result
     commit = receipt["manifest_commit"]
-    ancestor = git(source, "merge-base", base, commit).stdout.strip()
+    ancestor = git(objects, "merge-base", base, commit, env=object_env).stdout.strip()
     allowed = set(receipt["artifacts"]) | {receipt["manifest_path"], plan["profile"]}
     try:
         plan_relative = Path(args.plan).resolve().relative_to(authority.resolve()).as_posix()
@@ -9800,8 +9948,8 @@ def initiative_import_plan(source, authority, receipt, plan, target, args, *, or
         result["artifacts"] = project_artifacts(source, base_head=base, source_commit=commit, declared=allowed,
                                                 forbidden=args.draft_batch_forbidden)
         return result
-    changed = set(filter(None, git(source, "diff", *(["--no-renames"] if deferred else []), "--name-only", "-z",
-                                   ancestor, commit).stdout.split("\0")))
+    changed = set(filter(None, git(objects, "diff", *(["--no-renames"] if deferred else []), "--name-only", "-z",
+                                   ancestor, commit, env=object_env).stdout.split("\0")))
     omitted = {entry["path"] for entry in deferred}
     if deferred:
         if args.delivery_intent not in {"local", "draft_pr"} or getattr(args, "integration_authorization", None):
@@ -9825,8 +9973,8 @@ def initiative_import_plan(source, authority, receipt, plan, target, args, *, or
     if deferred:
         check_discovery_publication(authority, commit)
     for name in sorted(allowed - omitted):
-        before = git(source, "ls-tree", ancestor, "--", name).stdout
-        current = git(source, "ls-tree", base, "--", name).stdout
+        before = git(objects, "ls-tree", ancestor, "--", name, env=object_env).stdout
+        current = git(objects, "ls-tree", base, "--", name, env=object_env).stdout
         desired = git(authority, "ls-tree", commit, "--", name).stdout
         if current == desired:
             continue
@@ -9840,7 +9988,7 @@ def initiative_import_plan(source, authority, receipt, plan, target, args, *, or
         for parent in Path(name).parents:
             if str(parent) == ".":
                 continue
-            entry = git(source, "ls-tree", base, "--", parent.as_posix()).stdout
+            entry = git(objects, "ls-tree", base, "--", parent.as_posix(), env=object_env).stdout
             if entry and not entry.startswith("040000 tree "):
                 fail("Discovery import parent is not a Git directory")
         result["artifacts"].append({"path": name, "blob": fields[2], "mode": fields[0]})
@@ -9872,9 +10020,15 @@ def verify_discovery_import(root, record):
                 fail("Discovery import blob identity changed")
 
 
+def initiative_checkout_identity(source):
+    return continuation_digest([str(common_git_dir(source).resolve()),
+                                str(git_dir(source).resolve()), str(source.resolve())])
+
+
 def initiative_launch_plan(source, authority, receipt, plan, target, args, follow_up=None, stacked_on=None,
-                           *, ordinary_review=False):
-    result = initiative_import_plan(source, authority, receipt, plan, target, args, ordinary_review=ordinary_review)
+                           *, ordinary_review=False, comparison_head=None, object_store=None):
+    result = initiative_import_plan(source, authority, receipt, plan, target, args, ordinary_review=ordinary_review,
+                                   comparison_head=comparison_head, object_store=object_store)
     result.update(tree_proof_launch(source, authority, receipt, plan, args))
     if "tree_proof" in result and stacked_on is not None:
         fail("stacked tree proof publication is unsupported")
@@ -9883,8 +10037,7 @@ def initiative_launch_plan(source, authority, receipt, plan, target, args, follo
     if getattr(args, "resolved_delivery_preference", None) is not None:
         result["delivery_preference"] = args.resolved_delivery_preference
     result["checkout"] = {
-        "identity_digest": continuation_digest([str(common_git_dir(source).resolve()),
-                                                str(git_dir(source).resolve()), str(source.resolve())]),
+        "identity_digest": initiative_checkout_identity(source),
         "branch": branch(source), "head": git(source, "rev-parse", "HEAD").stdout.strip(),
     }
     result["delivery_digest"] = initiative_delivery_digest(source, target, args, receipt)
@@ -10097,7 +10250,7 @@ class ManagedInitiativeLaunch:
     """Bridge the managed controller's grant and exact native session to Begin."""
 
     def __init__(self, grant_digest, binding, controller=None, *, activation_id=None, session_id=None,
-                 delivery_mode="draft_pr", fixture=None):
+                 delivery_mode="draft_pr", fixture=None, before_issue=None, wave_base=None):
         self.fixture = fixture
         self.grant_digest = grant_digest
         self.binding = binding
@@ -10105,6 +10258,8 @@ class ManagedInitiativeLaunch:
         self.activation_id = activation_id
         self.session_id = session_id
         self.delivery_mode = delivery_mode
+        self.before_issue = before_issue
+        self.wave_base = wave_base
 
     def verify_scope(self, source, authority, manifest, receipt, base_branch):
         owner = integration_lifecycle_owner()
@@ -10177,8 +10332,8 @@ def command_begin(args, *, auto_launch=None):
     """Auto authority is supplied by the managed controller, never a CLI option."""
     if args.preflight:
         return begin_registration(args, auto_launch=auto_launch)
-    with registration_lock(root_dir(), args):
-        return begin_registration(args, auto_launch=auto_launch)
+    with registration_lock(root_dir(), args), contextlib.ExitStack() as registration:
+        return begin_registration(args, auto_launch=auto_launch, registration=registration)
 
 
 def begin_upstream(root, args, *, comparison_remote=None, stacked_on=None):
@@ -10383,7 +10538,11 @@ def ordinary_readback(root, args, turn):
     record = ordinary_record(root, turn.member, turn.event)
     if native_git_directory(root, record) != git_dir(root).resolve():
         fail("reviewed checkout identity changed")
-    if turn.event["status"] != "registered":
+    if turn.event["status"] == "registered":
+        # Only the original qualified owner can release ordinary custody.
+        if record["state"] == "completed" and turn.owner.terminal(turn.member, record) is True:
+            turn.save("settled")
+    elif turn.event["status"] != "settled":
         _, active = load(root)
         if active != record or record["state"] != "active":
             fail("reviewed registration is not active")
@@ -10400,7 +10559,7 @@ def ordinary_recover(root, args, turn):
     """Read back a possible effect under the original locks; never retry it here."""
     event = turn.event
     path = cycle_dir(root) / "cycles" / (args.cycle_id + ".json")
-    if event["status"] == "registered" or os.path.lexists(path):
+    if event["status"] in {"registered", "settled"} or os.path.lexists(path):
         return ordinary_readback(root, args, turn)
     if event["status"] == "advancing" and inspect_git(root, "rev-parse", "HEAD").stdout.strip() == event["observed"]:
         ordinary_position(root, args, turn, event["observed"])
@@ -10433,8 +10592,8 @@ def ordinary_launch(request, *, owner=None):
             return record["state"] == "completed" and owner.terminal(other, record) is True
 
         with contextlib.chdir(root), registration_lock(root, args, reviewed=True), owner.fence(request):
-            turn.claim(completed)
-            if turn.event["status"] in ("registering", "registered", "advancing"):
+            turn.claim(completed, DraftWorkerRuntime(root).terminal_delivery)
+            if turn.event["status"] in ("registering", "registered", "advancing", "settled"):
                 return ordinary_recover(root, args, turn)
             try:
                 for moved in (False, True):
@@ -10528,9 +10687,17 @@ def require_begin_digest(value, option):
         fail(f"{option} must be a 64-character lowercase hexadecimal digest")
 
 
-def begin_registration(args, *, auto_launch=None, reviewed_launch=None, material_out=None):
+def begin_registration(args, *, auto_launch=None, reviewed_launch=None, material_out=None, registration=None,
+                       comparison_head=None):
     source = root_dir()
     forge = forgejo_selection(args)
+    if comparison_head is not None and (auto_launch is None or not args.preflight or forge is not None):
+        fail("read-only comparison requires GitHub Initiative Auto preflight")
+    wave_base = getattr(auto_launch, "wave_base", None)
+    if wave_base is not None:
+        if args.preflight or forge is not None or not external_oid(wave_base):
+            fail("worker wave registration requires its exact GitHub base")
+        comparison_head = wave_base
     require_native_checkout(source, args, clean=not args.resume_existing)
     if args.worktree_root is not None:
         fail("worktree allocation belongs to Worktrunk; select the checkout before registration")
@@ -10704,13 +10871,27 @@ def begin_registration(args, *, auto_launch=None, reviewed_launch=None, material
         delivery_env = github_environment(args.github_account)
     else:
         remote_url, delivery_env = remote, None
-    if forge is not None:
-        fetch_forgejo_branch(source, remote, initiative["repository"], remote_branch,
-                             forge["account"], forge["credential_source"])
-    elif args.delivery_intent == "draft_pr":
-        fetch_github_branch(source, remote, remote_url, remote_branch, delivery_env)
-    else:
-        git(source, "fetch", remote, remote_branch)
+
+    wave_feature = branch(source) if wave_base is not None else None
+
+    def require_wave_refs(url):
+        ref = "refs/heads/" + remote_branch
+        if (not wave_feature or github_remote_head(source, url, ref, delivery_env) != [wave_base, ref]
+                or github_remote_head(source, url, "refs/heads/" + wave_feature, delivery_env)
+                or branch(source) != wave_feature
+                or git(source, "rev-parse", "HEAD").stdout.strip() != wave_base):
+            fail("worker wave registration refs or checkout changed")
+
+    if wave_base is not None:
+        require_wave_refs(remote_url)
+    if comparison_head is None:
+        if forge is not None:
+            fetch_forgejo_branch(source, remote, initiative["repository"], remote_branch,
+                                 forge["account"], forge["credential_source"])
+        elif args.delivery_intent == "draft_pr":
+            fetch_github_branch(source, remote, remote_url, remote_branch, delivery_env)
+        else:
+            git(source, "fetch", remote, remote_branch)
     follow_up = None
     if follow_up_number is not None:
         published = git(source, "rev-parse", target).stdout.strip()
@@ -10726,7 +10907,8 @@ def begin_registration(args, *, auto_launch=None, reviewed_launch=None, material
     auto_proof = None
     if initiative is not None:
         launch_plan = initiative_launch_plan(source, initiative_source, initiative, plan, target, args, follow_up,
-                                             stacked_on, ordinary_review=ordinary_review)
+                                             stacked_on, ordinary_review=ordinary_review,
+                                             comparison_head=comparison_head)
         if auto_launch is not None:
             launch_plan["initiative_grant_digest"] = integration_lifecycle_owner().hex_value(auto_launch.grant_digest)
         if review_discovery or discovery_reuse is not None or reviewed_launch is not None:
@@ -10820,9 +11002,41 @@ def begin_registration(args, *, auto_launch=None, reviewed_launch=None, material
     worktree = source.resolve()
     if resolved_active_path(worktree, bindings=False).exists():
         fail("an active cycle already exists; inspect its native checkout before registration")
-    expected_base = stacked_on["parent_head"] if stacked_on is not None else git(source, "rev-parse", target).stdout.strip()
+    expected_base = comparison_head
+    if expected_base is None:
+        expected_base = (stacked_on["parent_head"] if stacked_on is not None
+                         else git(source, "rev-parse", target).stdout.strip())
     if git(source, "rev-parse", "HEAD").stdout.strip() != expected_base:
         fail("registration requires a checkout at the configured upstream base")
+
+    def before_registration_write(expected_head, *, staged_import=()):
+        if auto_launch is None:
+            return
+        if auto_launch.before_issue is not None:
+            auto_launch.before_issue()
+        # Remote authority reads can outlast a checkout change, even at the same tip.
+        if launch_plan is None:
+            raise RuntimeError("managed Initiative launch plan is missing before registration write")
+        approved = launch_plan["checkout"]
+        if (branch(worktree) != approved["branch"]
+                or initiative_checkout_identity(worktree) != approved["identity_digest"]
+                or upstream(worktree) != target
+                or configured_upstream(worktree) != (remote, remote_branch)
+                or git(worktree, "rev-parse", "HEAD").stdout.strip() != expected_head):
+            fail("managed Initiative checkout changed before registration write")
+        if not staged_import:
+            if status_paths(worktree, read_only=True):
+                fail("managed Initiative worktree changed before registration write")
+            return
+        paths = {entry["path"] for entry in staged_import}
+        changed = git_read(worktree, "diff", "--cached", "--no-renames", "--ignore-submodules=none",
+                           "--name-only", "-z", expected_head, "--").stdout.split("\0")[:-1]
+        entries = git_read(worktree, "--literal-pathspecs", "ls-files", "--stage", "-z",
+                           "--", *sorted(paths)).stdout.split("\0")[:-1]
+        expected = {f"{entry['mode']} {entry['blob']} 0\t{entry['path']}" for entry in staged_import}
+        if set(changed) != paths or set(entries) != expected:
+            fail("managed Initiative index does not match the approved Discovery import")
+
     initiative_approval = None
     approved_comparison = None
     if initiative is not None:
@@ -10880,7 +11094,10 @@ def begin_registration(args, *, auto_launch=None, reviewed_launch=None, material
         require_registration_available(source, args.cycle_id)
         if reviewed_launch is not None:
             ordinary_checkout(source, args, reviewed_launch)
-        if forge is not None:
+        if wave_base is not None:
+            current_url = github_remote_url(source, remote, args.github_repository)
+            require_wave_refs(current_url)
+        elif forge is not None:
             fetch_forgejo_branch(source, remote, initiative["repository"], remote_branch,
                                  forge["account"], forge["credential_source"])
         elif args.delivery_intent == "draft_pr":
@@ -10897,7 +11114,8 @@ def begin_registration(args, *, auto_launch=None, reviewed_launch=None, material
             if git(source, "rev-parse", f"refs/remotes/{remote}/{args.base_branch}").stdout.strip() != fresh_follow_up["observed_base"]:
                 fail("follow-up default changed during confirmation")
         fresh_launch = initiative_launch_plan(source, initiative_source, current, fresh_plan, target, args,
-                                              fresh_follow_up, stacked_on, ordinary_review=ordinary_review)
+                                             fresh_follow_up, stacked_on, ordinary_review=ordinary_review,
+                                             comparison_head=wave_base)
         if reviewed_launch is not None:
             fresh_snapshot = {}
             fresh_scope = discovery_launch_scope(initiative_source, profile_source, current, fresh_plan,
@@ -10927,6 +11145,10 @@ def begin_registration(args, *, auto_launch=None, reviewed_launch=None, material
             fail("Initiative delivery preference changed during confirmation; request fresh preflight")
         if continuation_digest(fresh_launch) != launch_digest:
             fail("Initiative launch plan changed during confirmation; request fresh preflight")
+        if registration is not None and auto_launch is None and initiative is not None:
+            # Human review is over, but registration is already locked. Do not
+            # wait on a managed worker that could be waiting for registration.
+            registration.enter_context(initiative_registration_claim(source, args.cycle_id))
         if inherited_approval is not None:
             if integration_authorized_begin(source, args, fresh_launch, launch_digest) != inherited_approval:
                 fail("integration authorization changed during fresh launch")
@@ -10938,6 +11160,10 @@ def begin_registration(args, *, auto_launch=None, reviewed_launch=None, material
             store = owner.Custody(common_git_dir(source).resolve())
             grant_digest = fresh_launch["initiative_grant_digest"]
             store.read("initiative_grant", grant_digest)
+            if wave_base is not None:
+                require_wave_refs(current_url)
+                approved_comparison = (wave_base, [], fresh_launch["delivery_digest"], branch_name)
+            before_registration_write(expected_base)
             authorization = store.write("initiative_begin", {
                 "grant_digest": grant_digest, "activation_digest": activation_digest,
                 "session_digest": session_digest, "launch_digest": launch_digest,
@@ -10961,10 +11187,15 @@ def begin_registration(args, *, auto_launch=None, reviewed_launch=None, material
                 "launch_digest": launch_digest, "confirmed_at": confirmed_at}
     discovery_import = None
     if launch_plan and launch_plan["artifacts"]:
-        paths = [entry["path"] for entry in launch_plan["artifacts"]]
-        git(worktree, "restore", "--source", launch_plan["source_commit"], "--staged", "--worktree", "--", *paths)
+        artifacts = launch_plan["artifacts"]
+        paths = [entry["path"] for entry in artifacts]
+        restore_options = ("--literal-pathspecs",) if auto_launch is not None else ()
+        before_registration_write(expected_base)
+        git(worktree, *restore_options, "restore", "--source", launch_plan["source_commit"],
+            "--staged", "--worktree", "--", *paths)
         if reviewed_launch is not None:
             reviewed_launch.check()
+        before_registration_write(expected_base, staged_import=artifacts)
         git(worktree, "commit", "-m", "docs(discovery): import approved slice authority")
         discovery_import = {key: launch_plan[key] for key in ("base_head", "source_commit", "artifacts")}
         discovery_import["commit"] = git(worktree, "rev-parse", "HEAD").stdout.strip()
@@ -10983,12 +11214,14 @@ def begin_registration(args, *, auto_launch=None, reviewed_launch=None, material
             verify_discovery_import(source, {"initiative": initiative, "discovery_import": discovery_import,
                                              "initiative_approval": initiative_approval})
         reviewed_launch.check()
+    registration_head = discovery_import["commit"] if discovery_import is not None else expected_base
     record = start_cycle(worktree, args, plan, git_env=delivery_env,
                           discovery_import=discovery_import, initiative=initiative,
                           initiative_approval=initiative_approval, follow_up=follow_up,
-                          auto_base=launch_plan["base_head"] if auto_launch is not None else None,
-                          approved_comparison=approved_comparison, stacked_on=stacked_on,
-                          proof_launch=launch_plan.get("tree_proof") if launch_plan is not None else None)
+                           auto_base=launch_plan["base_head"] if auto_launch is not None else None,
+                           approved_comparison=approved_comparison, stacked_on=stacked_on,
+                           proof_launch=launch_plan.get("tree_proof") if launch_plan is not None else None,
+                          before_issue=(lambda: before_registration_write(registration_head)) if auto_launch else None)
     if reviewed_launch is not None:
         return record
     print(json.dumps({
@@ -14274,13 +14507,18 @@ def local_cli_mutation_guard(args, selected):
                 or not record_worktree_matches(root, record, root, bindings=False)):
             fail("local-only mutation binding changed")
         lineage_pending_guard(root, record)
+        check_worker_authority = None
+        gate_worker = None
         approval = record.get("initiative_approval", {})
         if approval.get("method") == "initiative_auto":
             owner = integration_lifecycle_owner()
+            from integration_coordinator.initiative_controller import _release_matches
+
             custody = owner.Custody(common_git_dir(root).resolve())
             auth = custody.read("initiative_begin", approval["authorization_digest"])
             grant = custody.read("initiative_grant", auth["grant_digest"])
-            if grant["allowed_operations"] == ["launch"]:
+            if grant["allowed_operations"] == ["launch"] and (
+                    args.command != "final-push" or record["state"] == "active"):
                 from integration_coordinator import draft_worker_batch as batch
                 runtime = DraftWorkerRuntime(root)
                 # Final Push takes the grant lock at each external effect. All
@@ -14288,22 +14526,89 @@ def local_cli_mutation_guard(args, selected):
                 if args.command != "final-push":
                     guards.enter_context(batch.authority.initiative_effect_lock(custody, auth["grant_digest"]))
                 key = effective_initiative(record)["slice_id"]
-                graph = batch.read_graph(runtime, auth["grant_digest"])
-                worker = graph["workers"][key]
-                execution = batch.journal(custody, auth["grant_digest"], key).activation(auth["activation_digest"])
-                if (not execution or execution.state not in {"release_claimed", "release_accepted", "dispatched"}
-                        or execution.activation.launch.checkout != str(root.resolve())):
-                    fail("draft batch writer mutation lacks registered checkout")
-                runtime.require_operation(execution.activation, "launch")
-                release = runtime.worker_writer(worker).observe_release(execution.activation)
-                if not release or not release.delivered:
-                    fail("draft batch writer mutation lacks observed release")
-                changed = git(root, "ls-files", "--others", "--exclude-standard", "-z").stdout.split("\0")
-                for args_ in ((), ("--cached",)):
-                    changed.extend(git(root, "diff", *args_, "--no-renames", "--name-only", "-z").stdout.split("\0"))
-                if any(path and not any(path == p or path.startswith(p + "/") for p in worker["write_set"])
-                       for path in changed):
-                    fail("draft batch writer mutation exceeds approved paths")
+                try:
+                    graph = batch.read_graph(runtime, auth["grant_digest"])
+                    worker = graph["workers"][key]
+                    execution = batch.journal(custody, auth["grant_digest"], key).activation(auth["activation_digest"])
+                    if (not execution or execution.state not in {"release_claimed", "release_accepted", "dispatched"}
+                            or execution.activation.launch.checkout != str(root.resolve())):
+                        fail("draft batch writer mutation lacks registered checkout")
+                    activation = execution.activation
+                    runtime.require_operation(activation, "launch")
+                    release = runtime.worker_writer(worker).observe_release(activation)
+                    if release is None or not _release_matches(activation, release) or not release.delivered:
+                        fail("draft batch writer mutation lacks observed release")
+                    changed = inspect_git(root, "ls-files", "--others", "--exclude-standard", "-z").stdout.split("\0")
+                    for args_ in ((), ("--cached",)):
+                        changed.extend(inspect_git(root, "diff", *args_, "--no-renames", "--name-only", "-z",
+                                                   "--").stdout.split("\0"))
+                    if args.command == "gate-commit" and args.paths:
+                        changed.extend(safe_paths(root, args.paths))
+                    require_worker_paths(worker, changed, "draft batch writer mutation exceeds approved paths")
+                except ValueError as error:
+                    reason = str(error)
+                    fail(reason if reason in GRANT_ENDED else "draft batch writer mutation authority unavailable")
+
+                def check_draft_authority():
+                    try:
+                        runtime.require_operation(activation, "launch")
+                    except ValueError as error:
+                        reason = str(error)
+                        fail(reason if reason in GRANT_ENDED else "draft batch writer mutation authority unavailable")
+
+                check_worker_authority = check_draft_authority
+                gate_worker = worker
+                check_draft_authority()
+            elif (grant["allowed_operations"] != ["launch"] and record["state"] == "active"
+                  and args.command not in {"final-push", "complete-external"}):
+                from integration_coordinator.initiative_authority import initiative_effect_lock
+                from integration_coordinator.initiative_controller import _registration_matches
+                from integration_coordinator.initiative_service import open_execution
+
+                runtime = ManagedInitiativeRuntime(root)
+                workers = runtime.recipe().workers
+                if workers is None:
+                    # A worker grant cannot become a serial nonworker grant by replacing its recipe.
+                    if ("wave" in grant
+                            or grant["binding"]["writer_digest"] != runtime.running_identities()[1]):
+                        fail("managed Initiative writer recipe changed")
+                else:
+                    guards.enter_context(initiative_effect_lock(custody, auth["grant_digest"]))
+                    key = effective_initiative(record)["slice_id"]
+                    state = open_execution(custody)
+                    execution = state.activation(auth["activation_digest"])
+                    if execution is None or execution.state not in {"release_claimed", "release_accepted", "dispatched"}:
+                        raise RuntimeError("managed worker mutation lacks a released registration")
+                    activation = execution.activation
+                    if (not activation.managed
+                            or (activation.grant_id, activation.slice_id, activation.launch.cycle_id,
+                                activation.launch.checkout) != (
+                                auth["grant_digest"], key, record["cycle_id"], str(root.resolve()))
+                            or branch(root) != record["worktree"]["branch"]):
+                        fail("managed worker mutation lacks registered checkout")
+                    release = runtime.writer(state).observe_release(activation)
+                    if release is None or not _release_matches(activation, release) or not release.delivered:
+                        fail("managed worker mutation lacks observed release")
+                    changed = inspect_git(root, "ls-files", "--others", "--exclude-standard", "-z").stdout.split("\0")
+                    for mode in ((), ("--cached",)):
+                        changed.extend(inspect_git(root, "diff", *mode, "--no-renames", "--name-only", "-z",
+                                                   "--").stdout.split("\0"))
+                    if args.command == "gate-commit" and args.paths:
+                        changed.extend(safe_paths(root, args.paths))
+                    require_worker_paths(workers[key], changed, "managed worker mutation exceeds approved paths")
+                    def check_auto_authority():
+                        try:
+                            receipt = runtime.require_operation(activation, "launch")
+                        except ValueError as error:
+                            reason = str(error)
+                            fail(reason if reason in GRANT_ENDED else "managed worker mutation authority unavailable")
+                        if (not _registration_matches(activation, receipt)
+                                or receipt.receipt_digest != approval["authorization_digest"]):
+                            fail("managed worker mutation requires its exact registration")
+
+                    check_worker_authority = check_auto_authority
+                    gate_worker = workers[key]
+                    check_auto_authority()
         if args.command == "final-push" and record["state"] == "awaiting_merge":
             pass  # Final Push only releases this published cycle's own pointer; nothing is pushed again.
         elif args.command in {"final-push", "reconcile-target", "record-tree-proof"}:
@@ -14312,7 +14617,24 @@ def local_cli_mutation_guard(args, selected):
             require_active(record)
         # External completion owns finalizing/completed admission and matching
         # pointer checks; keep this shared mutation lock and lineage custody.
-        yield
+        if args.command == "gate-commit" and check_worker_authority is not None and gate_worker is not None:
+            def check_gate_authority(paths=(), *, scope_only=False):
+                require_worker_paths(gate_worker, paths, "worker post-commit staging exceeds approved paths")
+                if scope_only:
+                    return
+                token = _GATE_COMMIT_INDEX.set(None)
+                try:
+                    if (active_pointer_id(root, pointer) != record["cycle_id"]
+                            or read_cycle_record(root, path, historical=True) != record
+                            or branch(root) != record["worktree"]["branch"]):
+                        fail("worker gate commit binding changed")
+                    check_worker_authority()
+                finally:
+                    _GATE_COMMIT_INDEX.reset(token)
+
+            yield check_gate_authority
+        else:
+            yield
 
 
 def verify_native_workspace_backup(root, record):
@@ -25301,8 +25623,573 @@ def require_no_deferred_document_credit(record, paths):
         fail("deferred document cannot receive current-cycle gate credit")
 
 
+def gate_index_snapshot(path, copy_to=None):
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(descriptor, "rb") as source:
+        details = os.fstat(source.fileno())
+        if not stat.S_ISREG(details.st_mode) or details.st_uid != os.getuid():
+            fail("worker gate index is unsafe")
+        if copy_to is None:
+            digest = hashlib.file_digest(source, "sha256").digest()
+        else:
+            with copy_to.open("w+b") as candidate:
+                shutil.copyfileobj(source, candidate)
+                candidate.seek(0)
+                digest = hashlib.file_digest(candidate, "sha256").digest()
+    return digest, stat.S_IMODE(details.st_mode)
+
+
+def gate_index_stamp(path):
+    try:
+        details = path.lstat()
+    except FileNotFoundError:
+        return None
+    return details.st_dev, details.st_ino, details.st_mode, details.st_size, details.st_mtime_ns, details.st_ctime_ns
+
+
+def worker_gate_commit_hooks(root, directory, branch_ref, environment):
+    """Forward native hooks and ask the foreground owner to approve the prepared ref."""
+    import shlex
+
+    configured = inspect_git(root, "config", "--path", "--get", "core.hooksPath", check=False)
+    if configured.returncode not in (0, 1):
+        fail("worker gate hook path is unavailable")
+    hooks = Path(configured.stdout.rstrip("\n")) if not configured.returncode else Path(
+        inspect_git(root, "rev-parse", "--git-path", "hooks").stdout.rstrip("\n"))
+    hooks = root / hooks
+    guard = directory / "hooks"
+    guard.mkdir()
+    driver = directory / "commit-hook.py"
+    driver.write_text(
+        f"original, branch = {str(hooks)!r}, {branch_ref!r}\n"
+        """import contextlib, hashlib, os, socket, stat, subprocess, sys
+from pathlib import Path
+
+
+def executable_stamp(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_nlink,
+            info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def matches_issuing_git(caller, issuer):
+    try:
+        with contextlib.ExitStack() as opened:
+            executables = []
+            for pid in (caller, issuer):
+                # Keep the original proc directory even if its PID is recycled.
+                process = os.open(f"/proc/{pid}", os.O_RDONLY | os.O_DIRECTORY)
+                opened.callback(os.close, process)
+                fd = os.open("exe", os.O_RDONLY, dir_fd=process)
+                executable = opened.enter_context(os.fdopen(fd, "rb"))
+                info = os.fstat(fd)
+                if (not stat.S_ISREG(info.st_mode) or not info.st_nlink
+                        or os.readlink("exe", dir_fd=process).endswith(" (deleted)")):
+                    return False
+                executables.append((process, executable, info))
+
+            (_, caller_file, caller_info), (_, issuer_file, issuer_info) = executables
+            if not os.path.samestat(caller_info, issuer_info):
+                if caller_info.st_size != issuer_info.st_size:
+                    return False
+                caller_digest = hashlib.file_digest(caller_file, "sha256").digest()
+                if caller_digest != hashlib.file_digest(issuer_file, "sha256").digest():
+                    return False
+
+            # Check that procfs still points to each unchanged file we opened.
+            return all(
+                executable_stamp(os.stat("exe", dir_fd=process)) == executable_stamp(info)
+                and not os.readlink("exe", dir_fd=process).endswith(" (deleted)")
+                for process, _, info in executables
+            )
+    except OSError:
+        return False
+
+
+for key in ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"):
+    os.environ.pop(key, None)
+name = Path(sys.argv[1]).name
+hook = Path(original) / name
+args = sys.argv[2:]
+if name == "reference-transaction" and args == ["dbsctr-gate-probe"]:
+    Path(__file__).with_suffix(".ready").touch(exist_ok=False)
+    sys.exit(0)
+descriptor = os.environ.pop("DBSCTR_WORKER_GATE_FD", "")
+issuer = int(Path(__file__).with_name("issuer-pid").read_text(encoding="ascii"))
+caller = os.getppid()
+# Configured hooks can start another Git which inherits core.hooksPath.
+# Forward its native hooks, but reserve approval for the issuing Git.
+if caller != issuer and not matches_issuing_git(caller, issuer):
+    sys.exit("worker gate hook caller is not Git")
+if caller == issuer and name == "reference-transaction" and args == ["prepared"]:
+    descriptor = int(descriptor)
+    updates = sys.stdin.buffer.read(65537)
+    if len(updates) > 65536:
+        sys.exit("worker gate ref transaction exceeds its bound")
+    if hook.is_file() and os.access(hook, os.X_OK):
+        status = subprocess.run([str(hook), *args], input=updates).returncode
+        if status:
+            sys.exit(status)
+    rows = [line.split(maxsplit=2) for line in updates.splitlines()]
+    branch = os.fsencode(branch)
+    selected = [(old, new) for old, new, ref in rows if ref == branch]
+    # A regular commit must update the reviewed branch, even when Git omits
+    # the HEAD alias. Git also sends an AUTO_MERGE deletion, even if absent.
+    auxiliary = (b"AUTO_MERGE", b"MERGE_AUTOSTASH")
+    if not rows or any(
+            ref != branch and not (ref == b"HEAD" and (old, new) in selected)
+            and not (ref in auxiliary and len(new) in (40, 64) and not new.strip(b"0"))
+            for old, new, ref in rows):
+        sys.exit("worker gate commit branch changed")
+    if selected:
+        if len(selected) != 1:
+            sys.exit("worker gate commit ref transaction is ambiguous")
+        with socket.socket(fileno=descriptor) as channel:
+            channel.sendall(b" ".join(selected[0]) + b"\\n")
+            if channel.recv(1) != b"y":
+                sys.exit("worker gate commit authorization refused")
+elif hook.is_file() and os.access(hook, os.X_OK):
+    # Nested Git can inherit the environment after the fd was closed or reused.
+    # Mark only the issuing Git's socket close-on-exec.
+    if descriptor.isdecimal():
+        try:
+            approval_socket = os.readlink(f"/proc/{issuer}/fd/{descriptor}")
+            if approval_socket.startswith("socket:[") and os.readlink(f"/proc/self/fd/{descriptor}") == approval_socket:
+                os.set_inheritable(int(descriptor), False)
+        except FileNotFoundError:
+            pass
+    os.execv(hook, [str(hook), *args])
+""", encoding="utf-8")
+    names = {path.name for path in hooks.iterdir() if path.is_file() and os.access(path, os.X_OK)} if hooks.is_dir() else set()
+    for name in names | {"reference-transaction"}:
+        hook = guard / name
+        hook.write_text(f'#!/bin/sh\nexec {shlex.join([sys.executable, "-I", "-B", str(driver)])} "$0" "$@"\n',
+                        encoding="utf-8")
+        hook.chmod(0o700)
+    environment = {**(GIT_REPOSITORY_ENV if environment is None else environment),
+                   "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath", "GIT_CONFIG_VALUE_0": str(guard)}
+    # Invoke our shim directly: `git hook run` also runs configured hook.*.command
+    # handlers, even for this private probe.
+    try:
+        probe = subprocess.run([str(guard / "reference-transaction"), "dbsctr-gate-probe"],
+                               cwd=root, env=GIT_REPOSITORY_ENV, capture_output=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        fail("worker gate Git hook interposer is unavailable")
+    if probe.returncode or not driver.with_suffix(".ready").is_file():
+        fail("worker gate Git hook interposer is unavailable")
+    return environment
+
+
+class _WorkerGateRefused(RuntimeError):
+    """Git received a prepared denial and exited without accepting the update."""
+
+
+def worker_gate_process(command, root, environment, prepared_gate):
+    # The native hook waits on an inherited private socket. The issuing thread
+    # retains the existing locks and calls the same live authority check.
+    # Record the launcher's PID before exec, so the first hook can identify Git.
+    issuer_path = Path(environment["GIT_CONFIG_VALUE_0"]).parent / "issuer-pid"
+    launch = """import os, sys
+with open(sys.argv[1], "x", encoding="ascii") as identity:
+    identity.write(str(os.getpid()))
+os.execvp(sys.argv[2], sys.argv[2:])
+"""
+    parent, child = socket.socketpair()
+    with parent, child, tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+        with subprocess.Popen([sys.executable, "-I", "-B", "-c", launch, str(issuer_path), *command],
+                              cwd=root, stdout=output, stderr=errors,
+                              env={**environment, "DBSCTR_WORKER_GATE_FD": str(child.fileno())},
+                              pass_fds=(child.fileno(),)) as process:
+            child.close()
+            parent.settimeout(0.1)
+            payload = b""
+            refusal = None
+            denied = False
+            try:
+                while process.poll() is None:
+                    try:
+                        part = parent.recv(256)
+                    except TimeoutError:
+                        continue
+                    if not part:
+                        break
+                    payload += part
+                    if len(payload) <= 256 and b"\n" not in payload:
+                        continue
+                    try:
+                        if len(payload) > 256 or not payload.endswith(b"\n"):
+                            fail("worker gate prepared ref message is invalid")
+                        prepared_gate(payload[:-1].decode("ascii").split())
+                    except (RuntimeError, OSError, ValueError) as error:
+                        refusal = error
+                    parent.sendall(b"n" if refusal else b"y")
+                    denied = refusal is not None
+                    break
+            finally:
+                with contextlib.suppress(OSError):
+                    parent.shutdown(socket.SHUT_RDWR)
+            code = process.wait()
+            if refusal is not None:
+                if denied and code > 0:
+                    raise _WorkerGateRefused(str(refusal)) from refusal
+                raise refusal
+        output.seek(0)
+        errors.seek(0)
+        return subprocess.CompletedProcess(command, code, output.read(65536).decode(errors="replace"),
+                                           errors.read(65536).decode(errors="replace"))
+
+
+@contextlib.contextmanager
+def worker_gate_index_lock(directory):
+    lock = directory / "index.lock"
+    try:
+        descriptor = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666)
+    except FileExistsError:
+        fail("worker gate index is locked")
+    with os.fdopen(descriptor, "wb") as locked:
+        ownership = os.fstat(locked.fileno())
+        try:
+            yield lock, ownership
+        finally:
+            try:
+                if os.path.samestat(ownership, lock.lstat()):
+                    lock.unlink()
+            except FileNotFoundError:
+                pass
+
+
+def worker_gate_index_entries(root):
+    return set(inspect_git_bytes(root, "ls-files", "--stage", "-v", "-z").split(b"\0")) - {b""}
+
+
+@contextlib.contextmanager
+def worker_gate_index(root):
+    """Install the verified stage before committing, retaining Git's index lock."""
+    directory = git_dir(root)
+    index = directory / "index"
+    head = inspect_git(root, "rev-parse", "HEAD").stdout
+    with tempfile.TemporaryDirectory(prefix="dbsctr-gate-", dir=directory, delete=False) as temporary:
+        scratch = Path(temporary)
+        retain_scratch = False
+        candidate = scratch / "index"
+        original = gate_index_snapshot(index, candidate)
+        token = _GATE_COMMIT_INDEX.set(candidate)
+
+        @contextlib.contextmanager
+        def commit_index(check_authority, environment):
+            branch_ref = inspect_git(root, "symbolic-ref", "HEAD").stdout.strip()
+            environment = worker_gate_commit_hooks(root, scratch, branch_ref, environment)
+            with worker_gate_index_lock(directory) as (lock, ownership):
+                installed = False
+                acknowledging = False
+                try:
+                    backup, staged = scratch / "original-index", scratch / "install-index"
+                    original_stamp = gate_index_stamp(index)
+                    if gate_index_snapshot(index, backup) != original:
+                        fail("worker gate index changed before commit")
+                    if inspect_git(root, "rev-parse", "HEAD").stdout != head:
+                        fail("worker gate HEAD or index changed before commit")
+                    shutil.copyfile(candidate, staged)
+                    if original is not None:
+                        if original_stamp is None:
+                            fail("worker gate index changed before commit")
+                        backup.chmod(original[1])
+                        os.utime(backup, ns=(backup.stat().st_atime_ns, original_stamp[4]))
+                        staged.chmod(original[1])
+                        with backup.open("rb") as saved:
+                            os.fsync(saved.fileno())
+                    with staged.open("rb") as prepared:
+                        os.fsync(prepared.fileno())
+                    installed_snapshot = gate_index_snapshot(staged)
+                    installed_file = staged.lstat()
+                    reviewed_stage = worker_gate_index_entries(root)
+
+                    def installed_index_matches():
+                        try:
+                            return (os.path.samestat(ownership, lock.lstat())
+                                    and os.path.samestat(installed_file, index.lstat())
+                                    and gate_index_snapshot(index) == installed_snapshot)
+                        except FileNotFoundError:
+                            return False
+
+                    def rollback_index():
+                        nonlocal installed
+                        if (inspect_git(root, "rev-parse", "HEAD").stdout != head
+                                or not installed_index_matches()):
+                            return False
+                        if original is None:
+                            index.unlink()
+                        else:
+                            os.replace(backup, index)
+                        installed = False
+                        fsync_directory(directory)
+                        return True
+
+                    def mark_acknowledging():
+                        nonlocal acknowledging, retain_scratch
+                        acknowledging = True
+                        retain_scratch = True
+
+                    check_authority()
+                    if gate_index_stamp(index) != original_stamp or not os.path.samestat(ownership, lock.lstat()):
+                        fail("worker gate index changed before installation")
+                    os.replace(staged, index)
+                    installed = True
+                    fsync_directory(directory)
+                    installed_stamp = gate_index_stamp(index)
+                    assert installed_snapshot is not None
+
+                    def publish_hook_stage(custody, receipt_path, proof):
+                        nonlocal retain_scratch
+                        retain_scratch = True
+                        try:
+                            changed = worker_gate_index_entries(root) ^ reviewed_stage
+                            state = {"index": None}
+                            if changed:
+                                frozen = scratch / "hook-index"
+                                snapshot = gate_index_snapshot(candidate, frozen)
+                                if snapshot is None or installed_stamp is None:
+                                    fail("worker post-commit index is unavailable")
+                                scope_token = _GATE_COMMIT_INDEX.set(frozen)
+                                try:
+                                    changed = worker_gate_index_entries(root) ^ reviewed_stage
+                                finally:
+                                    _GATE_COMMIT_INDEX.reset(scope_token)
+                                state = {"index": [snapshot[0].hex(), installed_snapshot[1]],
+                                         "original": list(installed_stamp),
+                                         "paths": sorted({os.fsdecode(row.partition(b"\t")[2]) for row in changed})}
+                                frozen.chmod(0o600)
+                                with frozen.open("rb") as prepared:
+                                    os.fsync(prepared.fileno())
+                                retained = worker_gate_artifact(receipt_path, proof, "index")
+                                os.link(frozen, retained, follow_symlinks=False)
+                                fsync_directory(retained.parent)
+                            try:
+                                write_worker_gate_artifact(custody, receipt_path, proof, "stage", state)
+                            except OSError as stage_error:
+                                # Preserve the same observed state for an explicit retry.
+                                try:
+                                    write_worker_gate_artifact(custody, receipt_path, proof, "disposition", state)
+                                except (RuntimeError, OSError) as fallback_error:
+                                    raise RuntimeError(
+                                        f"{stage_error}; could not retain staging disposition: {fallback_error}"
+                                    ) from fallback_error
+                                retain_scratch = False
+                                raise
+                            retain_scratch = False
+                        except (RuntimeError, OSError) as error:
+                            evidence = candidate if retain_scratch else worker_gate_artifact(
+                                receipt_path, proof, "disposition")
+                            raise RuntimeError(f"{error}; unresolved post-commit staging evidence at {evidence}") from error
+                        settle_worker_hook_stage(root, check_authority, custody, receipt_path, proof, lock, ownership)
+
+                    yield (environment, branch_ref, head.strip(), publish_hook_stage, rollback_index,
+                           mark_acknowledging, scratch)
+                finally:
+                    if installed and not acknowledging:
+                        rollback_index()
+
+        try:
+            yield commit_index
+        finally:
+            _GATE_COMMIT_INDEX.reset(token)
+            if not retain_scratch:
+                shutil.rmtree(scratch)
+
+
 def command_gate_commit(args):
     root = root_dir()
+    check_authority = getattr(args, "_worker_gate_authority", None)
+    if check_authority is not None:
+        path, record = load(root)
+        custody, receipt_path = worker_gate_custody(root, record)
+        try:
+            proof = json.loads(custody._read(receipt_path), object_pairs_hook=no_duplicate_keys)
+        except FileNotFoundError:
+            pass
+        except ValueError:
+            fail("worker gate prepared receipt is invalid")
+        else:
+            recovered = recover_worker_gate(root, args, path, record, check_authority, custody, receipt_path, proof)
+            if recovered is not None:
+                return recovered
+        with worker_gate_index(root) as commit_index:
+            return gate_commit(root, args, check_authority, commit_index)
+    return gate_commit(root, args, None, contextlib.nullcontext)
+
+
+def worker_gate_custody(root, record):
+    owner = integration_lifecycle_owner()
+    custody = owner.Custody(common_git_dir(root).resolve())
+    identity = continuation_digest([str(root.resolve()), record["cycle_id"]])
+    return custody, custody.directory / "worker-gates" / identity
+
+
+def worker_gate_artifact(receipt_path, proof, kind):
+    return receipt_path.with_name(f"{receipt_path.name}.{continuation_digest(proof)}.{kind}")
+
+
+def write_worker_gate_artifact(custody, receipt_path, proof, kind, value):
+    try:
+        custody._write(worker_gate_artifact(receipt_path, proof, kind),
+                       integration_lifecycle_owner().canonical(value))
+    except ValueError:
+        fail(f"worker gate {kind} evidence could not be retained")
+
+
+def read_worker_gate_artifact(custody, receipt_path, proof, kind):
+    try:
+        return json.loads(custody._read(worker_gate_artifact(receipt_path, proof, kind)),
+                          object_pairs_hook=no_duplicate_keys)
+    except FileNotFoundError:
+        return None
+    except ValueError:
+        fail(f"worker gate {kind} evidence is invalid")
+
+
+def clear_worker_gate_receipt(receipt_path, proof):
+    receipt_path.unlink()
+    # Keep the recovery evidence until removal of its receipt is durable.
+    fsync_directory(receipt_path.parent)
+    for kind in ("saved", "stage", "disposition", "index"):
+        with contextlib.suppress(OSError):
+            worker_gate_artifact(receipt_path, proof, kind).unlink(missing_ok=True)
+
+
+def settle_worker_hook_stage(root, check_authority, custody, receipt_path, proof, lock, ownership, *, recovering=False):
+    if proof.get("version") is None:
+        return  # Existing receipts predate separately retained post-hook staging.
+    retained = worker_gate_artifact(receipt_path, proof, "index")
+    disposition = read_worker_gate_artifact(custody, receipt_path, proof, "stage")
+    ready = read_worker_gate_artifact(custody, receipt_path, proof, "disposition")
+    candidate = git_dir(root) / proof["scratch"] / "index"
+    # A leftover scratch can indicate an immutable conflict or failure to
+    # retain either disposition. A visible .stage alone cannot settle it.
+    if recovering and ready is None and os.path.lexists(candidate.parent):
+        fail(f"worker post-commit staging is unresolved; check retained candidate at {candidate}")
+    if disposition is None:
+        disposition = ready
+    elif ready is not None and disposition != ready:
+        fail(f"worker post-commit staging dispositions conflict; evidence retained beside {receipt_path}")
+    if disposition == {"index": None} and not os.path.lexists(retained):
+        return
+    if not isinstance(disposition, dict) or set(disposition) != {"index", "original", "paths"}:
+        fail(f"worker post-commit staging is unresolved; check retained candidate at {candidate}")
+    snapshot = gate_index_snapshot(retained)
+    digest, mode = disposition["index"]
+    if snapshot is None or snapshot[0].hex() != digest:
+        fail(f"unresolved post-commit staging evidence is incomplete: {retained}")
+    token = _GATE_COMMIT_INDEX.set(retained)
+    try:
+        changed = inspect_git_bytes(root, "diff", "--cached", "--no-renames", "--name-only", "-z",
+                                    proof["commit"], "--").split(b"\0")
+        check_authority([*disposition["paths"], *map(os.fsdecode, changed)], scope_only=True)
+    except RuntimeError as error:
+        raise RuntimeError(f"{error}; post-commit staging retained at {retained}") from error
+    finally:
+        _GATE_COMMIT_INDEX.reset(token)
+    index = lock.with_name("index")
+    try:
+        if gate_index_snapshot(index) == (snapshot[0], mode):
+            fsync_directory(index.parent)
+            return
+        with tempfile.TemporaryDirectory(prefix="dbsctr-gate-stage-", dir=index.parent) as scratch:
+            staged = Path(scratch) / "index"
+            shutil.copyfile(retained, staged)
+            staged.chmod(mode)
+            if gate_index_snapshot(staged) != (snapshot[0], mode):
+                fail("retained post-commit index changed during installation")
+            with staged.open("rb") as stream:
+                os.fsync(stream.fileno())
+            check_authority()
+            if (inspect_git(root, "symbolic-ref", "HEAD").stdout.strip() != proof["branch"]
+                    or inspect_git(root, "rev-parse", "HEAD").stdout.strip() != proof["commit"]):
+                fail("worker gate branch or HEAD changed; post-commit staging was not installed")
+            if (not os.path.samestat(ownership, lock.lstat())
+                    or list(gate_index_stamp(index) or ()) != disposition["original"]):
+                fail("worker gate index changed; post-commit staging was not installed")
+            os.replace(staged, index)
+            fsync_directory(index.parent)
+    except (OSError, RuntimeError) as error:
+        raise RuntimeError(f"{error}; post-commit staging retained at {retained}") from error
+
+
+def worker_gate_request(args):
+    return continuation_digest([list(args.gates), list(args.paths), args.message])
+
+
+def verify_worker_gate_object(root, commit, tree, parents):
+    if (not all(external_oid(value) for value in [commit, tree, *parents])
+            or inspect_git(root, "rev-parse", "--verify", f"{commit}^{{commit}}").stdout.strip() != commit
+            or inspect_git(root, "rev-parse", "--verify", f"{commit}^{{tree}}").stdout.strip() != tree
+            or inspect_git(root, "rev-parse", f"{commit}^@").stdout.splitlines() != parents):
+        fail("worker gate commit differs from its validated HEAD or tree or parents")
+
+
+def sync_worker_gate_record(path, expected_digest):
+    """Make this exact saved Cycle Record durable before retiring its receipt."""
+    stamp = gate_index_stamp(path)
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "r", encoding="utf-8") as stream:
+        details = os.fstat(stream.fileno())
+        if (stamp is None or not stat.S_ISREG(details.st_mode)
+                or (details.st_dev, details.st_ino) != stamp[:2]):
+            fail("worker gate saved Cycle Record changed before sync")
+        try:
+            saved = json.load(stream, object_pairs_hook=no_duplicate_keys)
+        except ValueError as error:
+            raise RuntimeError("worker gate saved Cycle Record is invalid") from error
+        if continuation_digest(saved) != expected_digest:
+            fail("worker gate saved Cycle Record differs from its intent")
+        os.fsync(stream.fileno())
+        fsync_directory(path.parent)
+        if gate_index_stamp(path) != stamp:
+            fail("worker gate saved Cycle Record changed during sync")
+
+
+def recover_worker_gate(root, args, path, record, check_authority, custody, receipt_path, proof):
+    fields = {"record", "request", "branch", "commit", "tree", "parents", "review", "changelog"}
+    if (not isinstance(proof, dict) or not (set(proof) == fields
+            or (set(proof) == fields | {"version", "scratch"} and proof["version"] == 1
+                and re.fullmatch(r"dbsctr-gate-[a-z0-9_]+", str(proof["scratch"]))))
+            or not isinstance(proof["parents"], list) or not proof["parents"]):
+        fail("worker gate prepared receipt does not match this record and request")
+    with worker_gate_index_lock(git_dir(root)) as (lock, ownership):
+        current = continuation_digest(record)
+        saved = read_worker_gate_artifact(custody, receipt_path, proof, "saved")
+        same_request = proof["request"] == worker_gate_request(args)
+        already_saved = saved == {"record": current}
+        if not already_saved and (proof["record"] != current or not same_request):
+            fail("worker gate prepared receipt does not match this record and request")
+        commit = proof["commit"]
+        if (inspect_git(root, "symbolic-ref", "HEAD").stdout.strip() != proof["branch"]
+                or inspect_git(root, "rev-parse", "HEAD").stdout.strip() != commit):
+            fail("worker gate prepared commit is unresolved; HEAD differs from its receipt")
+        verify_worker_gate_object(root, commit, proof["tree"], proof["parents"])
+        check_authority()
+        if already_saved:
+            sync_worker_gate_record(path, current)
+            clear_worker_gate_receipt(receipt_path, proof)
+            if same_request:
+                return gate_commit_result(root, args, record, commit)
+            return None
+        settle_worker_hook_stage(root, check_authority, custody, receipt_path, proof, lock, ownership, recovering=True)
+        items = [(name, record["evidence"]["items"][record["gates"][name]["evidence"]]) for name in args.gates
+                 if record["gates"][name]["result"] in ("passed", "failed", "unavailable")]
+        result = save_gate_commit(root, args, path, record, commit, items, proof["review"], proof["changelog"],
+                                  worker_receipt=(custody, receipt_path, proof))
+        clear_worker_gate_receipt(receipt_path, proof)
+        return result
+
+
+def gate_commit(root, args, check_authority, commit_index):
+    def write_git(*git_args, **options):
+        if check_authority is not None:
+            check_authority()
+        return git(root, *git_args, **options)
+
     path, record = load(root)
     require_active(record)
     require_no_deferred_document_credit(record, args.paths)
@@ -25319,6 +26206,9 @@ def command_gate_commit(args):
     schema3_items = []
     for name in args.gates:
         gate = record["gates"][name]
+        if (check_authority is not None and gate.get("evidence")
+                and record["evidence"]["items"][gate["evidence"]].get("commit") is not None):
+            fail("worker gate evidence already belongs to a commit")
         complete = gate["applicability"] == "not_applicable" or gate["result"] == "passed" or "exception" in gate
         if not complete:
             fail(f"gate is not complete: {name}")
@@ -25359,9 +26249,9 @@ def command_gate_commit(args):
                 ordinary.append(name)
         if ignored_tracked:
             # Plain add can stage a tracked edit under an ignored parent but exit 1.
-            git(root, "--literal-pathspecs", "add", "-u", "--", *ignored_tracked)
+            write_git("--literal-pathspecs", "add", "-u", "--", *ignored_tracked)
         if ordinary:
-            git(root, "--literal-pathspecs", "add", "--", *ordinary)
+            write_git("--literal-pathspecs", "add", "--", *ordinary)
     for name, item in schema3_items:
         if evidence_path_blobs(root, args.paths, index=True) != item["paths"]:
             fail(f"staged paths differ from evidence: {name}")
@@ -25377,7 +26267,8 @@ def command_gate_commit(args):
         if not staged or not git(root, "diff", "--cached", "--quiet", check=False).returncode:
             fail("staged diff is empty")
     section_authority = (effective_initiative(record) or {}).get("section_authority")
-    if section_authority or selected:
+    candidate = None
+    if section_authority or selected or check_authority is not None:
         candidate = git(root, "write-tree").stdout.strip()
     if selected:
         require_changelog_change(root, record, selected, candidate, candidate=True,
@@ -25392,16 +26283,73 @@ def command_gate_commit(args):
             root, "rev-parse", "--verify", "-q", tracking, check=False).stdout.strip() == merge else None
         require_initiative_section_tree(root, record, candidate, prior=previous, target=target)
     commit_env = {**GIT_REPOSITORY_ENV, "GIT_NO_REPLACE_OBJECTS": "1"} if reconciliation else None
-    git(root, "commit", "-m", args.message, env=commit_env)
+    review_id = review["id"] if reconciliation else None
+    if check_authority is not None:
+        custody, receipt_path = worker_gate_custody(root, record)
+        with commit_index(check_authority, commit_env) as (
+                environment, branch_ref, before, publish_hook_stage, rollback_index, mark_acknowledging, scratch):
+            proof: dict | None = None
+            parents = reconciliation["parents"] if reconciliation else [before]
+
+            def prepared_gate(update):
+                nonlocal proof
+                if (len(update) != 2 or update[0] != before or parents[0] != before
+                        or inspect_git(root, "symbolic-ref", "HEAD").stdout.strip() != branch_ref
+                        or inspect_git(root, "rev-parse", "HEAD").stdout.strip() != before):
+                    fail("worker gate commit differs from its validated HEAD or tree")
+                commit = update[1]
+                verify_worker_gate_object(root, commit, candidate, parents)
+                check_authority()
+                proof = {"version": 1, "record": continuation_digest(record), "request": worker_gate_request(args),
+                         "branch": branch_ref, "commit": commit, "tree": candidate, "parents": parents,
+                         "review": review_id, "changelog": selected, "scratch": scratch.name}
+                try:
+                    custody._write(receipt_path, integration_lifecycle_owner().canonical(proof))
+                except ValueError:
+                    fail("worker gate prepared receipt could not be retained")
+                check_authority()
+                mark_acknowledging()
+
+            try:
+                write_git("commit", "-m", args.message, env=environment, prepared_gate=prepared_gate)
+            except _WorkerGateRefused:
+                if proof is not None and rollback_index():
+                    try:
+                        retained = custody._read(receipt_path)
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        if retained != integration_lifecycle_owner().canonical(proof):
+                            fail("worker gate denied receipt changed; retained for inspection")
+                        clear_worker_gate_receipt(receipt_path, proof)
+                raise
+            if proof is None:
+                fail("worker gate commit has no prepared receipt")
+            assert proof is not None
+            if (inspect_git(root, "symbolic-ref", "HEAD").stdout.strip() != branch_ref
+                    or inspect_git(root, "rev-parse", "HEAD").stdout.strip() != proof["commit"]):
+                fail(f"worker gate commit does not match its prepared receipt; check retained candidate at {scratch / 'index'}")
+            publish_hook_stage(custody, receipt_path, proof)
+            result = save_gate_commit(root, args, path, record, proof["commit"], schema3_items, review_id, selected,
+                                      worker_receipt=(custody, receipt_path, proof))
+            clear_worker_gate_receipt(receipt_path, proof)
+            return result
+
+    write_git("commit", "-m", args.message, env=commit_env)
     commit = git(root, "rev-parse", "HEAD").stdout.strip()
     if selected and inspect_git(root, "rev-parse", f"{commit}^{{tree}}").stdout.strip() != candidate:
         fail("committed tree differs from the reviewed CHANGELOG candidate")
     if reconciliation:
         require_reconciliation_object(root, reconciliation, commit)
-        record.setdefault("reconciliation_reviews", {})[commit] = review["id"]
-        record.pop("pending_reconciliation")
     if section_authority:
         require_initiative_section_tree(root, record, commit, prior=previous, target=target)
+    return save_gate_commit(root, args, path, record, commit, schema3_items, review_id, selected)
+
+
+def save_gate_commit(root, args, path, record, commit, schema3_items, review_id, selected, *, worker_receipt=None):
+    if review_id is not None:
+        record.setdefault("reconciliation_reviews", {})[commit] = review_id
+        record.pop("pending_reconciliation")
     if record.get("schema_version") in (3, 4, 5, 6):
         for name, item in schema3_items:
             if evidence_path_blobs(root, args.paths, commit=commit) != item["paths"]:
@@ -25414,7 +26362,27 @@ def command_gate_commit(args):
     if selected:
         require_changelog_change(root, record, selected, commit)
     amendment_checkpoint(root, record, commit)
+    expected_digest = None
+    if worker_receipt is not None:
+        custody, receipt_path, proof = worker_receipt
+        expected_digest = continuation_digest(record)
+        outgoing = {"record": expected_digest}
+        saved = read_worker_gate_artifact(custody, receipt_path, proof, "saved")
+        if saved is None:
+            write_worker_gate_artifact(custody, receipt_path, proof, "saved", outgoing)
+        elif saved != outgoing:
+            fail("worker gate proposed Cycle Record differs from its saved intent")
+        if (inspect_git(root, "symbolic-ref", "HEAD").stdout.strip() != proof["branch"]
+                or inspect_git(root, "rev-parse", "HEAD").stdout.strip() != proof["commit"]
+                or continuation_digest(read_cycle_record(root, path, historical=True)) != proof["record"]):
+            fail("worker gate commit or Cycle Record changed before saving")
     save(path, record)
+    if expected_digest is not None:
+        sync_worker_gate_record(path, expected_digest)
+    return gate_commit_result(root, args, record, commit)
+
+
+def gate_commit_result(root, args, record, commit):
     telemetry_bind_operation(commit, "passed")
     print(commit)
     return {"worktree": root.resolve(), "cycle": record["cycle_id"], "head": commit, "gates": list(args.gates)}
@@ -27146,9 +28114,11 @@ def github_environment(account):
     else:
         lookup_env = {key: value for key, value in os.environ.items()
                       if key not in {"GH_TOKEN", "GITHUB_TOKEN"}}
+        timeout = initiative_publication_timeout()
+        bounds = {} if timeout is None else {"timeout": timeout}
         result = subprocess.run(
             ["gh", "auth", "token", "--hostname", "github.com", "--user", account],
-            text=True, capture_output=True, env=lookup_env,
+            text=True, capture_output=True, env=lookup_env, **bounds,
         )
         token = result.stdout.strip()
         if result.returncode or not token:
@@ -27185,8 +28155,7 @@ def github_environment(account):
 def github_json(root, env, *args):
     timeout = initiative_publication_timeout(30 if args[:3] == ("api", "--hostname", "github.com") else None)
     bounds = {} if timeout is None else {"timeout": timeout}
-    result = subprocess.run(["gh", *args], cwd=root, env=env, text=True, capture_output=True,
-                            **bounds)
+    result = _publication_subprocess(["gh", *args], cwd=root, env=env, text=True, capture_output=True, **bounds)
     if result.returncode:
         fail(result.stderr.strip() or "GitHub CLI command failed")
     try:
@@ -27249,11 +28218,15 @@ def publication_subject(root, record, mode):
 
 
 class FeaturePublication:
-    """Private immutable effect claims. The caller holds both publication locks."""
+    """Private immutable effect claims, serialized by the publication or grant lock."""
+
+    EFFECTS = ("push", "create", "ready")
 
     def __init__(self, root, record, mode, *, observe_only=False, shared_exclusion=None):
         self.root, self.record, self.mode = root, record, mode
         self.owner = integration_lifecycle_owner()
+        from integration_coordinator.controller import EnrolledExclusionPort
+
         self.custody = publication_custody(root)
         self.directory = self.custody.directory / self.owner.digest(record["cycle_id"])
         self.head = record["commits"][-1]["id"]
@@ -27263,6 +28236,7 @@ class FeaturePublication:
                                           "head": self.head, "frozen": publication_identity(record)})
         self.observe_only = observe_only
         self.shared_exclusion = shared_exclusion
+        self.enrolled = isinstance(shared_exclusion, EnrolledExclusionPort)
         self.managed = record.get("initiative_approval", {}).get("method") == "initiative_auto"
         if record["state"] == "finalizing" and not self.retained("prepared"):
             # Pre-claim generations may already have sent either request.
@@ -27291,7 +28265,78 @@ class FeaturePublication:
 
     def record_step(self, operation):
         self.custody._write(self.directory / operation,
-                            self.owner.canonical({"publication": self.identity, "operation": operation}))
+                             self.owner.canonical({"publication": self.identity, "operation": operation}))
+
+    def _latest_effect(self):
+        return next((step for step in reversed(self.EFFECTS)
+                     if self._tracked_exclusion(step) or self.may_have_issued(step)), None)
+
+    def _tracked_exclusion(self, operation):
+        return self.retained(f"attempt-{operation}-1") or self.retained("exclusion-" + operation)
+
+    def _attempt_number(self, operation, *, marker="attempt"):
+        number = 0
+        while self.retained(f"{marker}-{operation}-{number + 1}"):
+            number += 1
+        return number
+
+    def may_have_issued(self, operation):
+        if not self.enrolled:
+            if self.retained(operation):
+                return True
+            if not (self.managed and self.shared_exclusion is None):
+                return False
+            local = self._attempt_number(operation, marker="local-issue")
+            return local > 0 and not self.retained(f"local-unsent-{operation}-{local}")
+        number = self._attempt_number(operation)
+        if not number:
+            return self.retained(operation)
+        attempt = f"{operation}-{number}"
+        return self.retained("issue-" + attempt) and not self.retained("refused-" + attempt)
+
+    def refused_attempt(self, operation):
+        number = self._attempt_number(operation) if self.enrolled else 0
+        attempt = f"{operation}-{number}"
+        return attempt if number and self.retained("refused-" + attempt) else None
+
+    def unissued_attempt(self, operation):
+        number = self._attempt_number(operation) if self.enrolled else 0
+        if not number or self.retained("settled-" + operation):
+            return None
+        attempt = f"{operation}-{number}"
+        if self.retained("issue-" + attempt) or (number == 1 and self.retained(operation)):
+            return None
+        return attempt
+
+    def _claim_exclusion(self, operation):
+        attempt = None
+        if self.enrolled:
+            latest = self._latest_effect()
+            if latest is not None and latest != operation:
+                if (self.EFFECTS.index(latest) > self.EFFECTS.index(operation)
+                        or (self._tracked_exclusion(latest) and not self.retained("settled-" + latest))):
+                    fail(f"publication {latest} unresolved; inspect the retained claim")
+                # A legacy claim can pass to the next effect under the same
+                # owner without exposing the ref through a release/reclaim.
+            number = self._attempt_number(operation)
+            # Persist ownership before the remote claim can come back uncertain.
+            if not number or self.settle_refusal(operation):
+                number += 1
+                self.record_step(f"attempt-{operation}-{number}")
+            if not self.retained("exclusion-" + operation):
+                self.record_step("exclusion-" + operation)
+            attempt = f"{operation}-{number}"
+        return self._shared("claim"), attempt
+
+    def _record_issue(self, operation, attempt):
+        if attempt is not None:
+            if self.retained("issue-" + attempt):
+                fail(f"publication {operation} unresolved; inspect the retained claim")
+            self.record_step("issue-" + attempt)
+        # The original step is immutable history; only the numbered attempt
+        # carries issuance and refusal forward when an effect is retried.
+        if not self.retained(operation):
+            self.record_step(operation)
 
     def _pull_claim(self, url):
         repository = self.record["delivery"]["github"]["repository"]
@@ -27303,9 +28348,12 @@ class FeaturePublication:
     def bind_pull(self, url):
         self.custody._write(self.directory / "pull", self._pull_claim(url))
 
-    def verify_pull(self, url):
-        # Older completed drafts predate the claim directory. Never create evidence on readback.
-        if os.path.lexists(self.directory) and self.custody._read(self.directory / "pull") != self._pull_claim(url):
+    def verify_pull(self, url, *, require_claim=False):
+        # Historical readers may allow drafts predating the claim directory.
+        # Strict worker terminal proof requires the exact claim even if the directory is gone.
+        if not require_claim and not os.path.lexists(self.directory):
+            return
+        if self.custody._read(self.directory / "pull") != self._pull_claim(url):
             fail("historical pull request differs from the retained publication")
 
     def verify_proof_target(self, operation):
@@ -27338,108 +28386,214 @@ class FeaturePublication:
             record["tree_proof"]["frozen"] = {"id": receipt["id"], "head": self.head, "tree_sha": receipt["tree_sha"]}
 
     @contextlib.contextmanager
-    def claim(self, operation):
-        if self.observe_only or self.retained(operation):
+    def claim(self, operation, *, defer_settlement=False):
+        if self.observe_only or self.may_have_issued(operation) or self.retained("settled-" + operation):
             fail(f"publication {operation} unresolved; inspect the retained claim")
         with initiative_publication_fence(self.root, self.record, self.mode) as fence_check:
-            if (git(self.root, "rev-parse", "HEAD").stdout.strip() != self.head
-                    or branch(self.root) != self.record["delivery"]["branch"]
-                    or not self.retained("prepared") or self.retained(operation)):
+            try:
+                source_matches = (git(self.root, "rev-parse", "HEAD").stdout.strip() == self.head
+                                  and branch(self.root) == self.record["delivery"]["branch"])
+            except (subprocess.TimeoutExpired, _PublicationDeadlineElapsed):
+                fail("publication source check timed out before issue")
+            if not source_matches or not self.retained("prepared") or self.may_have_issued(operation):
                 fail("publication source or claim changed before issue")
             shared = False
+            attempt = None
+            local_attempt = None
             effect_ready = False
-
-            def release_before_effect(error: BaseException) -> None:
-                nonlocal shared
-                if shared and not effect_ready and self._definite(error):
-                    # A definite pre-effect refusal releases only this matching owner's claim.
-                    shared = False
-                    self._release_after(error)
+            checking_authority = False
+            local_wave = (self.managed and self.shared_exclusion is None
+                          and operation in {"push", "create"} and _PUBLICATION_WAVE.get())
 
             try:
-                shared = self._shared("claim")
-                try:
-                    if "tree_proof" not in self.record:
-                        self.check_proof(operation)
-                        if fence_check is not None:
+                shared, attempt = self._claim_exclusion(operation)
+                if "tree_proof" not in self.record:
+                    self.check_proof(operation)
+                    if fence_check is not None:
+                        with _publication_authority_read():
                             fence_check()
+                    if not self.enrolled and not local_wave:
                         self.record_step(operation)
-                except BaseException as error:
-                    release_before_effect(error)
-                    raise
 
                 def before_issue():
-                    nonlocal effect_ready
+                    nonlocal effect_ready, checking_authority, local_attempt
                     if "tree_proof" in self.record:
                         self.check_proof(operation)
+                    if self.enrolled or ("tree_proof" in self.record and not local_wave):
                         if fence_check is not None:
-                            fence_check()
-                        self.record_step(operation)
+                            with _publication_authority_read():
+                                fence_check()
+                        self._record_issue(operation, attempt)
                         if fence_check is not None:
-                            fence_check()
+                            checking_authority = True
+                            with _publication_authority_read():
+                                fence_check()
+                            checking_authority = False
                     elif fence_check is not None:
-                        fence_check()
+                        with _publication_authority_read():
+                            fence_check()
+                    if local_wave:
+                        # A crash after this marker still leaves an uncertain effect.
+                        # Only the exact native launch boundary can prove this attempt unsent.
+                        if local_attempt is not None:
+                            fail(f"publication {operation} unresolved; inspect the retained claim")
+                        number = self._attempt_number(operation, marker="local-issue") + 1
+                        self.record_step(f"local-issue-{operation}-{number}")
+                        local_attempt = f"{operation}-{number}"
                     # Every effect calls this hook immediately before its native mutation;
                     # any exception after it keeps the shared claim for reconciliation.
                     effect_ready = True
 
                 yield before_issue
-            except BaseException as error:
-                release_before_effect(error)
+            except Exception as error:
+                if local_attempt is not None and isinstance(error, _PublicationNotSent):
+                    self.record_step("local-unsent-" + local_attempt)
+                elif shared:
+                    self._release_if_unsent(operation, attempt, effect_ready, checking_authority, error)
                 raise
             else:
-                if shared:
-                    self._shared("release")
+                if shared and not defer_settlement:
+                    self.settle(operation)
 
     @staticmethod
     def _definite(error: BaseException) -> bool:
         from integration_coordinator import core as coordinator_core
-        return not isinstance(error, (coordinator_core.Ambiguous, coordinator_core.Unavailable))
+        return (isinstance(error, (RuntimeError, ValueError))
+                and not isinstance(error, (coordinator_core.Ambiguous, coordinator_core.Unavailable)))
 
-    def _release_after(self, error: BaseException) -> None:
+    def _release_if_unsent(self, operation, attempt, effect_ready, checking_authority, error: Exception) -> None:
         """Release after a definite refusal; a failed release is surfaced, never swallowed."""
+        # Failure inside the final authority read cannot have sent this
+        # effect, even when the authority read itself was inconclusive.
+        if not (isinstance(error, _PublicationNotSent)
+                or not effect_ready and (self._definite(error) or attempt is not None and checking_authority)):
+            return
         try:
-            self._shared("release")
-        except (RuntimeError, ValueError, OSError) as release_error:
+            if attempt is None:
+                self._release_claim()
+            else:
+                self.settle_refusal(operation, proved_unsent=attempt)
+        except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as release_error:
             # The refusal stands. The claim this owner still holds is reported with it, so
             # the stranded claim is not first discovered by a later owner's overlap refusal.
             raise RuntimeError("shared exclusion release refused: " + str(release_error)) from error
 
+    def settle_refusal(self, operation=None, *, proved_unsent=None):
+        """Release the latest proved-unsent attempt without treating it as completed."""
+        latest = self._latest_effect() if self.enrolled else None
+        if proved_unsent is not None and (latest != operation
+                or proved_unsent != f"{operation}-{self._attempt_number(operation)}"):
+            fail("publication exclusion attempt changed before refusal")
+        if latest is None or (operation is not None and operation != latest):
+            return False
+        attempt = proved_unsent or self.refused_attempt(latest)
+        if attempt is None:
+            return False
+        if not self.retained("released-" + attempt):
+            self.record_step("refused-" + attempt)
+            self._release_claim()
+            self.record_step("released-" + attempt)
+        return True
+
+    def settle_revoked_unissued(self, custody, grant, operation):
+        """The caller holds the grant lock and the lock that serializes this journal."""
+        attempt = self.unissued_attempt(operation)
+        if attempt is None:
+            return False
+        revocation = custody.optional_link("initiative_revocation", grant)
+        if revocation is None:
+            return False
+        if revocation["grant_digest"] != grant:
+            fail("publication grant revocation identity changed")
+        return self.settle_refusal(operation, proved_unsent=attempt)
+
+    def settle_reopened(self):
+        if self.settle_refusal() or not (self.enrolled and self.managed):
+            return
+        operation = self._latest_effect()
+        if operation is None or self.unissued_attempt(operation) is None:
+            return
+        from integration_coordinator.initiative_authority import initiative_effect_lock
+
+        custody = self.owner.Custody(common_git_dir(self.root).resolve())
+        approval = self.record["initiative_approval"]
+        auth = custody.read("initiative_begin", approval["authorization_digest"])
+        if (auth["cycle_id"], auth["launch_digest"]) != (self.record["cycle_id"], approval["launch_digest"]):
+            fail("publication grant registration changed")
+        with initiative_effect_lock(custody, auth["grant_digest"]):
+            self.settle_revoked_unissued(custody, auth["grant_digest"], operation)
+
+    def _release_claim(self):
+        token = _PUBLICATION_EXCLUSION_RELEASE.set(self.identity)
+        deadline = INITIATIVE_PUBLICATION_DEADLINE.get()
+        # Settlement may need a fresh local Git lookup even after the issue
+        # deadline elapsed. This budget is only for the bound release call.
+        release_deadline = INITIATIVE_PUBLICATION_DEADLINE.set(
+            max(deadline, time.monotonic() + 5) if deadline is not None else None)
+        try:
+            self._shared("release")
+        finally:
+            INITIATIVE_PUBLICATION_DEADLINE.reset(release_deadline)
+            _PUBLICATION_EXCLUSION_RELEASE.reset(token)
+
     @contextlib.contextmanager
-    def hold(self):
+    def hold(self, *, check_issue=None):
         """Hold this publication's shared claim across one effect issued outside final-push custody.
 
         The managed admission and the gateway submit re-observe their ready transition on
-        every retry, so they keep no local step. The same owner's identical claim is
-        idempotent; a definite refusal before the effect releases it, and an issued effect
-        keeps it until reconciled.
+        every retry. An issued transition can only be observed, and a definite refusal
+        before a new issue releases only the claim this attempt acquired.
         """
         shared = False
         effect_ready = False
+        checking_authority = False
+        attempt = None
+        ready_recorded = self.enrolled and (self.may_have_issued("ready") or self.retained("settled-ready"))
 
         def before_issue():
-            nonlocal effect_ready
+            nonlocal effect_ready, checking_authority
+            if self.observe_only or ready_recorded:
+                fail("publication ready unresolved; inspect the retained claim")
+            if self.enrolled:
+                if check_issue is not None:
+                    with _publication_authority_read():
+                        check_issue()
+                self._record_issue("ready", attempt)
+            if check_issue is not None:
+                checking_authority = True
+                with _publication_authority_read():
+                    check_issue()
+                checking_authority = False
             effect_ready = True
 
         try:
-            shared = self._shared("claim")
+            if not (self.observe_only or ready_recorded):
+                shared, attempt = self._claim_exclusion("ready")
             yield before_issue
-        except BaseException as error:
-            if shared and not effect_ready and self._definite(error):
-                self._release_after(error)
+        except Exception as error:
+            if shared:
+                self._release_if_unsent("ready", attempt, effect_ready, checking_authority, error)
             raise
-        if shared:
-            self._shared("release")
+        if self.enrolled:
+            self.settle("ready")
+        elif shared:
+            self._release_claim()
 
-    def settle(self, operation):
-        """Release the shared claim of a retained step whose effect is observed complete.
-
-        The release after a successful effect can itself fail. The next run observes the
-        completed effect and releases here, so a finished publication never leaves its
-        feature ref held in the shared ledger.
-        """
-        if self.retained(operation):
-            self._shared("release")
+    def settle(self, operation, *, verified_later_outcome=False):
+        """Release only the latest effect's claim after observing its exact outcome."""
+        if self._latest_effect() != operation or self.shared_exclusion is None:
+            return
+        if self.enrolled:
+            if self.retained("settled-" + operation):
+                return
+            if operation in {"push", "create"} and not (verified_later_outcome or self._tracked_exclusion(operation)):
+                # Older journals cannot distinguish this claim from a later
+                # one acquired before its local marker was written.
+                return
+        if not self.settle_refusal(operation):
+            self._release_claim()
+        if self.enrolled:
+            self.record_step("settled-" + operation)
 
 
 def deliver_draft_pr(root, record, env=None, publication=None):
@@ -27467,6 +28621,10 @@ def deliver_draft_pr(root, record, env=None, publication=None):
             with publication.claim("ready") if publication else contextlib.nullcontext() as before_issue:
                 pull = integration_ready_pull(root, record, env, follow_up["number"], expected_head,
                                               before_issue=before_issue)
+        if publication:
+            if not pull["draft"]:
+                publication.settle("ready")
+            publication.settle("push", verified_later_outcome=True)
         return {"number": pull["number"], "url": pull["html_url"], "draft": pull["draft"],
                 "state": "OPEN", "verified_at": now()}
     fields = "number,url,isDraft,state,baseRefName,headRefName,headRepositoryOwner,headRepository,headRefOid"
@@ -27486,7 +28644,7 @@ def deliver_draft_pr(root, record, env=None, publication=None):
     if len(existing) > 1:
         fail("GitHub returned ambiguous pull requests for the feature branch")
     if existing:
-        if publication and publication.managed and not publication.retained("create"):
+        if publication and publication.managed and not publication.may_have_issued("create"):
             fail("managed publication has no claim for this existing pull request")
         pull_request = existing[0]
     else:
@@ -27496,11 +28654,13 @@ def deliver_draft_pr(root, record, env=None, publication=None):
             "--base", pr_base_branch, "--head", head, "--title", title, "--body", body]
         if not ready:
             command.append("--draft")
-        with publication.claim("create") if publication else contextlib.nullcontext() as before_issue:
+        with (publication.claim("create", defer_settlement=True)
+              if publication else contextlib.nullcontext()) as before_issue:
             if before_issue is not None:
                 before_issue()
-            result = subprocess.run(command, cwd=root, env=env, text=True, capture_output=True,
-                                    timeout=initiative_publication_timeout(30))
+            with _publication_command_launch("gh"):
+                result = _publication_subprocess(command, cwd=root, env=env, text=True, capture_output=True,
+                                                 timeout=initiative_publication_timeout(30))
         if result.returncode or not result.stdout.strip():
             fail(result.stderr.strip() or "GitHub draft pull request creation failed")
         if publication:
@@ -27522,21 +28682,28 @@ def deliver_draft_pr(root, record, env=None, publication=None):
             or pull_request["headRepositoryOwner"].get("login") != owner
             or type(pull_request.get("number")) is not int or pull_request["number"] < 1
             or not isinstance(pull_request.get("url"), str)
-            or not pull_request["url"].startswith("https://github.com/")):
+            or not pull_request["url"].startswith("https://github.com/")
+            or type(pull_request.get("isDraft")) is not bool):
         fail("GitHub pull request is not the expected open draft")
     if publication:
         publication.bind_pull(pull_request["url"])
-        # The verified open pull request is this publication's completed creation.
-        publication.settle("create")
-    if ready and pull_request.get("isDraft") is True and not (publication and publication.managed):
+    needs_ready = ready and pull_request.get("isDraft") is True and not (publication and publication.managed)
+    if not needs_ready and pull_request.get("isDraft") is not (not ready):
+        fail("GitHub pull request is not the expected open draft")
+    if publication:
+        # A draft verifies creation, but not that a legacy claim for a later
+        # ready transition is safe to release. Carry that claim into ready.
+        publication.settle("create", verified_later_outcome=not needs_ready)
+        publication.settle("push", verified_later_outcome=not needs_ready)
+    if needs_ready:
         with publication.claim("ready") if publication else contextlib.nullcontext() as before_issue:
             final = integration_ready_pull(root, record, env, pull_request["number"],
                                            git(root, "rev-parse", "HEAD").stdout.strip(), before_issue=before_issue)
         pull_request = {**pull_request, "isDraft": final["draft"]}
-    elif ready and publication:
-        publication.settle("ready")
     if pull_request.get("isDraft") is not (not ready):
         fail("GitHub pull request is not the expected open draft")
+    if ready and publication:
+        publication.settle("ready")
     return {
         "number": pull_request["number"], "url": pull_request["url"], "draft": not ready,
         "state": "OPEN", "verified_at": now(),
@@ -29574,8 +30741,9 @@ def integration_ready_pull(root: Path, record: dict, env: dict, number: int, exp
         query = "mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{id isDraft}}}"
         if before_issue is not None:
             before_issue()
-        github_json(root, env, "api", "--hostname", "github.com", "graphql", "--method", "POST",
-                    "-f", "query=" + query, "-f", "id=" + node)
+        with _publication_command_launch("gh"):
+            github_json(root, env, "api", "--hostname", "github.com", "graphql", "--method", "POST",
+                        "-f", "query=" + query, "-f", "id=" + node)
     after, final = observe_follow_up(root, env, account, repository, number, delivery["branch"],
                                     delivery["base_branch"], expected_head)
     if before != after or final["draft"]:
@@ -29998,7 +31166,8 @@ def integration_adopt_projection(root: Path, record: dict, source: "IntegrationR
 
 
 def integration_source_snapshot(root: Path, cycle_id: str, pr_number: int, expected_head: str,
-                                *, adopt: bool = False, mode: str = "inherit", managed_initiative: bool = False) -> dict[str, object]:
+                                *, adopt: bool = False, mode: str = "inherit", managed_initiative: bool = False,
+                                before_issue=None) -> dict[str, object]:
     """Derive initial source and private pending outbox from the actual lifecycle.
 
     Refreshed-parent repair needs the separately verified Projection chain; this
@@ -30076,6 +31245,8 @@ def integration_source_snapshot(root: Path, cycle_id: str, pr_number: int, expec
         if path.read_bytes() != raw or git(root, "rev-parse", "HEAD").stdout.strip() != head:
             raise RuntimeError("integration_source_changed_during_validation")
         # Source objects remain reachable independently of branch cleanup.
+        if before_issue is not None:
+            before_issue()
         rebased_source_retention(root, record, head, create=True)
         source_object = store.write("source", {"record_digest": record_digest, "descriptor": descriptor})
         scope = continuation_digest({"initiative": effective_initiative(record), "context": record["context"],
@@ -30123,6 +31294,8 @@ def integration_source_snapshot(root: Path, cycle_id: str, pr_number: int, expec
         source, source_object, adoption_digest = integration_adopt_projection(root, record, source, source_object,
             grant_digest, selected, effective_mode, guarded_refresh, adopt, native_env)
         descriptor = json.loads(runtime.encode(source)); source_digest = runtime.identity(source)
+        if before_issue is not None:
+            before_issue()
         integration_retain_source(root, handle, source.head)
         ticket = continuation_digest({"obligation": handle, "source": source_digest})[:32]
         public_ticket = runtime.Ticket(ticket, handle, source, requester,
@@ -30487,20 +31660,69 @@ def integration_publication_port(root, record, mode, selected=None):
             try:
                 auth = store.read("initiative_begin", owner.hex_value(expected_auth))
                 proposal = store.read("initiative_grant", auth["grant_digest"])
-                if (auth["cycle_id"] != record["cycle_id"]
-                        or initiative_authority._grant_stop(store, auth["grant_digest"], proposal, now())):
+                if auth["cycle_id"] != record["cycle_id"]:
                     raise coordinator_core.Unavailable("initiative_protected_effect_authority_unavailable")
                 if not ({"admit", "launch"} & set(proposal["allowed_operations"])):
                     raise coordinator_core.Unavailable("initiative_protected_effect_authority_unavailable")
-            except coordinator_core.Unavailable:
+                # A verified settlement or definite pre-issue refusal can
+                # release only the action/owner/ref already checked above.
+                settling = action.kind == "release_exclusion" and _PUBLICATION_EXCLUSION_RELEASE.get() == subject
+                if not settling and initiative_authority._grant_stop(store, auth["grant_digest"], proposal, now()):
+                    raise coordinator_core.Unavailable("initiative_protected_effect_authority_unavailable")
+                if action.kind == "claim_exclusion":
+                    # The publication owner already holds the grant lock. The
+                    # ledger adapter invokes this guard again after its reads.
+                    key = effective_initiative(record)["slice_id"]
+                    if proposal["allowed_operations"] == ["launch"]:
+                        from integration_coordinator import draft_worker_batch as batch
+
+                        publication_runtime = DraftWorkerRuntime(root)
+                        worker = batch.read_graph(publication_runtime, auth["grant_digest"])["workers"][key]
+                        operation = "launch"
+                    else:
+                        publication_runtime = ManagedInitiativeRuntime(root)
+                        workers = publication_runtime.recipe().workers
+                        worker = workers[key] if workers is not None else None
+                        operation = "admit"
+                    publication_runtime._require_effect_authority(auth["grant_digest"], key, operation, worker)
+                    initiative_publication_timeout()
+                elif not settling and "wave" in proposal:
+                    initiative_authority.require_wave(proposal, ManagedInitiativeRuntime(root).wave_qualification, now)
+            except (coordinator_core.Unavailable, coordinator_core.Conflict):
                 raise
-            except (OSError, ValueError, KeyError):
+            except (OSError, ValueError, KeyError, RuntimeError):
                 raise coordinator_core.Unavailable("initiative_protected_effect_authority_unavailable") from None
         yield
 
     @contextlib.contextmanager
     def connect():
         with integration_native_client(root, selected_policy, record, initiative_guard=guard) as client:
+            if auto and INITIATIVE_PUBLICATION_DEADLINE.get() is not None:
+                config, adapter = client.configuration()
+                if not config.initiative_local:
+                    from integration_coordinator import core as coordinator_core, runtime
+
+                    transport = adapter.transport
+
+                    class PublicationClaimTransport:
+                        def request(self, method: str, path: str, body: dict[str, object] | None = None) -> object:
+                            # Nonlocal enrollment skips the Initiative fence.
+                            # Check at the native CAS, after append's remote reads.
+                            if method == "POST" and path == "graphql":
+                                context = runtime._ACTIVE_PERSIST.get()
+                                action = context[2].state.action if context is not None else None
+                                if action is not None and action.kind == "claim_exclusion":
+                                    try:
+                                        initiative_publication_timeout()
+                                    except _PublicationDeadlineElapsed:
+                                        raise coordinator_core.Unavailable(
+                                            "initiative_protected_effect_authority_unavailable") from None
+                            return transport.request(method, path, body)
+
+                        def archive(self, path: str) -> bytes:
+                            return transport.archive(path)
+
+                    adapter.transport = PublicationClaimTransport()
             yield client
 
     def authority(client, config):
@@ -30534,6 +31756,10 @@ def integration_outbox(root: Path, cycle_id: str, store: "IntegrationLifecycle.C
 
 class GitHubInitiativeEvidence:
     """Verify an activation through its registered Build and the enrolled native ledger."""
+
+    def __init__(self, *, settled_only=False, verify_push_checks=False):
+        self.settled_only = settled_only
+        self.verify_push_checks = verify_push_checks
 
     def _subject(self, activation):
         if activation.target.origin != "https://github.com":
@@ -30602,16 +31828,21 @@ class GitHubInitiativeEvidence:
                 candidate = status.ticket.candidate
                 return None if candidate is None else forge.observe_ci(candidate, original.source.pr_number, read_at)
             if status.ticket.reservation is not None:
-                self._observe_reserved(root, activation, status, forge, client, obligation)
+                if not self.settled_only:
+                    self._observe_reserved(root, activation, status, forge, client, obligation)
                 return None
             if status.ticket.state is not runtime.State.DELIVERED:
                 return None
-            if merge_completion(record) and record["state"] == "awaiting_merge":
+            if not self.settled_only and merge_completion(record) and record["state"] == "awaiting_merge":
                 # A crash after the local outcome but before the journal append
                 # must leave a completed publication for the next reader.
                 _, _, verified = integration_accept_delivery(root, client, packet, status)
             else:
                 verified = integration_verify_delivery(client, status)
+                if self.verify_push_checks:
+                    integration_observed_push_checks(client, verified)
+                if self.settled_only and record["state"] == "awaiting_merge":
+                    return None
             return Delivery(activation.activation_id, activation.target, ticket, obligation.handle,
                             verified.merge_oid, verified.verification_digest)
 
@@ -30685,6 +31916,7 @@ class ManagedInitiativeWriter:
             if worker is not None:
                 transport = RoutedTransport(transport, worker["agent"], worker["model"], worker["variant"])
             return OpenCodeWriter(qualified, transport, managed=True,
+                                  session_project=self.runtime.session_project,
                                   before_issue=lambda current: self.runtime.require_launch_issue(current, worker))
         except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError):
             raise core.Unavailable("managed_initiative_writer_unavailable") from None
@@ -30717,6 +31949,8 @@ class ManagedInitiativeRuntime:
         self.custody = self.owner.Custody(common_git_dir(root).resolve())
         self.provider = GitHubInitiativeEvidence()
         self.approving_actor = None
+        self._local_forgejo_registrations = set()
+        self._prepared_wave_checkout: tuple[str, str, object, dict] | None = None
         # A consumer recipe's service credential directory: None for a fixture, and outside the service.
         self.credentials = None
 
@@ -30759,10 +31993,11 @@ class ManagedInitiativeRuntime:
 
         raw = self.custody._read(self.custody.directory / "initiative-native-qualification.json")
         value = json.loads(raw, object_pairs_hook=no_duplicate_keys)
-        if (not isinstance(value, dict)
-                or set(value) != {"schema_version", "origin", "pid", "version", "writer_digest",
-                                  "controller_digest", "evidence_digest"}
-                or type(value["schema_version"]) is not int or value["schema_version"] != 1):
+        fields = {"schema_version", "origin", "pid", "version", "writer_digest", "controller_digest", "evidence_digest"}
+        if isinstance(value, dict) and value.get("schema_version") == 2:
+            fields |= {"native_capacity", "resource_limit", "project", "common_digest", "valid_from", "valid_until"}
+        if (not isinstance(value, dict) or set(value) != fields or type(value["schema_version"]) is not int
+                or value["schema_version"] not in (1, 2)):
             fail("managed Initiative native qualification is unavailable")
         self.owner.hex_value(value["controller_digest"])
         self.owner.hex_value(value["evidence_digest"])
@@ -30770,6 +32005,76 @@ class ManagedInitiativeRuntime:
             fail("managed Initiative installed source differs from qualification")
         return value, Qualification(origin=value["origin"], pid=value["pid"],
                                     version=value["version"], writer_digest=value["writer_digest"])
+
+    @staticmethod
+    def _wave_subject(witness):
+        from integration_coordinator import relay_cli
+
+        return relay_cli.wave_witness_subject(witness)
+
+    def _wave_proof(self, witness):
+        return {"project": witness["project"], "witness_digest": self.owner.digest(self._wave_subject(witness)),
+                "proof": {key: witness[key] for key in ("evidence_digest", "valid_from", "valid_until")},
+                "native_capacity": witness["native_capacity"], "resource_limit": witness["resource_limit"]}
+
+    def wave_qualification(self):
+        """Read the installed owner's capacity evidence and the live project's command permissions."""
+        from integration_coordinator import relay_cli
+
+        try:
+            witness, qualified = ManagedInitiativeRuntime._witness(self)
+            if (witness["schema_version"] != 2 or witness["common_digest"] != self.owner.digest(str(self.custody.common))
+                    or self._witness()[1] != qualified):
+                fail("worker wave service or repository changed")
+            client = relay_cli._connected(None)
+            if client.witness != qualified or relay_cli._selected_project(client) != witness["project"]:
+                fail("worker wave project changed")
+            allows = relay_cli._saved_allows(client, witness["project"], relay_cli.DISPATCH_COMMANDS)
+            if allows["matched"] or allows["unrecognized"]:
+                fail("worker wave needs a fresh native command permission")
+            stamp = self.owner.initiative_time
+            if (client.transport.qualification() != qualified
+                    or ManagedInitiativeRuntime._witness(self) != (witness, qualified)
+                    or not stamp(witness["valid_from"]) <= stamp(now()) < stamp(witness["valid_until"])):
+                fail("worker wave qualification expired or changed")
+            return self._wave_proof(witness)
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+            fail("worker wave qualification unavailable; select a single worker")
+
+    def wave_local_qualification(self):
+        from integration_coordinator import core
+
+        try:
+            witness, _ = ManagedInitiativeRuntime._witness(self)
+            if witness["schema_version"] == 2:
+                return self._wave_proof(witness)
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+            pass
+        raise core.Unavailable("initiative_wave_qualification_changed") from None
+
+    def require_wave_locations(self, checkouts, project):
+        from integration_coordinator import core
+        from integration_coordinator.initiative_opencode import require_worker_location
+
+        witness, qualified = ManagedInitiativeRuntime._witness(self)
+        if witness["schema_version"] != 2 or witness["project"] != project:
+            raise core.Unavailable("initiative_wave_qualification_changed")
+        transport = self._transport(qualified)
+        for checkout in checkouts:
+            require_worker_location(transport.request, str(checkout), project)
+            require_clean_wave_checkout(Path(checkout))
+
+    def require_wave_checkout(self, checkout, project):
+        self.require_wave_locations((checkout,), project)
+
+    def require_wave_checkout_for_launch(self, grant, key, checkout, wave, worker):
+        from integration_coordinator import core
+
+        recheck = self._require_effect_authority(grant, key, "launch", worker)
+        if recheck is None:
+            raise core.Unavailable("initiative_wave_qualification_changed")
+        self.require_wave_checkout(checkout, wave["project"])
+        recheck()
 
     def running_identities(self):
         from integration_coordinator.initiative_service import installed_writer_digest
@@ -30779,7 +32084,7 @@ class ManagedInitiativeRuntime:
                  "operator.py", "controller.py", "client.py", "github.py", "core.py", "runtime.py", "gitproof.py",
                  "initiative_forgejo.py", "initiative_forgejo_bridge.py", "forgejo.py", "forgejo_ci.py",
                  "forgejo_status.py", "forgejo_merge.py", "draft_worker_batch.py", "draft_slice_projection.py",
-                 "tree_proof.py",
+                 "tree_proof.py", "ordinary_launch.py", "discovery_approval.py",
                  "session_relay.py", "relay_native.py", "relay_view.py", "relay_cli.py",
                  "initiative_ci.py", "initiative_evidence.py", "initiative_repair.py", "initiative_status.py",
                  "initiative_forgejo_repair.py")
@@ -30855,7 +32160,7 @@ class ManagedInitiativeRuntime:
                 checkouts.append(checkout)
                 args = parser().parse_args(argv)
                 require_native_checkout(checkout, args)
-                require_registration_available(checkout, args.cycle_id)
+                require_registration_available(checkout, args.cycle_id, managed=True)
                 authority = self._authority_checkout(recipe)
                 receipt = initiative_receipt(authority / recipe.manifest_path, key, authority, auto_waiting=True)
                 receipt["manifest_path"] = recipe.manifest_path
@@ -30926,6 +32231,8 @@ class ManagedInitiativeRuntime:
             fail("managed Initiative approving actor changed")
         witness, qualified = self._witness()
         self._transport(qualified)
+        if witness.get("schema_version") == 2:
+            witness = self._wave_subject(witness)
         if recipe.workers is not None:
             # Only the new schema binds the resolved Worktrunk checkout and admin
             # directory. A branch later checked out elsewhere needs a new review.
@@ -30992,14 +32299,26 @@ class ManagedInitiativeRuntime:
                 *delivery]
         return checkout, args
 
-    def _refresh_task_base(self, checkout, args, launch):
+    def _refresh_task_base(self, checkout, args, launch, refresh, *, expected_branch):
+        identity = initiative_checkout_identity(checkout)
+        head = git(checkout, "rev-parse", "HEAD").stdout.strip()
+        target_ref = "refs/remotes/origin/" + args.base_branch
+
+        def require_position(target=None):
+            if (initiative_checkout_identity(checkout) != identity
+                    or configured_upstream(checkout) != ("origin", args.base_branch)
+                    or (target is not None and git(checkout, "rev-parse", target_ref).stdout.strip() != target)
+                    or resolved_active_path(checkout, bindings=False).exists()
+                    or git(checkout, "rev-parse", "HEAD").stdout.strip() != head
+                    or branch(checkout) != expected_branch):
+                fail("managed Initiative checkout changed during refresh")
+
+        require_position()
         authority = repo_root(args.initiative_source)
         receipt = initiative_receipt(authority / args.initiative_manifest, args.initiative_slice,
                                      authority, auto_waiting=True)
         launch.verify_scope(checkout, authority, args.initiative_manifest, receipt, args.base_branch)
         require_native_checkout(checkout, args)
-        if configured_upstream(checkout) != ("origin", args.base_branch) or resolved_active_path(checkout, bindings=False).exists():
-            fail("managed Initiative task upstream or ownership changed")
         forge = forgejo_selection(args)
         if forge is None:
             url = github_remote_url(checkout, "origin", args.github_repository)
@@ -31007,86 +32326,500 @@ class ManagedInitiativeRuntime:
         else:
             fetch_forgejo_branch(checkout, "origin", receipt["repository"], args.base_branch,
                                  forge["account"], forge["credential_source"])
-        target = git(checkout, "rev-parse", "refs/remotes/origin/" + args.base_branch).stdout.strip()
-        head = git(checkout, "rev-parse", "HEAD").stdout.strip()
+        target = git(checkout, "rev-parse", target_ref).stdout.strip()
+        require_position(target)
         if head != target:
-            with registration_lock(checkout, args):
-                if (git(checkout, "rev-parse", "HEAD").stdout.strip() != head
-                        or resolved_active_path(checkout, bindings=False).exists()):
-                    fail("managed Initiative checkout changed during refresh")
-                require_native_checkout(checkout, args)
-                if git(checkout, "--no-replace-objects", "merge-base", "--is-ancestor", head, target, check=False).returncode:
-                    fail("managed Initiative task has unique local history")
-                launch.verify_scope(checkout, authority, args.initiative_manifest, receipt, args.base_branch)
-                git(checkout, "merge", "--ff-only", target)
+            def apply_refresh(before_issue):
+                with registration_lock(checkout, args):
+                    require_position(target)
+                    require_registration_available(checkout, args.cycle_id, managed=True)
+                    require_native_checkout(checkout, args)
+                    if git(checkout, "--no-replace-objects", "merge-base", "--is-ancestor",
+                           head, target, check=False).returncode:
+                        fail("managed Initiative task has unique local history")
+                    launch.verify_scope(checkout, authority, args.initiative_manifest, receipt, args.base_branch)
+                    before_issue()
+                    # Authority checks can read remotes; recheck local state after them.
+                    require_native_checkout(checkout, args)
+                    require_registration_available(checkout, args.cycle_id, managed=True)
+                    require_position(target)
+                    git(checkout, "--no-replace-objects", "merge", "--ff-only", "--no-overwrite-ignore",
+                        "--no-autostash", target)
 
-    def preflight(self, recipe, grant_id, slice_id):
+            return refresh(head, target, apply_refresh)
+
+    def wave_launch(self, recipe, key, discovery_approval):
+        """Project the ordinary registration separately from the protected Auto grant."""
+        launch_digest, plan = self._wave_projection(recipe, key, discovery_approval)
+        _, checkout = self._task(recipe, key)
+        identity = continuation_digest([str(self.custody.common), str(git_dir(checkout).resolve()), str(checkout)])
+        if identity != plan["checkout"]["identity_digest"]:
+            fail("managed Initiative task checkout identity changed")
+        return launch_digest, str(checkout)
+
+    @contextlib.contextmanager
+    def _wave_target_store(self, checkout, remote, url, branch_name, env, oid):
         from integration_coordinator import core
-        from integration_coordinator.initiative_controller import Launch
 
+        fetch_env = {key: value for key, value in env.items() if key not in GIT_REPOSITORY_REDIRECTS}
+        with contextlib.ExitStack() as stack:
+            with local_completion_git_context():
+                objects = stack.enter_context(post_delivery_store(checkout, url, remote))
+            fetch_github_branch(objects, remote, url, branch_name, fetch_env)
+            if git(objects, "rev-parse", f"refs/remotes/{remote}/{branch_name}").stdout.strip() != oid:
+                raise core.Unavailable("initiative_wave_new_review_required")
+            yield objects
+
+    def _wave_projection(self, recipe, key, discovery_approval, *, refresh=False):
+        from integration_coordinator import core
+
+        checkout, argv = self._begin_args(recipe, key)
+        args = parser().parse_args(argv)
+        args.integration_mode = "draft_pr"
+        source = self._authority_checkout(recipe)
+        receipt = initiative_receipt(source / recipe.manifest_path, key, source, auto_waiting=True)
+        receipt["manifest_path"] = recipe.manifest_path
+        target, remote, remote_branch = begin_upstream(checkout, args, comparison_remote="origin")
+        plan = read_plan(args.plan, args.expected_plan_digest)
+        require_native_checkout(checkout, args)
+        require_registration_available(checkout, args.cycle_id, managed=True)
+        check_initiative_cycle_occupancy(checkout, args.cycle_id, receipt)
+        validate_plan(source, args.context, args.delivery_intent, plan)
+        url = github_remote_url(checkout, remote, args.github_repository)
+        env = github_environment(args.github_account)
+        ref = "refs/heads/" + remote_branch
+        observed = github_remote_head(checkout, url, ref, env)
+        if len(observed) != 2 or observed[1] != ref or not external_oid(observed[0]):
+            raise core.Unavailable("initiative_wave_new_review_required")
+        base = observed[0]
+        head = git(checkout, "rev-parse", "HEAD").stdout.strip()
+        if discovery_approval is None and base != head:
+            raise core.Unavailable("initiative_wave_new_review_required")
+        object_env = {**INSPECT_ENV, "GIT_NO_LAZY_FETCH": "1"}
+        with contextlib.ExitStack() as stack:
+            objects = checkout
+            if git(checkout, "--no-replace-objects", "cat-file", "-e", base + "^{commit}",
+                   check=False, env=object_env).returncode:
+                # A retained Discovery review can cover a new base. Read its
+                # objects without writing into the managed repository.
+                objects = stack.enter_context(self._wave_target_store(checkout, remote, url, remote_branch, env, base))
+            launch = initiative_launch_plan(checkout, source, receipt, plan, target, args,
+                                            comparison_head=base, object_store=objects)
+            if launch["checkout"]["head"] != head:
+                raise core.Unavailable("initiative_wave_new_review_required")
+            if refresh and head != base:
+                if git(objects, "--no-replace-objects", "merge-base", "--is-ancestor",
+                       head, base, check=False, env=object_env).returncode:
+                    fail("managed Initiative task has unique local history")
+                paths = {PurePosixPath(name.casefold()) for name in (
+                    *recipe.workers[key]["write_set"], *receipt["artifacts"], recipe.manifest_path, plan["profile"])}
+                changes = git(objects, "--no-replace-objects", "diff", "--no-renames", "--name-only", "-z",
+                              head, base, env=object_env).stdout
+                for name in filter(None, changes.split("\0")):
+                    path = PurePosixPath(name.casefold())
+                    if any(path == p or p in path.parents or path in p.parents for p in paths):
+                        fail("worker refresh overlaps reviewed inputs")
+        require_worker_paths(recipe.workers[key], (item["path"] for item in launch["artifacts"]))
+        if github_remote_head(checkout, url, "refs/heads/" + launch["checkout"]["branch"], env):
+            fail("worker feature branch already published")
+        if github_remote_head(checkout, url, ref, env) != [base, ref]:
+            raise core.Unavailable("initiative_wave_new_review_required")
+        if discovery_approval is None:
+            return continuation_digest(launch), launch
+        scope = discovery_launch_scope(source, source, receipt, plan, launch, remote_branch)
+        stored_discovery_authority(checkout, discovery_approval, scope)
+        return self.owner.digest([scope, discovery_approval, launch["checkout"]["identity_digest"], args.cycle_id]), launch
+
+    def require_wave_launch(self, recipe, key, wave, *, refresh=False):
+        from integration_coordinator import core
+
+        digest, plan = self._wave_projection(recipe, key, wave["discovery_approval"], refresh=refresh)
+        if wave["origin"] == "draft-worker-batch" or digest != wave["launches"][key]:
+            raise core.Unavailable("initiative_wave_new_review_required")
+        return plan
+
+    def _wave_refresh(self, recipe, grant, key, wave, checkout, args, launch, plan):
+        """Project the launch first. Only a matching durable reservation can move a checkout."""
+        from integration_coordinator import core
+        from integration_coordinator.initiative_controller import Launch, WorkerRefresh
+        from integration_coordinator.initiative_service import open_execution
+
+        head, target = plan["checkout"]["head"], plan["base_head"]
+        plan.update(integration_mode="ordinary", initiative_grant_digest=grant)
+        plan["checkout"]["head"] = target
+        projected = Launch(continuation_digest(plan), target, str(checkout), args.cycle_id, recipe.writer_agent)
+        store = open_execution(self.custody)
+        row = store.execution(grant, key)
+        if row is None:
+            self.require_wave_checkout_for_launch(grant, key, checkout, wave, recipe.workers[key])
+            return projected
+        if row.state != "reserved" or row.activation.launch != projected:
+            fail("worker refresh requires the original reservation")
+        if store.refresh_claim(row.activation) is not None:
+            # Preflight only enters this path while HEAD differs from the target.
+            raise core.Ambiguous("worker_refresh_unresolved")
+
+        reserved_branch = plan["checkout"]["branch"]
+        reserved_checkout = plan["checkout"]["identity_digest"]
+
+        def require_position():
+            if (initiative_checkout_identity(checkout) != reserved_checkout
+                    or branch(checkout) != reserved_branch
+                    or configured_upstream(checkout) != ("origin", args.base_branch)
+                    or git(checkout, "rev-parse", "HEAD").stdout.strip() != head
+                    or resolved_active_path(checkout, bindings=False).exists()):
+                fail("managed Initiative checkout changed during refresh")
+
+        with registration_lock(checkout, args):
+            require_native_checkout(checkout, args)
+            require_position()
+            source = self._authority_checkout(recipe)
+            receipt = initiative_receipt(source / recipe.manifest_path, key, source, auto_waiting=True)
+            launch.verify_scope(checkout, source, recipe.manifest_path, receipt, args.base_branch)
+            url = github_remote_url(checkout, "origin", args.github_repository)
+            env = github_environment(args.github_account)
+            ref = "refs/heads/" + args.base_branch
+            feature = "refs/heads/" + reserved_branch
+
+            def require_issue():
+                recheck = self._require_effect_authority(grant, key, "launch", recipe.workers[key])
+                if recheck is None:
+                    raise core.Unavailable("initiative_wave_qualification_changed")
+                self.require_wave_checkout(checkout, wave["project"])
+                if (github_remote_head(checkout, url, ref, env) != [target, ref]
+                        or github_remote_head(checkout, url, feature, env)):
+                    fail("worker refresh refs changed after reservation")
+                require_native_checkout(checkout, args)
+                require_position()
+                require_registration_available(checkout, args.cycle_id, managed=True)
+                if store.execution(grant, key) != row:
+                    fail("worker refresh requires the original reservation")
+                recheck()
+
+            require_issue()
+            store.claim_refresh(row.activation, WorkerRefresh(
+                before_oid=head, target_oid=target, checkout_digest=reserved_checkout, branch=reserved_branch,
+            ))
+            require_issue()
+            object_env = {**INSPECT_ENV, "GIT_NO_LAZY_FETCH": "1"}
+            if git(checkout, "cat-file", "-e", target + "^{commit}", check=False, env=object_env).returncode:
+                with self._wave_target_store(checkout, "origin", url, args.base_branch, env, target) as objects:
+                    require_issue()
+                    # Copy only the reserved object, without publishing a tracking ref or FETCH_HEAD.
+                    git(checkout, "-c", "fetch.writeCommitGraph=false", "fetch",
+                        "--no-write-fetch-head", "--refmap=", "--no-tags", "--no-prune",
+                        "--no-prune-tags", "--no-recurse-submodules", "--no-auto-maintenance", "--", str(objects),
+                        target, env=object_env, timeout=60)
+            if git(checkout, "--no-replace-objects", "merge-base", "--is-ancestor",
+                   head, target, check=False, env=object_env).returncode:
+                fail("worker refresh target is no longer a fast-forward")
+            require_issue()
+            git(checkout, "--no-replace-objects", "merge", "--ff-only", "--no-overwrite-ignore",
+                "--no-autostash", target)
+
+    def preflight(self, recipe, grant_id, slice_id, *, controller_preflight=False):
+        from integration_coordinator import core
+        from integration_coordinator.initiative_authority import initiative_effect_lock
+        from integration_coordinator.initiative_controller import Launch
+        from integration_coordinator.initiative_service import open_execution
+
+        self._prepared_wave_checkout = None
         try:
+            wave = None
             if recipe.workers is not None:
                 self.require_routes({slice_id: recipe.workers[slice_id]})
-                self.require_worker_admission(grant_id)
+                wave = self.require_worker_admission(grant_id)
             checkout, argv = self._begin_args(recipe, slice_id)
+            if wave:
+                self.require_wave_checkout(checkout, wave["project"])
             launch = ManagedInitiativeLaunch(grant_id, lambda: self.binding(recipe), delivery_mode="ordinary",
                                              fixture=recipe.forgejo)
             args = parser().parse_args([*argv, "--preflight"])
-            self._refresh_task_base(checkout, args, launch)
+            require_registration_available(checkout, args.cycle_id, managed=True)
+            comparison_head = None
+            if wave:
+                source = self._authority_checkout(recipe)
+                receipt = initiative_receipt(source / recipe.manifest_path, slice_id, source, auto_waiting=True)
+                launch.verify_scope(checkout, source, recipe.manifest_path, receipt, args.base_branch)
+                plan = self.require_wave_launch(recipe, slice_id, wave, refresh=True)
+                comparison_head = plan["base_head"]
+                if plan["checkout"]["head"] != comparison_head:
+                    guard = (contextlib.nullcontext() if controller_preflight
+                             else initiative_effect_lock(self.custody, grant_id))
+                    with guard:
+                        projected = self._wave_refresh(recipe, grant_id, slice_id, wave, checkout, args, launch, plan)
+                    if projected is not None:
+                        return projected
+
+            def refresh(head, target, apply_refresh):
+                # Service preflight can move an unreserved serial checkout only inside _reserve_guard.
+                guard = (contextlib.nullcontext() if controller_preflight
+                         else initiative_effect_lock(self.custody, grant_id))
+                direct_serial = recipe.workers is None and not controller_preflight
+                claim = contextlib.nullcontext()
+                if direct_serial:
+                    from integration_coordinator import draft_worker_batch as batch
+                    claim = batch.claim_lock(self.custody)
+                with claim, guard:
+                    # Reprepare before moving a serial checkout whose launch was already reserved.
+                    if (os.path.lexists(self.custody.directory / "initiative-execution.json")
+                            and open_execution(self.custody).execution(grant_id, slice_id) is not None):
+                        raise core.Unavailable("initiative_execution_preflight_changed")
+                    worker = recipe.workers[slice_id] if recipe.workers is not None else None
+                    apply_refresh(lambda: self._require_effect_authority(grant_id, slice_id, "launch", worker))
+
+            if not wave:
+                self._refresh_task_base(checkout, args, launch, refresh, expected_branch=recipe.slice(slice_id).branch)
             with contextlib.chdir(checkout), contextlib.redirect_stdout(io.StringIO()) as output:
-                command_begin(args, auto_launch=launch)
+                if wave:
+                    begin_registration(args, auto_launch=launch, comparison_head=comparison_head)
+                else:
+                    command_begin(args, auto_launch=launch)
             preflight = json.loads(output.getvalue())
             selected = preflight["plan"]
             if recipe.workers is not None:
                 require_worker_paths(recipe.workers[slice_id], (item["path"] for item in selected["artifacts"]))
-            return Launch(preflight["launch_digest"], selected["base_head"], str(checkout),
-                          selected["cycle_id"], recipe.writer_agent)
+                if wave:
+                    current = self.require_wave_launch(recipe, slice_id, wave)
+                    if (selected["base_head"], selected["checkout"]) != (current["base_head"], current["checkout"]):
+                        raise core.Unavailable("initiative_wave_new_review_required")
+                    self.require_wave_checkout_for_launch(grant_id, slice_id, checkout, wave, recipe.workers[slice_id])
+            prepared = Launch(preflight["launch_digest"], selected["base_head"], str(checkout),
+                              selected["cycle_id"], recipe.writer_agent)
+            if wave:
+                # Create follows a fresh controller preflight, after any projected advance.
+                self._prepared_wave_checkout = (grant_id, slice_id, prepared, selected)
+            return prepared
+        except (core.Unavailable, core.Conflict):
+            raise
         except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError):
             raise core.Unavailable("managed_initiative_launch_unavailable") from None
 
     def require_worker_admission(self, grant_id):
-        """Multi-worker admission needs the native permission owner before dispatch."""
-        from integration_coordinator.initiative_authority import read_grant
+        """A legacy selection cannot acquire overlap by reconnecting to a qualified service."""
+        from integration_coordinator.initiative_authority import read_grant, require_wave
 
-        _, scope = read_grant(self.custody, grant_id)
+        proposal, scope = read_grant(self.custody, grant_id)
+        wave = proposal.get("wave")
+        if wave:
+            require_wave(proposal, self.wave_qualification, now)
+            return wave
         self.require_worker_selection(scope["selected"])
+        return None
 
     def require_worker_selection(self, selected):
         if len(selected) > 1:
             fail("native multi-session permission unavailable; select a single worker")
 
+    def session_project(self, activation):
+        from integration_coordinator.initiative_authority import read_grant
+
+        proposal, _ = read_grant(self.custody, activation.grant_id)
+        return proposal.get("wave", {}).get("project")
+
     def require_launch_issue(self, activation, worker):
-        if worker is not None:
-            self.require_routes({activation.slice_id: worker})
-        self.require_current_grant(activation, "launch")
+        recheck = self.require_current_grant(activation, "launch", worker)
+        if recheck is None:
+            return None
 
-    def require_current_grant(self, activation, operation):
-        """Recheck expiry under the effect lock after any network reads or durable claims."""
+        def before_create():
+            from types import SimpleNamespace
+
+            from integration_coordinator import draft_worker_batch as batch
+            from integration_coordinator.initiative_service import open_execution, parse_recipe
+
+            grant, key, launch = activation.grant_id, activation.slice_id, activation.launch
+            draft = isinstance(self, DraftWorkerRuntime)
+            graph = batch.read_retained_graph(self.custody, grant) if draft else None
+            if graph is not None:
+                retained = graph["workers"][key]
+                plan = retained["plan"]
+                if (retained["checkout"] != launch.checkout or retained["agent"] != launch.agent
+                        or continuation_digest({**plan, "initiative_grant_digest": grant}) != launch.launch_digest):
+                    fail("managed Initiative session launch changed")
+            else:
+                prepared = self._prepared_wave_checkout
+                if prepared is None or prepared[:3] != (grant, key, launch):
+                    raise RuntimeError("managed Initiative session launch changed")
+                plan = prepared[3]
+
+            checkout = Path(launch.checkout)
+            expected = plan["checkout"]
+            base_branch = plan["base_branch"]
+            with local_completion_git_context(scratch=False, effective_config=True):
+                if (checkout.resolve(strict=True) != checkout
+                        or Path(git(checkout, "rev-parse", "--show-toplevel").stdout.strip()).resolve() != checkout
+                        or initiative_checkout_identity(checkout) != expected["identity_digest"]
+                        or branch(checkout) != expected["branch"]
+                        or not any(Path(item["worktree"]).resolve() == checkout
+                                   and item.get("branch") == "refs/heads/" + expected["branch"]
+                                   for item in git_worktrees(checkout))
+                        or git(checkout, "rev-parse", "HEAD").stdout.strip() != launch.base_head
+                        or expected["head"] != launch.base_head):
+                    fail("managed Initiative session checkout changed")
+                target = upstream(checkout)
+                if graph is not None and graph.get("enrollment") == "draft_only":
+                    recipe = parse_recipe(graph["recipe"])
+                else:
+                    recipe = self.recipe()
+                # Auto Begin normalizes the slug from its checkout; drafts use the retained repository.
+                repository = plan["repository"] if draft else git_repository_slug(checkout)
+                delivery = SimpleNamespace(github_account=recipe.github_account, github_repository=repository)
+                # Both wave preflights require origin, but the base and delivery binding are per launch.
+                if (configured_upstream(checkout) != ("origin", base_branch)
+                        or remote_for_upstream(checkout, target) != ("origin", base_branch)
+                        or not repository_equal(repository, plan["repository"])
+                        or initiative_delivery_digest(checkout, target, delivery, plan["receipt"])
+                        != plan["delivery_digest"]):
+                    fail("managed Initiative session checkout upstream changed")
+                if status_paths(checkout, read_only=True, show_untracked=True, allow_unused_filters=True):
+                    fail("managed Initiative session checkout is no longer clean")
+                require_registration_available(checkout, launch.cycle_id, managed=True)
+
+            store = batch.journal(self.custody, grant, key) if draft else open_execution(self.custody)
+            row = store.execution(grant, key)
+            if row is None or row.activation != activation or row.state != "session_claimed":
+                fail("managed Initiative session claim changed")
+            recheck()
+
+        return before_create
+
+    def require_current_grant(self, activation, operation, worker=None, *, check_conflicts=True):
+        return self._require_effect_authority(activation.grant_id, activation.slice_id, operation, worker,
+                                              check_conflicts=check_conflicts)
+
+    def _require_effect_authority(self, grant_id, key, operation, worker, *, check_conflicts=True):
+        """Recheck authority and the execution journal after native reads, under the effect lock."""
         from integration_coordinator import initiative_authority as authority
+        from integration_coordinator.initiative_service import open_execution
 
-        proposal, scope = authority.read_grant(self.custody, activation.grant_id)
-        if (operation not in proposal["allowed_operations"] or activation.slice_id not in scope["selected"]
-                or authority._grant_stop(self.custody, activation.grant_id, proposal, now())):
-            fail("managed Initiative effect authority stopped")
+        if worker is not None:
+            self.require_routes({key: worker})
+        proposal, scope = authority.read_grant(self.custody, grant_id)
+        qualified = None
+        if "wave" in proposal:
+            if worker is None:
+                fail("worker wave requires its exact native route")
+            if isinstance(self, DraftWorkerRuntime) and self.draft_only():
+                if self.operator_identity() != proposal["operator_id"]:
+                    fail("draft batch approving actor changed")
+            qualified = self.wave_qualification()
+
+        def check_local():
+            if qualified is not None and authority.read_grant(self.custody, grant_id) != (proposal, scope):
+                fail("managed Initiative grant changed")
+            if (operation not in proposal["allowed_operations"] or key not in scope["selected"]
+                    or authority._grant_stop(self.custody, grant_id, proposal, now())):
+                fail("managed Initiative effect authority stopped")
+            if check_conflicts and "admit" in proposal["allowed_operations"]:
+                open_execution(self.custody).require_uncontested()
+            if qualified is not None:
+                authority.require_wave(proposal, self.wave_local_qualification, now, observed=qualified)
+
+        check_local()
+        return check_local if qualified is not None else None
+
+    def _registration_request(self, activation, controller):
+        recipe = self.recipe()
+        worker = recipe.workers[activation.slice_id] if recipe.workers is not None else None
+        wave_base = None
+        if worker is not None and recipe.forgejo is None:
+            from integration_coordinator.initiative_authority import read_grant
+
+            proposal, _ = read_grant(self.custody, activation.grant_id)
+            if "wave" in proposal:
+                wave_base = activation.launch.base_head
+        checkout, argv = self._begin_args(recipe, activation.slice_id)
+        launch = ManagedInitiativeLaunch(activation.grant_id, lambda: self.binding(recipe), controller,
+            activation_id=activation.activation_id, session_id=activation.session_id, delivery_mode="ordinary",
+            fixture=recipe.forgejo, before_issue=lambda: self.require_current_grant(activation, "launch", worker),
+            wave_base=wave_base)
+        return checkout, parser().parse_args([*argv, "--expected-launch-digest", activation.launch.launch_digest]), launch
+
+    def _check_local_forgejo_conflicts(self):
+        from integration_coordinator.initiative_service import open_execution
+
+        # This adapter owns its own Begin proof. If there is shared execution
+        # custody, it must still be intact and uncontested; never initialize it here.
+        for name in ("initiative-execution.json", "initiative-execution.sqlite"):
+            try:
+                (self.custody.directory / name).lstat()
+            except FileNotFoundError:
+                continue
+            open_execution(self.custody).require_uncontested(check_structure=True)
+            return
 
     def register(self, activation, controller):
+        from integration_coordinator import core, draft_worker_batch as batch
+        from integration_coordinator.initiative_controller import InitiativeController
+
+        recipe = self.recipe()
+        if isinstance(controller, InitiativeController) or recipe.forgejo is None:
+            raise core.Conflict("initiative_managed_registration_claim_required")
+        worker = recipe.workers[activation.slice_id] if recipe.workers is not None else None
+
+        def before_issue():
+            self.require_current_grant(activation, "launch", worker, check_conflicts=False)
+            self._check_local_forgejo_conflicts()
+
+        with batch.claim_lock(self.custody, ordinary=True):
+            with self._locked_registration(activation, controller) as (args, launch):
+                launch.before_issue = before_issue
+                begin_registration(args, auto_launch=launch)
+                self._local_forgejo_registrations.add(activation)
+
+    def register_parked(self, activation, controller, claim):
+        with self._locked_registration(activation, controller) as (args, launch):
+            if not claim():
+                return False
+            begin_registration(args, auto_launch=launch)
+            return True
+
+    @contextlib.contextmanager
+    def _locked_registration(self, activation, controller):
         from integration_coordinator import core
         from integration_coordinator.initiative_authority import initiative_effect_lock
 
-        recipe = self.recipe()
         try:
             with initiative_effect_lock(self.custody, activation.grant_id):
-                checkout, argv = self._begin_args(recipe, activation.slice_id)
-                if str(checkout) != activation.launch.checkout:
-                    fail("managed Initiative registration checkout changed")
-                launch = ManagedInitiativeLaunch(activation.grant_id, lambda: self.binding(recipe), controller,
-                    activation_id=activation.activation_id, session_id=activation.session_id, delivery_mode="ordinary",
-                    fixture=recipe.forgejo)
-                with contextlib.chdir(checkout), contextlib.redirect_stdout(io.StringIO()):
-                    command_begin(parser().parse_args([*argv, "--expected-launch-digest",
-                                  activation.launch.launch_digest]), auto_launch=launch)
+                checkout, args, launch = self._registration_request(activation, controller)
+                if (str(checkout), args.cycle_id) != (activation.launch.checkout, activation.launch.cycle_id):
+                    fail("managed Initiative registration checkout or cycle changed")
+                with registration_lock(checkout, args):
+                    require_registration_available(checkout, args.cycle_id)
+                    with contextlib.chdir(checkout), contextlib.redirect_stdout(io.StringIO()):
+                        yield args, launch
+        except (core.Conflict, core.Unavailable, core.Ambiguous, core.Invalid):
+            raise
         except (OSError, ValueError, RuntimeError):
             raise core.Unavailable("initiative_managed_registration_unverified") from None
+
+    def observe_refresh(self, activation, claim):
+        """Verify the exact attached, clean checkout without launch authority."""
+        deadline = INITIATIVE_PUBLICATION_DEADLINE.get()
+        token = INITIATIVE_PUBLICATION_DEADLINE.set(deadline if deadline is not None else time.monotonic() + 5)
+        try:
+            checkout = Path(activation.launch.checkout)
+            ref = "refs/heads/" + claim.branch
+            expected_position = [str(checkout), str(self.custody.common), claim.target_oid, claim.target_oid]
+            with local_completion_git_context(scratch=False, effective_config=True):
+                position = git(checkout, "rev-parse", "--path-format=absolute", "--show-toplevel",
+                               "--git-common-dir", "HEAD", ref, check=False, timeout=5)
+                attached = git(checkout, "symbolic-ref", "--quiet", "--no-recurse", "HEAD",
+                               check=False, timeout=5)
+                if (position.returncode or position.stdout.splitlines() != expected_position
+                    or attached.returncode or attached.stdout != ref + "\n"
+                    or initiative_checkout_identity(checkout) != claim.checkout_digest
+                    or status_paths(checkout, read_only=True, show_untracked=True, allow_unused_filters=True)):
+                    return False
+            initiative_publication_timeout()
+            return True
+        except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError):
+            if deadline is not None:
+                raise
+            return False
+        finally:
+            INITIATIVE_PUBLICATION_DEADLINE.reset(token)
 
     def observed(self, activation):
         from integration_coordinator import core
@@ -31199,7 +32932,7 @@ class ManagedInitiativeRuntime:
         except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError):
             raise core.Unavailable("initiative_forgejo_effect_authority_unavailable") from None
 
-    def require_operation(self, activation, operation):
+    def require_operation(self, activation, operation, *, check_conflicts=True):
         from integration_coordinator.initiative_authority import require_grant
 
         recipe = self.recipe()
@@ -31216,16 +32949,22 @@ class ManagedInitiativeRuntime:
             fail("managed Initiative effect requires the registered activation")
         require_grant(self.custody, activation.grant_id, binding=binding, current=snapshot,
                       slice_id=activation.slice_id, operation=operation, now=now())
+        worker = recipe.workers[activation.slice_id] if recipe.workers is not None else None
+        self.require_current_grant(activation, operation, worker, check_conflicts=check_conflicts)
         return receipt
 
     @contextlib.contextmanager
     def require_release(self, activation):
-        from integration_coordinator import core
+        from integration_coordinator import core, draft_worker_batch as batch
         from integration_coordinator.initiative_authority import initiative_effect_lock
 
+        local_forgejo = activation in self._local_forgejo_registrations
+        claim = batch.claim_lock(self.custody, ordinary=True) if local_forgejo else contextlib.nullcontext()
         try:
-            with initiative_effect_lock(self.custody, activation.grant_id):
-                receipt = self.require_operation(activation, "launch")
+            with claim, initiative_effect_lock(self.custody, activation.grant_id):
+                receipt = self.require_operation(activation, "launch", check_conflicts=not local_forgejo)
+                if local_forgejo:
+                    self._check_local_forgejo_conflicts()
                 root = Path(activation.launch.checkout)
                 _, record = load(root)
                 commit = record.get("discovery_import", {}).get("commit", activation.launch.base_head)
@@ -31240,15 +32979,15 @@ class ManagedInitiativeRuntime:
 
     def prior_delivery(self, _recipe, approval, slice_id, scope):
         from integration_coordinator.initiative_authority import read_grant
+        from integration_coordinator.initiative_controller import verify_delivery
         from integration_coordinator.initiative_service import open_execution
 
         state = open_execution(self.custody)
         for result in state.delivered(approval.target, slice_id):
             _, prior_scope = read_grant(self.custody, result.activation.grant_id)
-            if prior_scope["slices"].get(slice_id) != scope or result.admission is None or result.delivery is None:
+            if prior_scope["slices"].get(slice_id) != scope:
                 continue
-            observed = self.provider.observe_delivery(result.activation, result.admission)
-            if observed is not None and observed.merge_oid == result.delivery.merge_oid:
+            if verify_delivery(state, self.provider, result):
                 return True
         return False
 
@@ -31263,19 +33002,52 @@ class ManagedInitiativeRuntime:
             raise core.Unavailable("initiative_protected_tick_unavailable") from None
 
     def reconcile_publication(self, activation):
-        """Only observation is allowed here, even for a still-live grant."""
-        from integration_coordinator import core
+        """Observe existing effects and settle their exclusions, even after a grant stops."""
+        from integration_coordinator import core, initiative_authority
 
         root = Path(activation.launch.checkout)
         try:
             path = cycle_dir(root) / "cycles" / (activation.launch.cycle_id + ".json")
             record = read_cycle_record(root, path, historical=True)
-            if record["state"] != "finalizing":
+            if record["state"] == "finalizing":
+                if self.observed(activation) is None:
+                    fail("publication lacks registered worker")
+                with contextlib.redirect_stdout(io.StringIO()):
+                    final_push_locked(root, path, record, observe_only=True)
                 return
-            if self.observed(activation) is None:
-                fail("publication lacks registered worker")
-            with contextlib.redirect_stdout(io.StringIO()):
-                final_push_locked(root, path, record, observe_only=True)
+            if not integration_source_published(record) or record["delivery_intent"] != "draft_pr":
+                return
+            with initiative_authority.initiative_effect_lock(self.custody, activation.grant_id):
+                record = read_cycle_record(root, path, historical=True)
+                mode = integration_publication_mode(root, record)
+                publication = FeaturePublication(root, record, mode, observe_only=True,
+                    shared_exclusion=integration_publication_port(root, record, mode))
+                if not publication.enrolled or publication.retained("settled-ready"):
+                    return
+                issued = publication.may_have_issued("ready")
+                if not (issued or publication.refused_attempt("ready") or publication.unissued_attempt("ready")):
+                    return
+                if self.observed(activation) is None:
+                    fail("publication lacks registered worker")
+                if (publication.settle_refusal("ready")
+                        or publication.settle_revoked_unissued(self.custody, activation.grant_id, "ready")
+                        or not issued):
+                    return
+                delivery = record["delivery"]
+                account, repository = delivery["github"]["account"], delivery["github"]["repository"]
+                pull = delivery["pull_request"]
+                require_publication_pr(record, repository, pull["number"])
+                follow_up = validate_follow_up(root, record)
+                if follow_up is None:
+                    publication.verify_pull(pull["url"])
+                elif follow_up["number"] != pull["number"]:
+                    fail("follow-up publication identity changed")
+                _, observed = observe_follow_up(root, github_environment(account), account, repository,
+                                                pull["number"], delivery["branch"], delivery["base_branch"],
+                                                publication.head)
+                if observed["draft"]:
+                    fail("publication ready unresolved; inspect the retained claim")
+                publication.settle("ready")
         except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError):
             raise core.Unavailable("initiative_publication_unresolved") from None
 
@@ -31291,11 +33063,13 @@ class ManagedInitiativeRuntime:
         if not integration_source_published(record):
             return
         selected = self._selected()
+        worker = recipe.workers[activation.slice_id] if recipe.workers is not None else None
         if store.optional_link("outbox", cycle) is None:
             with initiative_effect_lock(store, activation.grant_id):
                 self.require_operation(activation, "admit")
                 integration_source_snapshot(root, cycle, record["delivery"]["pull_request"]["number"],
-                                            record["commits"][-1]["id"], managed_initiative=True)
+                    record["commits"][-1]["id"], managed_initiative=True,
+                    before_issue=lambda: self.require_current_grant(activation, "admit", worker))
         packet = integration_outbox(root, cycle, store, record, raw)
         expected_ticket = runtime.decode("ticket", self.owner.canonical(packet["request"]["ticket"]))
         obligation = runtime.decode("obligation", self.owner.canonical(packet["request"]["obligation"]))
@@ -31359,6 +33133,8 @@ class ManagedInitiativeRuntime:
                 with initiative_effect_lock(store, activation.grant_id):
                     try:
                         self.require_operation(activation, "admit" if operation == "admit" else "merge")
+                    except core.Conflict:
+                        raise
                     except (OSError, ValueError, RuntimeError):
                         raise core.Unavailable("initiative_protected_effect_authority_unavailable") from None
                     yield
@@ -31557,9 +33333,17 @@ class ManagedInitiativeRuntime:
                 if subject_obligation is not None and subject_obligation.current_ticket != subject_ticket.handle:
                     raise core.Conflict("initiative_protected_effect_subject_changed")
             required = "admit" if effective == "admit" else "merge"
+            # These transitions only record the readback of work that already
+            # had a claim. A contradiction stops new effects, not settlement.
+            settlement = kind in {"uncertain", "no_effect", "native_rejected", "no_effect_reprepare",
+                                  "projection", "delivery", "failure", "maintenance_failed",
+                                  "maintenance_rejected", "release_exclusion", "push_checks", "completion",
+                                  "turn_close"}
             with initiative_effect_lock(store, activation.grant_id):
                 try:
-                    self.require_operation(activation, required)
+                    self.require_operation(activation, required, check_conflicts=not settlement)
+                except core.Conflict:
+                    raise
                 except (OSError, ValueError, RuntimeError):
                     raise core.Unavailable("initiative_protected_effect_authority_unavailable") from None
                 yield
@@ -31571,22 +33355,55 @@ class ManagedInitiativeRuntime:
             publication = FeaturePublication(root, record, mode,
                 shared_exclusion=integration_publication_port(root, record, mode, selected))
             with fence("admit", expected_ticket, obligation, None):
-                with publication.hold() as before_issue:
-
-                    def issue():
-                        # As in final-push custody, the grant is rechecked first; only a transition
-                        # that is still authorized is marked issued.
-                        self.require_current_grant(activation, "admit")
-                        before_issue()
-
+                with publication.hold(
+                        check_issue=lambda: self.require_current_grant(activation, "admit", worker)) as before_issue:
                     env = github_environment(recipe.github_account)
                     integration_ready_pull(root, record, env, expected_ticket.source.pr_number,
-                                           expected_ticket.source.head, before_issue=issue)
+                                           expected_ticket.source.head, before_issue=before_issue)
 
         binding = integration_operator_binding(root, selected, record, raw, store, packet)
         with integration_native_client(root, selected, record, initiative_guard=fence) as client:
             # The coordinator's own report of this tick travels back to the caller.
             return operator.initiative_tick(client, store, binding, expected_ticket, obligation, ready)
+
+
+# Main first-parent, d8d97ecd through e9aac895^ inclusive, using each
+# revision's running_identities and lifecycle.digest.
+_PRE_PULL_CLAIM_DRAFT_CONTROLLERS = frozenset({
+    "0905921be6def43a9304c38cab5097c548af6b165793e7fb73878d9b9191af8b",
+    "0a4f370c0d8d7b69d21870c7561fa71ea0f54d013d3a230f92e908a8a0a85407",
+    "0e9c525334ed5ca884685e48c143edbb6b2448f64910e02ee5b449e399ad8861",
+    "1542c267a85f6e264ac74d87ae96473d47efce11de42aab16f2af60458b1ab4a",
+    "1d73c278518fcd1607362655d32a6de1013cab90f3edb67ed6ae6fe79c7792e5",
+    "28035eec5f86e74ace4095cffd9ef75b17c97ededfb671c8ce302bc4371b8934",
+    "30092aa9429164feebaf68ebe9a6739cf677379192a7e8bc6474077fb164e1ac",
+    "418f26159dffb78caf2ef37c2265012fc48af9cee18131b76ba640a2fef2def2",
+    "5de777bd6813de5cebb21219af9f84a1bd16f1273fec4152a9c4f2f25b5e2a5a",
+    "5de7a456307ebef91fa6881dcd732afffdf7fedd0aef78398bab0d102c8c390b",
+    "6539bc8f21a8a4d2eacdb383441d8dc947356c4806023cc52f5c18d9269aade3",
+    "65d583919c1a00f79c5b4b8de8edae76fcc981cd4a78ed129700e2b8b4f40e1c",
+    "702c3c9fcfc46081f244707c4b5ffaabf718ce770ab263135d5153a8b4416314",
+    "7573ddb76eebd1a18f272bf825759450cf7bc24deb1bedbb2e4491080566f861",
+    "8a6d53ffface9d399015dbcdfaf0027156e9dcc44599a21b9ac005dc7dacb1ed",
+    "8afc2471f616900e82cdf224be58e62dbd4780409e2411d5a9522520a38827f6",
+    "92ae26f0950ad327bc51f6aeb235092e3f985a3dc528ee71e0bbdfdd9d573061",
+    "97194598a7ce892cfeca1b25281d55dbd0a61bbbc038e8590081726609bb0e3c",
+    "97755c7368abf01eae9aaddc1e2f9bac205a54efa01d45b758d1254cc63de840",
+    "99049cdf1138d29eb4a273a59918f09095597bda5b9de5232c4804e04e152f1e",
+    "9c479ac15dfc7b07277a35950fd5cc447b534d1c2ad8e036805735aeac1ee6e6",
+    "9cc63895b2e5dc6fa246af7a897b3273bb54f88661616f00bc62740ad16a82fc",
+    "9f47bce56b407c424a811d2c2bd85ca3e0ca9ace31f2030f21e80cdbbb71d49a",
+    "a0f982e3a0f500e1f7402666bed551a93d97898d8f2c4921e2d3e965e19f6fe9",
+    "a848c1b9191f9779b704a6146352c1d0f7cd573abfe6f321f9688b60ff5903cd",
+    "a88f0a6e733d9e918cab1eb0a44ee5a32c805ece6b86e944e93717605030a158",
+    "d09471d948ef4cf019f438c70c80c00333d209926a73c9b921ad8cbb26ef3da3",
+    "d39b28fef14c49e1bbeca702f13d83a83410d586dec71b59cfd31d601583ee0d",
+    "d9533f06d72e0fa313bf16787981579cb709f15ac8106772ee6434c8764744d6",
+    "dbe3b3b60141ddd2aa8e12334e06936edb84278fdb68e5a57a56da8f43bed7ce",
+    "f3df3bc9df1e4c6dc1dfaaf261027c76fb11184c81a65ef211da93642e41ccd1",
+    "f79465540216921159427a77253fd24e7f61e2faa7cf74663645ec3400061d5d",
+    "ff6ec898ad951ecae8350def55551ba949d7ecce7d2e0d9da64ae8d9b300bb40",
+})
 
 
 class DraftWorkerRuntime(ManagedInitiativeRuntime):
@@ -31601,10 +33418,14 @@ class DraftWorkerRuntime(ManagedInitiativeRuntime):
         super().__init__(root)
         self.request = request
         self.claimed = None
+        self._draft_wave = False
         self._service = None
 
     def draft_only(self):
         return self.request is not None or self.claimed is not None
+
+    def require_no_ordinary_initiative(self):
+        require_no_ordinary_initiative(self.root)
 
     @property
     def base_branch(self):
@@ -31653,7 +33474,7 @@ class DraftWorkerRuntime(ManagedInitiativeRuntime):
         return RuntimeRecipe(authority, request["manifest"], request["github_account"], request["writer_agent"],
                              tuple(slices))
 
-    def adopt(self, graph):
+    def adopt(self, graph, *, wave=False):
         """Rebuild the reviewed draft-only recipe and target from a retained graph."""
         if graph.get("enrollment") != "draft_only":
             return None
@@ -31668,6 +33489,7 @@ class DraftWorkerRuntime(ManagedInitiativeRuntime):
                         plan["plan_digest"])):
                 raise ValueError("draft batch retained recipe changed")
         self.claimed = (recipe, graph["base_branch"], graph["root_oid"])
+        self._draft_wave = wave
         return recipe
 
     def _draft_repository(self, recipe):
@@ -31678,12 +33500,18 @@ class DraftWorkerRuntime(ManagedInitiativeRuntime):
         actor = external_github(self.root, github_environment(recipe.github_account), "user")
         login = actor.get("login") if isinstance(actor, dict) else None
         if not isinstance(login, str) or login.lower() != recipe.github_account.lower():
-            fail("draft batch requires the authenticated GitHub actor to be the approved account")
+            raise RuntimeError("draft batch requires the authenticated GitHub actor to be the approved account")
+        identity: str | int = login
+        if self._draft_wave:
+            actor_id = actor.get("id")
+            if type(actor_id) is not int or not 0 < actor_id < 2**53:
+                fail("draft batch requires a numeric GitHub actor ID")
+            identity = actor_id
         if self.approving_actor is None:
-            self.approving_actor = login
-        elif self.approving_actor != login:
+            self.approving_actor = identity
+        elif self.approving_actor != identity:
             fail("draft batch approving actor changed")
-        return login
+        return identity
 
     def _native_service(self):
         """Discover the live loopback service once per process; each effect still proves it."""
@@ -31740,15 +33568,15 @@ class DraftWorkerRuntime(ManagedInitiativeRuntime):
     def operator_identity(self):
         if not self.draft_only():
             return super().operator_identity()
-        return "github-actor-" + self._draft_actor(self.recipe())
+        return f"github-actor-{self._draft_actor(self.recipe())}"
 
     def _live_binding(self, recipe):
         if not self.draft_only():
             return super()._live_binding(recipe)
         repository, target_ref = self._draft_repository(recipe), "refs/heads/" + self.base_branch
-        actor = self._draft_actor(recipe)
         witness, qualified = self._witness()
         self._transport(qualified)
+        actor = self._draft_actor(recipe)
         policy = self.owner.digest({"kind": "draft-worker-batch", "operations": ["launch"], "delivery": "draft_pr",
                                     "repository": repository, "target_ref": target_ref})
         return {"repository": repository, "root_oid": self.root_oid, "target_ref": target_ref,
@@ -31795,7 +33623,7 @@ class DraftWorkerRuntime(ManagedInitiativeRuntime):
     def preview_slice(self, recipe, key):
         checkout, authority, args = self.arguments(recipe, key)
         require_native_checkout(checkout, args)
-        require_registration_available(checkout, args.cycle_id)
+        require_registration_available(checkout, args.cycle_id, managed=True)
         receipt = initiative_receipt(authority / recipe.manifest_path, key, authority, auto_waiting=True)
         receipt["manifest_path"] = recipe.manifest_path
         check_initiative_cycle_occupancy(checkout, args.cycle_id, receipt)
@@ -31817,23 +33645,79 @@ class DraftWorkerRuntime(ManagedInitiativeRuntime):
 
     def launch(self, grant, graph, key):
         from integration_coordinator.initiative_controller import Launch
-        self.require_worker_admission(grant)
+        wave = self.require_worker_admission(grant)
         self.require_routes({key: graph["workers"][key]})
         checkout, plan = self.preview_slice(self.recipe(), key)
         worker = graph["workers"][key]
+        if wave and (wave["origin"] != "draft-worker-batch" or wave["launches"][key] != self.owner.digest(plan)):
+            fail("draft batch wave changed")
         if plan != worker["plan"] or str(checkout) != worker["checkout"]:
             fail("draft batch reviewed launch changed")
+        if wave:
+            self.require_wave_checkout(checkout, wave["project"])
         digest = continuation_digest({**plan, "initiative_grant_digest": grant})
         return Launch(digest, plan["base_head"], str(checkout), plan["cycle_id"], worker["agent"])
 
     def terminal_delivery(self, activation, worker):
         """A retired checkout leaves its registration and publication in common custody."""
-        if activation.launch.checkout != worker["checkout"]:
+        from integration_coordinator import draft_worker_batch as batch
+        receipt = self.terminal_evidence(activation, worker, capacity_readback=True)
+        outcome = "published"
+        if receipt is None:
+            outcome, receipt = "stopped", self.terminal_stop(activation, worker)
+        if receipt is None:
             return False
+        proposal, _ = batch.authority.read_grant(self.custody, activation.grant_id)
+        if "wave" in proposal:
+            store = batch.journal(self.custody, activation.grant_id, activation.slice_id)
+            store.record_result(activation, outcome, receipt)
+        return True
+
+    def terminal_stop(self, activation, worker):
+        """Only the lifecycle owner's final, empty retirement can settle an unpublished assignment."""
+        if activation.launch.checkout != worker["checkout"]:
+            return None
+        path = cycle_dir(self.root) / "cycles" / (activation.launch.cycle_id + ".json")
+        if not os.path.lexists(path):
+            return None
+        managed_directory(self.root, path.parent)
+        continuation_private(path)
+        record = read_cycle_record(self.root, path, historical=True)
+        retirement = record.get("retirement", {})
+        plan = worker["plan"]
+        checkout = plan["checkout"]
+        worktree = record["worktree"]
+        delivery = record["delivery"]
+        if (record["state"] != "retired" or retirement.get("state") != "retired"
+                or retirement.get("disposition") != "empty" or record["commits"]
+                or not native_workspace_execution(record) or worktree["created_by_dbsctr"] is not True
+                or retirement.get("retired_at") != record["retired_at"]
+                or retirement.get("head") != record["git"]["head"]
+                or retirement.get("head") != activation.launch.base_head
+                or effective_initiative(record) != plan["receipt"]
+                or retirement.get("branch") != checkout["branch"] or worktree["branch"] != checkout["branch"]
+                or (delivery["branch"], delivery["base_branch"], delivery["github"]["repository"]) !=
+                   (checkout["branch"], plan["base_branch"], plan["repository"])
+                or any(name in delivery for name in ("pull_request", "published_feature_head", "follow_up"))
+                or "publication" in record
+                or os.path.lexists(publication_custody(self.root).directory / self.owner.digest(record["cycle_id"]))):
+            return None
+        native_dir = native_git_directory(self.root, record)
+        if (continuation_digest([str(self.custody.common), str(native_dir), activation.launch.checkout])
+                != checkout["identity_digest"]
+                or os.path.lexists(native_dir) or os.path.lexists(activation.launch.checkout)
+                or os.path.lexists(cycle_dir(self.root) / "worktrees" / worktree["id"] / "active")):
+            return None
+        self._registration_receipt(activation, record)
+        return self.owner.digest([activation.activation_id, activation.message_id, retirement])
+
+    def terminal_evidence(self, activation, worker, *, capacity_readback=False):
+        if activation.launch.checkout != worker["checkout"]:
+            return None
         root = self.root
         path = cycle_dir(root) / "cycles" / (activation.launch.cycle_id + ".json")
         if not os.path.lexists(path):
-            return False
+            return None
         managed_directory(root, path.parent)
         continuation_private(path)
         record = read_cycle_record(root, path, historical=True)
@@ -31849,13 +33733,29 @@ class DraftWorkerRuntime(ManagedInitiativeRuntime):
                 or effective_initiative(record) != worker["plan"]["receipt"]
                 or (delivery["branch"], delivery["base_branch"], delivery["github"]["repository"]) !=
                    (checkout["branch"], worker["plan"]["base_branch"], worker["plan"]["repository"])):
-            return False
-        FeaturePublication(root, record, "draft_pr").verify_pull(pr["url"])
+            return None
+        publication = FeaturePublication(root, record, "draft_pr")
+        require_claim = True
+        if capacity_readback:
+            try:
+                publication.custody._directory(publication.directory, False)
+            except FileNotFoundError:
+                from integration_coordinator import draft_worker_batch as batch
+
+                # Only the retained grant can identify a pre-claim controller.
+                proposal, _ = batch.authority.read_grant(self.custody, activation.grant_id)
+                require_claim = ("wave" in proposal or
+                                 proposal["binding"]["controller_digest"] not in _PRE_PULL_CLAIM_DRAFT_CONTROLLERS)
+        publication.verify_pull(pr["url"], require_claim=require_claim)
         account = delivery["github"]["account"]
         head = record["commits"][-1]["id"]
         _, pull = observe_follow_up(root, github_environment(account), account, delivery["github"]["repository"],
                                     pr["number"], delivery["branch"], delivery["base_branch"], head, historical=True)
-        return pull["html_url"] == pr["url"]
+        if pull["html_url"] != pr["url"]:
+            return None
+        return self.owner.digest([activation.activation_id, activation.message_id, record["cycle_id"],
+                                  delivery["github"]["repository"], delivery["branch"], delivery["base_branch"],
+                                  head, pr["number"], pr["url"]])
 
     def worker_writer(self, worker):
         from integration_coordinator.draft_worker_batch import RoutedTransport
@@ -31864,24 +33764,27 @@ class DraftWorkerRuntime(ManagedInitiativeRuntime):
         qualified = self.writer_qualification(self.recipe(), qualified)
         transport = RoutedTransport(self._transport(qualified), worker["agent"], worker["model"], worker["variant"])
         return OpenCodeWriter(qualified, transport, managed=True,
+                              session_project=self.session_project,
                               before_issue=lambda current: self.require_launch_issue(current, worker))
 
-    def register(self, activation, controller):
+    def _registration_request(self, activation, controller):
         from integration_coordinator import draft_worker_batch as batch
-        from integration_coordinator.initiative_authority import initiative_effect_lock
         grant, key = activation.grant_id, activation.slice_id
-        with initiative_effect_lock(self.custody, grant):
-            graph = batch.read_graph(self, grant)
-            def check(*unused):
-                batch.authorize(self, grant, graph, key, now)
-            launch = ManagedInitiativeLaunch(grant, lambda: batch.binding(self, self.recipe(), graph), controller,
-                activation_id=activation.activation_id, session_id=activation.session_id)
-            launch.verify_scope = check
-            launch.label = "draft worker batch grant"
-            checkout, _, args = self.arguments(self.recipe(), key)
-            args.expected_launch_digest = activation.launch.launch_digest
-            with contextlib.chdir(checkout), contextlib.redirect_stdout(io.StringIO()):
-                command_begin(args, auto_launch=launch)
+        # Resolve the lock targets from retained custody. Live binding is
+        # rechecked during the claim and Begin, under the registration locks.
+        graph = batch.retained_graph(self, grant)
+
+        def check(*unused):
+            batch.authorize(self, grant, graph, key, now)
+
+        launch = ManagedInitiativeLaunch(grant, lambda: batch.binding(self, self.recipe(), graph), controller,
+            activation_id=activation.activation_id, session_id=activation.session_id,
+            before_issue=lambda: self.require_launch_issue(activation, graph["workers"][key]))
+        launch.verify_scope = check
+        launch.label = "draft worker batch grant"
+        checkout, _, args = self.arguments(self.recipe(), key)
+        args.expected_launch_digest = activation.launch.launch_digest
+        return checkout, args, launch
 
     def _observed(self, activation):
         root = Path(activation.launch.checkout)
@@ -31907,7 +33810,7 @@ class DraftWorkerRuntime(ManagedInitiativeRuntime):
         return RegistrationReceipt(activation.activation_id, activation.launch.cycle_id,
                                    activation.launch.launch_digest, approval["authorization_digest"])
 
-    def require_operation(self, activation, operation):
+    def require_operation(self, activation, operation, *, check_conflicts=True):
         from integration_coordinator import draft_worker_batch as batch
         if operation != "launch":
             fail("draft batch has no protected delivery authority")
@@ -31930,6 +33833,8 @@ class DraftWorkerRuntime(ManagedInitiativeRuntime):
         receipt = self.observed(activation)
         if not receipt:
             fail("draft batch registration unproved")
+        self.require_current_grant(activation, operation, graph["workers"][activation.slice_id],
+                                   check_conflicts=check_conflicts)
         return receipt
 
 
@@ -31947,6 +33852,10 @@ def draft_batch_request(args):
 GRANT_ENDED = {"initiative_grant_inactive", "initiative_grant_revoked"}
 
 
+class SupervisedLaunchRefused(RuntimeError):
+    """Supervised dispatch lacks a fresh native command permission."""
+
+
 def require_fresh_launch_decision(root):
     """Supervised mode never inherits a remembered allow for a dispatch command."""
     from integration_coordinator import relay_cli
@@ -31961,30 +33870,32 @@ def require_fresh_launch_decision(root):
         remembered = relay_cli.dispatch_allows()
     except (OSError, RuntimeError, ValueError, TypeError, KeyError, ImportError, sqlite3.Error,
             subprocess.SubprocessError):
-        fail("remembered launch permission is unreadable; no session was started in supervised mode")
+        raise SupervisedLaunchRefused(
+            "remembered launch permission is unreadable; no session was started in supervised mode") from None
     blocked = remembered["matched"] + remembered["unrecognized"]
     if blocked:
-        fail("supervised launch is blocked by a remembered allow for a dispatch command: "
-             + ", ".join(str(row.get("id", "unrecognized")) for row in blocked)
-             + "; remove it with: opencode api permission.saved.remove --param id=<id>")
+        raise SupervisedLaunchRefused(
+            "supervised launch is blocked by a remembered allow for a dispatch command: "
+            + ", ".join(str(row.get("id", "unrecognized")) for row in blocked)
+            + "; remove it with: opencode api permission.saved.remove --param id=<id>")
 
 
 def grant_finished(rows):
     """Draft batch rows that leave nothing to launch: every worker terminal, or the grant ended."""
     values = list(rows.values()) if isinstance(rows, dict) else list(rows)
     return bool(values) and (
-        all(row.get("state") in {"delivered", "stopped", "superseded"} for row in values)
+        all(row.get("state") in {"delivered", "published", "stopped", "superseded"} for row in values)
         or any(row.get("reason") in GRANT_ENDED for row in values))
 
 
-def end_launch_decision(finished):
+def end_launch_decision(finished, *, custody, grant):
     """When a grant ends, remove remembered allows for dispatch commands. Outcomes are reported, never assumed."""
     if not finished:
         return None
     from integration_coordinator import relay_cli
 
     try:
-        return relay_cli.forget_dispatch_allows()
+        return relay_cli.forget_grant_dispatch_allows(custody, grant)
     except (OSError, RuntimeError, ValueError, TypeError, KeyError, ImportError, sqlite3.Error,
             subprocess.SubprocessError):
         return {"removed": [], "failed": [], "remaining": [], "unrecognized": [],
@@ -32040,11 +33951,17 @@ def command_draft_worker_batch(args):
             if request is not None:
                 request["claims"] = selection
         if args.action == "build":
-            require_fresh_launch_decision(root_dir())
-            result = batch.build(runtime, args.grant, now)
-            forgotten = end_launch_decision(grant_finished(result))
-            if forgotten is not None:
-                print("remembered allows: " + json.dumps(forgotten, sort_keys=True), file=sys.stderr)
+            try:
+                require_fresh_launch_decision(root_dir())
+            except SupervisedLaunchRefused:
+                result = batch.build(runtime, args.grant, now, observe_only=True)
+                if not any(row.get("reason") != "observe_only" for row in result.values()):
+                    raise
+            else:
+                result = batch.build(runtime, args.grant, now)
+                forgotten = end_launch_decision(grant_finished(result), custody=runtime.custody, grant=args.grant)
+                if forgotten is not None:
+                    print("remembered allows: " + json.dumps(forgotten, sort_keys=True), file=sys.stderr)
         elif args.action == "scope":
             _, record = load(root_dir())
             auth = runtime.custody.read("initiative_begin", record["initiative_approval"]["authorization_digest"])
@@ -32059,11 +33976,12 @@ def command_draft_worker_batch(args):
             approved_at = args.approved_at or now()
             expires_at = args.expires_at or default_batch_expiry(approved_at)
             if args.action == "preview":
-                result = batch.prepare(runtime, selection, approved_at, expires_at)
+                result = batch.prepare(runtime, selection, approved_at, expires_at, wave_limit=args.wave_limit)
                 if verify_selection:
                     verify_selection(result)
                 result = {**result, "review": {
                     "enrollment": "draft_only" if request else "enrolled", "approved_at": approved_at,
+                    **({"wave": result["proposal"]["wave"]} if args.wave_limit is not None else {}),
                     "expires_at": expires_at, "approval_digest": result["approval_digest"],
                     "base_branch": result["graph"].get("base_branch"), "workers": [
                         {"slice": key, **{name: item[name] for name in (
@@ -32072,7 +33990,7 @@ def command_draft_worker_batch(args):
                          "branch": item["plan"]["checkout"]["branch"]}
                         for key, item in sorted(result["graph"]["workers"].items())]}}
             else:
-                if args.approval == "interactive":
+                if args.approval == "interactive" and args.wave_limit is None:
                     if not sys.stdin.isatty():
                         fail("draft batch acceptance requires interactive exact approval")
                     print(f"Type ACCEPT {args.approval_digest}", file=sys.stderr, flush=True)
@@ -32080,7 +33998,7 @@ def command_draft_worker_batch(args):
                         fail("draft batch confirmation declined")
                 result = {"grant_digest": batch.accept(runtime, selection, approved_at, expires_at,
                                                        args.approval_digest, now, approval=args.approval,
-                                                       verify_selection=verify_selection),
+                                                       verify_selection=verify_selection, wave_limit=args.wave_limit),
                           "approval_method": args.approval}
     except ValueError as error:
         fail("draft batch refused: " + str(error))
@@ -32296,9 +34214,12 @@ def initiative_managed_service(root):
             except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError):
                 raise core.Unavailable("initiative_forgejo_protected_step_unavailable") from None
     return InitiativeService(runtime.custody, committed_scope=runtime.committed_scope, live_binding=runtime.live_binding,
-        preflight=runtime.preflight, prior_delivery=runtime.prior_delivery, writer=runtime.writer,
+        preflight=lambda recipe, grant, key: runtime.preflight(recipe, grant, key, controller_preflight=True),
+        prior_delivery=runtime.prior_delivery, writer=runtime.writer,
         provider=runtime.provider, registration=runtime, protected_tick=tick, clock=now,
-        review_selection=runtime.review_selection,
+        review_selection=runtime.review_selection, wave_qualification=runtime.wave_qualification,
+        wave_launch=runtime.wave_launch, wave_locations=runtime.require_wave_locations,
+        wave_local_qualification=runtime.wave_local_qualification,
         reconcile_publication=runtime.reconcile_publication if fixture is None else None,
         terminal_draft=lambda activation, worker: DraftWorkerRuntime(root).terminal_delivery(activation, worker),
         ci_reader=ci_reader or runtime.provider.observe_ci, repair_route=repair_route), runtime.operator_identity
@@ -32464,6 +34385,15 @@ def command_session_relay(args):
         fail("session relay: invalid selection or unavailable evidence")
 
 
+def initiative_resume_value(result):
+    value = {"state": result.state, "slice_id": result.slice_id,
+             "activation_id": result.activation_id, "reason": result.reason}
+    next_recheck = getattr(result, "next_recheck_at", None)
+    if next_recheck is not None:
+        value["next_recheck_at"] = next_recheck
+    return value
+
+
 def command_initiative_auto(args):
     if args.initiative_action in {"recipe-author", "recipe-preview"}:
         try:
@@ -32478,47 +34408,60 @@ def command_initiative_auto(args):
         from integration_coordinator.initiative_status import render_text
 
         try:
-            report = read_status(owner.Custody(common_git_dir(root_dir()).resolve()), args.grant, clock=now)
+            custody = owner.Custody(common_git_dir(root_dir()).resolve())
+            report = read_status(custody, args.grant, clock=now)
         except (OSError, ValueError, RuntimeError):
             fail("Initiative status is unavailable from the existing private journal")
-        forgotten = end_launch_decision(status_finished(report))
+        forgotten = end_launch_decision(status_finished(report), custody=custody, grant=args.grant)
         if forgotten is not None:
             print("remembered allows: " + json.dumps(forgotten, sort_keys=True), file=sys.stderr)
         print(json.dumps(report, sort_keys=True) if args.json else render_text(report))
         return
     service, operator_identity = initiative_managed_service(root_dir())
     if isinstance(service, ConsumerServiceLaunch):
+        if getattr(args, "wave_limit", None) is not None or getattr(args, "discovery_approval", None) is not None:
+            fail("managed waves require a qualified GitHub worker recipe")
         # A consumer controller runs only inside its transient user service. This process reads,
         # starts and relays; the unit's own exit status becomes this command's.
         raise SystemExit(consumer_service_launch(service, args))
     if args.initiative_action == "start":
         preview = service.preview(tuple(args.slice), operator_id=operator_identity(), expires_at=args.expires_at,
+                                  **({"wave_limit": args.wave_limit} if args.wave_limit is not None else {}),
+                                  **({"discovery_approval": args.discovery_approval} if args.discovery_approval is not None else {}),
                                   **({"repair_classes": tuple(args.repair)} if args.repair else {}))
         if args.preview:
             print(json.dumps(preview.review, sort_keys=True))
             return
         if not sys.stdin.isatty():
             fail("managed Initiative Start requires interactive exact approval")
-        print(json.dumps(preview.review, sort_keys=True) + "\nType " + preview.confirmation,
-              file=sys.stderr, flush=True)
         require_fresh_launch_decision(root_dir())
-        grant = service.confirm(preview, sys.stdin.readline(512).strip())
+        if args.wave_limit is not None:
+            grant = service.confirm(preview)
+        else:
+            print(json.dumps(preview.review, sort_keys=True) + "\nType " + preview.confirmation,
+                  file=sys.stderr, flush=True)
+            grant = service.confirm(preview, sys.stdin.readline(512).strip())
         print(json.dumps({"grant_digest": grant, "status": "authorized"}))
         return
-    require_fresh_launch_decision(root_dir())
+    try:
+        require_fresh_launch_decision(root_dir())
+    except SupervisedLaunchRefused:
+        result = service.resume(args.grant, observe_only=True)
+        if result.reason == "initiative_launch_decision_unavailable":
+            raise
+        print(json.dumps(initiative_resume_value(result)), flush=True)
+        return
     previous = None
     wakeup = args.wakeup
     while True:
         result = service.resume(args.grant, **({"wakeup": True} if wakeup else {}))
         wakeup = False
-        forgotten = end_launch_decision(result.state == "complete" or result.reason in GRANT_ENDED)
-        if forgotten is not None:
-            print("remembered allows: " + json.dumps(forgotten, sort_keys=True), file=sys.stderr)
-        value = {"state": result.state, "slice_id": result.slice_id,
-                 "activation_id": result.activation_id, "reason": result.reason}
-        next_recheck = getattr(result, "next_recheck_at", None)
-        if next_recheck is not None:
-            value["next_recheck_at"] = next_recheck
+        if result.state == "complete" or result.reason in GRANT_ENDED:
+            forgotten = end_launch_decision(True, custody=service.custody, grant=args.grant)
+            if forgotten is not None:
+                print("remembered allows: " + json.dumps(forgotten, sort_keys=True), file=sys.stderr)
+        value = initiative_resume_value(result)
+        next_recheck = value.get("next_recheck_at")
         if value != previous:
             print(json.dumps(value, sort_keys=True), flush=True)
         if not args.watch or result.state in {"complete", "blocked", "discovery_reopened"}:
@@ -32527,10 +34470,10 @@ def command_initiative_auto(args):
         time.sleep(5 if next_recheck is None else max(1, min(60, next_recheck - time.time())))
 
 
-def require_worker_paths(worker, names):
+def require_worker_paths(worker, names, message="worker publication exceeds approved write set"):
     if any(name and not any(name == path or name.startswith(path + "/") for path in worker["write_set"])
            for name in names):
-        fail("worker publication exceeds approved write set")
+        fail(message)
 
 
 def require_worker_lineage(root, record, activation, worker):
@@ -32549,30 +34492,208 @@ def require_worker_lineage(root, record, activation, worker):
 
 
 @contextlib.contextmanager
+def publication_wave_lock(root, record):
+    """Take the same tick lock as Resume/Build before the delivery locks."""
+    approval = record.get("initiative_approval", {})
+    if record["delivery_intent"] == "draft_pr" and approval.get("method") == "initiative_auto":
+        from integration_coordinator import draft_worker_batch as batch
+
+        owner = integration_lifecycle_owner()
+        custody = owner.Custody(common_git_dir(root).resolve())
+        auth = custody.read("initiative_begin", approval["authorization_digest"])
+        grant = auth["grant_digest"]
+        proposal, _ = batch.authority.read_grant(custody, grant)
+        if "wave" in proposal:
+            tick = owner.digest(["wave-tick", grant])
+            deadline = time.monotonic() + 30
+            earlier = INITIATIVE_PUBLICATION_DEADLINE.get()
+            token = INITIATIVE_PUBLICATION_DEADLINE.set(min(earlier, deadline) if earlier is not None else deadline)
+            try:
+                with batch.authority.initiative_effect_lock(custody, tick, timeout=initiative_publication_timeout(2.0)):
+                    with batch.claim_lock(custody, ordinary=True, timeout=initiative_publication_timeout(2.0)):
+                        initiative_publication_timeout()
+                        wave = _PUBLICATION_WAVE.set(True)
+                        try:
+                            yield
+                        finally:
+                            _PUBLICATION_WAVE.reset(wave)
+            finally:
+                INITIATIVE_PUBLICATION_DEADLINE.reset(token)
+            return
+    yield
+
+
+def require_wave_publication_authority(runtime, activation, mode, *, graph=None):
+    """Check sibling evidence within the wave's existing publication deadline."""
+    from integration_coordinator.initiative_authority import read_grant
+
+    grant = activation.grant_id
+    proposal, scope = read_grant(runtime.custody, grant)
+    if "wave" not in proposal:
+        return
+    with _publication_authority_read():
+        try:
+            require_wave_publication(runtime, activation, mode, scope["selected"], graph=graph)
+        except (ValueError, OSError):
+            fail("worker wave sibling evidence unavailable")
+        # Native readers with their own timeouts must finish their own cleanup.
+        # A late read cannot authorize a new effect.
+        initiative_publication_timeout()
+
+
+def require_wave_publication(runtime, activation, mode, selected, *, graph=None):
+    """Hold new publication effects until the wave's issued claims are settled."""
+    from integration_coordinator import draft_worker_batch as batch
+    from integration_coordinator.initiative_controller import _registration_matches, _release_matches
+    from integration_coordinator.initiative_service import open_execution
+
+    grant = activation.grant_id
+    shared = open_execution(runtime.custody) if graph is None else None
+    if shared is not None:
+        shared.require_uncontested()
+    for key in selected:
+        initiative_publication_timeout()
+        store = shared
+        if store is None:
+            store = batch.journal(runtime.custody, grant, key)
+            store.require_uncontested()
+        if key == activation.slice_id:
+            continue
+        sibling = store.execution(grant, key)
+        if sibling is None:
+            continue
+        other = sibling.activation
+        if sibling.state in {"session_claimed", "dispatch_claimed", "registration_claimed", "release_claimed"}:
+            fail("worker wave has an unresolved sibling launch")
+        if graph is None and sibling.state == "reserved":
+            claim = store.refresh_claim(other, timeout=initiative_publication_timeout(5))
+            if claim is not None and not runtime.observe_refresh(other, claim):
+                fail("worker wave has an unresolved sibling refresh")
+        retained = store.result(other)
+        if sibling.state == "stopped":
+            if retained != ("stopped", runtime.owner.digest([other.activation_id, sibling.reason])):
+                fail("worker wave has an unverified sibling outcome")
+            continue
+        if sibling.state not in {"release_accepted", "dispatched", "admitted", "delivered"}:
+            if retained is not None:
+                fail("worker wave has an unverified sibling outcome")
+            continue
+        path = cycle_dir(runtime.root) / "cycles" / f"{other.launch.cycle_id}.json"
+        record = read_cycle_record(runtime.root, path, historical=True)
+        if record["state"] == "finalizing" or integration_source_published(record):
+            require_settled_wave_publication(runtime.root, other, record, mode)
+        initiative_publication_timeout()
+        if graph is None and (sibling.state == "delivered" or retained is not None):
+            require_wave_auto_outcome(runtime, store, sibling, retained)
+            continue
+        if graph is not None and (record["state"] in {"completed", "retired"} or retained is not None):
+            worker = graph["workers"][key]
+            outcome = "stopped" if record["state"] == "retired" else "published"
+            reader = runtime.terminal_stop if outcome == "stopped" else runtime.terminal_evidence
+            proof = reader(other, worker)
+            if proof is None or retained is not None and retained != (outcome, proof):
+                fail("worker wave has an unverified sibling outcome")
+            continue
+        if sibling.state == "release_accepted" or graph is not None and sibling.state == "dispatched":
+            writer = runtime.writer(store) if graph is None else runtime.worker_writer(graph["workers"][key])
+            receipt = writer.observe_release(other)
+            initiative_publication_timeout()
+            if receipt is None or not _release_matches(other, receipt) or not receipt.delivered:
+                fail("worker wave has an unresolved sibling release")
+            if graph is not None:
+                registration = runtime.observed(other)
+                if (registration is None or not _registration_matches(other, registration)
+                        or not any(event.state == "registered" and event.receipt_digest == registration.receipt_digest
+                                   for event in store.history(other.activation_id))):
+                    fail("worker wave has an unresolved sibling registration")
+
+
+def require_wave_auto_outcome(runtime, store, sibling, retained):
+    from dataclasses import asdict
+    from integration_coordinator import core, initiative_controller as controller
+
+    if sibling.state == "delivered":
+        if (sibling.delivery is not None and retained == ("delivered", sibling.delivery.receipt_digest)
+                and controller.verify_delivery(store, GitHubInitiativeEvidence(settled_only=True), sibling)):
+            return
+    elif sibling.state == "admitted" and sibling.admission is not None:
+        expected = runtime.owner.digest([asdict(sibling.admission), INTEGRATION_PUSH_CHECKS_FAILED])
+        if retained == ("failed", expected):
+            provider = GitHubInitiativeEvidence(settled_only=True, verify_push_checks=True)
+            try:
+                observed = provider.observe_delivery(sibling.activation, sibling.admission)
+            except controller.PushCheckCompletionConflict as error:
+                store.record_completion_conflict(sibling, error)
+                raise
+            except (core.Conflict, core.Unavailable) as error:
+                if str(error) == INTEGRATION_PUSH_CHECKS_FAILED:
+                    return
+                raise
+            if controller._delivery_matches(sibling.admission, observed):
+                store.record_result(sibling.activation, "delivered", runtime.owner.digest(asdict(observed)),
+                                    conflicting_delivery=observed)
+    fail("worker wave has an unverified sibling outcome")
+
+
+def require_settled_wave_publication(root, activation, record, mode):
+    publication = FeaturePublication(root, record, mode)
+    latest = publication._latest_effect()
+    if record["state"] == "finalizing":
+        if not publication.retained("prepared"):
+            fail("worker wave has an unresolved sibling publication")
+    elif latest != "ready":
+        return
+    if latest is None or publication.retained("settled-" + latest):
+        return
+    number = publication._attempt_number(latest)
+    if number:
+        attempt = f"{latest}-{number}"
+        if publication.retained("refused-" + attempt) and publication.retained("released-" + attempt):
+            return
+    elif latest == "push" and not publication._tracked_exclusion(latest):
+        # Unenrolled pushes have no settlement marker. Only a positive exact
+        # ref read clears this claim; a later create claim must be read back separately.
+        checkout = Path(activation.launch.checkout)
+        delivery = record["delivery"]
+        github = delivery["github"]
+        url = github_remote_url(checkout, delivery["remote"], github["repository"])
+        ref = "refs/heads/" + delivery["branch"]
+        if list(github_remote_head(checkout, url, ref, github_environment(github["account"]))) == [publication.head, ref]:
+            return
+    fail("worker wave has an unresolved sibling publication")
+
+
+@contextlib.contextmanager
 def initiative_publication_fence(root, record, mode):
     approval = record.get("initiative_approval", {})
     if approval.get("method") != "initiative_auto":
         yield
         return
+    from integration_coordinator.initiative_controller import _release_matches
+
     if mode == "draft_pr" and approval.get("authorization_digest"):
         runtime = DraftWorkerRuntime(root)
         from integration_coordinator import draft_worker_batch as batch
         auth = runtime.custody.read("initiative_begin", approval["authorization_digest"])
         grant, key = auth["grant_digest"], effective_initiative(record)["slice_id"]
         with batch.authority.initiative_effect_lock(runtime.custody, grant):
-            graph = batch.read_graph(runtime, grant)
-            worker = graph["workers"][key]
-            state = batch.journal(runtime.custody, grant, key).activation(auth["activation_digest"])
-            if (not state or state.state not in {"release_claimed", "release_accepted", "dispatched"}
-                    or state.activation.launch.checkout != str(root.resolve())):
-                fail("draft batch lacks a retained released activation")
-            runtime.require_operation(state.activation, "launch")
-            release = runtime.worker_writer(worker).observe_release(state.activation)
-            if release is None or not release.delivered:
-                fail("draft batch release unverified")
-            require_worker_lineage(root, record, state.activation, worker)
-            runtime.require_operation(state.activation, "launch")
-            yield lambda: runtime.require_current_grant(state.activation, "launch")
+            with _publication_authority_read():
+                graph = batch.read_graph(runtime, grant)
+                worker = graph["workers"][key]
+                state = batch.journal(runtime.custody, grant, key).activation(auth["activation_digest"])
+                if (not state or state.state not in {"release_claimed", "release_accepted", "dispatched"}
+                        or state.activation.launch.checkout != str(root.resolve())):
+                    fail("draft batch lacks a retained released activation")
+                runtime.require_operation(state.activation, "launch")
+                release = runtime.worker_writer(worker).observe_release(state.activation)
+                if release is None or not _release_matches(state.activation, release) or not release.delivered:
+                    fail("draft batch release unverified")
+                require_worker_lineage(root, record, state.activation, worker)
+            require_wave_publication_authority(runtime, state.activation, mode, graph=graph)
+            with _publication_authority_read():
+                runtime.require_operation(state.activation, "launch")
+                initiative_publication_timeout()
+            yield lambda: runtime.require_current_grant(state.activation, "launch", worker)
         return
     if mode != "ordinary":
         fail("managed Initiative publication requires its ordinary birth enrollment")
@@ -32590,16 +34711,22 @@ def initiative_publication_fence(root, record, mode):
         fail("managed Initiative publication lacks a retained activation")
     activation = execution.activation
     with initiative_effect_lock(managed.custody, activation.grant_id):
-        release = managed.writer(state).observe_release(activation)
-        if release is None or not release.delivered:
-            fail("managed Initiative publication lacks native writer release")
-        workers = managed.recipe().workers
-        if workers is not None:
-            require_worker_lineage(root, record, activation, workers[activation.slice_id])
-        managed.require_operation(activation, "admit")
-        token = INITIATIVE_PUBLICATION_DEADLINE.set(time.monotonic() + 30)
+        with _publication_authority_read():
+            release = managed.writer(state).observe_release(activation)
+            if release is None or not _release_matches(activation, release) or not release.delivered:
+                fail("managed Initiative publication lacks native writer release")
+            workers = managed.recipe().workers
+            worker = workers[activation.slice_id] if workers is not None else None
+            if worker is not None:
+                require_worker_lineage(root, record, activation, worker)
+        require_wave_publication_authority(managed, activation, mode)
+        with _publication_authority_read():
+            managed.require_operation(activation, "admit")
+            initiative_publication_timeout()
+        deadline = INITIATIVE_PUBLICATION_DEADLINE.get()
+        token = INITIATIVE_PUBLICATION_DEADLINE.set(deadline if deadline is not None else time.monotonic() + 30)
         try:
-            yield lambda: managed.require_current_grant(activation, "admit")
+            yield lambda: managed.require_current_grant(activation, "admit", worker)
         except subprocess.TimeoutExpired:
             fail("managed Initiative publication outcome is uncertain; reconcile the exact feature ref and PR")
         finally:
@@ -32773,13 +34900,12 @@ INTEGRATION_PUSH_CHECKS_FAILED = "integration_push_checks_failed"
 def integration_observed_push_checks(client, verified) -> str:
     """Return the observed push-check digest of one completed coordinator delivery.
 
-    Three ledger states are kept apart. A row carrying its receipt completes the
-    delivery. A failure row is a failure of the route that observes it. No row, or a
-    row whose receipt the coordinator has not appended yet, is pending: the coordinator's
-    own tick observes the checks and appends the row, so pending is neither uncertain
-    nor something this reader completes or retries itself.
+    A matching row carrying its receipt completes the delivery, and a matching
+    failure row fails it. No row, or a matching row without either result, is
+    pending: the coordinator's own tick observes the checks and appends the result.
     """
     from integration_coordinator import core, runtime
+    from integration_coordinator.initiative_controller import PushCheckCompletionConflict
     configuration = getattr(client, "configuration", None)
     native = configuration()[1] if callable(configuration) else None
     reader = getattr(native, "read_control", None)
@@ -32792,12 +34918,20 @@ def integration_observed_push_checks(client, verified) -> str:
     target = runtime.decode("target", target_bytes)
     assert isinstance(target, runtime.Target)
     completion = next((row for row in target.completions if row.ticket_handle == verified.ticket.handle), None)
-    if completion is None or (completion.failure_digest is None and completion.receipt_digest is None):
+    if completion is None:
+        raise core.Unavailable(INTEGRATION_PUSH_CHECKS_PENDING)
+    if verified.ticket.delivery is None:
+        raise RuntimeError("integration_push_checks_not_observed")
+    delivery_digest = runtime.identity(verified.ticket.delivery)
+    if completion.delivery_digest != delivery_digest:
+        if completion.failure_digest is not None or completion.receipt_digest is not None:
+            raise PushCheckCompletionConflict(delivery_digest, completion.delivery_digest, runtime.identity(completion))
+        raise RuntimeError("integration_push_checks_not_observed")
+    if completion.failure_digest is None and completion.receipt_digest is None:
         raise core.Unavailable(INTEGRATION_PUSH_CHECKS_PENDING)
     if completion.failure_digest is not None:
         raise core.Conflict(INTEGRATION_PUSH_CHECKS_FAILED)
-    if (completion.push_checks_digest is None or verified.ticket.delivery is None
-            or completion.delivery_digest != runtime.identity(verified.ticket.delivery)):
+    if completion.push_checks_digest is None:
         raise RuntimeError("integration_push_checks_not_observed")
     return completion.push_checks_digest
 
@@ -32964,7 +35098,7 @@ def command_integration_gateway(args) -> None:
                 mode = integration_publication_mode(root, record)
                 publication = FeaturePublication(root, record, mode,
                     shared_exclusion=integration_publication_port(root, record, mode, selected))
-                with publication.hold() as before_issue:
+                with target_lock(root, record), publication.hold() as before_issue:
                     integration_ready_pull(root, record, github_environment(record["delivery"]["github"]["account"]),
                         requested.source.pr_number, requested.source.head, before_issue=before_issue)
                 result = client.submit(packet["request"])
@@ -36144,8 +38278,10 @@ def finish_push(root, path, record, *, recover_runtime=None, observe_only=False)
     baseline = record["git"]
     current_upstream = upstream(root)
     delivery = record.get("delivery", {})
-    delivery_env = (github_environment(delivery["github"]["account"])
-                    if record["delivery_intent"] == "draft_pr" else None)
+    budgeted = INITIATIVE_PUBLICATION_DEADLINE.get() is not None
+    with _publication_authority_read() if budgeted else contextlib.nullcontext():
+        delivery_env = (github_environment(delivery["github"]["account"])
+                        if record["delivery_intent"] == "draft_pr" else None)
     if (baseline["pre_cycle_ahead_commits"] and not (
             record["delivery_intent"] == "draft_pr"
             and delivery.get("published_feature_head") == baseline["head"])):
@@ -36174,11 +38310,13 @@ def finish_push(root, path, record, *, recover_runtime=None, observe_only=False)
                             if publication_mode is not None else None)
         publication = FeaturePublication(root, record, publication_mode, observe_only=observe_only,
                                          shared_exclusion=publication_port)
+        publication.settle_reopened()
         remote_url = github_remote_url(root, remote, delivery["github"]["repository"])
         # Explicit runtime recovery proves that the current default descends from the tested
         # base, so it reads that default even when the publication is observation-only.
-        if recover_runtime is not None or not (publication.observe_only or publication.retained("create")):
-            fetch_github_branch(root, remote, remote_url, base_branch, delivery_env)
+        if recover_runtime is not None or not (publication.observe_only or publication.may_have_issued("create")):
+            with _publication_authority_read() if budgeted else contextlib.nullcontext():
+                fetch_github_branch(root, remote, remote_url, base_branch, delivery_env)
     else:
         remote_url = remote
         git(root, "fetch", remote, base_branch)
@@ -36194,7 +38332,7 @@ def finish_push(root, path, record, *, recover_runtime=None, observe_only=False)
         for commit in recorded_commits
     )
     if (publication is not None and publication_mode == "draft_pr" and publication.managed
-            and publication.retained("create") and target_head != base_head):
+            and publication.may_have_issued("create") and target_head != base_head):
         # Another checkout can advance origin/main while PR acknowledgement
         # is missing. Observe only the issued, linear draft at its approved base.
         if git(root, "--no-replace-objects", "merge-base", "--is-ancestor",
@@ -36270,7 +38408,8 @@ def finish_push(root, path, record, *, recover_runtime=None, observe_only=False)
                 with initiative_publication_fence(root, record, publication_mode) as before_issue:
                     publication.check_proof("prepared")
                     if before_issue is not None and "tree_proof" in record:
-                        before_issue()
+                        with _publication_authority_read():
+                            before_issue()
                     publication.record_step("prepared")
             record["phase_profile"] = phase_profile
             record["state"] = "finalizing"
@@ -36281,7 +38420,7 @@ def finish_push(root, path, record, *, recover_runtime=None, observe_only=False)
             if existing and (len(existing) != 2 or not external_oid(existing[0]) or existing[1] != remote_ref):
                 fail("feature ref observation is invalid")
             already_pushed = bool(existing and existing[0] == publication.head)
-            if publication.managed and existing and not publication.retained("push"):
+            if publication.managed and existing and not publication.may_have_issued("push"):
                 fail("managed feature ref has no corresponding publication claim")
             if follow_up is not None:
                 head = git(root, "rev-parse", "HEAD").stdout.strip()
@@ -36297,12 +38436,8 @@ def finish_push(root, path, record, *, recover_runtime=None, observe_only=False)
                 fail("feature branch changed remotely; normal push would not be safe")
             if not already_pushed:
                 publication.expected_feature = list(existing)
-                with publication.claim("push") as before_issue:
+                with publication.claim("push", defer_settlement=True) as before_issue:
                     push_github_branch(root, remote_url, remote_branch, delivery_env, publication.head, before_issue)
-            else:
-                # The remote feature ref already holds this publication: any claim its push
-                # still holds is released here, including one whose earlier release failed.
-                publication.settle("push")
         else:
             git(root, "push", remote_url, f"HEAD:{remote_branch}")
     record["phase_profile"] = phase_profile
@@ -36320,6 +38455,7 @@ def finish_push(root, path, record, *, recover_runtime=None, observe_only=False)
         if (list(remote_head) != [publication.head, f"refs/heads/{remote_branch}"]
                 or git(root, "rev-parse", "HEAD").stdout.strip() != publication.head):
             fail("push did not synchronize feature branch")
+        publication.settle("push")
         record["delivery"]["pull_request"] = deliver_draft_pr(root, record, delivery_env, publication)
         if (list(github_remote_head(root, remote_url, f"refs/heads/{remote_branch}", delivery_env))
                 != [publication.head, f"refs/heads/{remote_branch}"]
@@ -36367,9 +38503,13 @@ def command_final_push(args):
 
 def final_push_locked(root, path, record, *, observe_only=False, recover_runtime=None):
     refuse_local_delivery(record)
-    with target_lock(root, record), contextlib.ExitStack() as guards:
+    # Controller readback already runs under the same wave tick. It can settle
+    # retained effects without taking the new-effect admission path.
+    wave = contextlib.nullcontext() if observe_only else publication_wave_lock(root, record)
+    with wave, target_lock(root, record), contextlib.ExitStack() as guards:
         if recover_runtime is not None or "tree_proof" in record:
-            guards.enter_context(evidence_lock(root, record["cycle_id"]))
+            bounds = {"timeout": initiative_publication_timeout()} if _PUBLICATION_WAVE.get() else {}
+            guards.enter_context(evidence_lock(root, record["cycle_id"], **bounds))
         if record["delivery_intent"] == "draft_pr":
             # The kernel target lock covers a feature ref. Sibling publications
             # also share this target lock across observation and local completion.
@@ -37710,6 +39850,7 @@ def parser():
                               "and, for a draft-only batch, cycle_id and risk; '-' reads stdin. "
                               "Or use docs/initiatives/<slug>/claims with one <slice_id>.json per claim.")
         cmd.add_argument("--approved-at", required=action == "accept")
+        cmd.add_argument("--wave-limit", type=int, help="review one bounded wave of disjoint workers (interactive acceptance)")
         cmd.add_argument("--expires-at", help="grant validity; default seven days after approval")
         cmd.add_argument("--source", help="committed Discovery checkout; selects a draft-only batch without Auto enrollment")
         cmd.add_argument("--manifest", help="Initiative manifest path inside the Discovery checkout")
@@ -37730,6 +39871,8 @@ def parser():
     auto_actions.add_parser("recipe-preview", help="validate the installed GitHub recipe and preview its local bindings")
     auto_start = auto_actions.add_parser("start", help="review and authorize one closed Initiative scope")
     auto_start.add_argument("--slice", action="append", required=True)
+    auto_start.add_argument("--wave-limit", type=int, help="review one bounded wave of disjoint GitHub workers")
+    auto_start.add_argument("--discovery-approval", help="verify the retained ordinary scope for each wave member")
     auto_start.add_argument("--expires-at", required=True)
     auto_start.add_argument("--preview", action="store_true")
     auto_start.add_argument("--repair", action="append", choices=("source_fix", "infrastructure_retry", "none"),
@@ -38065,7 +40208,9 @@ def main(*, tracker_checkpoint=None):
             fail("native_incident_invocation_unavailable: retain the fork and use incident-scan --summary-only for metadata")
         selected = local_dispatch_selection(args)
         quiet_local = quiet_local or (selected is not None and local_only_cycle(selected[3]))
-        with local_cli_mutation_guard(args, selected):
+        with local_cli_mutation_guard(args, selected) as check_gate_authority:
+            if check_gate_authority is not None:
+                args._worker_gate_authority = check_gate_authority
             continuation_guard(args)
             if not quiet_local:
                 capture = workflow_operation_start(args)

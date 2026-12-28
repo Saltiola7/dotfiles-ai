@@ -10,8 +10,10 @@ from contextlib import contextmanager
 from dataclasses import asdict
 import fcntl
 from functools import cache
+import json
 import os
 import stat
+import sys
 import time
 from typing import TYPE_CHECKING
 
@@ -128,14 +130,52 @@ def _reviewed_scope(snapshot: dict, binding: Mapping[str, object]) -> None:
 
 
 def _reviewed_repair_scope(snapshot: dict, proposal: dict) -> None:
+    if "wave" in proposal and set(proposal["wave"]["launches"]) != set(snapshot["selected"]):
+        raise ValueError("initiative_wave_selection_changed")
     policy = proposal.get("repair_policy")
     if policy is not None and policy["writable_paths"].keys() - set(snapshot["selected"]):
         raise ValueError("initiative_repair_slice_scope_unapproved")
 
 
+def require_wave(proposal: dict, qualify: Callable[[], dict] | None, clock: Callable[[], str],
+                 *, initial: bool = False, observed: dict | None = None) -> int:
+    """Retain the decision; renew only the technical proof for the identical subject."""
+    wave = proposal["wave"]
+    limit = l.wave_limit(wave)
+    current = dict(qualify()) if qualify else {}
+    if observed is not None and current != observed:
+        raise ValueError("initiative_wave_qualification_changed")
+    proof = current.pop("proof", None)
+    if (not isinstance(proof, dict) or current != {key: wave[key] for key in (
+            "project", "witness_digest", "native_capacity", "resource_limit")}):
+        raise ValueError("initiative_wave_qualification_changed")
+    l.wave_limit({**wave, **current, "proof": proof})
+    first = wave["proof"]
+    start, end = l.initiative_time(proof["valid_from"]), l.initiative_time(proof["valid_until"])
+    if proof == first:
+        end = min(end, l.initiative_time(proposal["expires_at"]))
+    elif (initial or start <= l.initiative_time(first["valid_from"]) or end <= l.initiative_time(first["valid_until"])
+          or proof["evidence_digest"] == first["evidence_digest"]):
+        raise ValueError("initiative_wave_qualification_changed")
+    if not start <= l.initiative_time(clock()) < end:
+        raise ValueError("initiative_wave_qualification_inactive")
+    return limit
+
+
+def confirm_wave(review: dict, lines: list[str]) -> None:
+    """Only the local interactive review can approve a new wave. Never accept a caller's reply."""
+    if not sys.stdin.isatty():
+        raise ValueError("initiative_wave_interactive_review_required")
+    print(json.dumps(review, sort_keys=True), file=sys.stderr)
+    for line in lines:
+        print("Type " + line, file=sys.stderr, flush=True)
+        if sys.stdin.readline(512) != line + "\n":
+            raise ValueError("initiative_wave_confirmation_refused")
+
+
 def grant_proposal(snapshot: dict, *, binding: dict, operator_id: str, approved_at: str, expires_at: str,
                    allowed_operations: tuple[str, ...], repair_limit: int, ci_policy: Policy | None = None,
-                   repair_policy: l.InitiativeRepairPolicy | None = None) -> dict:
+                   repair_policy: l.InitiativeRepairPolicy | None = None, wave: dict | None = None) -> dict:
     """Prepare the complete scope for review by the authenticated operator."""
     binding = l.initiative_binding(binding)
     _reviewed_scope(snapshot, binding)
@@ -152,6 +192,8 @@ def grant_proposal(snapshot: dict, *, binding: dict, operator_id: str, approved_
             raise ValueError("initiative_ci_policy_invalid")
         proposal.update(schema_version=2, ci_policy=asdict(ci_policy),
                         repair_policy=l.initiative_repair_policy(repair_policy) if repair_policy is not None else None)
+    if wave is not None:
+        proposal.update(schema_version=3, wave=wave)
     l.validate("initiative_grant", proposal)
     _reviewed_repair_scope(snapshot, proposal)
     return proposal
@@ -187,7 +229,9 @@ def read_grant(custody: l.Custody, identity: str) -> tuple[dict, dict]:
 def _grant_stop(custody: l.Custody, identity: str, proposal: dict, now: str) -> str | None:
     if custody.optional_link("initiative_revocation", identity) is not None:
         return "initiative_grant_revoked"
-    if not l.initiative_time(proposal["approved_at"]) <= l.initiative_time(now) < l.initiative_time(proposal["expires_at"]):
+    stamp = l.initiative_time(now)
+    if (stamp < l.initiative_time(proposal["approved_at"])
+            or "wave" not in proposal and stamp >= l.initiative_time(proposal["expires_at"])):
         return "initiative_grant_inactive"
     return None
 
@@ -244,12 +288,54 @@ def require_grant(custody: l.Custody, identity: str, *, binding: dict, current: 
     return proposal
 
 
+def _validate_effect_lock_timeout(timeout: float) -> None:
+    if not 0 <= timeout <= 2.0:
+        raise core.Invalid("initiative_effect_lock_timeout_invalid")
+
+
+def _take_effect_lock(descriptor: int, deadline: float) -> None:
+    while True:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise core.Unavailable("initiative_effect_lock_busy") from None
+            time.sleep(0.01)
+
+
+@contextmanager
+def prepare_claim_custody(custody: l.Custody, timeout: float, *,
+                          before_create: Callable[[], None] | None = None) -> Generator[tuple[bool, float]]:
+    """Hold the creation barrier while the first claim hands off to its historical lock."""
+    _validate_effect_lock_timeout(timeout)
+    deadline = time.monotonic() + timeout
+    common = custody.common
+    descriptor = os.open(common, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        _take_effect_lock(descriptor, deadline)
+        if not os.path.samestat(os.fstat(descriptor), common.lstat()):
+            raise core.Unavailable("initiative_effect_lock_changed")
+        try:
+            custody._directory(custody.directory, False)
+        except FileNotFoundError:
+            created = True
+        else:
+            created = False
+        if created:
+            if before_create is not None:
+                before_create()
+            custody._directory(custody.directory, True)
+        yield created, max(0.0, deadline - time.monotonic())
+    finally:
+        os.close(descriptor)
+
+
 @contextmanager
 def initiative_effect_lock(custody: l.Custody, grant_id: str, *, timeout: float = 2.0) -> Generator[None]:
     """Serialize the final bounded native effect and local revocation."""
     identity = l.hex_value(grant_id)
-    if not 0 <= timeout <= 2.0:
-        raise core.Invalid("initiative_effect_lock_timeout_invalid")
+    _validate_effect_lock_timeout(timeout)
     directory = custody.directory / "initiative-locks"
     custody._directory(directory, True)
     name = l.digest({"kind": "initiative-effect-lock", "grant_digest": identity})
@@ -260,15 +346,7 @@ def initiative_effect_lock(custody: l.Custody, grant_id: str, *, timeout: float 
         if (not stat.S_ISREG(opened.st_mode) or opened.st_uid != os.getuid() or opened.st_nlink != 1
                 or stat.S_IMODE(opened.st_mode) != 0o600):
             raise core.Unavailable("initiative_effect_lock_invalid")
-        deadline = time.monotonic() + timeout
-        while True:
-            try:
-                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.monotonic() >= deadline:
-                    raise core.Unavailable("initiative_effect_lock_busy") from None
-                time.sleep(0.01)
+        _take_effect_lock(descriptor, time.monotonic() + timeout)
         current = path.lstat()
         if (current.st_dev, current.st_ino) != (opened.st_dev, opened.st_ino):
             raise core.Unavailable("initiative_effect_lock_changed")

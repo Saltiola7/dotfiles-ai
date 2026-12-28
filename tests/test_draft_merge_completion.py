@@ -7,6 +7,7 @@ establishes production authentication, consent, CI or deployment acceptance.
 
 import contextlib
 import dataclasses
+import errno
 import hashlib
 import json
 import os
@@ -31,14 +32,18 @@ import test_dbsctrctl as harness
 import test_dbsctr_external_completion as external
 import test_post_delivery_receipts as post
 from test_dbsctr_external_completion import NUMBER, cycle, ready, snapshot  # noqa: F401 - shared fixtures
+from test_draft_batch_enroll import PLAN, managed_publication
+from test_draft_batch_enroll import enrolled as enrolled
+from test_draft_batch_enroll import wave_pair as wave_pair
+from test_integration_initiative_authority import NOW
 from test_post_delivery_receipts import URL, delivered, real  # noqa: F401 - shared legacy fixture
 
 
 CONTRACT = {"schema_version": 1, "contract": "verified_merge"}
 MANIFEST = "docs/initiatives/test/MANIFEST.json"
 FROZEN = ("commits", "gates", "evidence", "artifact_reviews", "git", "worktree", "initiative",
-          "initiative_approval", "initiative_amendments", "initiative_authority_checkpoints",
-          "engineering_profile", "applicability_plan", "completion_contract", "publication")
+           "initiative_approval", "initiative_amendments", "initiative_authority_checkpoints",
+           "engineering_profile", "applicability_plan", "completion_contract", "publication")
 
 
 def amend(ws, capsys):
@@ -686,6 +691,1447 @@ def test_fragment_edit_invalidates_proof_until_new_admission(candidate):
     assert record_proof(ws)["id"] != old["id"]
     assert ws.invoke("final-push") == 0, ws.capsys.readouterr().err
     assert ws.executions == 2 and ws.writes == [real("rev-parse", "HEAD", cwd=ws.root)]
+
+
+@pytest.fixture
+def enrolled_publication(enrolled, tmp_path, monkeypatch, request):
+    """A real final-push journal and enrolled exclusion ledger behind offline native I/O."""
+    from integration_coordinator.client import LocalClient
+    from test_integration_initiative_github import GitLedger, ManagedLedgerTransport, managed_ledger_policy
+
+    core, fixture, _, spec, _, task = enrolled
+    plan = fixture.repo / PLAN
+    plan.write_text(json.dumps({**json.loads(plan.read_text()), "completion": core.MERGE_COMPLETION}))
+    core.git(fixture.repo, "commit", "-m", "Verify the enrolled publication", "--", PLAN)
+    spec["slice-a"]["write_set"] += ["tracked.txt", "docs/specs/test/CHANGELOG.md"]
+    repository, control, actor, number = "example/test", "control", 43, 17
+    ledger = GitLedger(task, tmp_path)
+    empty = ledger.text("hash-object", "-w", "-t", "tree", "--stdin", data=b"")
+    root = ledger.commit_tree(empty, (), "control ledger root")
+    config, policy = managed_ledger_policy(repository, control, root, actor, local=getattr(request, "param", True))
+    assert config.enrollment is not None
+    managed, grant, writer = managed_publication(core, fixture, spec, task, monkeypatch, root_oid=root)
+    monkeypatch.chdir(task)
+    ws = SimpleNamespace(core=core, root=task)
+    post.prepare(ws, deferred=())
+    path, record = core.load(task)
+    base, branch = record["delivery"]["base_head"], record["delivery"]["branch"]
+    ref = "refs/heads/" + branch
+    selected = core.integration_policy_snapshot(task)
+    selected["coordinator"].update(schema_version=1, enabled=True, protocol_version=2, strategy="merge",
+                                   policy_path=".github/integration.json",
+                                   policy_digest=config.enrollment.policy_digest)
+    transport = ManagedLedgerTransport(
+        ledger, runtime.Target(repository, "main", root, config.enrollment.policy_digest),
+        root=root, repository=repository, actor=actor, number=number, head_ref=branch,
+        base=base, head=ws.head, tested=ws.head, merge=ws.head, control=control, policy=policy)
+
+    def native_client(root, selected, record, *, initiative_guard=None):
+        # Retain the deadline-bound lookup from native client setup while keeping I/O offline.
+        core.common_git_dir(root).resolve()
+        return contextlib.nullcontext(LocalClient(transport, selected["coordinator"],
+            ProofPort(lambda _oids: GitObjects(task)), initiative_guard=initiative_guard))
+
+    monkeypatch.setattr(core, "integration_native_client", native_client)
+    heads, effects, observations = {}, [], []
+    monkeypatch.setattr(core, "github_remote_head", lambda root, url, name, env: heads.get(name, []))
+    monkeypatch.setattr(core, "link_improvement_pull_request", lambda *_: None)
+
+    def push(_root, _url, _branch, _env, head, before_issue):
+        before_issue()
+        assert tuple(row.refs for row in transport.target().exclusions) == ((ref,),)
+        effects.append("push")
+        heads[ref] = [head, ref]
+
+    url = f"https://github.com/{repository}/pull/{number}"
+    pull = {"number": number, "url": url, "isDraft": False, "state": "OPEN", "baseRefName": "main",
+            "headRefName": branch, "headRepositoryOwner": {"login": "example"},
+            "headRepository": {"name": "test"}, "headRefOid": ws.head}
+    native = SimpleNamespace(created=False, visible=False)
+    real_run = core.subprocess.run
+
+    def run(args, *pos, **kwargs):
+        if args[:3] == ["gh", "pr", "create"]:
+            assert not native.created
+            assert tuple(row.refs for row in transport.target().exclusions) == ((ref,),)
+            effects.append("create")
+            native.created = True
+            raise subprocess.TimeoutExpired(args, 30)
+        assert args[0] != "gh", args
+        return real_run(args, *pos, **kwargs)
+
+    def github_json(_root, _env, *args):
+        assert args[:2] == ("pr", "list"), args
+        observations.append(transport.target().exclusions)
+        return [pull] if native.created and native.visible else []
+
+    monkeypatch.setattr(core, "push_github_branch", push)
+    monkeypatch.setattr(core.subprocess, "run", run)
+    monkeypatch.setattr(core, "github_json", github_json)
+    args = core.parser().parse_args(["final-push"])
+    return SimpleNamespace(core=core, task=task, path=path, args=args, managed=managed, grant=grant,
+                           activation=writer.created[0], writer=writer, native=native, effects=effects, url=url,
+                           transport=transport, ref=ref, observations=observations, pull=pull, real_run=real_run)
+
+
+def test_auto_publication_rejects_wrong_delivered_release_before_push(enrolled_publication, monkeypatch):
+    ws = enrolled_publication
+    receipt = ws.writer.release_receipt
+    assert receipt.delivered
+    monkeypatch.setattr(ws.writer, "release_receipt", dataclasses.replace(receipt, message_id="other-message"))
+    before = ws.path.read_bytes()
+    with pytest.raises(RuntimeError) as refusal:
+        ws.core.command_final_push(ws.args)
+    assert not ws.effects and not ws.transport.target().exclusions
+    assert ws.path.read_bytes() == before
+    assert "release" in str(refusal.value).lower()
+
+
+def test_draft_publication_fence_rejects_wrong_delivered_release(enrolled, monkeypatch):
+    from test_draft_batch_enroll import HeldWriter, accept, batch
+
+    core, fixture, request, spec, _, task = enrolled
+    runtime = core.DraftWorkerRuntime(fixture.native_task, request=request)
+    _, grant = accept(runtime, spec)
+    writer = HeldWriter(batch.journal(runtime.custody, grant, "slice-a"))
+    writer.release_locked = True
+    monkeypatch.setattr(core.DraftWorkerRuntime, "worker_writer", lambda *_: writer)
+    assert batch.build(runtime, grant, lambda: NOW)["slice-a"]["state"] == "release_accepted"
+    observed = writer.release_receipt
+    assert observed is not None
+    receipt = dataclasses.replace(observed, delivered=True)
+    _, record = core.load(task)
+    monkeypatch.setattr(writer, "release_receipt", receipt)
+    with core.initiative_publication_fence(task, record, "draft_pr"):
+        pass
+    monkeypatch.setattr(writer, "release_receipt", dataclasses.replace(receipt, message_id="other-message"))
+    with pytest.raises(RuntimeError, match="release"):
+        with core.initiative_publication_fence(task, record, "draft_pr"):
+            pytest.fail("draft publication fence accepted a different release message")
+
+
+def auto_publication_wave(core, draft, spec, connection, task, monkeypatch, *, keep_sibling_reserved=False):
+    from integration_coordinator import initiative_controller as ic
+    from test_draft_batch_enroll import EXPIRES, HeldWriter, Operator, batch, initiative_service
+
+    managed = core.ManagedInitiativeRuntime(task)
+    recipe = batch.recipe_document(draft.recipe())
+    recipe.update(schema_version=6, workers={key: {name: item[name] for name in (
+        "agent", "model", "variant", "write_set", "shared_resources")} for key, item in spec.items()})
+    managed.custody._write(managed.custody.directory / "initiative-runtime.json", batch.l.canonical(recipe))
+    live = {"repository": {"provider": "github", "origin": "https://github.com", "repository": "example/test"},
+            "root_oid": "1" * 40, "target_ref": "refs/heads/main", "policy_digest": "a" * 64,
+            "enrollment_digest": "b" * 64, "controller_digest": "c" * 64, "writer_digest": "d" * 64,
+            "qualification_digest": "e" * 64}
+    policy = {"policy_digest": live["policy_digest"], "enrollment_digest": live["enrollment_digest"],
+              "delivery": {"role": "operator", "mode": "ordinary"},
+              "coordinator": {"target_ref": live["target_ref"], "remote_repository": "example/test",
+                              "control_ref": "refs/heads/control", "policy_digest": "f" * 64}}
+    monkeypatch.setattr(core, "integration_policy_snapshot", lambda _: policy)
+    monkeypatch.setattr(core, "initiative_delivery_preference", lambda _: "auto")
+    monkeypatch.setattr(core.ManagedInitiativeRuntime, "live_binding", lambda *_: live)
+    monkeypatch.setattr(core.ManagedInitiativeRuntime, "_transport",
+                        lambda _, qualified: SimpleNamespace(request=connection.request))
+    monkeypatch.setattr(core.ManagedInitiativeRuntime, "protected_tick",
+                        lambda *_: pytest.fail("unexpected protected tick"))
+    manager, _ = core.initiative_managed_service(task)
+    preview = manager.preview(tuple(spec), operator_id="github-actor-43", expires_at=EXPIRES, wave_limit=2)
+    launches = preview.proposal["wave"]["launches"]
+    lines = [f"BEGIN {item['cycle_id']} {launches[key]}" for key, item in spec.items()]
+    monkeypatch.setattr(core.sys, "stdin", Operator("\n".join([*lines, preview.confirmation, ""])))
+    grant = manager.confirm(preview)
+    store = initiative_service.open_execution(managed.custody)
+    writers = {key: HeldWriter(store) for key in spec}
+    for writer in writers.values():
+        writer.release_locked = True
+    monkeypatch.setattr(core.ManagedInitiativeWriter, "native", lambda _, activation: writers[activation.slice_id])
+    mutate = ic.InitiativeController._mutate
+
+    def hold_sibling(controller, execution, verified):
+        if execution.activation.slice_id == "slice-b" and execution.state == "reserved":
+            return ic.Report("blocked", "slice-b")
+        return mutate(controller, execution, verified)
+
+    with monkeypatch.context() as patch:
+        if keep_sibling_reserved:
+            patch.setattr(ic.InitiativeController, "_mutate", hold_sibling)
+        for expected in ("session_ready", "held", "registered", "release_accepted"):
+            report = manager.resume(grant)
+            assert report.state == expected, report
+    return grant, dict.fromkeys(spec, store), writers, lambda: manager.resume(grant, observe_only=True)
+
+
+def draft_publication_wave(core, worker_runtime, spec, monkeypatch):
+    from test_draft_batch_enroll import EXPIRES, HeldWriter, Operator, batch
+    from test_integration_initiative_authority import APPROVED_AT
+
+    review = batch.prepare(worker_runtime, spec, APPROVED_AT, EXPIRES, wave_limit=2)
+    digest = review["approval_digest"]
+    monkeypatch.setattr(core.sys, "stdin", Operator("ACCEPT " + digest + "\n"))
+    grant = batch.accept(worker_runtime, spec, APPROVED_AT, EXPIRES, digest, lambda: NOW, wave_limit=2)
+    stores = {key: batch.journal(worker_runtime.custody, grant, key) for key in spec}
+    writers = {key: HeldWriter(store) for key, store in stores.items()}
+    for writer in writers.values():
+        writer.release_locked = True
+    monkeypatch.setattr(core.DraftWorkerRuntime, "worker_writer",
+                        lambda self, item: writers[item["plan"]["receipt"]["slice_id"]])
+    reports = batch.build(worker_runtime, grant, lambda: NOW)
+    assert {key: report["state"] for key, report in reports.items()} == dict.fromkeys(spec, "release_accepted")
+    return grant, stores, writers, lambda: batch.build(worker_runtime, grant, lambda: NOW, observe_only=True)
+
+
+def retain_refresh_claim(core, store, activation, before):
+    from integration_coordinator.initiative_controller import WorkerRefresh
+
+    checkout = Path(activation.launch.checkout)
+    store.claim_refresh(activation, WorkerRefresh(
+        before_oid=before, target_oid=activation.launch.base_head,
+        checkout_digest=core.initiative_checkout_identity(checkout),
+        branch=real("symbolic-ref", "--short", "HEAD", cwd=checkout),
+    ))
+
+
+@contextlib.contextmanager
+def replaced_refresh_worktree(task, checkout, branch):
+    parked = checkout.with_name(checkout.name + "-parked")
+    real("worktree", "move", str(checkout), str(parked), cwd=task)
+    try:
+        real("switch", "--detach", "HEAD", cwd=parked)
+        real("worktree", "add", str(checkout), branch, cwd=task)
+        try:
+            yield
+        finally:
+            real("worktree", "remove", str(checkout), cwd=task)
+    finally:
+        real("switch", branch, cwd=parked)
+        real("worktree", "move", str(parked), str(checkout), cwd=task)
+
+
+@pytest.mark.parametrize("case", ["plain", "expired", "revoked", "replaced"])
+def test_auto_observe_only_reads_reserved_refresh_without_launch_authority(wave_pair, monkeypatch, case):
+    from integration_coordinator import initiative_authority as authority, initiative_service as service
+    from test_draft_batch_enroll import EXPIRES
+
+    core, worker_runtime, spec, connection, (task, sibling_task) = wave_pair
+    grant, stores, writers, _ = auto_publication_wave(
+        core, worker_runtime, spec, connection, task, monkeypatch, keep_sibling_reserved=True)
+    store = stores["slice-b"]
+    reservation = store.execution(grant, "slice-b")
+    assert reservation is not None and reservation.state == "reserved"
+    activation = reservation.activation
+    sibling = writers["slice-b"]
+    target = activation.launch.base_head
+    assert real("rev-parse", "HEAD", cwd=sibling_task) == target
+    previous = real("rev-parse", "HEAD^", cwd=sibling_task)
+    core.git(sibling_task, "reset", "--keep", previous)
+    if case != "plain":
+        retain_refresh_claim(core, store, activation, previous)
+    if case == "expired":
+        monkeypatch.setattr(core, "now", lambda: EXPIRES)
+    if case == "revoked":
+        authority.revoke_grant(worker_runtime.custody, grant, reason_digest="a" * 64, revoked_at=NOW)
+    manager, _ = core.initiative_managed_service(task)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("observe-only reached launch authority or tried to replay the refresh")
+
+    monkeypatch.setattr(authority.CustodyAuthority, "approval", unexpected)
+    monkeypatch.setattr(authority.CustodyAuthority, "preflight", unexpected)
+    monkeypatch.setattr(authority, "require_wave", unexpected)
+    monkeypatch.setattr(core.ManagedInitiativeRuntime, "require_operation", unexpected)
+    monkeypatch.setattr(core.ManagedInitiativeRuntime, "register_parked", unexpected)
+    monkeypatch.setattr(type(store), "claim_refresh", unexpected)
+    for method in ("create_session", "dispatch", "release"):
+        monkeypatch.setattr(type(sibling), method, unexpected)
+
+    anchor = manager.custody.directory / "initiative-execution.json"
+    journal_identity = store.path.stat().st_dev, store.path.stat().st_ino, anchor.read_bytes()
+    history = store.history(activation.activation_id)
+
+    def checkout_state():
+        git_dir = Path(real("rev-parse", "--absolute-git-dir", cwd=sibling_task))
+        return (
+            git_dir, (git_dir / "HEAD").read_bytes(), (git_dir / "index").read_bytes(),
+            real("for-each-ref", cwd=sibling_task),
+            real("--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all", cwd=sibling_task),
+        )
+
+    def refresh_rows():
+        with store._connect() as db:
+            if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='worker_refresh'").fetchone():
+                return db.execute("SELECT * FROM worker_refresh").fetchall()
+        return None
+
+    retained_claims = refresh_rows()
+
+    def observe(expected_state, expected_reason):
+        checkout_before = checkout_state()
+        result = manager.resume(grant, observe_only=True)
+        report = service.Evidence(store).snapshot(grant).reports["slice-b"]
+        assert (report.state, report.reason, report.activation_id) == (
+            expected_state, expected_reason, activation.activation_id)
+        if expected_state == "uncertain":
+            assert result == report
+        assert store.execution(grant, "slice-b") == reservation
+        assert store.history(activation.activation_id) == history
+        assert refresh_rows() == retained_claims
+        assert (store.path.stat().st_dev, store.path.stat().st_ino, anchor.read_bytes()) == journal_identity
+        assert checkout_state() == checkout_before
+        assert not sibling.created and not sibling.prompted and not sibling.release_calls
+
+    if case != "plain":
+        observe("uncertain", "worker_refresh_unresolved")
+        core.git(sibling_task, "merge", "--ff-only", target)
+    if case == "replaced":
+        branch = core.branch(sibling_task)
+        original = core.initiative_checkout_identity(sibling_task)
+        with replaced_refresh_worktree(task, sibling_task, branch):
+            assert core.branch(sibling_task) == branch
+            assert real("rev-parse", "HEAD", cwd=sibling_task) == target
+            assert core.initiative_checkout_identity(sibling_task) != original
+            observe("uncertain", "worker_refresh_unresolved")
+        assert core.initiative_checkout_identity(sibling_task) == original
+    observe("blocked", "initiative_launch_decision_unavailable")
+
+
+@pytest.mark.parametrize(("draft", "ambiguity"), [
+    (True, "missing_release"), (True, "wrong_release"), (True, "lost_create"), (True, "conflicting_result"),
+    (False, "missing_release"), (True, "dispatched_release"), (True, "dispatched_registration"),
+    (True, "published_draft"), (False, "delivered_auto"), (False, "contradictory_auto"), (False, "failed_auto"),
+    (True, "untracked_push"), (True, "unsent_push"), (True, "unsent_create"),
+    (False, "plain_reservation"), (False, "refresh_claim"),
+], ids=["draft-missing-release", "draft-wrong-release", "draft-lost-create", "draft-conflicting-result",
+        "auto-missing-release", "draft-dispatched-release", "draft-dispatched-registration",
+        "draft-published-outcome", "auto-delivered-outcome", "auto-contradictory-outcome", "auto-failed-outcome",
+        "draft-untracked-push", "draft-unsent-push", "draft-unsent-create",
+        "auto-plain-reservation", "auto-refresh-claim"])
+def test_wave_publication_waits_for_sibling_readback(wave_pair, monkeypatch, draft, ambiguity):
+    from integration_coordinator import draft_worker_batch as batch, initiative_controller as ic
+    from test_integration_initiative_controller import Provider
+
+    core, worker_runtime, spec, connection, (task, sibling_task) = wave_pair
+    unsent = {"unsent_push": "push", "unsent_create": "create"}.get(ambiguity)
+    sibling_publishes = unsent is not None or ambiguity in {"lost_create", "published_draft", "untracked_push"}
+    auto_outcome = ambiguity in {"delivered_auto", "contradictory_auto", "failed_auto"}
+    reserved_sibling = ambiguity in {"plain_reservation", "refresh_claim"}
+    spec["slice-a"]["write_set"] += ["tracked.txt", "docs/specs/test/CHANGELOG.md"]
+    fragment = f"docs/specs/test/changelog.d/{spec['slice-b']['cycle_id']}.md"
+    if sibling_publishes:
+        spec["slice-b"]["write_set"].append(fragment)
+    if draft:
+        grant, stores, writers, observe_wave = draft_publication_wave(core, worker_runtime, spec, monkeypatch)
+    else:
+        grant, stores, writers, observe_wave = auto_publication_wave(
+            core, worker_runtime, spec, connection, task, monkeypatch, keep_sibling_reserved=reserved_sibling)
+    assert stores["slice-a"].execution(grant, "slice-a").state == "release_accepted"
+    first, sibling = writers["slice-a"], writers["slice-b"]
+    assert first.release_receipt is not None
+    first.release_receipt = dataclasses.replace(first.release_receipt, delivered=True)
+    sibling_store = stores["slice-b"]
+    sibling_execution = sibling_store.execution(grant, "slice-b")
+    assert sibling_execution is not None
+    if reserved_sibling:
+        assert sibling_execution.state == "reserved" and sibling.release_receipt is None
+        refresh_target = sibling_execution.activation.launch.base_head
+        assert real("rev-parse", "HEAD", cwd=sibling_task) == refresh_target
+        refresh_before = real("rev-parse", "HEAD^", cwd=sibling_task)
+        core.git(sibling_task, "reset", "--keep", refresh_before)
+        if ambiguity == "refresh_claim":
+            retain_refresh_claim(core, sibling_store, sibling_execution.activation, refresh_before)
+    else:
+        assert sibling_execution.state == "release_accepted" and sibling.release_receipt is not None
+        exact = dataclasses.replace(sibling.release_receipt, delivered=True)
+    outcome_reads = []
+    if reserved_sibling:
+        assert not sibling.created and not sibling.prompted and not sibling.release_calls
+    elif ambiguity == "missing_release":
+        sibling.release_receipt = None
+    elif ambiguity == "wrong_release":
+        sibling.release_receipt = dataclasses.replace(exact, message_id="other-message")
+    elif ambiguity == "conflicting_result":
+        sibling.release_receipt = exact
+        observe_wave()
+        store = stores["slice-b"]
+        activation = sibling.created[0]
+        store.record_result(activation, "stopped", "a" * 64)
+        with pytest.raises(coordinator.Conflict, match="worker_result_conflict"):
+            store.record_result(activation, "stopped", "b" * 64)
+    else:
+        sibling.release_receipt = exact
+        observe_wave()
+        assert stores["slice-b"].execution(grant, "slice-b").state == "dispatched"
+    if ambiguity == "dispatched_release":
+        sibling.release_receipt = dataclasses.replace(exact, message_id="other-message")
+    if ambiguity == "dispatched_registration":
+        observe_registration = core.DraftWorkerRuntime.observed
+
+        def registration(runtime, activation):
+            if activation == sibling.created[0]:
+                return None
+            return observe_registration(runtime, activation)
+
+    if auto_outcome:
+        store = stores["slice-b"]
+        execution = store.execution(grant, "slice-b")
+        provider = Provider()
+        admission = provider.admit(execution.activation)
+        assert store._append(execution, "admitted", admission)
+        execution = store.execution(grant, "slice-b")
+        if ambiguity != "failed_auto":
+            delivery = provider.land(admission)
+            assert store._append(execution, "delivered", delivery)
+        else:
+            ic._record_failure(store, execution)
+        retained_result = store.result(execution.activation)
+        exact_outcome = False
+
+        def observe_delivery(_provider, activation, observed_admission):
+            assert activation == execution.activation and observed_admission == admission
+            outcome_reads.append(exact_outcome)
+            assert core.initiative_publication_timeout() is not None
+            if ambiguity == "contradictory_auto":
+                return dataclasses.replace(delivery, merge_oid="f" * 40)
+            if not exact_outcome:
+                return None
+            if ambiguity == "failed_auto":
+                raise coordinator.Conflict(core.INTEGRATION_PUSH_CHECKS_FAILED)
+            return delivery
+
+    if sibling_publishes:
+        monkeypatch.chdir(sibling_task)
+        sibling_ws = SimpleNamespace(core=core, root=sibling_task)
+        changelog = sibling_task / fragment
+        changelog.parent.mkdir(exist_ok=True)
+        changelog.write_text("Sibling fixture change.\n")
+        gates = post.required_gates(sibling_ws)
+        for gate in gates:
+            post.evidence(sibling_ws, gate, paths=[fragment])
+        core.command_gate_commit(core.parser().parse_args([
+            "gate-commit", "--message", "Sibling delivery", "--gates", *gates, "--paths", fragment]))
+        for artifact in ("README", "BACKLOG", "CHANGELOG"):
+            decision = ["changed", "--path", fragment] if artifact == "CHANGELOG" else ["unchanged"]
+            core.command_review(core.parser().parse_args([
+                "review-artifact", artifact, "--result", *decision, "--reason", "fixture"]))
+
+    monkeypatch.chdir(task)
+    ws = SimpleNamespace(core=core, root=task)
+    post.prepare(ws, deferred=())
+    path, record = core.load(task)
+    before = path.read_bytes()
+    branch = record["delivery"]["branch"]
+    url = "https://github.com/example/test/pull/17"
+    pull = {"number": 17, "url": url, "isDraft": draft, "state": "OPEN", "baseRefName": "main",
+            "headRefName": branch, "headRepositoryOwner": {"login": "example"},
+            "headRepository": {"name": "test"}, "headRefOid": ws.head}
+    sibling_branch = core.branch(sibling_task)
+    sibling_pull = {**pull, "number": 18, "url": "https://github.com/example/test/pull/18", "headRefName": sibling_branch,
+                    "headRefOid": real("rev-parse", "HEAD", cwd=sibling_task)}
+    effects, heads, visible_sibling = [], {}, []
+
+    lose_retry_reply = False
+
+    def push(root, _url, name, _env, head, before_issue):
+        before_issue()
+        if unsent is not None:
+            with core._publication_command_launch("git"):
+                core.initiative_publication_timeout()
+        effects.append((root, "push"))
+        remote_ref = f"refs/heads/{name}"
+        heads[remote_ref] = [head, remote_ref]
+        if root == sibling_task and (ambiguity == "untracked_push" or unsent == "push" and lose_retry_reply):
+            raise subprocess.TimeoutExpired("git push", 30)
+
+    def github_json(root, _env, *args):
+        if args[:2] == ("pr", "list"):
+            assert args[args.index("--head") + 1] == core.branch(root)
+            return visible_sibling if root == sibling_task else []
+        if args[:2] == ("pr", "view"):
+            expected = sibling_pull if root == sibling_task else pull
+            assert args[2] == expected["url"]
+            return expected
+        return connection.actor
+
+    run = core.subprocess.run
+
+    def create(argv, *pos, **kwargs):
+        if argv[:3] == ["gh", "pr", "create"]:
+            root = kwargs["cwd"]
+            assert ("--draft" in argv) is draft
+            assert argv[argv.index("--head") + 1] == f"example:{core.branch(root)}"
+            effects.append((root, "create"))
+            if root == sibling_task and (ambiguity == "lost_create" or unsent == "create" and lose_retry_reply):
+                raise subprocess.TimeoutExpired(argv, 30)
+            expected = sibling_pull if root == sibling_task else pull
+            selected_url = expected["url"]
+            assert isinstance(selected_url, str)
+            return subprocess.CompletedProcess(argv, 0, selected_url + "\n", "")
+        return run(argv, *pos, **kwargs)
+
+    remote_head = core.github_remote_head
+    sibling_ref = f"refs/heads/{sibling_branch}"
+
+    def observe_ref(root, remote, name, env):
+        if name == "refs/heads/main":
+            return remote_head(root, remote, name, env)
+        if ambiguity == "untracked_push" and name == sibling_ref and effects:
+            assert core.initiative_publication_timeout() is not None
+        return heads.get(name, [])
+
+    monkeypatch.setattr(core, "github_remote_head", observe_ref)
+    monkeypatch.setattr(core, "github_json", github_json)
+    monkeypatch.setattr(core, "push_github_branch", push)
+    monkeypatch.setattr(core.subprocess, "run", create)
+    monkeypatch.setattr(core, "link_improvement_pull_request", lambda *_: None)
+    base_fetches = []
+    fetch = core.fetch_github_branch
+
+    def fetch_base(root, remote, remote_url, base_branch, env):
+        deadline = core.INITIATIVE_PUBLICATION_DEADLINE.get()
+        assert deadline is not None
+        remaining = core.initiative_publication_timeout()
+        assert remaining is not None and 0 < remaining <= 30
+        base_fetches.append((root, base_branch))
+        return fetch(root, remote, remote_url, base_branch, env)
+
+    if ambiguity == "missing_release":
+        monkeypatch.setattr(core, "fetch_github_branch", fetch_base)
+    args = core.parser().parse_args(["final-push"])
+    if reserved_sibling:
+        journal = sibling_store.path.read_bytes()
+        if ambiguity == "refresh_claim":
+            def assert_refresh_blocks_publication():
+                with pytest.raises(RuntimeError, match="^worker wave has an unresolved sibling refresh$"):
+                    core.command_final_push(args)
+                assert effects == [] and heads == {} and path.read_bytes() == before
+                assert sibling_store.path.read_bytes() == journal
+
+            assert_refresh_blocks_publication()
+            assert real("rev-parse", "HEAD", cwd=sibling_task) == refresh_before
+            core.git(sibling_task, "merge", "--ff-only", refresh_target)
+            other_branch = "test/refresh-same-tip"
+            core.git(sibling_task, "switch", "-c", other_branch)
+            assert core.branch(sibling_task) == other_branch
+            assert real("rev-parse", "HEAD", f"refs/heads/{sibling_branch}", cwd=sibling_task).splitlines() == [
+                refresh_target, refresh_target,
+            ]
+            assert_refresh_blocks_publication()
+            core.git(sibling_task, "switch", sibling_branch)
+
+            original = core.initiative_checkout_identity(sibling_task)
+            with replaced_refresh_worktree(task, sibling_task, sibling_branch):
+                assert core.branch(sibling_task) == sibling_branch
+                assert real("rev-parse", "HEAD", cwd=sibling_task) == refresh_target
+                assert core.initiative_checkout_identity(sibling_task) != original
+                assert_refresh_blocks_publication()
+            assert core.initiative_checkout_identity(sibling_task) == original
+
+            partial = sibling_task / "refresh-partial.txt"
+            partial.write_text("Incomplete refresh worktree\n")
+            status = ("status", "--porcelain=v1", "--untracked-files=all")
+            assert real(*status, cwd=sibling_task) == f"?? {partial.name}"
+            assert_refresh_blocks_publication()
+            core.git(sibling_task, "add", "--", partial.name)
+            assert real(*status, cwd=sibling_task) == f"A  {partial.name}"
+            assert_refresh_blocks_publication()
+            assert partial.read_text() == "Incomplete refresh worktree\n"
+            core.git(sibling_task, "reset", "--", partial.name)
+            partial.unlink()
+            assert real(*status, cwd=sibling_task) == ""
+        core.command_final_push(args)
+        assert effects == [(task, "push"), (task, "create")]
+        assert json.loads(path.read_bytes())["delivery"]["pull_request"]["url"] == url
+        assert sibling_store.execution(grant, "slice-b") == sibling_execution
+        assert sibling_store.path.read_bytes() == journal
+        assert not sibling.created and not sibling.prompted and not sibling.release_calls
+        return
+    if sibling_publishes:
+        exact_outcome = True
+
+        def observe_pull(_root, _env, _account, repository, number, feature, base, head, *, historical):
+            if unsent is not None and number == pull["number"]:
+                assert historical and (repository, feature, base, head) == ("example/test", branch, "main", ws.head)
+                return {}, {"html_url": url}
+            assert historical and (repository, number, feature, base, head) == (
+                "example/test", sibling_pull["number"], sibling_branch, "main", sibling_pull["headRefOid"])
+            outcome_reads.append(exact_outcome)
+            return {}, {"html_url": sibling_pull["url"] if exact_outcome else url}
+
+        monkeypatch.setattr(core, "observe_follow_up", observe_pull)
+    if unsent is not None:
+        step = core.FeaturePublication.record_step
+
+        def expire_after_marker(publication, marker):
+            step(publication, marker)
+            if publication.root == sibling_task and marker in {unsent, f"local-issue-{unsent}-1"}:
+                core.INITIATIVE_PUBLICATION_DEADLINE.set(time.monotonic() - 1)
+
+        with monkeypatch.context() as patch:
+            patch.chdir(sibling_task)
+            patch.setattr(core.FeaturePublication, "record_step", expire_after_marker)
+            with pytest.raises(RuntimeError, match="publication deadline elapsed"):
+                core.command_final_push(args)
+        expected = [] if unsent == "push" else [(sibling_task, "push")]
+        assert effects == expected
+        core.command_final_push(args)
+        assert effects == [*expected, (task, "push"), (task, "create")]
+
+        monkeypatch.chdir(sibling_task)
+        lose_retry_reply = True
+        with pytest.raises(subprocess.TimeoutExpired):
+            core.command_final_push(args)
+        assert effects[-1] == (sibling_task, unsent)
+        issued_effects = list(effects)
+        if unsent == "push":
+            exact_ref = heads.pop(sibling_ref)
+        with pytest.raises(RuntimeError, match=f"publication {unsent} unresolved"):
+            core.command_final_push(args)
+        assert effects == issued_effects
+        publication = core.FeaturePublication(sibling_task, core.load(sibling_task)[1], "draft_pr")
+        assert publication.retained(f"local-unsent-{unsent}-1")
+        assert publication.retained(f"local-issue-{unsent}-2") and not publication.retained(f"local-unsent-{unsent}-2")
+        if unsent == "push":
+            heads[sibling_ref] = exact_ref
+        else:
+            visible_sibling.append(sibling_pull)
+        core.command_final_push(args)
+        assert effects == ([*issued_effects, (sibling_task, "create")] if unsent == "push" else issued_effects)
+        return
+    if ambiguity in {"lost_create", "untracked_push"}:
+        with monkeypatch.context() as patch:
+            patch.chdir(sibling_task)
+            with pytest.raises(subprocess.TimeoutExpired):
+                core.command_final_push(args)
+        assert effects == ([(sibling_task, "push"), (sibling_task, "create")] if ambiguity == "lost_create"
+                           else [(sibling_task, "push")])
+    elif ambiguity == "published_draft":
+        with monkeypatch.context() as patch:
+            patch.chdir(sibling_task)
+            core.command_final_push(args)
+        assert effects == [(sibling_task, "push"), (sibling_task, "create")]
+        retained_runtime = core.DraftWorkerRuntime(task)
+        worker = batch.retained_graph(retained_runtime, grant)["workers"]["slice-b"]
+        activation = sibling.created[0]
+        receipt = retained_runtime.terminal_evidence(activation, worker)
+        assert receipt is not None
+        stores["slice-b"].record_result(activation, "published", receipt)
+        exact_outcome = False
+    if ambiguity == "untracked_push":
+        exact_ref = heads.pop(sibling_ref)
+    before_effects, before_heads = list(effects), dict(heads)
+    diagnostic = {"missing_release": "worker wave has an unresolved sibling release",
+                  "wrong_release": "worker wave has an unresolved sibling release",
+                  "lost_create": "worker wave has an unresolved sibling publication",
+                  "conflicting_result": "worker_result_conflict",
+                  "dispatched_release": "worker wave has an unresolved sibling release",
+                  "dispatched_registration": "worker wave has an unresolved sibling registration",
+                  "published_draft": "worker wave has an unverified sibling outcome",
+                  "delivered_auto": "worker wave has an unverified sibling outcome",
+                  "contradictory_auto": "worker_result_conflict",
+                  "failed_auto": "worker wave has an unverified sibling outcome",
+                  "untracked_push": "worker wave has an unresolved sibling publication"}[ambiguity]
+    if ambiguity == "missing_release" and draft:
+        evidence_timeouts = []
+
+        def locked_evidence(_root, _cycle, *, timeout=None):
+            evidence_timeouts.append(timeout)
+            raise RuntimeError("fixture evidence lock busy")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(core, "evidence_lock", locked_evidence)
+            with pytest.raises(RuntimeError, match="fixture evidence lock busy"):
+                core.final_push_locked(task, path, record, recover_runtime=ws.head)
+        remaining, = evidence_timeouts
+        assert remaining is not None and 0 < remaining <= 30
+    with contextlib.ExitStack() as stack:
+        if ambiguity == "dispatched_registration":
+            stack.enter_context(monkeypatch.context()).setattr(core.DraftWorkerRuntime, "observed", registration)
+        if auto_outcome:
+            patch = stack.enter_context(monkeypatch.context())
+            patch.setattr(core.GitHubInitiativeEvidence, "observe_delivery", observe_delivery)
+        with pytest.raises(RuntimeError, match=f"^{diagnostic}$"):
+            core.command_final_push(args)
+    assert effects == before_effects and heads == before_heads
+    assert path.read_bytes() == before
+    if ambiguity == "missing_release":
+        assert (task, "main") in base_fetches
+        assert core.INITIATIVE_PUBLICATION_DEADLINE.get() is None
+    if ambiguity == "conflicting_result":
+        return
+    if ambiguity == "contradictory_auto":
+        assert outcome_reads == [False]
+        with pytest.raises(coordinator.Conflict, match="worker_result_conflict"):
+            stores["slice-b"].result(execution.activation)
+        return
+
+    sibling.release_receipt = exact
+    if ambiguity == "lost_create":
+        with monkeypatch.context() as patch:
+            patch.chdir(sibling_task)
+            with pytest.raises(RuntimeError, match="publication create unresolved"):
+                core.command_final_push(args)
+            assert effects == before_effects
+            visible_sibling.append(sibling_pull)
+            core.command_final_push(args)
+        assert effects == before_effects
+    elif ambiguity in {"missing_release", "wrong_release"}:
+        observe_wave()
+    elif ambiguity == "untracked_push":
+        heads[sibling_ref] = exact_ref
+    if ambiguity in {"published_draft", "delivered_auto", "failed_auto"}:
+        assert outcome_reads[-1:] == [False]
+        exact_outcome = True
+    if auto_outcome:
+        monkeypatch.setattr(core.GitHubInitiativeEvidence, "observe_delivery", observe_delivery)
+    core.command_final_push(args)
+    assert effects == [*before_effects, (task, "push"), (task, "create")]
+    published = json.loads(path.read_bytes())["delivery"]["pull_request"]
+    assert published["url"] == url and published["draft"] is draft
+    assert len(sibling.created) == len(sibling.prompted) == len(sibling.release_calls) == 1
+    if ambiguity in {"published_draft", "delivered_auto", "failed_auto"}:
+        assert outcome_reads[-1:] == [True]
+    if auto_outcome:
+        assert stores["slice-b"].result(execution.activation) == retained_result
+
+
+def test_auto_worker_gate_commit_rechecks_expiry_after_release_read(enrolled, monkeypatch, capsys):
+    from test_integration_initiative_authority import EXPIRES
+
+    core, fixture, _, spec, _, task = enrolled
+    spec["slice-a"]["write_set"].append("tracked.txt")
+    _, _, writer = managed_publication(core, fixture, spec, task, monkeypatch)
+    monkeypatch.chdir(task)
+    ws = SimpleNamespace(core=core, root=task)
+    (task / "tracked.txt").write_text("worker change\n")
+    gate = post.required_gates(ws)[0]
+    post.evidence(ws, gate, paths=["tracked.txt"], code=0)
+    path, _ = core.load(task)
+    index = core.git_dir(task) / "index"
+
+    def checkout_state():
+        return core.git(task, "rev-parse", "HEAD").stdout, index.read_bytes(), path.read_bytes()
+
+    before = checkout_state()
+    reads = []
+    observe_release = writer.observe_release
+
+    def expire_after_release(activation):
+        reads.append(activation)
+        receipt = observe_release(activation)
+        assert receipt is not None and receipt.delivered
+        monkeypatch.setattr(core, "now", lambda: EXPIRES)
+        return receipt
+
+    monkeypatch.setattr(writer, "observe_release", expire_after_release)
+    monkeypatch.setattr(core.sys, "argv", ["dbsctrctl", "gate-commit", "--message", "worker change",
+                                           "--gates", gate, "--paths", "tracked.txt"])
+    capsys.readouterr()
+    assert core.main() == 1
+    assert reads == writer.release_calls
+    assert "initiative_grant_inactive" in capsys.readouterr().err
+    assert checkout_state() == before
+
+
+@pytest.fixture
+def lost_enrolled_pr_creation(enrolled_publication):
+    ws = enrolled_publication
+    with pytest.raises(RuntimeError, match="publication outcome is uncertain"):
+        ws.core.command_final_push(ws.args)
+    frozen = json.loads(ws.path.read_bytes())
+    publication = ws.core.FeaturePublication(ws.task, frozen, "ordinary")
+    assert publication.retained("push") and publication.retained("create")
+    ws.retained = ws.transport.target().exclusions
+    assert tuple(row.refs for row in ws.retained) == ((ws.ref,),)
+    assert frozen["state"] == "finalizing" and "pull_request" not in frozen["delivery"]
+    assert ws.effects == ["push", "create"] and ws.observations == [()]
+    return ws
+
+
+def test_lost_enrolled_pr_creation_keeps_exclusion_until_exact_observation(lost_enrolled_pr_creation):
+    ws = lost_enrolled_pr_creation
+    with pytest.raises(RuntimeError, match="publication create unresolved"):
+        ws.core.command_final_push(ws.args)
+    assert ws.transport.target().exclusions == ws.retained
+    assert ws.observations == [(), ws.retained]
+    assert ws.effects == ["push", "create"]
+    assert json.loads(ws.path.read_bytes())["state"] == "finalizing"
+
+    ws.native.visible = True
+    ws.core.command_final_push(ws.args)
+    assert ws.observations == [(), ws.retained, ws.retained]
+    assert ws.effects == ["push", "create"]
+    assert ws.transport.target().exclusions == ()
+    assert json.loads(ws.path.read_bytes())["delivery"]["pull_request"]["url"] == ws.url
+
+
+def test_revoked_lost_enrolled_pr_creation_can_observe_without_reissuing(lost_enrolled_pr_creation):
+    from integration_coordinator.initiative_authority import revoke_grant
+
+    ws = lost_enrolled_pr_creation
+    revoke_grant(ws.managed.custody, ws.grant, reason_digest="a" * 64, revoked_at=NOW)
+    retained_tip = ws.transport.control_tip
+    record = json.loads(ws.path.read_bytes())
+    port = ws.core.integration_publication_port(ws.task, record, "ordinary")
+    exact_claim = {"owner": port.subject, "repository": "example/test", "refs": (ws.ref,)}
+    with pytest.raises(coordinator.Unavailable, match="^initiative_protected_effect_authority_unavailable$"):
+        port.release(**exact_claim)
+    with pytest.raises(coordinator.Unavailable, match="^initiative_publication_unresolved$"):
+        ws.managed.reconcile_publication(ws.activation)
+    assert ws.observations == [(), ws.retained]
+    assert ws.effects == ["push", "create"] and ws.transport.control_tip == retained_tip
+    assert json.loads(ws.path.read_bytes())["state"] == "finalizing"
+
+    ws.native.visible = True
+    exact_head = ws.pull["headRefOid"]
+    ws.pull["headRefOid"] = "f" * 40
+    with pytest.raises(coordinator.Unavailable, match="^initiative_publication_unresolved$"):
+        ws.managed.reconcile_publication(ws.activation)
+    assert ws.transport.control_tip == retained_tip
+    ws.pull["headRefOid"] = exact_head
+    ws.managed.reconcile_publication(ws.activation)
+    assert ws.observations == [(), ws.retained, ws.retained, ws.retained]
+    assert ws.effects == ["push", "create"]
+    assert ws.transport.target().exclusions == ()
+    recovered = json.loads(ws.path.read_bytes())
+    assert recovered["state"] == "awaiting_merge"
+    assert recovered["delivery"]["pull_request"]["url"] == ws.url
+    released_tip = ws.transport.control_tip
+    with pytest.raises(coordinator.Unavailable, match="^initiative_protected_effect_authority_unavailable$"):
+        port.claim(**exact_claim)
+    assert ws.transport.control_tip == released_tip
+
+
+@pytest.mark.parametrize("definite", [False, True])
+def test_enrolled_creation_claim_before_issue_has_its_own_settlement(enrolled_publication, monkeypatch, definite):
+    from integration_coordinator import initiative_authority
+
+    ws = enrolled_publication
+    proof = ws.core.FeaturePublication.check_proof
+
+    def interrupt(publish, operation):
+        if operation != "create":
+            return proof(publish, operation)
+        assert tuple(row.refs for row in ws.transport.target().exclusions) == ((ws.ref,),)
+        assert publish.retained("exclusion-create") and not publish.retained("create")
+        if definite:
+            monkeypatch.setattr(initiative_authority, "_grant_stop", lambda *_: "fixture stopped grant")
+            raise RuntimeError("confirmed pre-issue refusal")
+        raise coordinator.Unavailable("claim outcome interrupted before issue")
+
+    monkeypatch.setattr(ws.core.FeaturePublication, "check_proof", interrupt)
+    if definite:
+        with pytest.raises(RuntimeError, match="^confirmed pre-issue refusal$"):
+            ws.core.command_final_push(ws.args)
+        assert ws.transport.target().exclusions == ()
+        # Once stopped, a direct retry cannot acquire another claim.
+        tip = ws.transport.control_tip
+        with pytest.raises(ValueError, match="^fixture stopped grant$"):
+            ws.core.command_final_push(ws.args)
+        assert ws.transport.control_tip == tip and ws.effects == ["push"]
+        return
+    with pytest.raises(coordinator.Unavailable, match="claim outcome interrupted"):
+        ws.core.command_final_push(ws.args)
+    retained, tip = ws.transport.target().exclusions, ws.transport.control_tip
+    assert ws.effects == ["push"] and retained
+    with pytest.raises(coordinator.Unavailable, match="^initiative_publication_unresolved$"):
+        ws.managed.reconcile_publication(ws.activation)
+    assert ws.observations == [(), retained] and ws.transport.control_tip == tip
+    monkeypatch.setattr(ws.core.FeaturePublication, "check_proof", proof)
+    with pytest.raises(RuntimeError, match="publication outcome is uncertain"):
+        ws.core.command_final_push(ws.args)
+    assert ws.observations[-1] == retained and ws.transport.control_tip == tip
+    assert ws.effects == ["push", "create"]
+
+
+def test_enrolled_ready_recovery_observes_exact_pull_without_reissuing(lost_enrolled_pr_creation, monkeypatch):
+    from integration_coordinator import initiative_authority
+    from test_draft_batch_enroll import published_facts
+
+    ws = lost_enrolled_pr_creation
+    ws.native.visible = True
+    ws.core.command_final_push(ws.args)
+    record = json.loads(ws.path.read_bytes())
+    delivery = record["delivery"]
+    head, branch = ws.pull["headRefOid"], delivery["branch"]
+    facts = published_facts(head, branch, delivery["base_head"])
+    pull = facts["repos/example/test/pulls/17"]
+    pull.update(draft=True, node_id="PR_fixture_ready")
+    ready_reads = []
+
+    def github_json(_root, _env, *args):
+        if "graphql" in args:
+            assert ws.transport.target().exclusions == ws.retained
+            ws.effects.append("ready")
+            raise coordinator.Ambiguous("lost ready reply")
+        if args[-1] == "repos/example/test/pulls/17":
+            ready_reads.append(ws.transport.target().exclusions)
+        return facts[args[-1]]
+
+    monkeypatch.setattr(ws.core, "github_json", github_json)
+    port = ws.core.integration_publication_port(ws.task, record, "ordinary")
+    publication = ws.core.FeaturePublication(ws.task, record, "ordinary", shared_exclusion=port)
+    with initiative_authority.initiative_effect_lock(ws.managed.custody, ws.grant):
+        with pytest.raises(coordinator.Ambiguous, match="^lost ready reply$"):
+            with publication.hold() as before_issue:
+                ws.core.integration_ready_pull(ws.task, record, {}, 17, head, before_issue=before_issue)
+    assert publication.retained("ready") and ws.transport.target().exclusions == ws.retained
+
+    initiative_authority.revoke_grant(ws.managed.custody, ws.grant, reason_digest="a" * 64, revoked_at=NOW)
+    kept_tip = ws.transport.control_tip
+    with pytest.raises(coordinator.Unavailable, match="^initiative_publication_unresolved$"):
+        ws.managed.reconcile_publication(ws.activation)
+    assert ws.transport.control_tip == kept_tip
+    assert ready_reads == [ws.retained, ws.retained]
+    pull["draft"] = False
+    record_step = ws.core.FeaturePublication.record_step
+
+    def interrupt_settlement(publish, step):
+        if step == "settled-ready":
+            assert ws.transport.target().exclusions == ()
+            raise OSError("interrupted after release")
+        return record_step(publish, step)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ws.core.FeaturePublication, "record_step", interrupt_settlement)
+        with pytest.raises(coordinator.Unavailable, match="^initiative_publication_unresolved$"):
+            ws.managed.reconcile_publication(ws.activation)
+    released_tip = ws.transport.control_tip
+    ws.managed.reconcile_publication(ws.activation)
+    assert ready_reads == [ws.retained, ws.retained, ws.retained, ()]
+    assert ws.transport.target().exclusions == () and ws.effects == ["push", "create", "ready"]
+    assert publication.retained("push") and publication.retained("create") and publication.retained("ready")
+    ws.managed.reconcile_publication(ws.activation)
+    assert ready_reads == [ws.retained, ws.retained, ws.retained, ()] and ws.transport.control_tip == released_tip
+    assert json.loads(ws.path.read_bytes()) == record
+
+
+def enrolled_ready_attempt(ws, monkeypatch):
+    from integration_coordinator import initiative_authority
+    from test_draft_batch_enroll import published_facts
+
+    with pytest.raises(RuntimeError, match="publication outcome is uncertain"):
+        ws.core.command_final_push(ws.args)
+    ws.native.visible = True
+    ws.core.command_final_push(ws.args)
+    record = json.loads(ws.path.read_bytes())
+    delivery = record["delivery"]
+    head = ws.pull["headRefOid"]
+    facts = published_facts(head, delivery["branch"], delivery["base_head"])
+    pull = facts["repos/example/test/pulls/17"]
+    pull.update(draft=True, node_id="PR_fixture_ready")
+
+    def github_json(_root, _env, *args):
+        if "graphql" in args:
+            assert pull["draft"] and ws.transport.target().exclusions
+            ws.effects.append("ready")
+            pull["draft"] = False
+            raise coordinator.Ambiguous("lost ready reply")
+        return facts[args[-1]]
+
+    monkeypatch.setattr(ws.core, "github_json", github_json)
+    worker = ws.managed.recipe().workers[ws.activation.slice_id]
+
+    def attempt():
+        port = ws.core.integration_publication_port(ws.task, record, "ordinary")
+        publication = ws.core.FeaturePublication(ws.task, record, "ordinary", shared_exclusion=port)
+
+        def check_issue():
+            ws.managed.require_current_grant(ws.activation, "admit", worker)
+
+        with initiative_authority.initiative_effect_lock(ws.managed.custody, ws.grant):
+            with publication.hold(check_issue=check_issue) as before_issue:
+                ws.core.integration_ready_pull(ws.task, record, {}, 17, head, before_issue=before_issue)
+
+    return attempt, pull
+
+
+@pytest.mark.parametrize("effect", ["push", "create", "ready"])
+@pytest.mark.parametrize("failed_release", [False, True], ids=["requalify", "revoke"])
+def test_final_publication_authority_refusal_remains_recoverable(
+        enrolled_publication, monkeypatch, effect, failed_release):
+    from integration_coordinator import initiative_authority, initiative_opencode
+
+    ws = enrolled_publication
+    if effect == "ready":
+        attempt, ready_pull = enrolled_ready_attempt(ws, monkeypatch)
+    else:
+        def attempt():
+            ws.core.command_final_push(ws.args)
+
+    # Change only the model catalog seen by the real final authority check,
+    # after custody records the effect and before the native mutation.
+    markers, refused_releases = [], []
+    record_step = ws.core.FeaturePublication.record_step
+    native_transport = ws.core.ManagedInitiativeRuntime._transport
+    request = ws.transport.request
+
+    def drift_after_marker(publication, step):
+        record_step(publication, step)
+        if step == effect:
+            assert publication.retained(effect)
+            markers.append(ws.transport.target().exclusions)
+
+    def catalog(managed, qualification):
+        if markers:
+            return SimpleNamespace(request=lambda *_: initiative_opencode.Response(200, {"data": []}))
+        return native_transport(managed, qualification)
+
+    def interrupted_release(method, path, body=None):
+        if markers and ((method == "POST" and path == "graphql" and body
+                         and "createCommitOnBranch" in str(body.get("query")))
+                        or (method == "PATCH" and "/git/refs/heads/" in path)):
+            refused_releases.append(ws.transport.target().exclusions)
+            raise coordinator.Unavailable("offline ledger refused release")
+        return request(method, path, body)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ws.core.FeaturePublication, "record_step", drift_after_marker)
+        patch.setattr(ws.core.ManagedInitiativeRuntime, "_transport", catalog)
+        if failed_release:
+            patch.setattr(ws.transport, "request", interrupted_release)
+        refusal = "shared exclusion release refused.*offline ledger" if failed_release else "worker route is unavailable"
+        with pytest.raises(RuntimeError, match=refusal):
+            attempt()
+
+    before = {"push": [], "create": ["push"], "ready": ["push", "create"]}[effect]
+    assert ws.effects == before and len(markers) == 1
+    assert tuple(row.refs for row in markers[0]) == ((ws.ref,),)
+    journal = ws.core.FeaturePublication(ws.task, json.loads(ws.path.read_bytes()), "ordinary")
+    assert journal.retained(f"issue-{effect}-1") and journal.retained(f"refused-{effect}-1")
+    if failed_release:
+        assert refused_releases == markers and ws.transport.target().exclusions == markers[0]
+        assert not journal.retained(f"released-{effect}-1")
+        frozen, retained_tip = ws.path.read_bytes(), ws.transport.control_tip
+        retained_commits = set(ws.transport.control_commits)
+        initiative_authority.revoke_grant(ws.managed.custody, ws.grant, reason_digest="a" * 64, revoked_at=NOW)
+        try:
+            ws.managed.reconcile_publication(ws.activation)
+        except coordinator.Unavailable as error:
+            # An unpublished cycle can still be unresolved after claim cleanup.
+            assert str(error) == "initiative_publication_unresolved"
+        assert ws.transport.target().exclusions == ()
+        assert ws.transport.control_tip != retained_tip
+        assert ws.transport.control_commits - retained_commits == {ws.transport.control_tip}
+        assert journal.retained(f"released-{effect}-1") and not journal.retained(f"attempt-{effect}-2")
+        assert ws.path.read_bytes() == frozen and ws.effects == before
+        released_tip = ws.transport.control_tip
+        try:
+            ws.managed.reconcile_publication(ws.activation)
+        except coordinator.Unavailable as error:
+            assert str(error) == "initiative_publication_unresolved"
+        assert ws.transport.control_tip == released_tip and ws.effects == before
+        return
+
+    assert ws.transport.target().exclusions == ()
+    assert journal.retained(f"released-{effect}-1")
+    if effect == "ready":
+        with pytest.raises(coordinator.Ambiguous, match="^lost ready reply$"):
+            attempt()
+        ready_pull["draft"] = True  # The next read has not yet observed the transition.
+        with pytest.raises(RuntimeError, match="publication ready unresolved"):
+            attempt()
+        assert ws.transport.target().exclusions == markers[0]
+        ready_pull["draft"] = False
+        attempt()
+        assert ws.effects == ["push", "create", "ready"]
+    else:
+        with pytest.raises(RuntimeError, match="publication outcome is uncertain"):
+            attempt()
+        with pytest.raises(RuntimeError, match="publication create unresolved"):
+            attempt()
+        ws.native.visible = True
+        attempt()
+        assert ws.effects == ["push", "create"]
+    assert journal.retained(f"issue-{effect}-1") and journal.retained(f"refused-{effect}-1")
+    assert journal.retained(f"issue-{effect}-2") and not journal.retained(f"refused-{effect}-2")
+    assert not journal.retained(f"attempt-{effect}-3")
+    assert ws.transport.target().exclusions == ()
+
+
+def test_legacy_enrolled_create_marker_cannot_release_unmarked_ready_claim(enrolled_publication, monkeypatch):
+    from test_draft_batch_enroll import published_facts
+
+    ws = enrolled_publication
+    record = json.loads(ws.path.read_bytes())
+    # Seed the legacy non-Auto ready route. Auto delivers here only if already
+    # ready; it uses its separate admission callback to transition a draft.
+    record["initiative_approval"] = {"schema_version": 1, "method": "agent_confirmed",
+                                     "launch_digest": record["initiative_approval"]["launch_digest"]}
+    port = ws.core.integration_publication_port(ws.task, record, "ordinary")
+    publication = ws.core.FeaturePublication(ws.task, record, "ordinary", shared_exclusion=port)
+    for step in ("prepared", "push", "create"):
+        publication.record_step(step)
+    publication.bind_pull(ws.url)
+    record["state"] = "finalizing"
+    publication = ws.core.FeaturePublication(ws.task, record, "ordinary", shared_exclusion=port)
+    delivery = record["delivery"]
+    head = ws.pull["headRefOid"]
+    facts = published_facts(head, delivery["branch"], delivery["base_head"])
+    native_pull = facts["repos/example/test/pulls/17"]
+    native_pull.update(draft=True, node_id="PR_legacy_ready")
+    ws.pull["isDraft"] = True
+    port.claim(owner=port.subject, repository=delivery["github"]["repository"], refs=(ws.ref,))
+    retained = ws.transport.target().exclusions
+    assert retained and not publication.retained("ready")
+
+    ledger_gaps = []
+    request = ws.transport.request
+
+    def watch_ledger(method, path, body=None):
+        before = ws.transport.control_tip
+        result = request(method, path, body)
+        if ws.transport.control_tip != before and native_pull["draft"] and not ws.transport.target().exclusions:
+            ledger_gaps.append(ws.transport.control_tip)
+        return result
+
+    def github_json(_root, _env, *args):
+        if args[:2] == ("pr", "list"):
+            return [ws.pull]
+        if "graphql" in args:
+            assert ws.transport.target().exclusions == retained
+            ws.effects.append("ready")
+            native_pull["draft"] = False
+            return {"data": {}}
+        return facts[args[-1]]
+
+    monkeypatch.setattr(ws.transport, "request", watch_ledger)
+    monkeypatch.setattr(ws.core, "github_json", github_json)
+    result = ws.core.deliver_draft_pr(ws.task, record, {}, publication)
+    assert ledger_gaps == []
+    assert result["url"] == ws.url and result["draft"] is False
+    assert ws.effects == ["ready"] and ws.transport.target().exclusions == ()
+
+
+@pytest.mark.parametrize("effect", ["push", "create", "ready"])
+@pytest.mark.parametrize("claimed", [False, True], ids=["before-claim", "after-claim"])
+def test_revoked_publication_releases_numbered_attempt_with_no_issue(enrolled_publication, monkeypatch, effect, claimed):
+    from integration_coordinator.initiative_authority import initiative_effect_lock, revoke_grant
+    from test_integration_initiative_authority import EXPIRES
+
+    ws = enrolled_publication
+    if effect == "ready":
+        attempt, _ = enrolled_ready_attempt(ws, monkeypatch)
+    else:
+        def attempt():
+            ws.core.command_final_push(ws.args)
+
+    shared = ws.core.FeaturePublication._shared
+
+    def interrupt(publish, action):
+        if action == "claim" and publish.retained(f"attempt-{effect}-1"):
+            if claimed:
+                assert shared(publish, action)
+            raise coordinator.Unavailable("interrupted before issue")
+        return shared(publish, action)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ws.core.FeaturePublication, "_shared", interrupt)
+        with pytest.raises(coordinator.Unavailable, match="^interrupted before issue$"):
+            attempt()
+    frozen = ws.path.read_bytes()
+    publication = ws.core.FeaturePublication(ws.task, json.loads(frozen), "ordinary")
+    assert publication.retained(f"attempt-{effect}-1") and not publication.retained(f"issue-{effect}-1")
+    assert not publication.retained(f"refused-{effect}-1")
+    assert bool(ws.transport.target().exclusions) is claimed
+    native_before = ws.effects[:]
+    retained_tip = ws.transport.control_tip
+
+    def recover():
+        try:
+            ws.managed.reconcile_publication(ws.activation)
+        except coordinator.Unavailable as error:
+            assert str(error) == "initiative_publication_unresolved"
+
+    # Observation while the same grant is live must not settle an unissued claim.
+    recover()
+    assert ws.transport.control_tip == retained_tip and not publication.retained(f"refused-{effect}-1")
+    if effect == "create" and claimed:
+        with monkeypatch.context() as patch:
+            patch.setattr(ws.core, "now", lambda: EXPIRES)
+            recover()
+        assert ws.transport.control_tip == retained_tip and not publication.retained("refused-create-1")
+
+    release = ws.core.FeaturePublication._release_claim
+
+    def release_under_lock(publish):
+        with pytest.raises(coordinator.Unavailable, match="^initiative_effect_lock_busy$"):
+            with initiative_effect_lock(ws.managed.custody, ws.grant, timeout=0):
+                pytest.fail("revoked recovery must hold the grant lock")
+        release(publish)
+
+    revoke_grant(ws.managed.custody, ws.grant, reason_digest="a" * 64, revoked_at=NOW)
+    with monkeypatch.context() as patch:
+        patch.setattr(ws.core.FeaturePublication, "_release_claim", release_under_lock)
+        recover()
+    assert publication.retained(f"refused-{effect}-1") and publication.retained(f"released-{effect}-1")
+    assert ws.transport.target().exclusions == ()
+    assert (ws.transport.control_tip != retained_tip) is claimed
+    tip = ws.transport.control_tip
+    recover()
+    assert ws.transport.control_tip == tip and not publication.retained(f"attempt-{effect}-2")
+    assert ws.path.read_bytes() == frozen and ws.effects == native_before
+
+
+def test_initial_publication_claim_head_timeout_is_pre_issue(enrolled_publication, monkeypatch):
+    ws = enrolled_publication
+    core = ws.core
+    claim, run = core.FeaturePublication.claim, core.subprocess.run
+    timed_out = []
+    tip = ws.transport.control_tip
+
+    def timeout_head(args, *pos, **kwargs):
+        if args == ["git", "rev-parse", "HEAD"] and kwargs.get("timeout") is not None:
+            timed_out.append(args)
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+        return run(args, *pos, **kwargs)
+
+    @contextlib.contextmanager
+    def claim_with_timeout(publication, operation, **kwargs):
+        assert operation == "push"
+        with monkeypatch.context() as patch:
+            patch.setattr(core.subprocess, "run", timeout_head)
+            with claim(publication, operation, **kwargs) as before_issue:
+                yield before_issue
+
+    with monkeypatch.context() as patch:
+        patch.setattr(core.FeaturePublication, "claim", claim_with_timeout)
+        with pytest.raises(RuntimeError) as refusal:
+            core.command_final_push(ws.args)
+    assert timed_out == [["git", "rev-parse", "HEAD"]]
+    publication = core.FeaturePublication(ws.task, json.loads(ws.path.read_bytes()), "ordinary")
+    assert publication.retained("prepared")
+    assert not any(publication.retained(step) for step in ("attempt-push-1", "issue-push-1", "exclusion-push"))
+    assert ws.effects == [] and ws.transport.target().exclusions == () and ws.transport.control_tip == tip
+    diagnostic = str(refusal.value).lower()
+    assert "before issue" in diagnostic and "uncertain" not in diagnostic
+
+    with pytest.raises(RuntimeError, match="publication outcome is uncertain"):
+        core.command_final_push(ws.args)
+    ws.native.visible = True
+    core.command_final_push(ws.args)
+    assert publication.retained("issue-push-1") and not publication.retained("attempt-push-2")
+    assert ws.effects == ["push", "create"] and ws.transport.target().exclusions == ()
+
+
+def test_exclusion_claim_refuses_deadline_elapsed_during_authority_read(enrolled_publication, monkeypatch):
+    from integration_coordinator.initiative_authority import initiative_effect_lock
+
+    ws = enrolled_publication
+    core = ws.core
+    record = json.loads(ws.path.read_bytes())
+    port = core.integration_publication_port(ws.task, record, "ordinary")
+    claim = {"owner": port.subject, "repository": "example/test", "refs": (ws.ref,)}
+    tip = ws.transport.control_tip
+    authority = core.ManagedInitiativeRuntime._require_effect_authority
+    reads, writes = [], []
+    request = ws.transport.request
+
+    def observe_request(method, path, body=None):
+        if (method == "POST" and path == "graphql" and body is not None
+                and "createCommitOnBranch" in str(body.get("query"))):
+            writes.append(path)
+        return request(method, path, body)
+
+    def expire(managed, *args, **kwargs):
+        authority(managed, *args, **kwargs)
+        reads.append(args)
+        if len(reads) == 2:  # The adapter fence, after its native reads.
+            core.INITIATIVE_PUBLICATION_DEADLINE.set(time.monotonic() - 1)
+
+    with initiative_effect_lock(ws.managed.custody, ws.grant):
+        token = core.INITIATIVE_PUBLICATION_DEADLINE.set(time.monotonic() + 30)
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(core.ManagedInitiativeRuntime, "_require_effect_authority", expire)
+                patch.setattr(ws.transport, "request", observe_request)
+                with pytest.raises(coordinator.Unavailable, match="initiative_protected_effect_authority_unavailable"):
+                    port.claim(**claim)
+        finally:
+            core.INITIATIVE_PUBLICATION_DEADLINE.reset(token)
+        assert len(reads) == 2 and writes == [] and ws.transport.control_tip == tip
+        assert ws.transport.target().exclusions == () and ws.effects == []
+
+        publication = core.FeaturePublication(ws.task, record, "ordinary", shared_exclusion=port)
+        port.claim(**claim)
+        assert ws.transport.control_tip != tip
+        assert tuple(row.refs for row in ws.transport.target().exclusions) == ((ws.ref,),)
+        token = core.INITIATIVE_PUBLICATION_DEADLINE.set(time.monotonic() - 1)
+        try:
+            publication._release_claim()
+        finally:
+            core.INITIATIVE_PUBLICATION_DEADLINE.reset(token)
+        assert ws.transport.target().exclusions == ()
+
+
+@pytest.mark.parametrize("enrolled_publication", [False], indirect=True)
+def test_nonlocal_exclusion_claim_refuses_deadline_elapsed_during_append_reads(enrolled_publication, monkeypatch):
+    from integration_coordinator.initiative_authority import initiative_effect_lock
+
+    ws = enrolled_publication
+    core = ws.core
+    record = json.loads(ws.path.read_bytes())
+    port = core.integration_publication_port(ws.task, record, "ordinary")
+    with port.connect() as client:
+        config, _ = client.configuration()
+    assert not config.initiative_local
+    publication = core.FeaturePublication(ws.task, record, "ordinary", shared_exclusion=port)
+    claim = {"owner": port.subject, "repository": "example/test", "refs": (ws.ref,)}
+    tip = ws.transport.control_tip
+    control_read = ws.transport.prefix + "git/ref/heads/" + ws.transport.control
+    request = ws.transport.request
+    reads = []
+
+    def expire_on_append_read(method, path, body=None):
+        observed = request(method, path, body)
+        context = runtime._ACTIVE_PERSIST.get()
+        if method == "GET" and path == control_read and context is not None:
+            action = context[2].state.action
+            if action is not None and action.kind == "claim_exclusion":
+                reads.append(path)
+                core.INITIATIVE_PUBLICATION_DEADLINE.set(time.monotonic() - 1)
+        return observed
+
+    with initiative_effect_lock(ws.managed.custody, ws.grant):
+        start = len(ws.transport.calls)
+        token = core.INITIATIVE_PUBLICATION_DEADLINE.set(time.monotonic() + 30)
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(ws.transport, "request", expire_on_append_read)
+                with pytest.raises(coordinator.Unavailable, match="initiative_protected_effect_authority_unavailable"):
+                    port.claim(**claim)
+        finally:
+            core.INITIATIVE_PUBLICATION_DEADLINE.reset(token)
+        assert reads and ws.transport.control_tip == tip
+        assert all(method == "GET" for method, _, _ in ws.transport.calls[start:])
+        assert ws.transport.target().exclusions == () and ws.effects == []
+
+        token = core.INITIATIVE_PUBLICATION_DEADLINE.set(time.monotonic() + 30)
+        try:
+            port.claim(**claim)
+            claimed_tip = ws.transport.control_tip
+            assert claimed_tip != tip
+            assert tuple(row.refs for row in ws.transport.target().exclusions) == ((ws.ref,),)
+
+            core.INITIATIVE_PUBLICATION_DEADLINE.set(time.monotonic() - 1)
+            publication._release_claim()
+            deadline = core.INITIATIVE_PUBLICATION_DEADLINE.get()
+            assert deadline is not None and deadline < time.monotonic()
+        finally:
+            core.INITIATIVE_PUBLICATION_DEADLINE.reset(token)
+        assert ws.transport.control_tip != claimed_tip and ws.transport.target().exclusions == ()
+
+
+@pytest.mark.parametrize(("effect", "failure"), [
+    ("create", "authority_unavailable"), ("ready", "authority_oserror"),
+    ("create", "authority_timeout"),
+    ("create", "before_spawn"), ("create", "after_spawn"),
+    ("create", "exec_missing"), ("create", "exec_denied"),
+    ("create", "unrelated_enoent"), ("create", "ambiguous_oserror"),
+])
+def test_numbered_publication_distinguishes_unsent_from_post_launch_uncertainty(
+        enrolled_publication, monkeypatch, tmp_path, effect, failure):
+    ws = enrolled_publication
+    if effect == "ready":
+        attempt, ready_pull = enrolled_ready_attempt(ws, monkeypatch)
+    else:
+        def attempt():
+            ws.core.command_final_push(ws.args)
+
+    issue = ws.core.FeaturePublication._record_issue
+    require_grant = ws.core.ManagedInitiativeRuntime.require_current_grant
+    armed = []
+
+    def arm(publication, operation, nonce):
+        issue(publication, operation, nonce)
+        if operation == effect:
+            armed.append(nonce)
+
+    def check_grant(managed, *args, **kwargs):
+        require_grant(managed, *args, **kwargs)
+        if not armed:
+            return
+        if failure == "authority_unavailable":
+            raise coordinator.Unavailable("late authority read unavailable")
+        if failure == "authority_oserror":
+            raise OSError("late authority read unavailable")
+        if failure == "authority_timeout":
+            raise subprocess.TimeoutExpired(["authority-read"], 30)
+        if failure == "before_spawn":
+            ws.core.INITIATIVE_PUBLICATION_DEADLINE.set(time.monotonic() - 1)
+
+    launch_errno = {"exec_missing": errno.ENOENT, "exec_denied": errno.EACCES}.get(failure)
+    ambiguous_errno = {"unrelated_enoent": errno.ENOENT, "ambiguous_oserror": errno.EIO}.get(failure)
+    if launch_errno == errno.EACCES:
+        (tmp_path / "gh").write_text("not executable\n")
+        (tmp_path / "gh").chmod(0o600)
+    run = ws.core.subprocess.run
+    create_calls = []
+
+    def fail_create(args, *pos, **kwargs):
+        if args[:3] != ["gh", "pr", "create"]:
+            return run(args, *pos, **kwargs)
+        create_calls.append(args)
+        if ambiguous_errno is not None:
+            filename = "unrelated-file" if failure == "unrelated_enoent" else args[0]
+            raise OSError(ambiguous_errno, os.strerror(ambiguous_errno), filename)
+        isolation = {**kwargs, "env": {"PATH": str(tmp_path)}}
+        try:
+            ws.real_run(args, *pos, **isolation)
+        except OSError as error:
+            assert (error.errno, error.filename) == (launch_errno, args[0])
+            assert isinstance(error, FileNotFoundError if launch_errno == errno.ENOENT else PermissionError)
+            raise
+        pytest.fail("isolated gh unexpectedly executed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ws.core.FeaturePublication, "_record_issue", arm)
+        patch.setattr(ws.core.ManagedInitiativeRuntime, "require_current_grant", check_grant)
+        if launch_errno is not None or ambiguous_errno is not None:
+            patch.setattr(ws.core.subprocess, "run", fail_create)
+        with pytest.raises((RuntimeError, OSError)) as refusal:
+            attempt()
+    assert armed == [f"{effect}-1"]
+    assert len(create_calls) == int(launch_errno is not None or ambiguous_errno is not None)
+    publication = ws.core.FeaturePublication(ws.task, json.loads(ws.path.read_bytes()), "ordinary")
+    assert publication.retained(f"issue-{effect}-1")
+    if failure == "after_spawn" or ambiguous_errno is not None:
+        retained = ws.transport.target().exclusions
+        expected_effects = ["push"] if ambiguous_errno is not None else ["push", "create"]
+        assert ws.effects == expected_effects and retained
+        assert not publication.retained("refused-create-1")
+        with pytest.raises(RuntimeError, match="publication create unresolved"):
+            attempt()
+        assert ws.effects == expected_effects and ws.transport.target().exclusions == retained
+        if ambiguous_errno is not None:
+            assert not publication.retained("attempt-create-2")
+            return
+    else:
+        assert ws.effects == (["push", "create"] if effect == "ready" else ["push"])
+        assert publication.retained(f"refused-{effect}-1") and publication.retained(f"released-{effect}-1")
+        assert ws.transport.target().exclusions == ()
+        if effect == "ready":
+            with pytest.raises(coordinator.Ambiguous, match="lost ready reply"):
+                attempt()
+            assert not ready_pull["draft"]
+        else:
+            with pytest.raises(RuntimeError, match="publication outcome is uncertain"):
+                attempt()
+            with pytest.raises(RuntimeError, match="publication create unresolved"):
+                attempt()
+        assert publication.retained(f"issue-{effect}-2") and not publication.retained(f"refused-{effect}-2")
+
+    diagnostic = str(refusal.value).lower()
+    reason = {"authority_unavailable": "late authority read unavailable", "authority_oserror": "late authority read unavailable",
+              "authority_timeout": "authority", "before_spawn": "publication deadline elapsed",
+              "after_spawn": "publication outcome is uncertain"}.get(failure)
+    if reason is not None:
+        assert reason in diagnostic
+    if failure == "authority_timeout" or launch_errno is not None:
+        assert "uncertain" not in diagnostic
+    ws.native.visible = True
+    attempt()
+    assert ws.effects == (["push", "create", "ready"] if effect == "ready" else ["push", "create"])
+    assert ws.transport.target().exclusions == ()
+    assert not publication.retained(f"attempt-{effect}-{2 if failure == 'after_spawn' else 3}")
 
 
 @pytest.fixture
@@ -2422,7 +3868,7 @@ from test_initiative_local_launch import launch  # noqa: E402, F401 - shared Git
 
 
 @pytest.fixture
-def enrolled(launch, capsys):
+def evidence_policy_enrolled(launch, capsys):
     """A contract cycle whose approved plan also enrolls an evidence policy."""
     helper, fixture, _ = launch
     plan = fixture.plan_path("draft_pr")
@@ -2447,8 +3893,9 @@ def enrolled(launch, capsys):
     return helper, fixture
 
 
-def test_enrolled_evidence_policy_freezes_its_applicability_with_the_publication(enrolled, capsys, monkeypatch):
-    helper, fixture = enrolled
+def test_enrolled_evidence_policy_freezes_its_applicability_with_the_publication(
+        evidence_policy_enrolled, capsys, monkeypatch):
+    helper, fixture = evidence_policy_enrolled
     root = fixture.native_task
     path, _ = helper.load(root)
     program = [sys.executable, "-c", "print('passed')"]

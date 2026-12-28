@@ -347,9 +347,11 @@ def test_guard_preconditions_timeout_is_redacted_and_has_one_attempt(bridge_dead
 
 
 
-@pytest.mark.parametrize("credential_source", ["osxkeychain", "systemd"])
+@pytest.mark.parametrize(("credential_source", "late_branch_switch"), [
+    ("osxkeychain", False), ("systemd", False), ("osxkeychain", True),
+], ids=["osxkeychain", "systemd", "late-branch-switch"])
 def test_managed_forgejo_begin_and_verified_local_completion_use_schema_six(
-    monkeypatch, request, capsys, credential_source,
+    monkeypatch, request, capsys, credential_source, late_branch_switch,
 ):
     import importlib.machinery
     import importlib.util
@@ -426,6 +428,34 @@ def test_managed_forgejo_begin_and_verified_local_completion_use_schema_six(
         assert (grant_id, activation_id, session_id, digest) == (
             grant, activation.activation_id, activation.session_id, launch.launch_digest)
         return activation
+
+    if late_branch_switch:
+        alternate = "dbsctr/test/unapproved"
+        helper.git(worktree, "branch", "--track", alternate, "origin/main")
+        check_conflicts = runtime._check_local_forgejo_conflicts
+        write = type(runtime.custody).write
+        retained_grant = authority.read_grant(runtime.custody, grant)
+
+        def switch_after_authority():
+            check_conflicts()
+            helper.git(worktree, "switch", alternate)
+
+        def no_begin(self, kind, value, *args, **kwargs):
+            assert kind != "initiative_begin"
+            return write(self, kind, value, *args, **kwargs)
+
+        monkeypatch.setattr(runtime, "_check_local_forgejo_conflicts", switch_after_authority)
+        monkeypatch.setattr(type(runtime.custody), "write", no_begin)
+        with pytest.raises(core.Unavailable, match="initiative_managed_registration_unverified"):
+            runtime.register(activation, SimpleNamespace(authorize_begin=authorize_begin))
+        assert helper.branch(worktree) == alternate
+        assert helper.git(worktree, "rev-parse", "HEAD").stdout.strip() == base
+        assert runtime.observed(activation) is None
+        assert authority.read_grant(runtime.custody, grant) == retained_grant
+        assert not helper.resolved_active_path(worktree).exists()
+        assert not (runtime.custody.directory / "initiative-execution.json").exists()
+        assert not (runtime.custody.directory / "initiative-execution.sqlite").exists()
+        return
 
     runtime.register(activation, SimpleNamespace(authorize_begin=authorize_begin))
     record_path, record = helper.load(worktree)

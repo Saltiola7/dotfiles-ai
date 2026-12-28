@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, ExitStack
 from dataclasses import asdict, dataclass
 from hashlib import sha256
 from importlib import import_module
@@ -259,7 +259,7 @@ def pending(store: l.Custody):
             for row in db.execute("""SELECT claim, payload FROM ordinary_event WHERE seq IN
                                      (SELECT max(seq) FROM ordinary_event GROUP BY claim)"""):
                 event = json.loads(row["payload"], object_pairs_hook=l.no_duplicates)
-                if event["status"] not in {"review_required", "revoked", "superseded", "declined"}:
+                if event["status"] not in {"review_required", "revoked", "superseded", "declined", "settled"}:
                     yield row["claim"], discovery._read(store, _MEMBER, event["member"]), event
     except ERRORS:
         raise core.Unavailable("ordinary_launch_journal_unavailable") from None
@@ -270,14 +270,12 @@ def _worker(member: dict) -> dict:
             **{key: member[key] for key in ("checkout", "write_set", "shared_resources")}}
 
 
-def _busy(store: l.Custody, member: dict, key: str, completed) -> bool:
-    if any(os.path.lexists(store.directory / name) for name in ("initiative-execution.json", "initiative-execution.sqlite")):
-        if service.open_execution(store).worker_busy():
-            return True
+def _busy(store: l.Custody, member: dict, key: str, completed, terminal_draft) -> bool:
     worker = _worker(member)
-    for _, _, other in batch.retained_workers(store):
-        if other["plan"]["cycle_id"] == worker["plan"]["cycle_id"] or batch.conflict(worker, other):
-            return True
+    try:
+        batch.require_idle(store, terminal_draft, cycle_id=worker["plan"]["cycle_id"])
+    except core.Conflict:
+        return True
     for previous, other, event in pending(store):
         if previous == key:
             continue
@@ -316,8 +314,15 @@ class Turn:
             db.execute("INSERT INTO ordinary_event(claim,payload) VALUES (?,?)", (self.key, l.canonical(event)))
         self.event = event
 
-    def claim(self, completed) -> None:
-        with batch.claim_lock(self.store, ordinary=True):
+    def claim(self, completed, terminal_draft) -> None:
+        with ExitStack() as locks:
+            try:
+                # The checkout and cycle registration locks are already held.
+                locks.enter_context(batch.claim_lock(self.store, ordinary=True, timeout=0))
+            except core.Unavailable as error:
+                if str(error) == "initiative_effect_lock_busy":
+                    raise Hold("waiting_claim") from None
+                raise
             journal = _journal(self.store, authorize=self.check)
             if journal is None:
                 raise Hold("review_unavailable")
@@ -328,7 +333,7 @@ class Turn:
             if row:
                 self.event = json.loads(row["payload"], object_pairs_hook=l.no_duplicates)
                 _require(self.event["member"] == self.request.member)
-                if self.event["status"] in {"registered", "registering", "advancing"}:
+                if self.event["status"] in {"registered", "registering", "advancing", "settled"}:
                     return
                 if self.event["status"] in {"review_required", "revoked", "superseded", "declined"}:
                     raise Hold(self.event["status"])
@@ -341,7 +346,7 @@ class Turn:
                 if self.event and hold.status in {"revoked", "superseded", "declined"}:
                     self.save(hold.status)
                 raise
-            if _busy(self.store, self.member, self.key, completed):
+            if _busy(self.store, self.member, self.key, completed, terminal_draft):
                 raise Hold("waiting_claim")
             _require(discovery._write(self.store, _MEMBER, self.member) == self.request.member)
             approval_id = discovery._write(self.store, _APPROVAL, self.approval)

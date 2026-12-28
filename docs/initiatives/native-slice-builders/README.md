@@ -8,6 +8,7 @@ one question at the responsible conversation when work needs a decision.
 | I want to… | Discovery contract |
 | --- | --- |
 | Review the remaining work once and know when coordination stops | [Completion DAG, owners and limits](COMPLETION-DAG.md) · INT-074–078 |
+| Resume the existing work without duplicating other sessions | [Discovery and Build responsibilities](COMPLETION-DAG.md#delegation-handoff) · [informational handoffs](SESSION-COORDINATION.md#direct-and-managed-messages) · INT-080–081 |
 | Start disjoint workers and recover them after closing the chat | [Worker execution and automatic handoffs](WORKER-EXECUTION.md) · INT-015–INT-023, INT-036, INT-038 |
 | Keep independently opened sessions in sync when `main` moves | [CI coordination and frozen landing claims](SESSION-COORDINATION.md) · INT-024–INT-027, INT-034, INT-037 |
 | Share one current CI result across sessions on this repository | [Local Dagger evidence and fallback](SESSION-COORDINATION.md#local-dagger-evidence-for-dotfiles-ai) · INT-039 |
@@ -21,6 +22,12 @@ their release groups and delivery evidence. Checkpoints within a slice never
 create another cycle. These are Discovery decisions. The [manifest](MANIFEST.json) and declared
 artifacts control readiness. No preference, message or coordinator pane
 enrolls work or authorizes an effect.
+
+For this 35-checkpoint selection the original conversation owns all Discovery
+and verifies the results. Its remaining work covers managed workers, Swarm
+visibility and the paired Linux rollout. The [existing owners](COMPLETION-DAG.md#coordinator-and-owner-map)
+retain local waves and consumer wrap-up, GitHub and tracker qualification,
+and Dagger CI. Pause at DBSCTR preflight before any new effect.
 
 The [same-repository marker test](CHILD-WRITER-READINESS.md#marker-test-routing-overlap-and-feedback)
 verified concurrent work and result collection for two Herdr-launched
@@ -86,8 +93,8 @@ pins the local owner's committed contract and the consumer checks.
 | Delivered | `swarm-primary` · [plan](SWARM-PRIMARY.plan.json) · [contract](SWARM-PRIMARY.md) | #501 merged at `3b54ddb1`. Verified the source through five review rounds. Plan and `swarm` take GPT-6.3 Astra Max at the next service start; the paired rollout opens the homes when the running service serves the reviewed agent, and otherwise records them inactive until the next legitimate start. |
 | Delivered | `command-prefix-guard` · [plan](COMMAND-PREFIX-GUARD.plan.json) · [contract](COMMAND-PREFIX-GUARD.md) | #503 merged at `9f17dcef`. Verified the source through five review rounds. 71 new ask twins stand at the head of the global block ahead of every refuse rule (the six that already have one stay where they stand), and each refuse rule is followed directly by its own twin: 38 in the global block, 5 in `general` and 55 per builder; `plan` and `swarm` untouched. |
 | Delivered | `protected-ci` · [plan](PROTECTED-CI.plan.json) · [contract](PROTECTED-CI.md) | #504 merged at `89842205`. Verified the source through four review rounds. Shared exclusion at `runtime.reserve_native`, guarded refresh on the local Initiative route, the refresh-only turn under an explicit refresh right that never reaches a merge reservation, and the typed exact-candidate CI consumer boundary. Controlled transports; no enrollment or activation. |
-| Ready | `linux-rollout-source` · [plan](LINUX-ROLLOUT-SOURCE.plan.json) · [contract](LINUX-ROLLOUT-SOURCE.md) | Prerequisite source slice on Omarchy under D8: explicit `--project` helper/relay selection, scoped RHEL `dotfiles-ai-update` support and preview-safe state-database guard. Source-only and disjoint from `target-turn` and `executable_dbsctrctl`; no coordinator merge/accounting edits. |
-| Blocked | `linux-worker-rollout` · [plan](LINUX-WORKER-ROLLOUT.plan.json) · [contract](LINUX-WORKER-ROLLOUT.md) | `1b384d7c` (#509) is an isolated rehearsal baseline. The CLI refuses multiple workers. Require delivered `linux-rollout-source` and verified `managed-run` source (#454), a fresh pin, [renewed 9A–9C evidence](LINUX-WORKER-ROLLOUT.md#remediation-dag-and-backlog) and a separately approved amendment to the existing cycle. Run L1–L4 on Omarchy only; hold L5–L8 until RHEL IAP SSH authentication is restored. |
+| Blocked | `linux-rollout-source` · [plan](LINUX-ROLLOUT-SOURCE.plan.json) · [contract](LINUX-ROLLOUT-SOURCE.md) | #533 merged at `476e47e1`. The original cycle reports `head_changed_beyond_base_refresh`. Resolve the pending correspondence before L2 without repeating the launch. |
+| Blocked | `linux-worker-rollout` · [plan](LINUX-WORKER-ROLLOUT.plan.json) · [contract](LINUX-WORKER-ROLLOUT.md) | Keep #509 as a rehearsal baseline. L1 evidence only. Require verified `linux-rollout-source` and `managed-run` (#454) before L2, `swarm-view` before L3, a fresh pin, [renewed 9A–9C evidence](LINUX-WORKER-ROLLOUT.md#remediation-dag-and-backlog) and a separately approved amendment to the existing cycle. Verify Omarchy before RHEL. |
 
 **Text Equivalent.** The policy, recovery and relay share a source and
 custody chain. The handoff relay then makes that chain usable from any
@@ -98,8 +105,8 @@ under an explicit refresh right and the exact-candidate CI consumer boundary.
 The paired rollout's earlier rehearsal covered #504. At #509, Swarm can
 open a new home or reuse the exact live coordinator. A missing recorded
 coordinator holds with `coordinator_missing`. Installed copies of the retired
-helpers stay untouched. Before L2–L8, the ready `linux-rollout-source` slice
-delivers explicit project selection, scoped RHEL updater support and the
+helpers stay untouched. The merged `linux-rollout-source` slice includes
+explicit project selection, scoped RHEL updater support and the
 preview-safe state-database guard on Omarchy; its write set is disjoint from
 `target-turn` and `executable_dbsctrctl`. Live deployment then requires a new
 rehearsal, independent review, fresh paired previews and preimages, and
@@ -107,7 +114,8 @@ separate approval. Its target is one merged revision on Omarchy and RHEL,
 installed and active behavior verified separately without a restart, Auto and
 protected delivery left disabled, draft delivery and real operator work for
 acceptance, and preimages retained for managed rollback. L1–L4 run on
-Omarchy; L5–L8 wait for restored RHEL IAP SSH authentication. The local
+Omarchy; L5–L8 require fresh RHEL IAP checks after the recovery observed
+on 2026-12-26. The local
 landing design is settled. Overlapping live writers stay disabled until
 shared exclusion is proven or they operate on disjoint refs.
 The primary updates the [manifest](MANIFEST.json) and this table together

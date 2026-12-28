@@ -1,4 +1,5 @@
 """The launch decision: supervised mode never inherits a remembered allow, and a grant ends it."""
+from dataclasses import asdict, replace
 import importlib.machinery
 import importlib.util
 import io
@@ -13,10 +14,14 @@ import test_dbsctrctl as harness
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "private_dot_config/dotfiles-ai"))
-from integration_coordinator import relay_cli, relay_view as view  # noqa: E402
-from test_session_relay import A, RememberingService, saved, session  # noqa: E402
+from integration_coordinator import core, initiative_authority, lifecycle as l, relay_cli, relay_view as view  # noqa: E402
+from integration_coordinator import draft_worker_batch, initiative_service  # noqa: E402
+from integration_coordinator.relay_native import Native  # noqa: E402
+from test_integration_initiative_authority import INITIAL_PROOF, proposal, selected_snapshot, wave  # noqa: E402
+from test_session_relay import A, B, RememberingService, saved, session  # noqa: E402
 
 NOTHING = {"matched": [], "unrecognized": []}
+GRANT = "a" * 64
 
 
 @pytest.fixture
@@ -113,28 +118,231 @@ def test_status_finished_needs_every_slice_delivered_or_an_authority_stop(helper
     assert not helper.status_finished({**running, "slices": [{"reason": None}, {"reason": "waiting_ci"}]})
 
 
-def test_a_grant_that_has_not_ended_leaves_remembered_allows_alone(helper, monkeypatch):
-    def unexpected(reader=None):
-        pytest.fail("a grant that is still running must keep its remembered allow")
+@pytest.fixture
+def grant_custody(monkeypatch, tmp_path):
+    def unexpected(*args, **kwargs):
+        pytest.fail("the CLI must pass retained grant authority to permission cleanup")
 
     monkeypatch.setattr(relay_cli, "forget_dispatch_allows", unexpected)
-    assert helper.end_launch_decision(False) is None
+    return l.Custody(tmp_path)
 
 
-def test_an_ended_grant_removes_remembered_allows_and_reports_each_outcome(helper, monkeypatch):
+def test_a_grant_that_has_not_ended_leaves_remembered_allows_alone(helper, monkeypatch, grant_custody):
+    def unexpected(*args, **kwargs):
+        pytest.fail("a grant that is still running must keep its remembered allow")
+
+    monkeypatch.setattr(relay_cli, "forget_grant_dispatch_allows", unexpected)
+    assert helper.end_launch_decision(False, custody=grant_custody, grant=GRANT) is None
+
+
+def test_an_ended_grant_removes_remembered_allows_and_reports_each_outcome(helper, monkeypatch, grant_custody):
     report = {"removed": [{"id": "s1", "status": 200}], "failed": [{"id": "s2", "status": 500}],
               "remaining": [{"id": "s2"}], "unrecognized": []}
-    monkeypatch.setattr(relay_cli, "forget_dispatch_allows", lambda reader=None: report)
-    assert helper.end_launch_decision(True) == report
+
+    def forget(custody, grant):
+        assert custody is grant_custody and grant == GRANT
+        return report
+
+    monkeypatch.setattr(relay_cli, "forget_grant_dispatch_allows", forget)
+    assert helper.end_launch_decision(True, custody=grant_custody, grant=GRANT) == report
 
 
-def test_a_removal_that_cannot_run_is_reported_and_never_claimed(helper, monkeypatch):
-    def unreachable(reader=None):
+def test_a_removal_that_cannot_run_is_reported_and_never_claimed(helper, monkeypatch, grant_custody):
+    def unreachable(custody, grant):
+        assert custody is grant_custody and grant == GRANT
         raise OSError("offline")
 
-    monkeypatch.setattr(relay_cli, "forget_dispatch_allows", unreachable)
-    report = helper.end_launch_decision(True)
+    monkeypatch.setattr(relay_cli, "forget_grant_dispatch_allows", unreachable)
+    report = helper.end_launch_decision(True, custody=grant_custody, grant=GRANT)
     assert report["removed"] == [] and report["remaining"] == [] and "error" in report
+
+
+@pytest.mark.parametrize("command", ("build", "resume"))
+def test_terminal_dispatch_passes_its_retained_grant_to_cleanup(helper, monkeypatch, grant_custody, command):
+    calls = []
+
+    def forget(custody, grant):
+        assert custody is grant_custody and grant == GRANT
+        calls.append(grant)
+        return {"removed": [], "failed": [], "remaining": [], "unrecognized": []}
+
+    monkeypatch.setattr(relay_cli, "forget_grant_dispatch_allows", forget)
+    monkeypatch.setattr(helper, "root_dir", lambda: grant_custody.common)
+    if command == "build":
+        monkeypatch.setattr(helper, "DraftWorkerRuntime", lambda root, request: SimpleNamespace(custody=grant_custody))
+        monkeypatch.setattr(draft_worker_batch, "build", lambda runtime, grant, clock: {"a": {"state": "delivered"}})
+        args = helper.parser().parse_args(["draft-worker-batch", "build", "--grant", GRANT])
+        helper.command_draft_worker_batch(args)
+    else:
+        result = SimpleNamespace(state="complete", slice_id=None, activation_id=None, reason=None)
+        service = SimpleNamespace(custody=grant_custody, resume=lambda grant: result)
+        monkeypatch.setattr(helper, "initiative_managed_service", lambda root: (service, None))
+        args = helper.parser().parse_args(["initiative-auto", "resume", GRANT])
+        helper.command_initiative_auto(args)
+    assert calls == [GRANT]
+
+
+def retain_grant(custody, decision=None):
+    snapshot = selected_snapshot()
+    grant = proposal(snapshot, wave=decision)
+    return initiative_authority.store_grant(custody, snapshot, grant, expected_approval_digest=l.digest(grant))
+
+
+@pytest.fixture
+def wave_cleanup(tmp_path, home_state):
+    service = RememberingService()
+    remember_coordinator(service)
+    service.saved["s1"] = saved("s1", "dbsctrctl *")
+    service.other_saved["s2"] = saved("s2", "dbsctrctl *")
+    home = json.loads(home_state.read_text()) | {"service": service.client.service}
+    home_state.write_text(json.dumps(home))
+    custody = l.Custody(tmp_path)
+    decision = wave()
+    witness = {"schema_version": 2, **asdict(service.witness), **INITIAL_PROOF,
+               "common_digest": l.digest(str(custody.common)), "controller_digest": "3" * 64,
+               **{key: decision[key] for key in ("project", "native_capacity", "resource_limit")}}
+    path = custody.directory / "initiative-native-qualification.json"
+    custody._write(path, l.canonical(witness))
+    # Match the reviewed witness representation independently of the cleanup implementation.
+    decision["witness_digest"] = l.digest({key: value for key, value in witness.items() if key not in INITIAL_PROOF})
+    return service, custody, retain_grant(custody, decision), home, path
+
+
+def test_ended_wave_removes_only_its_project_allow_with_the_same_live_service(wave_cleanup):
+    service, custody, grant, _, path = wave_cleanup
+    # Renewed evidence does not change the approved subject; its clock is for launching only.
+    witness = json.loads(path.read_bytes()) | {"evidence_digest": "b" * 64, "valid_until": "2026-11-24T21:00:00Z"}
+    path.write_bytes(l.canonical(witness))
+    report = relay_cli.forget_grant_dispatch_allows(custody, grant, view.Reader(service.client))
+    assert report == {"removed": [saved("s1", "dbsctrctl *") | {"status": 200}],
+                      "failed": [], "remaining": [], "unrecognized": []}
+    assert service.deletes == ["s1"] and list(service.other_saved) == ["s2"]
+
+
+@pytest.mark.parametrize("when", ("before", "coordinator read", "saved read"))
+def test_ended_wave_refuses_switch_to_another_project(wave_cleanup, home_state, monkeypatch, when):
+    service, custody, grant, home, _ = wave_cleanup
+    service.sessions[B] = session(B, agent="swarm", projectID="other")
+    other = home | {"project": "other", "session": B}
+    original = service.request
+
+    def switching(method, path, payload=None):
+        response = original(method, path, payload)
+        if ((when == "coordinator read" and path == "/api/session/" + home["session"])
+                or (when == "saved read" and path.endswith("?projectID=fixture"))):
+            home_state.write_text(json.dumps(other))
+        return response
+
+    if when == "before":
+        home_state.write_text(json.dumps(other))
+    monkeypatch.setattr(service, "request", switching)
+    with pytest.raises(core.Invalid, match="relay_wave_coordinator_(mismatch|changed)"):
+        relay_cli.forget_grant_dispatch_allows(custody, grant, view.Reader(service.client))
+    assert service.deletes == [] and list(service.saved) == ["s1"] and list(service.other_saved) == ["s2"]
+    assert not any(path.endswith("?projectID=other") for path in service.saved_reads)
+
+
+def test_ended_wave_refuses_a_new_coordinator_in_the_same_project_during_saved_read(wave_cleanup, home_state, monkeypatch):
+    service, custody, grant, home, _ = wave_cleanup
+    service.sessions[B] = session(B, agent="swarm")
+    original = service.request
+
+    def switching(method, path, payload=None):
+        response = original(method, path, payload)
+        if path.endswith("?projectID=fixture"):
+            home_state.write_text(json.dumps(home | {"session": B}))
+        return response
+
+    monkeypatch.setattr(service, "request", switching)
+    with pytest.raises(core.Invalid, match="relay_wave_coordinator_changed"):
+        relay_cli.forget_grant_dispatch_allows(custody, grant, view.Reader(service.client))
+    assert service.deletes == []
+
+
+def test_ended_wave_rechecks_the_coordinator_before_each_delete(wave_cleanup, home_state, monkeypatch):
+    service, custody, grant, home, _ = wave_cleanup
+    service.saved["s3"] = saved("s3", "dbsctrctl *")
+    service.sessions[B] = session(B, agent="swarm", projectID="other")
+    original = service.request
+
+    def switching(method, path, payload=None):
+        response = original(method, path, payload)
+        if method == "DELETE":
+            home_state.write_text(json.dumps(home | {"project": "other", "session": B}))
+        return response
+
+    monkeypatch.setattr(service, "request", switching)
+    with pytest.raises(core.Invalid, match="relay_wave_coordinator_mismatch"):
+        relay_cli.forget_grant_dispatch_allows(custody, grant, view.Reader(service.client))
+    assert service.deletes == ["s1"] and list(service.saved) == ["s3"] and list(service.other_saved) == ["s2"]
+
+
+@pytest.mark.parametrize("change", ("new live service", "new qualification", "missing recorded service", "missing grant"))
+def test_ended_wave_refuses_missing_or_changed_authority(wave_cleanup, home_state, change):
+    service, custody, grant, home, path = wave_cleanup
+    if change in {"new live service", "new qualification"}:
+        service.witness = replace(service.witness, pid=service.witness.pid + 1)
+        service.client = Native(service.client.host, service.witness, service)
+        home_state.write_text(json.dumps(home | {"service": service.client.service}))
+        if change == "new qualification":
+            path.write_bytes(l.canonical(json.loads(path.read_bytes()) | asdict(service.witness)))
+    elif change == "missing recorded service":
+        del home["service"]
+        home_state.write_text(json.dumps(home))
+    else:
+        grant = "0" * 64
+    with pytest.raises((core.Invalid, FileNotFoundError)):
+        relay_cli.forget_grant_dispatch_allows(custody, grant, view.Reader(service.client))
+    assert service.saved_reads == [] and service.deletes == []
+
+
+def test_non_wave_grant_keeps_legacy_cleanup_without_a_recorded_service(wave_cleanup, home_state):
+    service, custody, _, home, _ = wave_cleanup
+    del home["service"]
+    home_state.write_text(json.dumps(home))
+    relay_cli.forget_grant_dispatch_allows(custody, retain_grant(custody), view.Reader(service.client))
+    assert service.deletes == ["s1"]
+
+
+@pytest.mark.parametrize("selection", ("switched wave", "matching wave", "legacy"))
+def test_ended_auto_status_cleans_up_only_with_its_retained_authority(
+        helper, monkeypatch, capsys, wave_cleanup, home_state, selection):
+    service, custody, grant, home, _ = wave_cleanup
+    if selection == "switched wave":
+        service.sessions[B] = session(B, agent="swarm", projectID="other")
+        home_state.write_text(json.dumps(home | {"project": "other", "session": B}))
+    elif selection == "legacy":
+        grant = retain_grant(custody)
+        del home["service"]
+        home_state.write_text(json.dumps(home))
+    report = {"selected_total": 1, "delivered_total": 0, "slices": [{"reason": "grant_revoked"}]}
+
+    def read_status(selected_custody, selected_grant, *, clock):
+        assert selected_custody is custody and selected_grant == grant
+        return report
+
+    def open_custody(common):
+        assert common == custody.common
+        return custody
+
+    monkeypatch.setattr(helper, "root_dir", lambda: custody.common)
+    monkeypatch.setattr(helper, "common_git_dir", lambda root: custody.common)
+    monkeypatch.setattr(helper, "integration_lifecycle_owner", lambda: SimpleNamespace(Custody=open_custody))
+    monkeypatch.setattr(initiative_service, "read_status", read_status)
+    monkeypatch.setattr(relay_cli, "_local_reader", lambda: view.Reader(service.client))
+    args = helper.parser().parse_args(["initiative-auto", "status", grant, "--json"])
+    helper.command_initiative_auto(args)
+
+    output = capsys.readouterr()
+    assert json.loads(output.out) == report
+    cleanup = json.loads(output.err.removeprefix("remembered allows: "))
+    if selection == "switched wave":
+        assert service.deletes == [] and service.saved_reads == []
+        assert cleanup["removed"] == [] and "error" in cleanup
+    else:
+        assert service.deletes == ["s1"]
+        assert [row["id"] for row in cleanup["removed"]] == ["s1"]
+    assert list(service.other_saved) == ["s2"]
 
 
 def test_send_command_prints_one_receipt(helper, monkeypatch, capsys, home_state):

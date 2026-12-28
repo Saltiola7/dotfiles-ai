@@ -1,6 +1,6 @@
 # Coordinate CI across OpenCode sessions
 
-**Discovery · INT-024–027, INT-034, INT-037, INT-039 and INT-066–078.** Two independent sessions can each
+**Discovery · INT-024–027, INT-034, INT-037, INT-039, INT-066–078 and INT-080–081.** Two independent sessions can each
 see green CI against the same `main`. Once one change lands, the other
 result no longer proves the next merge. The operator should be able to
 leave both tasks running and get the next result or a decision to make,
@@ -35,11 +35,13 @@ for managed sends, cross-host delivery or worker recovery.
 
 | Route | Before sending | Readback and stop condition |
 | --- | --- | --- |
+| Informational handoff to an existing owner (INT-081) | Use the OpenCode API `/synthetic` route only after verifying the service, project, session, role, native permissions and exact approved purpose. Bind one ID to the milestone, blocker, evidence reference and scope. Keep a paused recipient asleep. | Require supported non-waking delivery (`resume: false`) and exact stored ID, type, text and metadata. Record queued and consumed separately. Hold if unsupported or uncertain; read back the same ID. No reply is required. The notice conveys no task, approval, ownership transfer or delivery credit. |
 | Direct operator-selected status exchange | Bind purpose, exact recipients, allowed facts, stable IDs and wake budget. Check service, session, project, role, permissions, activity and inbox. Hold busy, changed, archived, reverted or unverified routes. | Check `synthetic` type, exact ID, queued payload or consumed text, description and metadata. The visible text must state the limits; metadata is invisible to the model. Match a bounded final reply to its request, producer and time. Return one digest with missing, stale or conflicting facts. |
 | Managed handoff or assignment | Follow [worker permission](WORKER-PERMISSION.md) and [assignment custody](WORKER-EXECUTION.md#automatic-session-handoffs). Use the qualified `/prompt` route, its native permission checks and the existing journal. | Require `user` type and exact queued, released and consumed evidence as applicable. Preserve fork refusal and the saved-allow guard. A direct exchange cannot clear a managed refusal. |
 
-**Text Equivalent.** For direct coordination, allow at most one wake per
-approved recipient and distinct request. Preserve the same correlation
+**Text Equivalent.** A handoff informs an existing owner without waking
+it. Only a separately approved status question permits up to one wake per
+verified recipient and distinct request. Preserve the same correlation
 across reconnection. Read back uncertain delivery before considering another
 effect. A timer event, silence or acknowledgement never starts another
 round. A changed dependency or a new evidence question within the
@@ -294,9 +296,11 @@ previous pin `ff0e9579` (12-12) the reviewed source gained "Candidate
 retention across polls", the selection witness and version-2 checkpoint
 records (+101/−12), and leaves the consumer cases below as written.
 
-Read that object, not an older copy in a parallel checkout. This is a
-local Discovery reference. It proves neither merged inclusion nor a
-running interlock. The following rules apply to the **consumer**:
+Preserve that historical Discovery reference. On `36059ab4` (#542) the
+same file is blob `b0d6cbbc8a28fb3a9f68bdfea6b2be185a02f25b`. Use its
+ordinary merge, shared exclusion and verified completion contracts. The
+freeze API still requires a qualified caller. Recheck the owner on movement.
+The following rules apply to the **consumer**:
 
 | Situation | Coordinator and relay response |
 | --- | --- |
@@ -459,6 +463,12 @@ hosted checks advisory. Reconcile Dagger INT-003, INT-011–014, INT-017
 and INT-024 with the following decision before publication or consumption.
 Keep the historical pins and recheck the authoritative versions at promotion.
 
+On `36059ab4` the Dagger README is blob
+`4766e51602ff37ffdef2fbe9b3f82fe7ebc7c930`. It preserves the required
+Actions verifier and cold hosted rollback. #536 and #539 landed publisher
+and consumer source. Neither merge enables a cutover or proves the proposed
+[V3 → V4 first-launch pilot](COMPLETION-DAG.md#how-does-one-review-work).
+
 1. Keep the repository's current required protected check from GitHub Actions
    required with the existing GitHub Actions producer. PR #524 (`1ffc0a81`)
    retired the four legacy partition contexts and `push: [main]` test workflow;
@@ -533,15 +543,16 @@ Test these cases at the consumer boundary with controlled inputs:
 
 ## Handoff to the other owners
 
-**INT-071 · Which results unblock other work?** Each owner reconciles its
-own Discovery and evidence. These are dependencies across initiatives; the
+**INT-071 · Which results unblock other work?** The original conversation
+reconciles the selection against each owner's contracts and evidence.
+These are dependencies across initiatives; the
 Linux rollout does not acquire their code, deployment or credential scope.
 
 | Owner | Required sequence and proof |
 | --- | --- |
-| [Moving base](../dbsctr-moving-base/README.md) | `ordinary-launch` delivered (#511 at `9c0c08c4`) → `target-turn` ready; `review-proof` deferred (`review_unavailable`) and not a prerequisite. Join `target-turn` with `managed-run` (#454) for sequential supervised and terminal-consented multi-worker `BEGIN`/`discovery-approval`/`draft-worker-batch` modes, disjoint claims, recovery and missing-coordinator exit 3. `swarm-view` and the separate moving-base Linux qualification follow `managed-run` before L3/L8. `linux-rollout-source` is a delivered prerequisite source slice (#533 at `476e47e1`) for the rollout and excludes `executable_dbsctrctl`. |
-| Delivery Lifecycle (#452) | Verify local source delivery, then develop PR defaults, composition and evidence admission with exclusive ownership. Require all three before publication, Linux rollout of the wave feature and protected landing. Reconcile INT-067 and INT-072 with the individual and wave delivery contracts before adoption. S1 owns W1–W7 and C1–C3; W1 is active as `LOCAL-WAVE-SOURCE-001-R1`. |
-| Continuous Validation (#453) | Preserve V1's legacy `SCHEDULED-MATRIX-001` record/worktree untouched and non-blocking; PR #524 (`1ffc0a81`) supersedes the legacy matrix and satisfies V1 for V5. V2 parity delivered (merged in #534 at `c089cb2d`, included in S3 `d7b06718`) → V3 publication → V4 status consumption → V5 cutover; S3 owns V1–V5. Prove executor handoff, actual aggregate/full coverage, the repository's current required check, hosted AMD64, RHEL, systemd, audit, matched selection and telemetry. Keep existing enforcement during the pilot. |
+| [Moving base](../dbsctr-moving-base/README.md) | `ordinary-launch` delivered (#511) → `target-turn` delivered (#542) → `managed-run` (#454). A2 remains deferred (`review_unavailable`). Require supervised sequential operation, terminal consent for one exact wave, disjoint claims, recovery and missing-coordinator exit 3. A5 `swarm-view` follows A4 before L3. Resolve #533 delivery correspondence before L2. |
+| Delivery Lifecycle (#452) | S1 owns W1–W7 and C1–C3. W1 is active as `LOCAL-WAVE-SOURCE-001-R1`. Verify source delivery, then serialize PR defaults → composition → evidence admission → publication under the owning manifest's INT-166. Require qualified wave rollout and G3 for protected landing. Reconcile INT-067 and INT-072 with the individual and wave delivery contracts before adoption. |
+| Continuous Validation (#453) | S3 owns V1–V5. #524 (`1ffc0a81`) supersedes the legacy matrix and satisfies V1 for V5. Leave `SCHEDULED-MATRIX-001` and its checkout untouched. Verify the source chain: V2 parity (#534 at `c089cb2d`, S3 `d7b06718`) → V3 publication (#536) → V4 status consumption (#539). Require operational proof and rollback before V5. Keep existing enforcement during the pilot. |
 | Consumer repositories | Keep platform, access, coverage and CI policy local. Independently qualify immutable per-test branch evidence and safe dispatch with isolated export and trusted bootstrap. Both precede workflow integration. Require a real execution and independent readback; a development plan or matching tree alone is insufficient. |
 | [GitHub qualification](../dbsctr-auto-forge-parity/README.md#personal-github-pilot) and [tracker](../engineering-ticket-reconciliation/README.md) | S2 owns G1–G3 and T5–T8. G1 `GITHUB-QUALIFICATION-SOURCE-002` is completed; preserve completed `GITHUB-QUALIFICATION-SOURCE-001`. Correct #506's benchmark fingerprint and reject blocked, deferred or rejected waiting prerequisites under separate authority. Prove inert paired installation, credential separation, enrollment, a genuine dependent pair, restart recovery, ordinary merge and rollback. Tracker INT-019 must consume verified delivery before Wave 5; Waves 6–8 follow in order. Keep Wave 9 deferred. |
 
@@ -638,8 +649,8 @@ restart. Repeat with revoked and absent refresh permission and verify zero
 writes. Qualify sequential supervised execution and terminal-consented
 multi-worker `BEGIN`, `discovery-approval` and `draft-worker-batch` with
 disjoint claims, recovery and missing-coordinator `exit 3`. Keep A2 deferred
-and require no native issuer for A4. For L1–L4 run on Omarchy only and hold
-L5–L8 until RHEL IAP SSH authentication is restored. Source qualification
+and require no A2 issuer for A4. For L1–L4 run on Omarchy only and verify
+fresh RHEL IAP SSH access before L5–L8. Source qualification
 requires production `GitHub`/production-construction-site tests with exact
 guard reasons and zero-effect assertions (D11), and identical base/HEAD `ty`
 comparison over changed source/test files with zero new diagnostics and no
@@ -655,18 +666,26 @@ or installation alone cannot establish cross-host coordination.
 
 | Owner | Checkpoints | Current state and boundary |
 | --- | --- | --- |
-| Coordinator | A2–A5, L1–L8 | Primary owns this coordination and the ready `target-turn` slice; `linux-rollout-source` is delivered (#533 at `476e47e1`). A2 deferred `review_unavailable`; A4 depends only on A3; A5 before L3/L8; delivered `linux-rollout-source` before L2–L8; L1–L4 Omarchy, L5–L8 RHEL IAP gate. Under #525 (`183bc33c`), target-turn owns both `executable_dbsctrctl` and its split `dot_local/share/dotfiles-ai/dbsctrctl_core.py` boundary. |
+| Coordinator | A2–A5, L1–L8 | A2 deferred `review_unavailable`; A3 verified at `36059ab4`; A4 depends only on A3; A5 before L3/L8. #533 merged at `476e47e1`, with `head_changed_beyond_base_refresh` still pending before L2. L1–L4 Omarchy; require fresh RHEL IAP and drift checks for L5–L8. |
 | S1 | W1–W7, C1–C3 | Owns wave/lifecycle and consumer dispatch; W1 active `LOCAL-WAVE-SOURCE-001-R1`; share `executable_dbsctrctl` and `dbsctrctl_core.py` only under sequential writer. |
-| S2 | G1–G3, T5–T8 | Owns GitHub qualification and tracker phases; G1 completed `GITHUB-QUALIFICATION-SOURCE-002`; preserve completed G1-001. |
-| S3 | V1–V5 | Owns Continuous Validation; V2 parity delivered via S3 `d7b06718` (merged in #534 at `c089cb2d`); preserve `SCHEDULED-MATRIX-001` untouched/non-blocking; #524 (`1ffc0a81`) satisfies V1 for V5 and sets the single required check. |
+| S2 | G1–G3, T5–T8 | Owns GitHub qualification and trackers. G1 `GITHUB-QUALIFICATION-SOURCE-002` completed at publication only; preserve completed G1-001. Hold G3, W7 and T5–T8 for the [revised pilot](COMPLETION-DAG.md#how-does-one-review-work) and its evidence. |
+| S3 | V1–V5 | The existing Dagger CI session owns Continuous Validation through cutover. Keep its private recipient binding outside the repository. No replacement worker or repeat status inquiry. |
+
+**Text Equivalent — S3 handoff.** Preserve #524 and the merged #534,
+#536 and #539 sources. Reuse the verified 16 hosted artifacts within
+their proven scope. S3 retains P1–P5: establish matched hosted AMD64 and
+Dagger execution, cold versus affected selection, aggregate and full
+coverage, executor handoff, resource and capacity accounting, telemetry,
+RHEL, systemd and audit evidence. Verify reuse, fallback and rollback
+before V5. Keep the x86 nightly advisory under Dagger INT-007 and retain
+the current required check. Return verified milestones and shared-interface
+blockers. S2 retains GitHub recovery qualification; V3 and V4 cannot
+supply a fresh first launch.
 
 1. Tasks carry outcome, target, prerequisite evidence, writable paths, shared
-   resources, validation authority, intended output and owner. Ready now:
-   `target-turn` (Lifecycle writer on `executable_dbsctrctl`, its #525
-   `183bc33c` split core `dot_local/share/dotfiles-ai/dbsctrctl_core.py`,
-   `integration_coordinator/{github.py,runtime.py,controller.py,operator.py,client.py,lifecycle.py,gitproof.py}`
-   for ordinary merge-commit proof decoding and completion accounting,
-   coordinator tests, benchmark fixture and lifecycle specs). The delivered
+   resources, validation authority, intended output and owner. The next
+   Lifecycle writer owns [A4 admission and recovery](../dbsctr-moving-base/COORDINATION.md#what-does-build-own).
+   The merged
    `linux-rollout-source` (#533 at `476e47e1`; Distribution/OpenCode writer on
    `executable_swarm-home`, `executable_dotfiles-ai-update`,
    `private_dot_config/opencode/commands/swarm.md`, relay project-binding
@@ -675,21 +694,24 @@ or installation alone cannot establish cross-host coordination.
    `target-turn` and excluded `executable_dbsctrctl`,
    `dot_local/share/dotfiles-ai/dbsctrctl_core.py` and coordinator
    merge/accounting files.
-2. Keep one writer for every overlapping path, generated output, fixture or
-   shared resource; no cycle or unknown owner. `S1-W1` and `target-turn`
-   serialize shared CLI/benchmark/changelog/coordinator writes.
-3. Recommend separate sessions for the independent ready slices with their
-   own checkouts; a fork inherits context, not a grant or reserved worktree.
-   Preserve serial-per-target limits until qualified.
-4. Match role to available tools: Discovery helpers write owned docs only;
-   Build receives its exact checkout and test selection. A denied permission
-   returns findings to the primary; never retry through another tool.
+2. Preserve one writer per shared path, generated output, fixture or
+   resource. After A4 prefer G1 over W1 for the shared CLI and benchmark
+   when both qualify. W1 can proceed if G1 is blocked. Keep A5 first on
+   disjoint Swarm work. Preserve serial target turns.
+3. For this selection keep all Discovery in the original Astra Max
+   conversation. Follow the [implementation handoff](COMPLETION-DAG.md#delegation-handoff)
+   for exact model variants, limits and independent review. Keep S1–S3 in
+   their existing sessions. Do not infer live availability from this table.
+4. Verify each Build session's checkout, write set, exclusions and test
+   selection. A denied permission returns findings to the primary; never
+   retry through another tool. Keep lifecycle commands and Gate Commits
+   with the responsible primary.
 5. Return changed revision/tree, tested inputs, command, environment,
    result, known omissions and evidence reference; reuse receipts only when
    policy proves them current. Local success cannot replace required CI.
 6. Report delivered over reviewed count, each state/reason/next action; count
-   V1 only through #524 (`1ffc0a81`), G1 through completed
-   `GITHUB-QUALIFICATION-SOURCE-002`, and route CI feedback through the
+   V1 only through #524 (`1ffc0a81`). Keep G1 publication-only completion
+   separate from verified inclusion. Route CI feedback through the
    owning writer under the single-repair ceiling.
 
 ## Visual Evidence

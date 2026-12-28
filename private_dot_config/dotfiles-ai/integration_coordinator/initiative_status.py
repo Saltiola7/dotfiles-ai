@@ -56,6 +56,10 @@ _REASONS = {
     "repair_effect_verified": "The repair effect is verified and needs current required CI.",
     "protected_step_unverified": "The last protected integration action lacks verified readback.",
     "qualification_changed": "The enrolled target or runtime qualification has changed.",
+    "authority_unavailable": "The current launch or delivery authority could not be read.",
+    "worker_delivery_unverified": "The original protected delivery could not be reverified.",
+    "worker_result_conflict": "The same worker has contradictory retained outcomes.",
+    controller.PUSH_FAILURE_REASON: "Protected delivery failed its required post-merge push checks.",
 }
 
 _ACTIONS = {
@@ -90,6 +94,10 @@ _REPORT_REASONS = {
     "initiative_repair_effect_verified": ("repair_effect_verified", "await_ci"),
     "initiative_protected_step_unverified": ("protected_step_unverified", "reconcile_effect"),
     "initiative_qualification_changed": ("qualification_changed", "review_authority"),
+    "initiative_wave_qualification_changed": ("qualification_changed", "review_authority"),
+    "initiative_authority_unavailable": ("authority_unavailable", "review_authority"),
+    "worker_delivery_unverified": ("worker_delivery_unverified", "restore_observation"),
+    "worker_result_conflict": ("worker_result_conflict", "reconcile_effect"),
 }
 
 
@@ -116,7 +124,7 @@ def _check_label(value: str | None) -> str | None:
 def _authority_stop(proposal: dict, now: datetime, revoked: bool) -> str | None:
     if revoked:
         return "grant_revoked"
-    if now >= lifecycle.initiative_time(proposal["expires_at"]):
+    if "wave" not in proposal and now >= lifecycle.initiative_time(proposal["expires_at"]):
         return "grant_expired"
     if now < lifecycle.initiative_time(proposal["approved_at"]):
         return "grant_not_yet_active"
@@ -128,6 +136,11 @@ def _primary(
     authority_stop: str | None, report: controller.Report | None, ci: initiative_ci.Telemetry | None,
     repair_remaining: int,
 ) -> tuple[str, str, str]:
+    if report is not None and report.reason in {"worker_result_conflict", "worker_delivery_unverified"}:
+        reason, action = _REPORT_REASONS[report.reason]
+        return "reconciling", reason, action
+    if report is not None and report.reason == controller.PUSH_FAILURE_REASON:
+        return "blocked", controller.PUSH_FAILURE_REASON, "review_execution"
     if execution is not None and execution.delivery is not None:
         return "delivered", "protected_delivery_verified", "none"
     if (not clear or execution is not None and execution.reason == "initiative_execution_material_drift"
@@ -300,7 +313,8 @@ def project(
             return "blocked" if not scopes[key]["clear"] else "waiting"
         _, state, reason, _ = status_of(key)
         states[key] = "delivered" if state == "delivered" else (
-            "blocked" if state in {"blocked", "cancelled", "discovery_reopened"} or reason == "prerequisite_blocked"
+            "blocked" if state in {"blocked", "cancelled", "discovery_reopened"}
+            or reason in {"prerequisite_blocked", "worker_result_conflict"}
             else "waiting")
         return states[key]
 
