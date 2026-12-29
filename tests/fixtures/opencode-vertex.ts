@@ -125,6 +125,20 @@ assert.equal(first.request.headers.get("authorization"), "Bearer fixture-only")
 assert.equal(first.request.headers.get("x-goog-user-project"), "fixture-ai")
 assert.equal(first.request.redirect, "error")
 await refused(first, "route refused")
+
+// OpenCode adds both parent-session headers when dispatching a subagent.
+const parentHeaders = {
+  "x-opencode-parent-session-id": "ses_fixture_parent",
+  "x-parent-session-id": "ses_fixture_parent",
+}
+const child = event(url, parentHeaders)
+await authorize(child)
+for (const [name, value] of Object.entries(parentHeaders)) {
+  assert.equal(child.request.headers.get(name), value)
+}
+assert.equal(child.request.headers.get("authorization"), "Bearer fixture-only")
+await refused(event(url, {...parentHeaders, "x-goog-request-params":"project=other"}), "route refused")
+
 replace({...input, refresh_token:"second", account:"", rapt_token:undefined, token_uri:endpoint})
 await authorize(event())
 assert.equal(sent!.get("refresh_token"), "second")
