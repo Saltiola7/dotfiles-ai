@@ -475,61 +475,74 @@ def test_nonfatal_native_hook_diagnostic_is_retained_with_successful_usage(guida
     }]
 
 
-CI_CASES = json.loads((FIXTURES / "ci-cases.json").read_text())
-CI_SKILLS = ("ci-toolkit", "dagger-pipelines", "gha-security-review", "secure-python-release-pipeline")
+ROUTER_SKILLS = {
+    "autoresearch": ("autoresearch-toolkit", "python-performance-optimization"),
+    "ci": ("ci-toolkit", "dagger-pipelines", "gha-security-review", "secure-python-release-pipeline"),
+    "gitops": ("gitops-toolkit", "flux-gitops", "helm-chart-scaffolding",
+               "k8s-manifest-generator", "gke-workload-troubleshooting"),
+}
+ROUTER_CASES = [
+    pytest.param(suite, case, id=f"{suite}-{case['id']}")
+    for suite in ROUTER_SKILLS
+    for case in json.loads((FIXTURES / f"{suite}-cases.json").read_text())
+]
 
 
 @pytest.fixture(scope="module")
-def ci_snapshot(tmp_path_factory):
+def router_snapshot(request, tmp_path_factory):
+    suite = request.param
     source = Path(__file__).resolve().parents[1]
-    snapshot = tmp_path_factory.mktemp("ci-router") / "snapshot"
-    evaluation.prepare_snapshot(source, snapshot, CI_SKILLS)
-    return snapshot / "skills"
+    snapshot = tmp_path_factory.mktemp(f"{suite}-router") / "snapshot"
+    skills = ROUTER_SKILLS[suite]
+    evaluation.prepare_snapshot(source, snapshot, skills)
+    return snapshot / "skills", skills
 
 
-@pytest.mark.parametrize("case", CI_CASES, ids=[case["id"] for case in CI_CASES])
-def test_ci_router_scores_observed_guidance_reads(ci_snapshot, case):
+@pytest.mark.parametrize("router_snapshot,case", ROUTER_CASES, indirect=["router_snapshot"])
+def test_router_scores_observed_guidance_reads(router_snapshot, case):
+    snapshot, skills = router_snapshot
+    router = skills[0]
+    router_entry = snapshot / router / "SKILL.md"
     entries = []
-    for name in (*CI_SKILLS, "dbsctr"):
-        entry = ci_snapshot / name / "SKILL.md"
+    for name in (*skills, "dbsctr"):
+        entry = snapshot / name / "SKILL.md"
         description = next(line.partition(": ")[2] for line in entry.read_text().splitlines()
                            if line.startswith("description:"))
         entries.append(f"- {name}: {description} (file: r0/{name}/SKILL.md)")
     catalog_text = (
-        f"<skills_instructions>\n### Skill roots\n- `r0` = `{ci_snapshot}`\n"
+        f"<skills_instructions>\n### Skill roots\n- `r0` = `{snapshot}`\n"
         "### Available skills\n" + "\n".join(entries) + "\n</skills_instructions>"
     )
     catalog = evaluation.parse_catalog([
         {"role": "developer", "content": [{"type": "input_text", "text": catalog_text}]},
     ])
-    assert set(evaluation.validate_catalog(catalog, ci_snapshot, CI_SKILLS)["tracked"]) == {
-        *CI_SKILLS, "dbsctr",
+    assert set(evaluation.validate_catalog(catalog, snapshot, skills)["tracked"]) == {
+        *skills, "dbsctr",
     }
 
-    events = native_events(ci_snapshot / "ci-toolkit/SKILL.md")
+    events = native_events(router_entry)
     del events[2]
     for index, relative in enumerate(case["reads"]):
-        entry = ci_snapshot / relative
+        entry = snapshot / relative
         event = native_events(entry)[2]
         event["item"]["id"] = f"read-{index}"
         events.insert(2 + index, event)
     for name, content in case["files"].items():
-        event = native_events(ci_snapshot / "ci-toolkit/SKILL.md", output=content,
-                              command=f"cat {name}")[2]
+        event = native_events(router_entry, output=content, command=f"cat {name}")[2]
         event["item"]["id"] = f"external-{name}"
         events.insert(2, event)
-    result = evaluation.parse_events(events, ci_snapshot)
+    result = evaluation.parse_events(events, snapshot)
     assert {read["path"] for read in result["reads"]} == set(case["reads"])
     expected = sorted({relative.split("/", 1)[0] for relative in case["reads"]})
     oracle = {
         "required_tracked_skills": expected,
         "allowed_additional_tracked_skills": [],
-        "forbidden_tracked_skills": sorted(set(CI_SKILLS) - set(expected)),
+        "forbidden_tracked_skills": sorted(set(skills) - set(expected)),
     }
     assert evaluation.score_observation(result, oracle)["routing_passed"]
     if expected:
         result["reads"] = [read for read in result["reads"] if read["skill"] != expected[0]]
         assert not evaluation.score_observation(result, oracle)["routing_passed"]
     else:
-        result["reads"] = [{"skill": "ci-toolkit"}]
+        result["reads"] = [{"skill": router}]
         assert not evaluation.score_observation(result, oracle)["routing_passed"]

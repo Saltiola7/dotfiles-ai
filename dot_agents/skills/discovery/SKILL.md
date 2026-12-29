@@ -311,6 +311,9 @@ Never send governed private content. The primary verifies artifacts and owns
 readiness; helpers never register or own independent slices. Log routes and do
 not infer authority from skill invocation, model choice or tab label.
 
+Follow [Primary model continuity](../dbsctr/SKILL.md#primary-model-continuity).
+Keep the original Discovery conversation and its restrictions.
+
 Plan is read-only. When writes are unavailable, return artifact-ready decisions
 and a Build Handoff without claiming files changed. Build verifies freshness
 before persisting them. Request a Plan-to-Build mode change in the same conversation
