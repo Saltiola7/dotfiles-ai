@@ -4,16 +4,19 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict, replace
 import json
+import os
 from pathlib import Path
+import pwd
 import sys
 from threading import Barrier, Event
+from types import SimpleNamespace
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "private_dot_config/dotfiles-ai"))
 from integration_coordinator import core, initiative_controller as ic, initiative_opencode as wire, lifecycle as l
-from integration_coordinator import relay_native as native, session_relay as relay
+from integration_coordinator import relay_cli, relay_native as native, session_relay as relay
 from test_initiative_managed_registration import HeldWriter, Registration, managed
 from test_initiative_service import managed as enrolled, preview
 from test_draft_worker_batch import APPROVED_AT, EXPIRES, NOW, Fixture, batch, selection
@@ -100,6 +103,450 @@ class Service:
                                                   {"type": "text", "text": json.dumps(body)}]}
         self.messages[sid, mid] = result
         return result
+
+
+WORKSTATION_ROLE = "[data.dotfiles_ai.linux_workstation]\nenabled = true\n"
+REMOTE_ROLE = "[data.dotfiles_ai.remote_user_environment]\nenabled = true\n"
+
+
+def managed_relay_platform(monkeypatch, tmp_path):
+    root = tmp_path / "filesystem"
+    home = root / "account"
+    role = home / ".config/dotfiles-ai/chezmoi.toml"
+    role.parent.mkdir(parents=True)
+    release = tmp_path / "os-release"
+    kernel = SimpleNamespace(sysname="Linux", machine="aarch64")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(pwd, "getpwuid", lambda uid: SimpleNamespace(pw_dir=str(home)))
+    monkeypatch.setattr(os, "uname", lambda: kernel)
+    monkeypatch.setattr(relay_cli, "_ROLE_ROOT", root, raising=False)
+    monkeypatch.setattr(relay_cli, "_OS_RELEASE_PATHS", (release,), raising=False)
+    return home, role, release, kernel
+
+
+def write_relay_role(role, contents):
+    role.write_text(contents)
+    role.chmod(0o600)
+
+
+@pytest.fixture
+def managed_relay_host(monkeypatch, tmp_path):
+    home, role, release, kernel = managed_relay_platform(monkeypatch, tmp_path)
+    release.write_text("ID=archarm\n")
+
+    def cached_release():
+        pytest.fail("relay must use fresh OS release evidence")
+
+    monkeypatch.setattr("platform.freedesktop_os_release", cached_release)
+    inventory = Service()
+    lookups = []
+    transports = []
+    fixture = SimpleNamespace(home=home, role=role, release=release, kernel=kernel, inventory=inventory,
+                              lookups=lookups, transports=transports, before_writer=None, on_connection=None,
+                              connection_error=None, on_qualification=None, loopback_transport=wire.LoopbackTransport)
+
+    def connection(worktree):
+        lookups.append(("credential", worktree))
+        if fixture.on_connection:
+            fixture.on_connection()
+        if fixture.connection_error:
+            raise fixture.connection_error
+        return {"endpoint": inventory.witness.origin, "pid": inventory.witness.pid,
+                "version": inventory.witness.version, "environment": {"OPENCODE_PASSWORD": "fixture"}}
+
+    def credential_owner(path):
+        assert Path(path) == ROOT / "private_dot_config/dotfiles-ai/continuous_validation/feedback.py"
+        lookups.append(("service", path))
+        return {"_opencode_service": connection}
+
+    def transport(approved, password):
+        assert approved == inventory.witness and password == "fixture"
+        transports.append(approved)
+        return inventory
+
+    def installed_writer(package):
+        if fixture.before_writer:
+            fixture.before_writer()
+        return inventory.witness.writer_digest
+
+    def qualification():
+        if fixture.on_qualification:
+            return fixture.on_qualification()
+        return inventory.witness
+
+    monkeypatch.setattr(inventory, "qualification", qualification)
+    monkeypatch.setattr(relay_cli.runpy, "run_path", credential_owner)
+    monkeypatch.setattr(wire, "LoopbackTransport", transport)
+    monkeypatch.setattr(relay_cli.service, "installed_writer_digest", installed_writer)
+    return fixture
+
+
+@pytest.mark.parametrize("configured", [True, False], ids=["archarm", "unconfigured"])
+def test_managed_relay_direct_requires_current_role(managed_relay_host, configured):
+    host = managed_relay_host
+    if configured:
+        write_relay_role(host.role, WORKSTATION_ROLE)
+        assert relay_cli._local_reader().client.host == "omarchy"
+        assert [kind for kind, _ in host.lookups] == ["service", "credential"]
+    else:
+        host.release.write_text("ID=omarchy\n")
+        with pytest.raises(core.Invalid, match="^relay_host_unavailable$"):
+            relay_cli._local_reader()
+        assert host.lookups == []
+    assert host.inventory.reads == host.inventory.posts == []
+
+
+@pytest.mark.parametrize(("role_text", "release", "machine", "expected"), [
+    (WORKSTATION_ROLE, "ID=omarchy", "x86_64", "omarchy"),
+    (WORKSTATION_ROLE, "ID=omarchy", "amd64", "omarchy"),
+    (WORKSTATION_ROLE, "ID=omarchy", "arm64", "omarchy"),
+    (WORKSTATION_ROLE, "ID=omarchy", "aarch64", "omarchy"),
+    (WORKSTATION_ROLE, "ID=arch", "aarch64", "omarchy"),
+    (WORKSTATION_ROLE, 'ID=arch\nVERSION_ID=""', "aarch64", "omarchy"),
+    (WORKSTATION_ROLE, "ID=archarm", "arm64", "omarchy"),
+    (REMOTE_ROLE, 'ID=rhel\nVERSION_ID="10.2"', "amd64", "rhel"),
+    (REMOTE_ROLE, "ID=rhel\nVERSION_ID=10", "x86_64", "rhel"),
+    (WORKSTATION_ROLE, "ID=arch", "x86_64", None),
+    (WORKSTATION_ROLE, "ID=archarm", "amd64", None),
+    (WORKSTATION_ROLE, "ID=omarchy", "i686", None),
+    (REMOTE_ROLE, "ID=rhel\nVERSION_ID=10.1", "aarch64", None),
+    (REMOTE_ROLE, "ID=rhel\nVERSION_ID=9.9", "x86_64", None),
+    (REMOTE_ROLE, "ID=rhel\nVERSION_ID=100", "x86_64", None),
+    (REMOTE_ROLE, "ID=rhel\nVERSION_ID=10.invalid", "x86_64", None),
+    (REMOTE_ROLE, "ID=rhel", "x86_64", None),
+    (REMOTE_ROLE, "ID=omarchy", "amd64", None),
+    (WORKSTATION_ROLE, "ID=rhel\nVERSION_ID=10", "amd64", None),
+    (WORKSTATION_ROLE, "ID=other\nID_LIKE=omarchy", "amd64", None),
+    (WORKSTATION_ROLE, "NAME=omarchy", "amd64", None),
+    (WORKSTATION_ROLE, 'ID="omarchy', "amd64", None),
+    (WORKSTATION_ROLE, "ID=other\nID=omarchy", "amd64", None),
+    (WORKSTATION_ROLE, None, "amd64", None),
+    (WORKSTATION_ROLE, "ID=omarchy", "", None),
+])
+def test_managed_relay_platform_matrix(managed_relay_host, role_text, release, machine, expected):
+    host = managed_relay_host
+    write_relay_role(host.role, role_text)
+    host.kernel.machine = machine
+    if release is None:
+        host.release.unlink()
+    else:
+        host.release.write_text(release + "\n")
+    if expected is None:
+        with pytest.raises(core.Invalid, match="^relay_host_unavailable$"):
+            relay_cli._local_reader()
+        assert host.lookups == []
+    else:
+        assert relay_cli._local_reader().client.host == expected
+        assert [kind for kind, _ in host.lookups] == ["service", "credential"]
+    assert host.inventory.reads == host.inventory.posts == []
+
+
+@pytest.mark.parametrize("role_text", [
+    "",
+    "[data.dotfiles_ai]\n",
+    "[data]\ndotfiles_ai = true\n",
+    "[[data.dotfiles_ai.linux_workstation]]\nenabled = true\n",
+    "[data.dotfiles_ai]\nlinux_workstation = true\n",
+    "[data.dotfiles_ai.linux_workstation]\nenabled = 1\n",
+    WORKSTATION_ROLE + "enabled = true\n",
+    WORKSTATION_ROLE + REMOTE_ROLE,
+    WORKSTATION_ROLE + "[data.dotfiles_ai.headless_server]\nenabled = true\n",
+    WORKSTATION_ROLE + "[data.dotfiles_ai.remote_user_environment]\nenabled = 'false'\n",
+    WORKSTATION_ROLE + "[data.dotfiles_ai.headless_server]\nenabled = 0\n",
+])
+def test_managed_relay_rejects_malformed_or_conflicting_roles(managed_relay_host, role_text):
+    host = managed_relay_host
+    host.release.write_text("ID=omarchy\n")
+    write_relay_role(host.role, role_text)
+    with pytest.raises(core.Invalid, match="^relay_host_unavailable$"):
+        relay_cli._local_reader()
+    assert host.lookups == host.inventory.reads == host.inventory.posts == []
+
+
+@pytest.mark.parametrize("unsafe", ["mode", "owner", "parent-owner", "symlink", "hardlink", "directory",
+                                   "fifo", "parent-link", "oversize", "encoding"])
+def test_managed_relay_requires_private_regular_role(managed_relay_host, monkeypatch, unsafe):
+    host = managed_relay_host
+    role = host.role
+    host.release.write_text("ID=omarchy\n")
+    write_relay_role(role, WORKSTATION_ROLE)
+    wrong_owner_reads = []
+    if unsafe == "mode":
+        role.chmod(0o640)
+    elif unsafe in ("owner", "parent-owner"):
+        target = (role if unsafe == "owner" else role.parent).stat()
+        fstat = os.fstat
+
+        def with_wrong_owner(fd):
+            info = fstat(fd)
+            if not os.path.samestat(info, target):
+                return info
+            wrong_owner_reads.append(fd)
+            fields = list(info)
+            fields[4] = os.getuid() + 1
+            return os.stat_result(fields, {"st_mtime_ns": info.st_mtime_ns, "st_ctime_ns": info.st_ctime_ns})
+
+        monkeypatch.setattr(os, "fstat", with_wrong_owner)
+    elif unsafe in ("symlink", "hardlink"):
+        target = role.with_name("other.toml")
+        role.rename(target)
+        if unsafe == "symlink":
+            role.symlink_to(target)
+        else:
+            os.link(target, role)
+    elif unsafe in ("directory", "fifo"):
+        role.unlink()
+        if unsafe == "directory":
+            role.mkdir()
+        else:
+            os.mkfifo(role)
+    elif unsafe == "parent-link":
+        target = role.parent.with_name("other")
+        role.parent.rename(target)
+        role.parent.symlink_to(target, target_is_directory=True)
+    elif unsafe == "oversize":
+        role.write_text(WORKSTATION_ROLE + "#" * core.RECORD_LIMIT)
+    else:
+        role.write_bytes(b"\xff")
+    with pytest.raises(core.Invalid, match="^relay_host_unavailable$"):
+        relay_cli._local_reader()
+    if unsafe in ("owner", "parent-owner"):
+        assert len(wrong_owner_reads) == 1
+    assert host.lookups == host.inventory.reads == host.inventory.posts == []
+
+
+def test_managed_relay_uses_invoking_account_not_environment(managed_relay_host, monkeypatch, tmp_path):
+    host = managed_relay_host
+    override = tmp_path / "override"
+    alternative_role = override / ".config/dotfiles-ai/chezmoi.toml"
+    alternative_role.parent.mkdir(parents=True)
+    write_relay_role(alternative_role, WORKSTATION_ROLE)
+    monkeypatch.setenv("HOME", str(override))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(override / ".config"))
+    monkeypatch.setenv("CHEZMOI_CONFIG_FILE", str(alternative_role))
+    with pytest.raises(core.Invalid, match="^relay_host_unavailable$"):
+        relay_cli._local_reader()
+    assert host.lookups == []
+    write_relay_role(host.role, WORKSTATION_ROLE + "[data.dotfiles_ai.headless_server]\nenabled = false\n")
+    assert relay_cli._local_reader().client.host == "omarchy"
+    assert [kind for kind, _ in host.lookups] == ["service", "credential"]
+    assert host.lookups[1] == ("credential", host.home)
+    assert host.inventory.reads == host.inventory.posts == []
+
+
+def test_managed_relay_reads_fresh_role_and_platform_each_operation(managed_relay_host):
+    host = managed_relay_host
+    write_relay_role(host.role, WORKSTATION_ROLE)
+    assert relay_cli._local_reader().client.host == "omarchy"
+    write_relay_role(host.role, REMOTE_ROLE)
+    host.release.write_text("ID=rhel\nVERSION_ID=10.3\n")
+    host.kernel.machine = "x86_64"
+    assert relay_cli._local_reader().client.host == "rhel"
+    host.release.write_text("ID=rhel\nVERSION_ID=9.8\n")
+    with pytest.raises(core.Invalid, match="^relay_host_unavailable$"):
+        relay_cli._local_reader()
+    host.release.write_text("ID=rhel\nVERSION_ID=10\n")
+    host.kernel.sysname = "Darwin"
+    with pytest.raises(core.Invalid, match="^relay_host_unavailable$"):
+        relay_cli._local_reader()
+    assert [kind for kind, _ in host.lookups] == ["service", "credential"] * 2
+    assert host.inventory.reads == host.inventory.posts == []
+
+
+def test_managed_relay_refuses_role_replaced_during_read(managed_relay_host, monkeypatch):
+    host = managed_relay_host
+    write_relay_role(host.role, WORKSTATION_ROLE)
+    original = os.fstat
+
+    def replace_during_read(fd):
+        info = original(fd)
+        if info.st_ino == before.st_ino and info.st_dev == before.st_dev:
+            replacement = host.role.with_suffix(".new")
+            write_relay_role(replacement, WORKSTATION_ROLE)
+            replacement.replace(host.role)
+        return info
+
+    before = host.role.stat()
+    monkeypatch.setattr(os, "fstat", replace_during_read)
+    with pytest.raises(core.Invalid, match="^relay_host_unavailable$"):
+        relay_cli._local_reader()
+    assert host.lookups == host.inventory.reads == host.inventory.posts == []
+
+
+@pytest.mark.parametrize("comparison", [2, 3], ids=["before-service", "before-return"])
+@pytest.mark.parametrize("change", ["role", "identity"])
+def test_managed_relay_rechecks_role_after_os_read(managed_relay_host, monkeypatch, comparison, change):
+    host = managed_relay_host
+    write_relay_role(host.role, WORKSTATION_ROLE)
+    read_release = relay_cli._current_os_release
+    samples = 0
+
+    def os_read():
+        nonlocal samples
+        evidence = read_release()
+        samples += 1
+        if samples == comparison:
+            replacement = host.role.with_suffix(".new")
+            write_relay_role(replacement, REMOTE_ROLE if change == "role" else WORKSTATION_ROLE)
+            replacement.replace(host.role)
+        return evidence
+
+    monkeypatch.setattr(relay_cli, "_current_os_release", os_read)
+    with pytest.raises(core.Invalid, match="^relay_host_unavailable$"):
+        relay_cli._local_reader()
+    assert samples == comparison
+    assert [kind for kind, _ in host.lookups] == ([] if comparison == 2 else ["service", "credential"])
+    assert host.transports == host.inventory.reads == host.inventory.posts == []
+
+
+@pytest.mark.parametrize("comparison", [2, 4], ids=["before-service", "before-return"])
+@pytest.mark.parametrize("change", ["replacement", "higher-priority"])
+def test_managed_relay_rechecks_release_after_role_walk(managed_relay_host, monkeypatch, comparison, change):
+    host = managed_relay_host
+    write_relay_role(host.role, WORKSTATION_ROLE)
+    primary = host.release.with_name("etc-os-release")
+    monkeypatch.setattr(relay_cli, "_OS_RELEASE_PATHS", (primary, host.release))
+    read_release, opening = relay_cli._current_os_release, os.open
+    samples = 0
+    changed = False
+
+    def os_read():
+        nonlocal samples
+        result = read_release()
+        samples += 1
+        return result
+
+    def open_path(path, flags, *args, dir_fd=None):
+        nonlocal changed
+        if not changed and samples == comparison and flags & os.O_DIRECTORY and dir_fd is None:
+            assert Path(path) == host.home.parent
+            if change == "replacement":
+                replacement = host.release.with_suffix(".new")
+                replacement.write_bytes(host.release.read_bytes())
+                replacement.replace(host.release)
+            else:
+                primary.symlink_to(host.release)
+            changed = True
+        return opening(path, flags, *args, dir_fd=dir_fd)
+
+    monkeypatch.setattr(relay_cli, "_current_os_release", os_read)
+    monkeypatch.setattr(os, "open", open_path)
+    with pytest.raises(core.Invalid, match="^relay_host_unavailable$"):
+        relay_cli._local_reader()
+    assert changed and samples == comparison
+    assert [kind for kind, _ in host.lookups] == ([] if comparison == 2 else ["service", "credential"])
+    assert len(host.transports) == int(comparison == 4)
+    assert host.inventory.reads == host.inventory.posts == []
+
+
+def test_managed_relay_refuses_parent_replaced_by_link_to_same_leaf(managed_relay_host, monkeypatch):
+    host = managed_relay_host
+    write_relay_role(host.role, WORKSTATION_ROLE)
+    before = host.role.stat()
+    fstat = os.fstat
+    moved = False
+
+    def swap_parent(fd):
+        nonlocal moved
+        info = fstat(fd)
+        if not moved and os.path.samestat(info, before):
+            parent = host.role.parent
+            target = parent.with_name("moved")
+            parent.rename(target)
+            parent.symlink_to(target, target_is_directory=True)
+            assert os.path.samestat(host.role.lstat(), before)
+            moved = True
+        return info
+
+    monkeypatch.setattr(os, "fstat", swap_parent)
+    with pytest.raises(core.Invalid, match="^relay_host_unavailable$"):
+        relay_cli._local_host()
+    assert moved
+    assert host.lookups == host.transports == host.inventory.reads == host.inventory.posts == []
+
+
+def test_managed_relay_role_walk_stays_in_fixture_root(managed_relay_host, monkeypatch):
+    host = managed_relay_host
+    write_relay_role(host.role, WORKSTATION_ROLE)
+    opening = os.open
+    roots = []
+
+    def open_directory(path, flags, *args, dir_fd=None):
+        if flags & os.O_DIRECTORY and dir_fd is None:
+            assert Path(path) == host.home.parent
+            roots.append(path)
+        return opening(path, flags, *args, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "open", open_directory)
+    assert relay_cli._local_reader().client.host == "omarchy"
+    assert roots
+    assert [kind for kind, _ in host.lookups] == ["service", "credential"]
+    assert host.inventory.reads == host.inventory.posts == []
+
+
+@pytest.mark.parametrize("account_path", ["relative", "outside-root", "dot-dot"])
+def test_managed_relay_rejects_home_outside_role_root(managed_relay_host, monkeypatch, account_path):
+    host = managed_relay_host
+    outside = host.home.parent.with_name("outside")
+    outside_role = outside / ".config/dotfiles-ai/chezmoi.toml"
+    outside_role.parent.mkdir(parents=True)
+    write_relay_role(outside_role, WORKSTATION_ROLE)
+    home = {"relative": Path("account"), "outside-root": outside, "dot-dot": host.home / ".." / "account"}
+    monkeypatch.setattr(pwd, "getpwuid", lambda uid: SimpleNamespace(pw_dir=str(home[account_path])))
+    with pytest.raises(core.Invalid, match="^relay_host_unavailable$"):
+        relay_cli._local_reader()
+    assert host.lookups == host.transports == host.inventory.reads == host.inventory.posts == []
+
+
+def test_managed_relay_direct_refuses_mismatched_service_witness(managed_relay_host):
+    host = managed_relay_host
+    write_relay_role(host.role, WORKSTATION_ROLE)
+    host.on_qualification = lambda: replace(host.inventory.witness, pid=host.inventory.witness.pid + 1)
+    with pytest.raises(core.Unavailable, match="^relay_service_changed$"):
+        relay_cli._local_reader()
+    assert [kind for kind, _ in host.lookups] == ["service", "credential"]
+    assert len(host.transports) == 1 and host.inventory.reads == host.inventory.posts == []
+
+
+def test_managed_relay_rechecks_role_after_qualifying_service(managed_relay_host):
+    host = managed_relay_host
+    write_relay_role(host.role, WORKSTATION_ROLE)
+
+    def switch_role():
+        write_relay_role(host.role, REMOTE_ROLE)
+        return host.inventory.witness
+
+    host.on_qualification = switch_role
+    with pytest.raises(core.Invalid, match="^relay_host_unavailable$"):
+        relay_cli._local_reader()
+    assert [kind for kind, _ in host.lookups] == ["service", "credential"]
+    assert len(host.transports) == 1 and host.inventory.reads == host.inventory.posts == []
+
+
+def test_managed_relay_direct_bounds_missing_service(managed_relay_host):
+    host = managed_relay_host
+    write_relay_role(host.role, WORKSTATION_ROLE)
+    host.connection_error = OSError("private fixture service failure")
+    with pytest.raises(core.Unavailable, match="^native_service_unavailable$"):
+        relay_cli._local_reader()
+    assert [kind for kind, _ in host.lookups] == ["service", "credential"]
+    assert host.transports == host.inventory.reads == host.inventory.posts == []
+
+
+def test_managed_relay_os_release_precedence_and_symlink(managed_relay_host, monkeypatch):
+    host = managed_relay_host
+    write_relay_role(host.role, WORKSTATION_ROLE)
+    primary = host.release.with_name("etc-os-release")
+    monkeypatch.setattr(relay_cli, "_OS_RELEASE_PATHS", (primary, host.release))
+    assert relay_cli._local_reader().client.host == "omarchy"
+    primary.write_text("ID=other\n")
+    with pytest.raises(core.Invalid, match="^relay_host_unavailable$"):
+        relay_cli._local_reader()
+    primary.unlink()
+    primary.symlink_to(host.release)
+    assert relay_cli._local_reader().client.host == "omarchy"
+    assert [kind for kind, _ in host.lookups] == ["service", "credential"] * 2
+    assert host.inventory.reads == host.inventory.posts == []
 
 
 class Policy:

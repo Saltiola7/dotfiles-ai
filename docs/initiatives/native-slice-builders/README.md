@@ -94,6 +94,8 @@ pins the local owner's committed contract and the consumer checks.
 | Delivered | `command-prefix-guard` · [plan](COMMAND-PREFIX-GUARD.plan.json) · [contract](COMMAND-PREFIX-GUARD.md) | #503 merged at `9f17dcef`. Verified the source through five review rounds. 71 new ask twins stand at the head of the global block ahead of every refuse rule (the six that already have one stay where they stand), and each refuse rule is followed directly by its own twin: 38 in the global block, 5 in `general` and 55 per builder; `plan` and `swarm` untouched. |
 | Delivered | `protected-ci` · [plan](PROTECTED-CI.plan.json) · [contract](PROTECTED-CI.md) | #504 merged at `89842205`. Verified the source through four review rounds. Shared exclusion at `runtime.reserve_native`, guarded refresh on the local Initiative route, the refresh-only turn under an explicit refresh right that never reaches a merge reservation, and the typed exact-candidate CI consumer boundary. Controlled transports; no enrollment or activation. |
 | Blocked | `linux-rollout-source` · [plan](LINUX-ROLLOUT-SOURCE.plan.json) · [contract](LINUX-ROLLOUT-SOURCE.md) | #533 merged at `476e47e1`. The original cycle reports `head_changed_beyond_base_refresh`. Resolve the pending correspondence before L2 without repeating the launch. |
+| Ready for source preflight | `managed-relay-host` · [plan](MANAGED-RELAY-HOST.plan.json) · [contract](MANAGED-RELAY-HOST.md) | OpenCode: use the managed role and platform together for local readers and search. Preserve explicit project and permission checks. |
+| Ready for source preflight | `scoped-update-recovery` · [plan](SCOPED-UPDATE-RECOVERY.plan.json) · [contract](SCOPED-UPDATE-RECOVERY.md) | Distribution: prove which target and state changes the updater owns before restoring an interrupted apply. Keep edits and unmanaged entries. |
 | Blocked | `linux-worker-rollout` · [plan](LINUX-WORKER-ROLLOUT.plan.json) · [contract](LINUX-WORKER-ROLLOUT.md) | Keep #509 as a rehearsal baseline. L1 evidence only. Require verified `linux-rollout-source` and `managed-run` (#454) before L2, `swarm-view` before L3, a fresh pin, [renewed 9A–9C evidence](LINUX-WORKER-ROLLOUT.md#remediation-dag-and-backlog) and a separately approved amendment to the existing cycle. Verify Omarchy before RHEL. |
 
 **Text Equivalent.** The policy, recovery and relay share a source and
@@ -126,6 +128,29 @@ account for every changed document in the import, including sibling plans.
 The first import has one writer even if a later slice uses the same files.
 Recheck publication, the manifest, receipt and exact launch preview before
 requesting approval. The release group is a delivery plan, not a grant.
+
+### D8 source handoff and paired review
+
+INT-082 and INT-083 address separate findings from the
+[D8 review](LINUX-WORKER-ROLLOUT.md#d8-source-review). Both can use the
+merged source for isolated development. Each needs its own exact launch
+decision, checkout, eight gates, independent review and verified merge.
+The primary owns this README, the manifest, both specifications and both
+plans as one import. Run the OpenCode and Distribution writers serially,
+OpenCode first. Keep sibling documents fixed. Recheck the import against
+each new base. Only the primary registers, commits gates and handles delivery.
+
+INT-084 keeps L2 blocked until both sources and `linux-rollout-source`
+verify independently. Retain the original rollout cycle, pending observation
+and all preimages. Renew L1 against a single merged revision. For each role
+compare `.config/worktrunk/config.toml` **with** the generated workflow
+policy, storage and activation binding. Review the actual paths, modes,
+preferences and exclusions. The initial comparison added eleven
+`step.copy-ignored.exclude` entries; it authorizes no future difference.
+Preserve local overrides, private parent modes, Codex and Graphify exclusions,
+service ownership and saved permissions. A missing member, role mismatch
+or unexplained difference stops the pair. No live apply, activation,
+enrollment, service restart or operational acceptance occurs in these slices.
 
 ## The operator journey
 

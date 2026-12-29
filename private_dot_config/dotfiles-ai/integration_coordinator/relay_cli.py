@@ -3,38 +3,213 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 import fnmatch
 import hashlib
 import os
 from pathlib import Path
-import platform
+import pwd
 import re
 import runpy
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
+import tomllib
 
 from . import core, draft_worker_batch, initiative_authority, initiative_opencode as wire, initiative_service as service
 from . import lifecycle as l, relay_view as view, session_relay as relay
 from .initiative_controller import Activation
-from .relay_native import HOSTS, UNAVAILABLE, Native, Route
+from .relay_native import UNAVAILABLE, Native, Route
+
+
+_OS_RELEASE_PATHS = (Path("/etc/os-release"), Path("/usr/lib/os-release"))
+_ROLE_ROOT = Path("/")
+_HOST_UNAVAILABLE = "relay_host_unavailable"
+
+
+def _file_identity(info: os.stat_result) -> tuple[int, ...]:
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid, info.st_nlink,
+            info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _read_host_file(fd: int, path: Path | None, *, owner: int | None = None) -> tuple[str, tuple[int, ...]]:
+    with os.fdopen(fd, "rb") as stream:
+        before = os.fstat(fd)
+        core._require(stat.S_ISREG(before.st_mode) and 0 < before.st_size <= core.RECORD_LIMIT, _HOST_UNAVAILABLE)
+        if owner is not None:
+            core._require(before.st_uid == owner and before.st_nlink == 1
+                          and not before.st_mode & 0o7077, _HOST_UNAVAILABLE)
+        raw = stream.read(core.RECORD_LIMIT + 1)
+        identity = _file_identity(before)
+        core._require(len(raw) == before.st_size and _file_identity(os.fstat(fd)) == identity, _HOST_UNAVAILABLE)
+        if path is not None:
+            core._require(_file_identity(path.stat()) == identity, _HOST_UNAVAILABLE)
+        return raw.decode("utf-8"), identity
+
+
+def _open_managed_role(home: Path, uid: int) -> tuple[int, tuple[tuple[int, ...], ...]]:
+    core._require(home.anchor == "/" and ".." not in home.parts
+                  and home != _ROLE_ROOT and home.is_relative_to(_ROLE_ROOT), _HOST_UNAVAILABLE)
+    path = (home / ".config/dotfiles-ai/chezmoi.toml").relative_to(_ROLE_ROOT)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+    def directory_identity(fd: int) -> tuple[int, ...]:
+        info = os.fstat(fd)
+        core._require(info.st_uid in (0, uid) and not info.st_mode & 0o022, _HOST_UNAVAILABLE)
+        return info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid
+
+    directory = os.open(_ROLE_ROOT, flags)
+    parents = []
+    try:
+        for name in path.parts[:-1]:
+            parents.append(directory_identity(directory))
+            next_directory = os.open(name, flags, dir_fd=directory)
+            os.close(directory)
+            directory = next_directory
+        parents.append(directory_identity(directory))
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        return fd, tuple(parents)
+    finally:
+        os.close(directory)
+
+
+def _managed_role(raw: str) -> tuple[bool, bool, bool]:
+    data = tomllib.loads(raw)["data"]["dotfiles_ai"]
+    if not isinstance(data, dict):
+        raise core.Invalid(_HOST_UNAVAILABLE)
+
+    def enabled(name: str) -> bool:
+        role = data.get(name, {})
+        if not isinstance(role, dict):
+            raise core.Invalid(_HOST_UNAVAILABLE)
+        flag = role.get("enabled", False)
+        if not isinstance(flag, bool):
+            raise core.Invalid(_HOST_UNAVAILABLE)
+        return flag
+
+    return enabled("linux_workstation"), enabled("remote_user_environment"), enabled("headless_server")
+
+
+def _current_os_release() -> tuple[dict[str, str], Path, tuple[int, ...]]:
+    # /etc takes precedence, including the standard symlink to /usr/lib.
+    # platform.freedesktop_os_release() caches its first successful read.
+    for path in _OS_RELEASE_PATHS:
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        except FileNotFoundError:
+            continue
+        raw, identity = _read_host_file(fd, path)
+        fields: dict[str, str] = {}
+        for line in raw.splitlines():
+            key, separator, value = line.strip().partition("=")
+            if key not in ("ID", "VERSION_ID"):
+                continue
+            match = re.fullmatch(r"""(['"]?)([a-zA-Z0-9._-]*)\1""", value)
+            if not separator or key in fields or match is None:
+                raise core.Invalid(_HOST_UNAVAILABLE)
+            fields[key] = match[2]
+        return fields, path, identity
+    raise core.Invalid(_HOST_UNAVAILABLE)
+
+
+def _confirm_os_release(selected: Path, identity: tuple[int, ...]) -> None:
+    # A higher-priority release may have appeared while we checked the role.
+    for path in _OS_RELEASE_PATHS:
+        try:
+            current = path.stat()
+        except FileNotFoundError:
+            continue
+        core._require(path == selected and _file_identity(current) == identity, _HOST_UNAVAILABLE)
+        return
+    raise core.Invalid(_HOST_UNAVAILABLE)
+
+
+@dataclass(frozen=True)
+class _LocalHost:
+    host: str
+    home: Path
+    uid: int
+    machine: str
+    role_identity: tuple[int, ...]
+    role_parents: tuple[tuple[int, ...], ...]
+    release_path: Path
+    release_identity: tuple[int, ...]
+
+
+def _local_host() -> _LocalHost:
+    try:
+        uid = os.getuid()
+        kernel = os.uname()
+        core._require(kernel.sysname == "Linux" and uid == os.geteuid(), _HOST_UNAVAILABLE)
+        home = Path(pwd.getpwuid(uid).pw_dir)
+        fd, role_parents = _open_managed_role(home, uid)
+        raw, role_identity = _read_host_file(fd, None, owner=uid)
+        release, release_path, release_identity = _current_os_release()
+        # Reopen through the current directory chain. A pathname stat can
+        # reach the same leaf through an intermediate symlink after a rename.
+        core._require(Path(pwd.getpwuid(uid).pw_dir) == home, _HOST_UNAVAILABLE)
+        fd, current_parents = _open_managed_role(home, uid)
+        try:
+            core._require(current_parents == role_parents and _file_identity(os.fstat(fd)) == role_identity,
+                          _HOST_UNAVAILABLE)
+        finally:
+            os.close(fd)
+        roles = _managed_role(raw)
+        os_id = release["ID"]
+        machine = kernel.machine
+        x86_64 = machine in ("x86_64", "amd64")
+        arm64 = machine in ("aarch64", "arm64")
+        if roles == (True, False, False) and ((os_id == "omarchy" and (x86_64 or arm64))
+                                             or (os_id in ("archarm", "arch") and arm64)):
+            host = "omarchy"
+        elif (roles == (False, True, False) and os_id == "rhel" and x86_64
+              and re.fullmatch(r"10(?:\.[0-9]+)*", release.get("VERSION_ID", ""))):
+            host = "rhel"
+        else:
+            raise core.Invalid(_HOST_UNAVAILABLE)
+        _confirm_os_release(release_path, release_identity)
+        return _LocalHost(host, home, uid, machine, role_identity, role_parents, release_path, release_identity)
+    except (*UNAVAILABLE, AttributeError):
+        raise core.Invalid(_HOST_UNAVAILABLE) from None
+
+
+def _open_local_reader(selected: _LocalHost, recipe: service.RuntimeRecipe | None) -> view.Reader:
+    """Use the existing service-local credential owner, never an endpoint from the request."""
+    package = Path(__file__).absolute().parent
+    source = package.parent / "continuous_validation" / "feedback.py"
+    try:
+        writer = service.installed_writer_digest(package)
+        if recipe is not None:
+            writer = service.recipe_writer_digest(recipe, writer)
+    except UNAVAILABLE:
+        raise core.Unavailable("native_service_unavailable") from None
+    core._require(_local_host() == selected, _HOST_UNAVAILABLE)
+    try:
+        connection = runpy.run_path(str(source))["_opencode_service"](selected.home)
+    except (*UNAVAILABLE, ImportError, subprocess.SubprocessError):
+        raise core.Unavailable("native_service_unavailable") from None
+    finally:
+        core._require(_local_host() == selected, _HOST_UNAVAILABLE)
+    try:
+        approved = wire.Qualification(connection["endpoint"], connection["pid"], connection["version"], writer)
+        transport = wire.LoopbackTransport(approved, connection["environment"]["OPENCODE_PASSWORD"])
+    except (KeyError, TypeError):
+        raise core.Unavailable("native_service_unavailable") from None
+    try:
+        actual = transport.qualification()
+    except (*UNAVAILABLE, subprocess.SubprocessError):
+        raise core.Unavailable("relay_service_changed") from None
+    finally:
+        core._require(_local_host() == selected, _HOST_UNAVAILABLE)
+    if actual != approved:
+        raise core.Unavailable("relay_service_changed")
+    return view.Reader(Native(selected.host, approved, transport))
 
 
 def _local_reader(recipe: service.RuntimeRecipe | None = None) -> view.Reader:
-    """Use the existing service-local credential owner, never an endpoint from the request."""
-    host = platform.freedesktop_os_release()["ID"]
-    core._require(host in HOSTS, "relay_host_unavailable")
-    package = Path(__file__).absolute().parent
-    source = package.parent / "continuous_validation" / "feedback.py"
-    writer = service.installed_writer_digest(package)
-    if recipe is not None:
-        writer = service.recipe_writer_digest(recipe, writer)
-    connection = runpy.run_path(str(source))["_opencode_service"](Path.home())
-    approved = wire.Qualification(connection["endpoint"], connection["pid"], connection["version"], writer)
-    transport = wire.LoopbackTransport(approved, connection["environment"]["OPENCODE_PASSWORD"])
-    return view.Reader(Native(host, approved, transport))
+    return _open_local_reader(_local_host(), recipe)
 
 
 def search(args: argparse.Namespace, readers: dict[str, view.Reader] | None = None, *,
@@ -52,7 +227,8 @@ def search(args: argparse.Namespace, readers: dict[str, view.Reader] | None = No
     if readers is None:
         readers = {}
         try:
-            host = platform.freedesktop_os_release()["ID"]
+            selected = _local_host()
+            host = selected.host
             if query.host in (None, host):
                 recipe = None
                 if assignment is not None:
@@ -65,7 +241,7 @@ def search(args: argparse.Namespace, readers: dict[str, view.Reader] | None = No
                             recipe = service.read_recipe(custody)
                     except UNAVAILABLE:
                         assignment = None  # Keep the inventory, report the missing task proof.
-                reader = _local_reader(recipe)
+                reader = _open_local_reader(selected, recipe)
                 if assignment is not None:
                     reader.tasks = {assignment[0].session_id: assignment}
                 readers[host] = reader

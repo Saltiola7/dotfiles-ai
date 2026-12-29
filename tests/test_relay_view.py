@@ -17,6 +17,7 @@ from typing import cast
 import pytest
 
 from test_session_relay import A, B, HEAD, ORIGIN, ROOT, Policy, Service, core, ic, session, wire
+from test_session_relay import REMOTE_ROLE, WORKSTATION_ROLE, managed_relay_host, managed_relay_platform, write_relay_role
 from test_draft_batch_enroll import NOW, HeldWriter, accept, batch, enrolled, launch, managed_publication
 from integration_coordinator import relay_cli, relay_view as view
 from integration_coordinator import github, initiative_authority, initiative_ci, initiative_service
@@ -166,11 +167,206 @@ def test_last_page_cannot_erase_an_unavailable_service():
     assert last["scope"] == ["omarchy", "rhel"] and last["gaps"] == first["gaps"]
 
 
-def test_split_search_is_bound_to_its_private_grant_selector():
+@pytest.mark.parametrize("configured", [True, False], ids=["archarm", "unconfigured"])
+def test_managed_relay_search_requires_current_role(managed_relay_host, configured):
+    host = managed_relay_host
+    if configured:
+        write_relay_role(host.role, WORKSTATION_ROLE)
+    else:
+        host.release.write_text("ID=omarchy\n")
+    args = Namespace(**asdict(view.Query()), grant=None, draft_grant=None, cursor=None)
+    page = relay_cli.search(args)
+    if configured:
+        assert page["coverage"] == "partial" and page["gaps"] == {"rhel": ["service_unavailable"]}
+        assert {item["host"] for item in page["items"]} == {"omarchy"}
+        assert [kind for kind, _ in host.lookups] == ["service", "credential"]
+    else:
+        assert page["coverage"] == "unavailable" and page["items"] == []
+        assert page["gaps"] == {"omarchy": ["service_unavailable"], "rhel": ["service_unavailable"]}
+        assert host.lookups == host.inventory.reads == []
+    assert host.inventory.posts == []
+
+
+@pytest.mark.parametrize(("role_text", "release", "machine", "requested"), [
+    (WORKSTATION_ROLE, "ID=archarm\n", "aarch64", "rhel"),
+    (REMOTE_ROLE, "ID=rhel\nVERSION_ID=10.2\n", "x86_64", "omarchy"),
+])
+def test_managed_relay_other_host_skips_service(managed_relay_host, role_text, release, machine, requested):
+    host = managed_relay_host
+    write_relay_role(host.role, role_text)
+    host.release.write_text(release)
+    host.kernel.machine = machine
+    args = Namespace(**asdict(view.Query(host=requested)), grant=None, draft_grant=None, cursor=None)
+    page = relay_cli.search(args)
+    assert page["scope"] == [requested] and page["coverage"] == "unavailable" and page["items"] == []
+    assert page["gaps"] == {requested: ["service_unavailable"]}
+    assert host.lookups == host.transports == host.inventory.reads == host.inventory.posts == []
+
+
+@pytest.mark.parametrize("change", ["new-role", "same-role", "os-release", "service-open", "missing-service",
+                                   "changed-and-missing"])
+def test_managed_relay_search_discards_changed_evidence(managed_relay_host, change):
+    host = managed_relay_host
+    write_relay_role(host.role, WORKSTATION_ROLE)
+    host.release.write_text("ID=omarchy\n")
+
+    def replace_role(contents):
+        replacement = host.role.with_suffix(".new")
+        write_relay_role(replacement, contents)
+        replacement.replace(host.role)
+
+    if change == "new-role":
+        def switch_host():
+            replace_role(REMOTE_ROLE)
+            host.release.write_text("ID=rhel\nVERSION_ID=10\n")
+            host.kernel.machine = "x86_64"
+
+        host.before_writer = switch_host
+    elif change == "same-role":
+        host.before_writer = lambda: replace_role(WORKSTATION_ROLE)
+    elif change == "os-release":
+        host.before_writer = lambda: host.release.write_text("ID=archarm\n")
+    elif change in ("service-open", "changed-and-missing"):
+        host.on_connection = lambda: replace_role(REMOTE_ROLE)
+    if change in ("missing-service", "changed-and-missing"):
+        host.connection_error = OSError("private service failure")
+
+    args = Namespace(**asdict(view.Query()), grant=None, draft_grant=None, cursor=None)
+    page = relay_cli.search(args)
+    assert page["coverage"] == "unavailable" and page["items"] == []
+    assert page["gaps"] == {"omarchy": ["service_unavailable"], "rhel": ["service_unavailable"]}
+    expected = ["service", "credential"] if change in ("service-open", "missing-service", "changed-and-missing") else []
+    assert [kind for kind, _ in host.lookups] == expected
+    assert host.transports == host.inventory.reads == host.inventory.posts == []
+
+
+@pytest.mark.parametrize("change", ["os-sample", "service-witness"])
+def test_managed_relay_search_reports_new_reader_refusal(managed_relay_host, monkeypatch, change):
+    host = managed_relay_host
+    write_relay_role(host.role, REMOTE_ROLE)
+    host.release.write_text('ID=rhel\nVERSION_ID="10.2"\n')
+    host.kernel.machine = "x86_64"
+    if change == "os-sample":
+        read_release = relay_cli._current_os_release
+
+        def os_read():
+            evidence = read_release()
+            if host.lookups:
+                write_relay_role(host.role, WORKSTATION_ROLE)
+            return evidence
+
+        monkeypatch.setattr(relay_cli, "_current_os_release", os_read)
+    else:
+        host.on_qualification = lambda: replace(host.inventory.witness, version="2.6.0")
+
+    args = Namespace(**asdict(view.Query(host="rhel")), grant=None, draft_grant=None, cursor=None)
+    page = relay_cli.search(args)
+    assert page["coverage"] == "unavailable" and page["items"] == []
+    assert page["gaps"] == {"rhel": ["service_unavailable"]}
+    assert [kind for kind, _ in host.lookups] == ["service", "credential"]
+    assert len(host.transports) == int(change == "service-witness")
+    assert host.inventory.reads == host.inventory.posts == []
+
+
+@pytest.mark.parametrize("mismatch", [None, "pid", "version"])
+def test_managed_relay_search_qualifies_loopback_with_get(managed_relay_host, monkeypatch, mismatch):
+    host = managed_relay_host
+    write_relay_role(host.role, WORKSTATION_ROLE)
+    witness = host.inventory.witness
+    info = {"pid": witness.pid, "version": witness.version}
+    if mismatch == "pid":
+        info["pid"] = witness.pid + 1
+    elif mismatch == "version":
+        info["version"] = "2.6.0"
+    requests = []
+
+    def request(_, method, path, payload=None):
+        requests.append((method, path, payload))
+        assert method == "GET" and payload is None
+        if path == "/api/info":
+            return wire.Response(200, info)
+        return host.inventory.request(method, path, payload)
+
+    monkeypatch.setattr(wire, "LoopbackTransport", host.loopback_transport)
+    monkeypatch.setattr(wire.LoopbackTransport, "request", request)
+    args = Namespace(**asdict(view.Query(host="omarchy")), grant=None, draft_grant=None, cursor=None)
+    page = relay_cli.search(args)
+    assert requests[0] == ("GET", "/api/info", None)
+    if mismatch is None:
+        assert page["coverage"] == "complete"
+        assert {item["host"] for item in page["items"]} == {"omarchy"}
+        assert host.inventory.reads
+    else:
+        assert page["coverage"] == "unavailable" and page["items"] == []
+        assert page["gaps"] == {"omarchy": ["service_unavailable"]}
+        assert requests == [("GET", "/api/info", None)]
+        assert host.inventory.reads == []
+    assert [kind for kind, _ in host.lookups] == ["service", "credential"]
+    assert host.inventory.posts == []
+
+
+@pytest.mark.parametrize("binding", ["verified", "conflicting", "missing-custody", "draft-only"])
+def test_managed_relay_search_retains_assignment_checks(managed_relay_host, monkeypatch, binding):
+    host = managed_relay_host
+    write_relay_role(host.role, REMOTE_ROLE)
+    host.release.write_text('ID=rhel\nVERSION_ID="10.2"\n')
+    host.kernel.machine = "x86_64"
+    target = ic.Target("https://forge.example.invalid", "example/fixture", "refs/heads/main")
+    approved_writer = host.inventory.witness.writer_digest
+    if binding == "conflicting":
+        approved_writer = "b" * 64
+    approval = ic.Approval("1" * 64, target, "b" * 64, approved_writer, (ic.Slice("index"),))
+    launch = ic.Launch("d" * 64, "2" * 40, "/private/checkout", "cycle", "build")
+    activation = ic.Activation.from_launch(approval, "index", launch, managed=True)
+    sid = activation.session_id
+    host.inventory.sessions = {sid: session(sid)}
+    facts = {"owner": sid, "cycle": {"status": "verified"}, "discovery": {"slice": "index"}}
+    lookups = []
+    recipe = object()
+    custody = cast(lifecycle.Custody, object()) if binding != "missing-custody" else None
+
+    def read_recipe(selected):
+        assert selected is custody
+        lookups.append("recipe")
+        return recipe
+
+    def bind_recipe(selected, writer):
+        assert selected is recipe and writer == host.inventory.witness.writer_digest
+        lookups.append("bind")
+        return writer
+
+    def retained_graph(selected, grant):
+        assert selected is custody and grant == "a" * 64
+        lookups.append("graph")
+        return {"enrollment": "draft_only"}
+
+    monkeypatch.setattr(relay_cli.service, "read_recipe", read_recipe)
+    monkeypatch.setattr(relay_cli.service, "recipe_writer_digest", bind_recipe)
+    monkeypatch.setattr(relay_cli.draft_worker_batch, "read_retained_graph", retained_graph)
+    draft = binding == "draft-only"
+    args = Namespace(**asdict(view.Query(host="rhel", session=sid)), cursor=None,
+                     grant=None if draft else "a" * 64, draft_grant="a" * 64 if draft else None)
+    page = relay_cli.search(args, assignment=(activation, facts), custody=custody)
+    assert page["items"][0]["host"] == "rhel"
+    if binding in ("verified", "draft-only"):
+        assert page["coverage"] == "complete" and page["items"][0]["owner"] == sid
+    else:
+        assert page["gaps"] == {"rhel": ["task_context_unavailable"]} and page["items"][0]["owner"] is None
+    assert lookups == (["graph"] if draft else [] if custody is None else ["recipe", "bind"])
+    assert [kind for kind, _ in host.lookups] == ["service", "credential"]
+    assert host.inventory.posts == []
+
+
+def test_split_search_is_bound_to_its_private_grant_selector(monkeypatch):
     service = Service()
     service.sessions = {f"ses_Row{i}": session(f"ses_Row{i}") for i in range(12)}
     readers = {"omarchy": view.Reader(service.client)}
     grant = "a" * 64
+
+    def unexpected_discovery():
+        pytest.fail("injected readers must bypass local discovery")
+
+    monkeypatch.setattr(relay_cli, "_local_host", unexpected_discovery)
     args = Namespace(**asdict(view.Query(host="omarchy")), grant=grant, draft_grant=None, cursor=None)
     first = relay_cli.search(args, readers)
     assert first["cursor"] and grant not in str(first)
@@ -180,6 +376,7 @@ def test_split_search_is_bound_to_its_private_grant_selector():
     for args.grant, args.draft_grant in ((None, None), ("b" * 64, None), (None, grant)):
         with pytest.raises(core.Invalid):
             relay_cli.search(args, readers)
+    assert service.posts == []
 
 
 def test_linked_task_joins_only_verified_authorities_and_never_exports_local_join_keys():
@@ -290,7 +487,7 @@ def test_inventory_checks_assignment_presence_across_native_pages(monkeypatch, p
 
 
 @pytest.mark.parametrize("draft", [True, False])
-def test_managed_task_requires_exact_begin_proof_in_the_selected_journal(enrolled, monkeypatch, draft):
+def test_managed_task_requires_exact_begin_proof_in_the_selected_journal(enrolled, monkeypatch, tmp_path, draft):
     helper, fixture, request, spec, _, task = enrolled
     if draft:
         runtime = helper.DraftWorkerRuntime(fixture.native_task, request=request)
@@ -343,8 +540,11 @@ def test_managed_task_requires_exact_begin_proof_in_the_selected_journal(enrolle
     inventory.sessions = {sid: session(sid, agent=activation.launch.agent, location={"directory": str(task)})}
     connection = {"endpoint": inventory.witness.origin, "pid": inventory.witness.pid,
                   "version": inventory.witness.version, "environment": {"OPENCODE_PASSWORD": "fixture"}}
+
     with monkeypatch.context() as local:
-        local.setattr(relay_cli.platform, "freedesktop_os_release", lambda: {"ID": "omarchy"})
+        _, role, release, _ = managed_relay_platform(local, tmp_path)
+        write_relay_role(role, WORKSTATION_ROLE)
+        release.write_text("ID=omarchy\n")
         local.setattr(relay_cli.runpy, "run_path", lambda _: {"_opencode_service": lambda _: connection})
         local.setattr(wire.LoopbackTransport, "request", lambda _, *args: inventory.request(*args))
         args = Namespace(**asdict(view.Query(host="omarchy", session=sid)), cursor=None,
