@@ -11,10 +11,10 @@ A4 and verified `linux-rollout-source` delivery (#533 merged; proof pending).
 L3 adds A5. Verify Omarchy before L5. RHEL IAP SSH recovered on 2026-12-26
 after exit 255; renew inventory and check CLI and updater drift before use.
 A2 `review-proof` is deferred with `review_unavailable`;
-A3 `target-turn` merged in #542 and A4 `managed-run`
-qualifies sequential supervised and terminal-consented multi-worker
-`BEGIN`/`discovery-approval`/`draft-worker-batch` modes before A5
-`swarm-view` and this qualification.
+A3 `target-turn` merged in #542 and A4 `managed-run` merged in #544.
+A5 `swarm-view` is ready for source work. The paired stage still needs
+installed proof of sequential supervised execution and separately
+consented multi-worker `BEGIN`/`discovery-approval`/`draft-worker-batch` modes.
 
 ## Controlled acceptance before rollout
 
@@ -104,18 +104,14 @@ behavioral cases to the existing owners:
 
 ### Managed-run evidence handoff
 
-**Discovery proposal for `MANAGED-RUN-001` only · awaiting adoption.**
-After adoption, the primary records 525 protected tests for local Test-driven
-implementation (TDD). Defer the four integration cases below to required
-GitHub CI. They do not block local TDD. Before merge, require independently
-verified hosted passes for all 529 IDs on the exact candidate. The local
-gate receipt covers only the 525 protected cases.
-
-Four gates through Contract passed under the current authority. TDD is
-pending after earlier failures. Keep the hold, failed attempts and withheld
-evidence. This draft authorizes no execution. Adopting it requires committed
-Discovery and a separately approved amendment. Recheck the effective receipt
-and revalidate all eight required gates in order under the [Lifecycle plan](LIFECYCLE.plan.json).
+**Delivered in #544 (`a49e71e0`).** `MANAGED-RUN-001` and its single
+corrective cycle `MANAGED-RUN-001-R1` completed with verified merge
+receipts. The local Test-driven implementation (TDD) selection below
+excluded four integration cases. Independent review of GitHub run
+`52373227446`, attempt 1, confirmed all 529 cases and the 13 hook cases
+on the corrected candidate. Preserve the prior failures and the original
+selection below as the A4 evidence contract. Its deferral applies only
+to A4; it grants no exclusions for the view or the paired rollout.
 
 **Why defer these four cases locally?** The earlier protected diagnostic passed
 517 of 521 cases. The outer sandbox disables nested user namespaces and

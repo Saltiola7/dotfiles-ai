@@ -104,6 +104,9 @@ checkout and Cycle Record before continuing. Verify gate evidence and the
 published head before accepting delivery. Publish drafts serially; if main
 advances, reconcile and verify fresh exact-candidate CI before protected merge.
 
+Follow [Primary model continuity](../SKILL.md#primary-model-continuity)
+without changing the reviewed batch or worker binding.
+
 For top-level slice workers, use the exact worker route in the reviewed
 claim. A different model or variant requires a fresh preview and approval.
 Keep the primary's settings and existing grants unchanged. When preparing

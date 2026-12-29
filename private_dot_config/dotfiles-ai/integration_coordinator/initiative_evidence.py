@@ -2,16 +2,47 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 import json
-from sqlite3 import Connection
+from sqlite3 import Connection, OperationalError, SQLITE_BUSY, SQLITE_INTERRUPT, SQLITE_LOCKED
 from typing import TYPE_CHECKING
 
-from . import core, initiative_ci as ci, initiative_controller as controller
-from .lifecycle import canonical
+from . import core, initiative_ci as ci, initiative_controller as controller, initiative_opencode as wire
+from . import session_relay as relay
+from .lifecycle import canonical, digest
 
 if TYPE_CHECKING:
     from .initiative_repair import Request
+
+
+@dataclass(frozen=True, slots=True)
+class DecisionRef:
+    """Original private locator. The display ID is only a correlation label."""
+
+    exchange: str
+    request: str
+    message: str
+    kind: str
+
+    @property
+    def display_id(self) -> str:
+        return digest(["relay_decision", self.exchange, self.request, self.message])
+
+
+@dataclass(frozen=True, slots=True)
+class AssignmentRead:
+    plan: relay.Plan
+    state: str
+    hold: str | None
+    conflict: bool
+
+
+@dataclass(frozen=True, slots=True)
+class NoticeWindow:
+    members: dict[str, tuple[DecisionRef, ...]]
+    following: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,6 +52,93 @@ class View:
     telemetry: dict[str, ci.Telemetry]
     verified_dependencies: frozenset[str]
     repair_used: int
+    assignments: dict[str, AssignmentRead] | None = None
+    event_sequence: int | None = None
+    notice_watermark: int | None = None
+    notices: NoticeWindow | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ReadBudget:
+    deadline: float
+    monotonic: Callable[[], float]
+
+    def remaining(self) -> float:
+        seconds = self.deadline - self.monotonic()
+        if seconds <= 0:
+            raise core.Unavailable("relay_deadline")
+        return seconds
+
+    def expired(self) -> int:
+        return int(self.monotonic() >= self.deadline)
+
+
+def _assignment(database: Connection, activation: controller.Activation) -> AssignmentRead | None:
+    key = digest(["assignment", activation.activation_id])
+    if database.execute("SELECT 1 FROM relay_exchange WHERE id=?", (key,)).fetchone() is None:
+        return None
+    plan = relay._read(database, key)
+    if ((plan.operation, plan.activation, plan.task) != ("assignment", activation.activation_id, activation.slice_id)
+            or plan.origin.agent not in {"build", "build-gpt", "build-claude", "swarm"}):
+        raise core.Conflict("relay_assignment_changed")
+    recipient, = plan.recipients
+    if (recipient.session, recipient.agent) != (activation.session_id, activation.launch.agent):
+        raise core.Conflict("relay_assignment_changed")
+    rows = database.execute("""
+        SELECT ordinal, request, message, state, hold, conflict FROM relay_send
+        WHERE exchange_id=? ORDER BY ordinal LIMIT 3
+    """, (key,)).fetchall()
+    if (len(rows) != 2 or any((row["ordinal"], row["request"]) != (index, plan.request(route))
+                              for index, (row, route) in enumerate(zip(rows, (plan.origin, recipient))))
+            or rows[1]["message"] != activation.message_id):
+        raise core.Conflict("relay_recipient_changed")
+    worker = rows[1]
+    core._require(worker["state"] in {"claimed", "queued", "consumed"}, "relay_assignment_state")
+    return AssignmentRead(plan, worker["state"], worker["hold"], bool(worker["conflict"]))
+
+
+def _notice_window(database: Connection, assignments: dict[str, AssignmentRead],
+                   watermark: int, after: int) -> NoticeWindow:
+    """Keyset read over the existing (request, message) index, including rejected rows."""
+    requests = {row.plan.request(row.plan.recipients[0]): (member, row)
+                for member, row in sorted(assignments.items())}
+    start, message = "", ""
+    if after:
+        # The public continuation carries distance from the private watermark,
+        # never a request or message key. Resolve the anchor by rowid once.
+        anchor = database.execute("SELECT request,message FROM relay_answer WHERE rowid=?",
+                                  (watermark - after + 1,)).fetchone()
+        if anchor is None or anchor["request"] not in requests:
+            raise core.Conflict("relay_status_snapshot_changed")
+        start, message = anchor["request"], anchor["message"]
+    remaining, last = 8, None
+    members = {}
+    for request, (member, assignment) in sorted(requests.items()):
+        if request < start or database.execute("""
+                SELECT 1 FROM relay_answer WHERE request=? AND accepted=1 AND kind='result'
+        """, (request,)).fetchone() is not None:
+            continue
+        rows = database.execute("""
+            SELECT rowid, message, sequence, kind, payload, accepted, late
+            FROM relay_answer WHERE request=? AND message>? ORDER BY message LIMIT ?
+        """, (request, message if request == start else "", remaining + 1)).fetchall()
+        refs = []
+        for row in rows[:remaining]:
+            last = row["rowid"]
+            if not row["accepted"] or row["late"] or row["kind"] not in {"blocker", "question"}:
+                continue
+            identifier = relay.identifier(wire._MESSAGE_ID, row["message"])
+            answer = relay.Answer(**relay._fields(wire._json(row["payload"]), relay.Answer))
+            core._require(assignment.state == "consumed" and (answer.request, answer.revision, answer.kind, answer.sequence)
+                          == (request, assignment.plan.revision, row["kind"], row["sequence"]), "relay_stored_answer_changed")
+            refs.append(DecisionRef(assignment.plan.key, request, identifier, answer.kind))
+        if refs:
+            members[member] = tuple(refs)
+        if len(rows) > remaining:
+            assert last is not None
+            return NoticeWindow(members, watermark - last + 1)
+        remaining -= len(rows)
+    return NoticeWindow(members)
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,16 +228,40 @@ class Evidence:
             """, (activation.activation_id, canonical(asdict(observed))))
         return observed
 
-    def snapshot(self, grant_id: str) -> View:
+    @contextmanager
+    def _read_snapshot(self, budget: ReadBudget | None) -> Generator[Connection]:
+        if budget is None:
+            with self.journal._connect() as database:
+                yield database
+            return
+
+        try:
+            with self.journal._connect(timeout=min(0.05, budget.remaining())) as database:
+                budget.remaining()
+                database.set_progress_handler(budget.expired, 1000)
+                yield database
+                budget.remaining()
+        except OperationalError as error:
+            code = getattr(error, "sqlite_errorcode", 0) & 0xFF
+            if code in (SQLITE_BUSY, SQLITE_LOCKED, SQLITE_INTERRUPT):
+                budget.remaining()
+                reason = "initiative_status_interrupted" if code == SQLITE_INTERRUPT else "initiative_status_busy"
+                raise core.Unavailable(reason) from None
+            raise
+
+    def snapshot(self, grant_id: str, *, include_assignments: bool = False, notice_after: int = 0,
+                 budget: ReadBudget | None = None) -> View:
         core._digest(grant_id)
-        with self.journal._connect() as database:
+        core._integer(notice_after, 0)
+        with self._read_snapshot(budget) as database:
             database.execute("BEGIN")
             tables = {row["name"] for row in database.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-            executions = {
-                execution.activation.slice_id: execution for row in database.execute(
-                    "SELECT * FROM activation WHERE grant_id=? AND state <> 'superseded'", (grant_id,))
-                if (execution := self.journal._decode(row)) is not None
-            }
+            executions = {}
+            for row in database.execute("SELECT * FROM activation WHERE grant_id=? AND state <> 'superseded'", (grant_id,)):
+                if budget is not None:
+                    budget.remaining()
+                if (execution := self.journal._decode(row)) is not None:
+                    executions[execution.activation.slice_id] = execution
             reports = {}
             if "initiative_progress" in tables:
                 for row in database.execute("SELECT * FROM initiative_progress WHERE grant_id=?", (grant_id,)):
@@ -147,7 +289,33 @@ class Evidence:
                     "SELECT slice_id FROM initiative_dependency WHERE grant_id=? AND proved=1", (grant_id,)))
             used = int("initiative_repair" in tables and database.execute(
                 "SELECT 1 FROM initiative_repair WHERE grant_id=?", (grant_id,)).fetchone() is not None)
-            return View(executions, reports, telemetry, dependencies, used)
+            assignments = None
+            sequence = None
+            watermark = None
+            notices = None
+            if include_assignments:
+                assignments = {}
+                if "relay_exchange" in tables:
+                    for key, execution in executions.items():
+                        if budget is not None:
+                            budget.remaining()
+                        if execution.activation.managed and (row := _assignment(database, execution.activation)):
+                            if execution.state not in {"dispatched", "admitted", "delivered", "stopped"}:
+                                raise core.Conflict("relay_assignment_changed")
+                            assignments[key] = row
+                sequence = database.execute("""
+                    SELECT max(event.seq) FROM event JOIN activation ON event.activation_id=activation.id
+                    WHERE activation.grant_id=?
+                """, (grant_id,)).fetchone()[0]
+                if "relay_answer" in tables:
+                    watermark = database.execute("SELECT max(rowid) FROM relay_answer").fetchone()[0]
+                if watermark is not None:
+                    if budget is not None:
+                        budget.remaining()
+                    notices = _notice_window(database, assignments, watermark, notice_after)
+                elif notice_after:
+                    raise core.Conflict("relay_status_snapshot_changed")
+            return View(executions, reports, telemetry, dependencies, used, assignments, sequence, watermark, notices)
 
     @staticmethod
     def _reservation(database: Connection, grant_id: str) -> Reservation | None:

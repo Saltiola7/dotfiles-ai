@@ -1,7 +1,7 @@
 # Coordinate work across an advancing target
 
-**Lifecycle · `target-turn` merged in #542 at `36059ab4`.** Verify its
-delivery before starting `managed-run`. `review-proof` stays deferred with
+**Lifecycle · `target-turn` merged in #542 at `36059ab4` and
+`managed-run` in #544 at `a49e71e0`.** `review-proof` stays deferred with
 `review_unavailable`. Many sessions can prepare changes. Only one owner may
 change a given source, and one final candidate per protected target may be
 qualified for landing. No need to keep every checkout at the latest tip.

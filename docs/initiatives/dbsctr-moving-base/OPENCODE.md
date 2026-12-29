@@ -1,6 +1,6 @@
 # One verified chat review and one shared status view
 
-**Deferred decision proof and captured view · `opencode_control_plane` ·
+**Deferred decision proof and ready view · `opencode_control_plane` ·
 `review-proof` and `swarm-view`.** `review-proof` is deferred with
 `review_unavailable`: the supported native runtime has no qualified
 operator-only issuer, so it does not block `target-turn`, `managed-run` or
@@ -8,8 +8,8 @@ operator-only issuer, so it does not block `target-turn`, `managed-run` or
 operator makes decisions in the originating conversation. Build prepares the
 proposal. Only a separately qualified native owner can attest the decision.
 Swarm explains progress and outstanding decisions without owning a writer,
-approval store or queue; `swarm-view` is captured after `managed-run` and
-before L3/`linux-qualification`.
+approval store or queue. `swarm-view` is ready for source work after
+`managed-run` (#544) and precedes L3/`linux-qualification`.
 
 ## Prove the decision boundary first
 
@@ -86,8 +86,8 @@ work, wake a paused owner or stand in for verified consumption.
 ### Read a consistent snapshot without waking workers
 
 `swarm-view` follows [managed-run](COORDINATION.md#continue-one-approved-run).
-At #542 the Initiative reader has retained counts and reasons, but no queue
-position. Relay observations are checkout-scoped. Opening a Swarm home can
+At `0cc25bac` the Initiative reader has retained counts and reasons, but no
+observed queue position. Relay observations are checkout-scoped. Opening a Swarm home can
 start a session, and the `initiative-auto status` command can remove saved
 permissions at grant end. Neither command belongs in the view's read path.
 
@@ -184,12 +184,21 @@ transfer rights. Preserve Plan, General, provider and reviewer boundaries.
 ## Acceptance
 
 For this selection, keep A5 Discovery in the original conversation.
-After verified A4 and fresh readiness, scope the Sol implementation to
-the read-only projection in `integration_coordinator/relay_view.py`,
+Source review at `0cc25bac` verified inclusion of A4 (`a49e71e0`), the
+relay send-owner cases from #545 and the worker variant rules from #546.
+Preserve both later changes. After exact launch approval, assign one Sol
+worker the read-only projection in `integration_coordinator/relay_view.py`,
 its reader interfaces and the affected tests below. Confirm exact paths
 and ownership before dispatch. Treat any required writer, shared CLI,
-runtime identity or permission change as a separate review. Keep
-`swarm-view` captured until the owner promotes it.
+runtime identity or permission change as a separate review.
+
+Exercise the projection through the existing relay reader. Use
+`initiative_service.read_status` and the matching
+`initiative_evidence.Evidence.snapshot` for the selected grant. For an
+enrolled target, `read_control` omits the turn files: use `list_turns`
+and `file_at` at its returned tip and check the tip again before emitting
+the page. Withhold a changed join; when a turn alone is missing, preserve
+the verified observations and mark that turn unobserved.
 
 Exercise the managed runtime and contract fixtures in
 `tests/test_native_opencode_permissions.py`, `tests/test_opencode_control_plane.py`,
