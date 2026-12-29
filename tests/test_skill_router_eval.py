@@ -476,6 +476,7 @@ def test_nonfatal_native_hook_diagnostic_is_retained_with_successful_usage(guida
 
 
 ROUTER_SKILLS = {
+    "autoresearch": ("autoresearch-toolkit", "python-performance-optimization"),
     "ci": ("ci-toolkit", "dagger-pipelines", "gha-security-review", "secure-python-release-pipeline"),
     "gitops": ("gitops-toolkit", "flux-gitops", "helm-chart-scaffolding",
                "k8s-manifest-generator", "gke-workload-troubleshooting"),
