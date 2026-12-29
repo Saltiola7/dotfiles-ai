@@ -69,6 +69,15 @@ files. Each file contains just the slice value. Keep the directory clean and
 flat, with 1–64 entries and at most 256 KiB in total. Preview and accept read
 the same selection in slice order. Claims grant no document imports. Assign
 each worker its own changelog fragment or give one writer the shared file.
+
+Before allocation, `workflow-policy explain --checkout PATH` reports the
+managed exclusions, root class and activation without revealing local paths.
+Use `dbsctrctl draft-worker-batch plan --source PATH --manifest RELATIVE_PATH
+--claims CLAIMS.json --json` to identify dependency waves, external blockers
+and declared path/resource overlaps offline. Use the first eligible wave as
+input to the normal review. Overlap across waves requires separate reviews.
+The offline report neither qualifies a native worker route nor projects the
+actual import blobs; live preview and exact operator approval still apply.
 Preview derives each slice's
 committed plan, checks that the running OpenCode service serves every worker
 route, and returns one `approval_digest` with the expiry. Only after the

@@ -24,6 +24,12 @@ LAYOUT = "/{{ repo }}-{{ repo_path | hash }}/{{ branch | sanitize }}"
 PREFIXES = dict(task="dbsctr", discovery="discovery", integration="integration")
 DELIVERY_PREFERENCES = ("draft_pr", "auto")
 PREFERENCES = ("delivery_preference", "reuse_discovery_approval", "yolo")
+COPY_IGNORED_EXCLUDES = frozenset({
+    ".dvc/", ".mypy_cache/", ".nox/", ".pytest_cache/", ".ruff_cache/", ".tox/",
+    ".ty/", ".uv-cache/", ".venv/", "__pycache__/", "artifacts/", "build/",
+    "data/", "dist/", "node_modules/", "outputs/",
+})
+POLICY_ERRORS = (ValueError, OSError, KeyError, TypeError, RecursionError, subprocess.SubprocessError)
 ENV = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "WORKTRUNK_"))}
 ENV.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_REPLACE_OBJECTS="1",
            WORKTRUNK_CONFIG_PATH="/dev/null", WORKTRUNK_SYSTEM_CONFIG_PATH="/dev/null")
@@ -384,7 +390,7 @@ def native_config(value, home, previous):
     excludes = steps.get("exclude", [])
     if not isinstance(excludes, list) or any(not isinstance(x, str) for x in excludes):
         refuse()
-    steps["exclude"] = sorted(set(excludes) | {".dvc/", ".venv/", "data/", "artifacts/", "outputs/"})
+    steps["exclude"] = sorted(set(excludes) | COPY_IGNORED_EXCLUDES)
     projects = native.setdefault("projects", {})
     if not isinstance(projects, dict):
         refuse()
@@ -696,6 +702,47 @@ def check(home, config, target=None):
         refuse()
 
 
+def explain(home, config, checkout):
+    """Report reviewed policy and activation without exposing host paths."""
+    report = {"schema_version": 1, "activation": "invalid",
+              "worktrunk_version_supported": False, "root_class": "unavailable",
+              "copy_ignored_exclude": None, "policy_digest": None}
+    try:
+        worktrunk_version()
+        report["worktrunk_version_supported"] = True
+    except POLICY_ERRORS:
+        pass
+    try:
+        config = path_value(str(config), home, missing=True)
+        value = previous_policy(config, home)
+    except POLICY_ERRORS:
+        return report
+    if value is None:
+        report["activation"] = "missing"
+        return report
+    report.update(policy_digest=value["policy_digest"], copy_ignored_exclude=sorted(COPY_IGNORED_EXCLUDES))
+    try:
+        root = Path(effective(value, checkout)["root"])
+        defaults = {home / "Worktrees", home / ".local/state/worktrees"}
+        report["root_class"] = "default_home" if root in defaults else "custom"
+    except POLICY_ERRORS:
+        pass
+    try:
+        saved = json.loads(private_file(config / "dotfiles-ai/workflow-policy.activation.json"),
+                           object_pairs_hook=unique)
+    except FileNotFoundError:
+        report["activation"] = "missing"
+    except POLICY_ERRORS:
+        pass
+    else:
+        try:
+            verify_snapshot(value, saved, home)
+            report["activation"] = "valid"
+        except POLICY_ERRORS:
+            pass
+    return report
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -710,11 +757,16 @@ def main():
                             help="attempt nothing for another root: the policy must use exactly the default-home root")
     guard = sub.add_parser("check", help="verify separately activated policy before native allocation")
     guard.add_argument("--target", help="native pre-switch destination; registered existing work stays reachable")
+    inspection = sub.add_parser("explain", help="inspect managed storage policy without allocating or activating")
+    inspection.add_argument("--checkout", type=Path, default=Path.cwd())
     args = parser.parse_args()
     home = Path(args.home).resolve() if args.command == "render" else Path.home().resolve()
     selected_config = args.config_home if args.command == "render" else None
     config = Path(selected_config if selected_config is not None else
                   os.environ.get("XDG_CONFIG_HOME") or home / ".config")
+    if args.command == "explain":
+        print(json.dumps(explain(home, config, args.checkout), sort_keys=True))
+        return
     if not config.is_absolute():
         refuse()
     config = path_value(str(config), home, missing=True)
@@ -748,6 +800,6 @@ if __name__ == "__main__":
     except UnsupportedWorktrunk as error:
         print(f"workflow-policy: {error}; existing work retained", file=sys.stderr)
         sys.exit(1)
-    except (ValueError, OSError, KeyError, TypeError, RecursionError, subprocess.SubprocessError):
+    except POLICY_ERRORS:
         print("workflow-policy: invalid_or_unavailable; existing work retained", file=sys.stderr)
         sys.exit(1)

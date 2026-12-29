@@ -316,6 +316,73 @@ def test_native_config_preserves_unrelated_values_and_safety(policy, storage_hom
     assert "pre-start" not in native and "post-start" not in native
 
 
+def test_copy_ignored_excludes_rebuildable_paths_and_preserves_user_patterns(policy, storage_home):
+    previous = {"step": {"copy-ignored": {"exclude": ["private-cache/"]}}}
+    value = {"root": str(storage_home / "Worktrees"), "repositories": []}
+    native = policy.native_config(value, storage_home, previous)
+    exclusions = native["step"]["copy-ignored"]["exclude"]
+    assert exclusions == sorted({
+        ".dvc/", ".mypy_cache/", ".nox/", ".pytest_cache/", ".ruff_cache/", ".tox/",
+        ".ty/", ".uv-cache/", ".venv/", "__pycache__/", "artifacts/", "build/",
+        "data/", "dist/", "node_modules/", "outputs/", "private-cache/",
+    })
+    assert previous["step"]["copy-ignored"]["exclude"] == ["private-cache/"]
+    assert policy.native_config(value, storage_home, native) == native
+
+
+@pytest.mark.parametrize("activation", ["valid", "missing", "invalid"])
+def test_explain_reports_private_policy_without_creating_state(policy, storage_home, tmp_path,
+                                                               monkeypatch, activation):
+    monkeypatch.setattr(policy, "worktrunk_version", lambda: "wt v0.80.0")
+    git(tmp_path, "init")
+    config = storage_home / ".config"
+    state = config / "dotfiles-ai"
+    state.mkdir(parents=True)
+    value = policy.resolve(None, storage_home)
+    value["source_commit"] = "a" * 40
+    value["policy_digest"] = policy.digest(value)
+
+    def write(name, data):
+        path = state / name
+        path.write_text(json.dumps(data))
+        path.chmod(0o600)
+
+    write("workflow-policy.json", value)
+    if activation != "missing":
+        snapshot = policy.snapshot(value, storage_home)
+        if activation == "invalid":
+            snapshot["semantic_digest"] = "0" * 64
+        write("workflow-policy.activation.json", snapshot)
+    before = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in state.iterdir()}
+    report = policy.explain(storage_home, config, tmp_path)
+    assert report == {
+        "schema_version": 1,
+        "activation": activation,
+        "worktrunk_version_supported": True,
+        "root_class": "default_home",
+        "copy_ignored_exclude": sorted(policy.COPY_IGNORED_EXCLUDES),
+        "policy_digest": value["policy_digest"],
+    }
+    assert str(storage_home) not in json.dumps(report)
+    assert {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in state.iterdir()} == before
+
+
+def test_explain_cli_reports_missing_policy_without_creating_config(storage_home, tmp_path):
+    config = storage_home / ".config"
+    launcher = ROOT / "dot_local/bin/executable_workflow-policy"
+    result = subprocess.run([sys.executable, "-IB", str(launcher), "explain", "--checkout", str(tmp_path)],
+                            env={**os.environ, "HOME": str(storage_home), "XDG_CONFIG_HOME": str(config)},
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["activation"] == "missing"
+    assert report["root_class"] == "unavailable"
+    assert isinstance(report["worktrunk_version_supported"], bool)
+    assert report["copy_ignored_exclude"] is None and report["policy_digest"] is None
+    assert str(tmp_path) not in result.stdout
+    assert not config.exists()
+
+
 def test_mount_replacement_and_partial_generation_refuse(policy, storage_home, monkeypatch):
     monkeypatch.setattr(policy, 'worktrunk_version', lambda: 'wt v0.80.0')
     value = policy.resolve(None, storage_home)

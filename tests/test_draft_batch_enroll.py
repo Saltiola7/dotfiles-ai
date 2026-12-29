@@ -36,6 +36,109 @@ PLAN = "docs/initiatives/test/cycle.plan.json"
 ROUTE = {"providerID": "fixture", "id": "model", "modelID": "model", "enabled": True, "variants": [{"id": "medium"}]}
 
 
+def offline_claim(path, resource=None):
+    return {"write_set": [path], "shared_resources": [] if resource is None else [resource],
+            "agent": "build", "model": "fixture/model", "variant": "medium"}
+
+
+def offline_slice(*depends_on, state="captured", artifacts=()):
+    return {"state": state, "depends_on": depends_on, "artifacts": artifacts, "requirements": []}
+
+
+def test_offline_plan_schedules_dependencies_and_reports_cross_wave_overlap():
+    slices = {"a": offline_slice(), "b": offline_slice(),
+              "c": offline_slice("a", "b"), "d": offline_slice("external"),
+              "e": offline_slice("d"), "external": offline_slice()}
+    selected = {"e": offline_claim("e"), "d": offline_claim("d"), "c": offline_claim("pkg/file"),
+                "b": offline_claim("b"), "a": offline_claim("pkg")}
+    report = batch.plan_waves(selected, slices, {})
+    assert report == {
+        "valid": True,
+        "waves": [
+            {"wave": 0, "slices": ["a", "b"], "waiting_on": {"a": [], "b": []}},
+            {"wave": 1, "slices": ["c"], "waiting_on": {"c": ["a", "b"]}},
+        ],
+        "external_blockers": ["external"],
+        "conflicts": [],
+        "cross_wave_conflicts": [{"slices": ["a", "c"], "kind": "path_overlap"}],
+    }
+    assert batch.plan_waves(dict(reversed(tuple(selected.items()))), slices, {}) == report
+
+
+def test_offline_plan_reports_same_wave_write_artifact_and_resource_conflicts():
+    slices = {"a": offline_slice(artifacts=["docs/spec.md"]), "b": offline_slice()}
+    selected = {"b": offline_claim("docs", "repo:cache"), "a": offline_claim("src", "repo:cache")}
+    report = batch.plan_waves(selected, slices, {})
+    assert not report["valid"]
+    assert report["conflicts"] == [
+        {"slices": ["a", "b"], "kind": "path_overlap"},
+        {"slices": ["a", "b"], "kind": "shared_resource"},
+    ]
+    with pytest.raises(ValueError, match="overlapping shared resource"):
+        batch.claims(selected)
+
+
+def test_offline_plan_cli_needs_no_checkout_or_service(tmp_path):
+    launcher = fixtures.SCRIPT.resolve()
+    relative = "docs/initiatives/agentic-platform-engineering/MANIFEST.json"
+    manifest = tmp_path / relative
+    manifest.parent.mkdir(parents=True)
+    shutil.copyfile(launcher.parents[2] / relative, manifest)
+    args = [sys.executable, "-IB", str(launcher), "draft-worker-batch", "plan",
+            "--source", str(tmp_path), "--manifest", relative, "--claims", "-", "--json"]
+    selected = {"dbsctr-worktrunk-dag": offline_claim("src")}
+    inputs = set(tmp_path.rglob("*"))
+    result = subprocess.run(args, input=json.dumps(selected), text=True, capture_output=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["schema_version"] == 1 and len(report["manifest_digest"]) == 64
+    assert report["waves"][0]["slices"] == ["dbsctr-worktrunk-dag"]
+    result = subprocess.run(args, input='{"unknown": {}}', text=True, capture_output=True, timeout=15)
+    assert result.returncode == 1
+    assert not json.loads(result.stdout)["valid"]
+    assert str(tmp_path) not in result.stdout + result.stderr
+    assert set(tmp_path.rglob("*")) == inputs
+
+    document = json.loads(manifest.read_text())
+    for item in document["slices"]:
+        if item["id"] == "session-relay-send-owner":
+            item["depends_on"] = ["dbsctr-worktrunk-dag"]
+    manifest.write_text(json.dumps(document))
+    result = subprocess.run(args, input=json.dumps(selected), text=True, capture_output=True, timeout=15)
+    assert result.returncode == 1
+    assert json.loads(result.stdout)["conflicts"] == [
+        {"kind": "dependency_cycle", "slices": ["session-relay-send-owner"]},
+    ]
+
+
+def test_offline_plan_reads_exact_committed_claims_directory(tmp_path):
+    launcher = fixtures.SCRIPT.resolve()
+    relative = "docs/initiatives/agentic-platform-engineering/MANIFEST.json"
+    manifest = tmp_path / relative
+    directory = manifest.parent / "claims"
+    directory.mkdir(parents=True)
+    claim = directory / "dbsctr-worktrunk-dag.json"
+    claim.write_text(json.dumps(offline_claim("src")))
+    shutil.copyfile(launcher.parents[2] / relative, manifest)
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True, timeout=15)
+
+    git("init")
+    git("add", "docs")
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+        "-c", "commit.gpgsign=false", "commit", "-m", "fixture")
+    args = [sys.executable, "-IB", str(launcher), "draft-worker-batch", "plan",
+            "--source", str(tmp_path), "--manifest", relative, "--claims", str(directory)]
+    result = subprocess.run(args, text=True, capture_output=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["waves"][0]["slices"] == ["dbsctr-worktrunk-dag"]
+    manifest.write_text(manifest.read_text() + "\n")
+    result = subprocess.run(args, text=True, capture_output=True, timeout=15)
+    assert result.returncode == 1
+    assert json.loads(result.stdout)["conflicts"] == [{"kind": "invalid_claims", "slices": []}]
+
+
 class Service:
     """One qualified loopback service instance and the models it serves."""
 
