@@ -29,7 +29,7 @@ VENDORED = {
 }
 AUTHORED = {"linux-host-diagnostics", "macos-operations", "podman-quadlet", "python-modernization-review",
             "hetzner-operations", "dagger-pipelines", "chezmoi-operations",
-            "pyinfra-deployments", "python-rust-interop"}
+            "pyinfra-deployments", "python-rust-interop", "gitops-toolkit", "flux-gitops"}
 SHARED = (
     "dbsctr/SKILL.md", "dbsctr/modules/python.md", "dbsctr/modules/cloud.md",
     "dbsctr/modules/shell.md", "dbsctr/modules/mojo.md",
