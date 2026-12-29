@@ -16,6 +16,13 @@ qualify the operator CLI fixes on Omarchy desktops and RHEL-family servers
 after verified source delivery.
 
 
+## Autoresearch toolkit
+
+The [autoresearch toolkit](features/autoresearch-toolkit.md) guides bounded
+hill-climbing over a fixed evaluator and independent correctness checks. It
+records each candidate decision and budget use, protects held-out evidence
+from tuning, and hands the selected candidate to the existing human review.
+
 ## GitOps toolkit
 
 The [GitOps toolkit](features/gitops-flux-toolkit.md) routes reconciliation,
