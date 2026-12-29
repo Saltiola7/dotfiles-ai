@@ -284,7 +284,7 @@
     {
       "id": "autoresearch-toolkit",
       "context": "dotfiles_ai_distribution",
-      "state": "ready",
+      "state": "delivered",
       "execution_owner": "build",
       "requirements": [
         "INT-001",
@@ -310,7 +310,7 @@
     {
       "id": "dbsctr-worktrunk-dag",
       "context": "dbsctr_v3_lifecycle",
-      "state": "captured",
+      "state": "ready",
       "execution_owner": "build",
       "requirements": [
         "INT-001",
@@ -345,7 +345,7 @@
     },
     {
       "id": "portable-skill-routers",
-      "state": "planning",
+      "state": "delivered",
       "members": [
         "ci-toolkit-expansion",
         "gitops-flux-toolkit",
@@ -354,7 +354,7 @@
     },
     {
       "id": "lifecycle-worktrunk-dag",
-      "state": "planning",
+      "state": "ready",
       "members": [
         "dbsctr-worktrunk-dag"
       ]
