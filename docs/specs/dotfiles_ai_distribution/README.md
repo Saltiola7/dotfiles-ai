@@ -16,6 +16,14 @@ qualify the operator CLI fixes on Omarchy desktops and RHEL-family servers
 after verified source delivery.
 
 
+## GitOps toolkit
+
+The [GitOps toolkit](features/gitops-flux-toolkit.md) routes reconciliation,
+promotion and drift work. Its `flux-gitops` specialist covers headless Flux
+v2.10+, including Git and OCI sources, Kustomization, HelmRelease, health
+checks and image automation. Inspect the explicitly selected target read-only
+first; generic Kubernetes, Helm and GKE work retains its existing specialists.
+
 ## CI toolkit
 
 The portable `ci-toolkit` skill routes GitHub Actions triage and CI pipeline
