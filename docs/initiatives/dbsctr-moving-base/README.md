@@ -20,7 +20,10 @@ separately at promotion. This inventory is not a receipt.
 At `36059ab4`, `ordinary-launch` (#511) and `target-turn` (#542) have
 landed. The A3 completion receipt verifies the unchanged head after all
 eight required gates and the post-merge checks. `review-proof` remains
-deferred with `review_unavailable`. A4 now owns the worker admission gap.
+deferred with `review_unavailable`. A4 delivered worker admission in #544
+(`a49e71e0`). Both the original and corrective cycles have verified merge
+receipts. The installed readers still differ from the source checked for A5
+at `0cc25bac`; paired qualification must verify the installed generation.
 The separate [#533 correspondence](../native-slice-builders/LINUX-WORKER-ROLLOUT.md#prerequisite-source-slice)
 remains unresolved before L2.
 
@@ -29,7 +32,7 @@ remains unresolved before L2.
 | [Ordinary Begin](../../specs/dbsctr_v3_lifecycle/features/worktrunk-native-workspaces.md) and [Discovery reuse](../dbsctr-auto-forge-parity/DISCOVERY-APPROVAL-REUSE.md) (#438, #447) | Exact chat confirmation pins checkout HEAD and base. A retained terminal approval survives a fresh preflight; the test advances the checkout **outside** Begin. [Restart](../dbsctr-auto-forge-parity/ORDINARY-BEGIN-RESTART.md) needs a protected checkpoint and does not issue approval. |
 | [Initiative Auto](../dbsctr-auto-forge-parity/INITIATIVE-AUTO.md) (#362, #387, #488) | Reuse material comparison, private custody, journal, prepared-checkout refresh and recovery. Existing grants expire. A protected Forgejo fixture is not GitHub qualification. Reconcile the GitHub pilot work (#506) before changing managed launch or waiting. |
 | [Preferences](../../specs/dotfiles_ai_distribution/features/workflow-storage-policy.md#initiative-preferences) and [worker permission](../../specs/opencode_control_plane/features/worker-permission.md) (#470, #496) | `reuse_discovery_approval` enables matching, `yolo` allows continuation under native permission, `delivery_preference` chooses a requested mode. None grants an operation or enrolls a target. |
-| [Native workers](../native-slice-builders/WORKER-EXECUTION.md), [relay](../../specs/dbsctr_v3_lifecycle/features/session-relay.md) and [Swarm](../../specs/opencode_control_plane/features/swarm-primary.md) (#475, #482, #490, #501, #505) | Reuse the execution store, assignment protocol and quiet view. The native selection guard still rejects multiple managed workers. Resolve overlap and restart with #454. A selectable primary is not a running controller. |
+| [Native workers](../native-slice-builders/WORKER-EXECUTION.md), [relay](../../specs/dbsctr_v3_lifecycle/features/session-relay.md) and [Swarm](../../specs/opencode_control_plane/features/swarm-primary.md) (#475, #482, #490, #501, #505, #544) | Reuse the execution store and assignment protocol. Keep supervised execution sequential by default. Overlap requires the exact wave decision, qualified capacity and native permissions. A selectable primary is not a running controller. |
 | [Local Git](../dbsctr-delivery-lifecycle/INTEGRATION-COORDINATOR.md#offline-shared-landing) and [protected turns](../native-slice-builders/PROTECTED-CI.md) (#455, #486, #497, #504) | Local composition, frozen membership, refresh chains and shared exclusion address later stages. Reuse them; none authorizes a stale launch. A source merge does not prove installed interlock or native protection. |
 | [Continuous Validation](../dagger-ci-cutover/README.md) and [gate reuse](../../specs/dbsctr_v3_lifecycle/features/reconciled-gate-reuse.md) | Existing producers own check identity, affected selection and reuse (#453). This Initiative consumes decisions. Repository CI changes, including merge queues and promotion proofs, stay with the repository. |
 
@@ -45,14 +48,13 @@ contracts. Do not infer new rights for older records.
 | 1a · `review-proof` · `opencode_control_plane` | **Deferred (`review_unavailable`).** Establish whether an operator-only native issuer is available. The supported runtime cannot distinguish an operator from a programmatic reply, so preserve the delivered resolver, keep the new route disabled, and use existing exact approval routes. This slice does not block `target-turn`, `managed-run` or `swarm-view`. |
 | 1b · `ordinary-launch` · `dbsctr_v3_lifecycle` | [Launch recovery](LAUNCH.md). **Delivered in #511 (`9c0c08c4`).** Keep its source and regression evidence; assign the missing merge, exclusion, repair and accounting controls to `target-turn`. |
 | 2 · `target-turn` · `dbsctr_v3_lifecycle` | **Delivered in #542 (`36059ab4`).** [One refresh owner](COORDINATION.md), ordinary protected merge, shared exclusion and tested-tree accounting. Preserve the [D1–D12 contracts](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md#target-turn-reconciliation-contracts) and the completion limits below. |
-| 3 · `managed-run` · `dbsctr_v3_lifecycle` | **Registered after 2.** Continue `MANAGED-RUN-001` at the [evidence hold](QUALIFICATION.md#managed-run-evidence-handoff). Connect the Initiative controller to [one terminal-consented wave](COORDINATION.md#which-decision-permits-a-second-writer). Default to supervised sequential execution. Qualify `BEGIN`, `discovery-approval` and `draft-worker-batch` with disjoint claims, bounded admission, recovery, one result per dispatch and missing-coordinator exit 3. |
-| 4 · `swarm-view` · `opencode_control_plane` | **Captured after 3.** Expose [one read-only projection and grouped decisions](OPENCODE.md) through existing session and relay interfaces before `linux-qualification`. Qualify permissions and message readback; no write, dispatch or approval rights. |
+| 3 · `managed-run` · `dbsctr_v3_lifecycle` | **Delivered in #544 (`a49e71e0`).** Retain the [source evidence](QUALIFICATION.md#managed-run-evidence-handoff) and [wave consent boundary](COORDINATION.md#which-decision-permits-a-second-writer) for `BEGIN`, `discovery-approval` and `draft-worker-batch`. Live overlap still requires paired qualification. |
+| 4 · `swarm-view` · `opencode_control_plane` | **Ready after 3.** Expose [one read-only projection and grouped decisions](OPENCODE.md) through existing session and relay interfaces before `linux-qualification`. Qualify permissions and message readback; no write, dispatch or approval rights. |
 | 5 · `linux-qualification` · `dotfiles_ai_distribution` | **Captured after 4.** [Qualify both hosts](QUALIFICATION.md) through the existing Linux rollout owner. Verify #533 before L2. Run L1–L4 on Omarchy; require fresh RHEL access and drift evidence before L5–L8. Each live operation needs its own applicable authority. |
 
-**Text Equivalent — who can start?** The only `ready` slice here,
-`managed-run`, already has an active cycle. Preserve that registration.
-It depends on delivered `target-turn`. `swarm-view` follows A4 before
-L3 and `linux-qualification`. The original rollout can collect L1 evidence.
+**Text Equivalent — who can start?** Only `swarm-view` is ready for
+launch review. Its predecessor `managed-run` is delivered. Verify the
+view before L3 and `linux-qualification`. The original rollout can collect L1 evidence.
 Serialize edits to the shared
 `dot_local/bin/executable_dbsctrctl`, its benchmark fingerprint, shared
 fixtures, skills, context README/CHANGELOG and coordinator contracts. Keep
@@ -141,15 +143,8 @@ documents, with `tests/test_portable_distribution.py::test_public_tree_has_no_ma
 Run `dbsctrctl initiative-check --manifest docs/initiatives/dbsctr-moving-base/MANIFEST.json --json`.
 Build obtains a fresh committed `initiative-receipt` for the selected slice.
 For new work use `begin --preflight` in a clean linked checkout at the
-selected upstream. For the active A4 proposal, stop at
-[`initiative-amend --preflight`](../../specs/dbsctr_v3_lifecycle/features/initiative-authority-amendment.md#interface-and-consent)
-in the existing registered checkout. Compare the proposed document set
-with the current Gate Commit and preserve the newer worker contract.
-The preview leaves the effective receipt, implementation and gates intact.
-Applying this amendment would require separate exact approval, reset the
-eight required gates to pending and require a new Gate Commit establishing
-the complete approved document set. Do not repeat Begin or launch a worker
-from this preview.
+selected upstream. Present the exact scope, risk, target, imports and
+launch digest before registration. Keep the completed A4 records intact.
 
 ## Visual Evidence
 

@@ -57,14 +57,14 @@
       "release_group": "coordinated-delivery"
     },
     {
-      "id": "managed-run", "context": "dbsctr_v3_lifecycle", "state": "ready", "execution_owner": "build",
+      "id": "managed-run", "context": "dbsctr_v3_lifecycle", "state": "delivered", "execution_owner": "build",
       "requirements": ["INT-001","INT-002","INT-003","INT-004","INT-005","INT-006","INT-007","INT-008","INT-009","INT-010","INT-011","INT-012","INT-013","INT-015","INT-016","INT-019","INT-020","INT-022","INT-023"],
       "depends_on": ["target-turn"],
       "artifacts": ["docs/initiatives/dbsctr-moving-base/COORDINATION.md","docs/initiatives/dbsctr-moving-base/LIFECYCLE.plan.json","docs/specs/dbsctr_v3_lifecycle/PROFILE.md","docs/initiatives/dbsctr-auto-forge-parity/INITIATIVE-AUTO.md","docs/initiatives/dbsctr-auto-forge-parity/DISCOVERY-APPROVAL-REUSE.md","docs/specs/dbsctr_v3_lifecycle/features/worker-continuation.md","docs/specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md","docs/specs/opencode_control_plane/features/worker-permission.md","docs/initiatives/native-slice-builders/DRAFT-WORKER-BATCH.md","docs/initiatives/native-slice-builders/COMPLETION-DAG.md","docs/initiatives/native-slice-builders/SESSION-COORDINATION.md","docs/initiatives/native-slice-builders/WIRE-OVERLAP-QUALIFICATION.md","docs/initiatives/native-slice-builders/MANIFEST.json","docs/initiatives/native-slice-builders/README.md","docs/initiatives/native-slice-builders/LINUX-ROLLOUT-SOURCE.md"],
       "release_group": "coordinated-delivery"
     },
     {
-      "id": "swarm-view", "context": "opencode_control_plane", "state": "captured", "execution_owner": "build",
+      "id": "swarm-view", "context": "opencode_control_plane", "state": "ready", "execution_owner": "build",
       "requirements": ["INT-003","INT-009","INT-014","INT-015","INT-016","INT-017","INT-018","INT-019","INT-022","INT-023"],
       "depends_on": ["managed-run"],
       "artifacts": ["docs/initiatives/dbsctr-moving-base/OPENCODE.md","docs/initiatives/dbsctr-moving-base/OPENCODE.plan.json","docs/specs/opencode_control_plane/PROFILE.md","docs/specs/opencode_control_plane/features/swarm-primary.md","docs/specs/dbsctr_v3_lifecycle/features/session-relay.md","docs/initiatives/native-slice-builders/SESSION-COORDINATION.md"],
