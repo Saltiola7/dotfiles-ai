@@ -33910,7 +33910,69 @@ def status_finished(report):
         or any(row.get("reason") in {"grant_revoked", "grant_expired"} for row in slices))
 
 
+def draft_plan_file(source, path, limit):
+    """Read one bounded regular input in the selected Discovery directory."""
+    if not path.is_relative_to(source) or path.resolve(strict=True) != path:
+        fail("invalid offline plan path")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            fail("invalid offline plan input")
+        raw = stream.read(limit + 1)
+        if len(raw) > limit:
+            fail("offline plan input too large")
+        return raw
+
+
+def command_draft_batch_plan(args):
+    """Inspect claims before allocating checkouts or contacting the service."""
+    digest = None
+    stage = "owner_unavailable"
+    try:
+        integration_lifecycle_owner()
+        from integration_coordinator import draft_worker_batch as batch
+
+        stage = "invalid_manifest"
+        source = Path(args.source).resolve(strict=True)
+        initiative_paths([args.manifest], "manifest")
+        manifest = source / args.manifest
+        raw = draft_plan_file(source, manifest, 1024 * 1024)
+        value, statements, _, slices, _, digest = read_initiative_manifest(manifest, raw=raw, auto_waiting=True)
+        if value["schema_version"] != 1:
+            fail("draft batch requires GitHub manifest")
+        stage = "invalid_claims"
+        selected = source / args.claims
+        if args.claims != "-" and selected.is_dir():
+            directory = manifest.parent / "claims"
+            if selected != directory or repo_root(source) != source:
+                fail("claims directory must match the authoritative Initiative")
+            revision, selection = batch.directory_claims(source, selected, validate_claims=False)
+            if initiative_section_bytes(source, f"{revision}:{args.manifest}", limit=1024 * 1024) != raw:
+                fail("claim and manifest revisions differ")
+        else:
+            raw = (sys.stdin.buffer.read(batch.CLAIMS_LIMIT + 1) if args.claims == "-"
+                   else draft_plan_file(source, selected, batch.CLAIMS_LIMIT))
+            if len(raw) > batch.CLAIMS_LIMIT:
+                fail("draft batch claims too large")
+            selection = json.loads(raw, object_pairs_hook=no_duplicate_keys)
+        report = batch.plan_waves(selection, slices, statements)
+    except (OSError, ValueError, RuntimeError, ImportError, KeyError, TypeError, RecursionError,
+            subprocess.SubprocessError) as error:
+        cycle = re.fullmatch(r"slice dependency cycle includes ([a-z0-9][a-z0-9-]{0,127})", str(error))
+        conflict = ({"kind": "dependency_cycle", "slices": [cycle[1]]} if stage == "invalid_manifest" and cycle
+                    else {"kind": stage, "slices": []})
+        report = {"valid": False, "waves": [], "external_blockers": [], "conflicts": [conflict],
+                  "cross_wave_conflicts": []}
+    print(json.dumps({"schema_version": 1, "manifest_digest": digest, **report}, sort_keys=True))
+    if not report["valid"]:
+        raise SystemExit(1)
+
+
 def command_draft_worker_batch(args):
+    if args.action == "plan":
+        command_draft_batch_plan(args)
+        return
     request, selection, verify_selection = None, None, None
     if args.action in {"preview", "accept"}:
         request = draft_batch_request(args)
@@ -39846,6 +39908,11 @@ def parser():
     relay_send.add_argument("--from", dest="sender", help="sending session ID; supplied by the caller, not authenticated")
     draft = commands.add_parser("draft-worker-batch", help="review and launch disjoint draft-only workers")
     draft_actions = draft.add_subparsers(dest="action", required=True)
+    draft_plan = draft_actions.add_parser("plan", help="validate draft claims and plan dependency waves offline")
+    draft_plan.add_argument("--source", required=True, help="Discovery input directory")
+    draft_plan.add_argument("--manifest", required=True, help="Initiative manifest path relative to source")
+    draft_plan.add_argument("--claims", required=True, help="claims file or committed claims directory; '-' reads stdin")
+    draft_plan.add_argument("--json", action="store_true", help="emit one JSON report (also the default)")
     for action in ("preview", "accept"):
         cmd = draft_actions.add_parser(action)
         cmd.add_argument("--claims", required=True,

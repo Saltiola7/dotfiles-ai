@@ -5,6 +5,7 @@ from collections.abc import Callable, Generator
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import asdict
 import hashlib
+from itertools import combinations
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -66,7 +67,7 @@ def _identity(info: os.stat_result) -> tuple[int, ...]:
     return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def directory_claims(source: Path, directory: Path) -> tuple[str, dict]:
+def directory_claims(source: Path, directory: Path, *, validate_claims: bool = True) -> tuple[str, dict]:
     """Read exactly one bounded, tracked directory; compare bytes without Git filters."""
     try:
         relative = directory.relative_to(source).as_posix()
@@ -107,7 +108,8 @@ def directory_claims(source: Path, directory: Path) -> tuple[str, dict]:
                 result[key] = json.loads(raw.decode("utf-8"), object_pairs_hook=l.no_duplicates)
             if len(l.canonical(result)) > CLAIMS_LIMIT:
                 raise ValueError("claim map too large")
-            claims(result)
+            if validate_claims:
+                claims(result)
             if (git.read("--literal-pathspecs", "diff-index", "--cached", "--quiet", commit, "--", relative)
                     or git.read("rev-parse", "HEAD") != commit or directory.resolve(strict=True) != directory
                     or _identity(directory.lstat()) != parent
@@ -176,6 +178,78 @@ def conflict(left, right):
     paths, other = owned_paths(left), owned_paths(right)
     return bool(paths & other or any(paths.intersection(p.parents) for p in other)
                 or any(other.intersection(p.parents) for p in paths))
+
+
+def plan_waves(selection: object, slices: dict, statements: dict) -> dict:
+    """Plan declared ownership offline; live preview still checks exact imports."""
+    report = {"valid": False, "waves": [], "external_blockers": [], "conflicts": [],
+              "cross_wave_conflicts": []}
+    if not isinstance(selection, dict) or not 1 <= len(selection) <= 64:
+        report["conflicts"].append({"kind": "invalid_claims", "slices": []})
+        return report
+
+    for key, item in sorted(selection.items()):
+        try:
+            l.initiative_slice_id(key)
+        except ValueError:
+            report["conflicts"].append({"kind": "invalid_slice_id", "slices": []})
+            continue
+        try:
+            claims({key: item})
+        except ValueError:
+            report["conflicts"].append({"kind": "invalid_claim", "slices": [key]})
+            continue
+        if key not in slices:
+            report["conflicts"].append({"kind": "unknown_slice", "slices": [key]})
+        elif (slices[key].get("execution_owner", "build") != "build"
+              or slices[key]["state"] in {"deferred", "rejected"}):
+            report["conflicts"].append({"kind": "slice_unavailable", "slices": [key]})
+    if report["conflicts"]:
+        return report
+    if len({"cycle_id" in item for item in selection.values()}) != 1:
+        report["conflicts"].append({"kind": "mixed_claim_kinds", "slices": sorted(selection)})
+        return report
+
+    delivered = {key for key, item in slices.items() if item["state"] == "delivered"}
+    pending = {key: set(slices[key]["depends_on"]) - delivered for key in selection.keys() - delivered}
+    report["external_blockers"] = sorted(set().union(*pending.values()) - pending.keys())
+    wave_by_slice = {}
+    while pending:
+        ready = sorted(key for key, dependencies in pending.items() if dependencies <= wave_by_slice.keys())
+        if not ready:
+            # Manifest parsing rejects cycles; remaining slices wait on external dependencies.
+            break
+        wave = len(report["waves"])
+        report["waves"].append({"wave": wave, "slices": ready,
+                                "waiting_on": {key: sorted(pending.pop(key)) for key in ready}})
+        wave_by_slice.update(dict.fromkeys(ready, wave))
+
+    paths = {}
+    parents = {}
+    for key in wave_by_slice:
+        item = slices[key]
+        declared = set(item["artifacts"])
+        declared.update(path for requirement in item["requirements"]
+                        for path in statements[requirement]["artifacts"])
+        declared.update(entry["path"] for entry in item.get("section_artifacts", {}).get("documents", ()))
+        declared.update(selection[key]["write_set"])
+        paths[key] = {PurePosixPath(path.casefold()) for path in declared}
+        parents[key] = {parent for path in paths[key] for parent in path.parents}
+
+    for left, right in combinations(sorted(wave_by_slice), 2):
+        conflicts = (report["conflicts"] if wave_by_slice[left] == wave_by_slice[right]
+                     else report["cross_wave_conflicts"])
+        pair = [left, right]
+        if (paths[left] & paths[right] or paths[left] & parents[right] or paths[right] & parents[left]):
+            conflicts.append({"slices": pair, "kind": "path_overlap"})
+        if set(selection[left]["shared_resources"]).intersection(selection[right]["shared_resources"]):
+            conflicts.append({"slices": pair, "kind": "shared_resource"})
+        cycle = selection[left].get("cycle_id")
+        if cycle is not None and cycle == selection[right].get("cycle_id"):
+            # Repeated cycle IDs cannot be admitted even in separate grants.
+            report["conflicts"].append({"slices": pair, "kind": "duplicate_cycle_id"})
+    report["valid"] = not report["conflicts"]
+    return report
 
 
 def binding(runtime, recipe, graph):
