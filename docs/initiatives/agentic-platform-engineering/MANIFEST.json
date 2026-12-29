@@ -231,7 +231,7 @@
     {
       "id": "ci-toolkit-expansion",
       "context": "dotfiles_ai_distribution",
-      "state": "ready",
+      "state": "delivered",
       "execution_owner": "build",
       "requirements": [
         "INT-001",
@@ -258,7 +258,7 @@
     {
       "id": "gitops-flux-toolkit",
       "context": "dotfiles_ai_distribution",
-      "state": "captured",
+      "state": "delivered",
       "execution_owner": "build",
       "requirements": [
         "INT-001",
@@ -284,7 +284,7 @@
     {
       "id": "autoresearch-toolkit",
       "context": "dotfiles_ai_distribution",
-      "state": "captured",
+      "state": "ready",
       "execution_owner": "build",
       "requirements": [
         "INT-001",

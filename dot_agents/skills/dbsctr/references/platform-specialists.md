@@ -10,6 +10,7 @@ project target policy and QA remain authoritative.
 | macOS launchd, launch environment, TCC or Keychain failure | `macos-operations`; app design/build/signing can use the corresponding installed macOS app skill |
 | Actual Podman/container or Quadlet lifecycle | `podman-quadlet`; resolve runtime host, account and user/system ownership |
 | Generic Kubernetes resource authoring | `k8s-manifest-generator`; keep platform-specific defaults out of generic manifests |
+| GitOps reconciliation, promotion or drift | `gitops-toolkit`; use `flux-gitops` for headless Flux v2.10+ resources and inspect the selected context and namespace read-only first |
 | Helm templates/values/package work | `helm-chart-scaffolding`; local lint/render does not prove cluster acceptance |
 | Actual gcloud command work | `gcloud`; preserve explicit project/location and native authorization |
 | GCP authentication/identity choice | `google-cloud-recipe-auth`; reuse known decisions and existing identity authority |

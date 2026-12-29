@@ -29,10 +29,11 @@ VENDORED = {
 }
 AUTHORED = {"linux-host-diagnostics", "macos-operations", "podman-quadlet", "python-modernization-review",
             "hetzner-operations", "dagger-pipelines", "chezmoi-operations",
-            "pyinfra-deployments", "python-rust-interop"}
+            "pyinfra-deployments", "python-rust-interop", "gitops-toolkit", "flux-gitops",
+            "autoresearch-toolkit"}
 SHARED = (
     "dbsctr/SKILL.md", "dbsctr/modules/python.md", "dbsctr/modules/cloud.md",
-    "dbsctr/modules/shell.md", "dbsctr/modules/mojo.md",
+    "dbsctr/modules/shell.md", "dbsctr/modules/mojo.md", "dbsctr/modules/ml.md",
     "dbsctr/references/python-specialists.md", "dbsctr/references/platform-specialists.md",
     "dbsctr/references/specialist-selection.md", "dbsctr/references/delegation-handoff.md",
     "dbsctr/scripts/resolve_specialist.py",
@@ -126,7 +127,7 @@ def test_selected_bundles_have_closed_local_resources(tmp_path):
 
 def test_declared_specialists_are_reachable_from_relevant_routing_surfaces():
     surfaces = [SKILLS / name for name in (
-        "dbsctr/modules/shell.md", "dbsctr/modules/mojo.md", "dbsctr/modules/python.md",
+        "dbsctr/modules/shell.md", "dbsctr/modules/mojo.md", "dbsctr/modules/python.md", "dbsctr/modules/ml.md",
         "dbsctr/references/platform-specialists.md",
     )]
     routing = "\n".join(path.read_text() for path in surfaces)
