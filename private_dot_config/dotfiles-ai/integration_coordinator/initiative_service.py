@@ -2,20 +2,21 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Collection, Generator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
+from datetime import datetime
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import re
 import stat
-from typing import Literal
+from typing import Literal, overload
 
 from . import core, initiative_authority as authority, initiative_controller as controller, initiative_forgejo as forgejo_fixture
 from . import initiative_ci as ci, initiative_repair as repair, initiative_status as status
 from . import lifecycle as l
-from .initiative_evidence import Evidence
+from .initiative_evidence import Evidence, ReadBudget, View
 
 
 @dataclass(frozen=True, slots=True)
@@ -335,14 +336,70 @@ def collect_handoffs(handoffs: Handoffs | None, store: controller.ExecutionStore
             handoffs(store, execution.activation)
 
 
-def read_status(custody: l.Custody, grant_digest: str, *, clock: Callable[[], str]) -> dict:
+@dataclass(frozen=True, slots=True)
+class StatusRead:
+    """Private reader inputs for composing and rechecking an Initiative view."""
+
+    report: dict
+    binding: dict
+    evidence: View
+    authority_stop: str | None
+    now: datetime
+    proposal: dict
+    snapshot: dict
+    revoked: bool
+
+    def without_prior_ci(self, members: Collection[str]) -> dict:
+        if not members:
+            return self.report
+        return _project_status(self.proposal, self.snapshot, self.evidence, self.now, self.revoked, members)
+
+
+def _project_status(proposal: dict, snapshot: dict, view: View, now: datetime, revoked: bool,
+                    prior_ci: Collection[str] = ()) -> dict:
+    # Repair assessments can depend on the old failure. Keep durable effect
+    # reservations and their reconciliation holds, independently of the check.
+    reports = {key: row for key, row in view.reports.items() if key not in prior_ci
+               or not (row.reason or "").startswith("initiative_repair_")
+               or row.reason == "initiative_repair_effect_unresolved"}
+    return status.project(proposal, snapshot, view.executions, now=now, repair_used=view.repair_used,
+                          verified_dependencies=view.verified_dependencies, revoked=revoked,
+                          ci={key: row for key, row in view.telemetry.items() if key not in prior_ci}, reports=reports)
+
+
+@overload
+def read_status(custody: l.Custody, grant_digest: str, *, clock: Callable[[], str],
+                include_assignments: Literal[False] = False) -> dict: ...
+
+
+@overload
+def read_status(custody: l.Custody, grant_digest: str, *, clock: Callable[[], str],
+                include_assignments: Literal[True], notice_after: int = 0, budget: ReadBudget | None = None) -> StatusRead: ...
+
+
+def read_status(custody: l.Custody, grant_digest: str, *, clock: Callable[[], str],
+                include_assignments: bool = False, notice_after: int = 0,
+                budget: ReadBudget | None = None) -> dict | StatusRead:
+    if budget is not None:
+        budget.remaining()
     proposal, snapshot = authority.read_grant(custody, grant_digest)
-    view = Evidence(open_execution(custody)).snapshot(grant_digest)
-    policy = ci.Policy(**proposal["ci_policy"]) if "ci_policy" in proposal else None
-    return status.project(proposal, snapshot, view.executions, now=l.initiative_time(clock()),
-                          repair_used=view.repair_used, verified_dependencies=view.verified_dependencies,
-                          revoked=custody.optional_link("initiative_revocation", grant_digest) is not None,
-                          ci=view.telemetry, policy=policy, reports=view.reports)
+    if budget is not None:
+        budget.remaining()
+    view = Evidence(open_execution(custody)).snapshot(grant_digest, include_assignments=include_assignments,
+                                                      notice_after=notice_after, budget=budget)
+    if budget is not None:
+        budget.remaining()
+    now = l.initiative_time(clock())
+    revoked = custody.optional_link("initiative_revocation", grant_digest) is not None
+    if budget is not None:
+        budget.remaining()
+    report = _project_status(proposal, snapshot, view, now, revoked)
+    if budget is not None:
+        budget.remaining()
+    if include_assignments:
+        return StatusRead(report, l.initiative_binding(proposal["binding"]), view,
+                          status._authority_stop(proposal, now, revoked), now, proposal, snapshot, revoked)
+    return report
 
 
 class InitiativeService:
