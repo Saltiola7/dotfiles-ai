@@ -10,7 +10,7 @@ const { project, location, account, credentials } = binding
 const headers = new Set([
   "authorization", "content-length", "content-type", "user-agent", "x-goog-user-project",
   "x-opencode-client", "x-opencode-project", "x-opencode-session", "x-opencode-session-id",
-  "x-session-affinity", "x-session-id",
+  "x-opencode-parent-session-id", "x-parent-session-id", "x-session-affinity", "x-session-id",
 ])
 
 type Dispatch = { model: { providerID: string; id: string }; request: Request }
