@@ -478,6 +478,24 @@ artifact freshness before writing. Request the mode change in the same conversat
 not another checkout/session as a workaround. Todos hold current state; specs and
 Git are durable authority. File access never overrides lifecycle authorization.
 
+### Primary model continuity
+
+If the primary model changes or its binding cannot be verified, apply existing
+model, provider, variant, original-session and role constraints to the affected
+actions and their dependencies. Hold a mismatched or unverifiable model-bound
+step and work that depends on it. Continue independently authorized work only
+after checking prerequisites, permissions, ownership and unresolved effects
+that could affect that work.
+
+Keep session and worker settings, approvals, claims and existing grants
+unchanged. No fallback, replay, new authority or automatic switch. Keep exact
+batch and worker bindings and operator proof requirements. When the required
+binding is restored, revalidate identity and current state, then resume from
+verified evidence in place.
+
+Report the precise blocked action, what is still proceeding, any decision needed
+and the next step. If nothing eligible remains, say so.
+
 ## Critical-Path Profiling And Safe Concurrency
 
 On a supporting helper with activated cycle telemetry, the primary marks its
