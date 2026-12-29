@@ -1,0 +1,17 @@
+{
+  "profile": "docs/specs/opencode_control_plane/PROFILE.md",
+  "completion": {"schema_version": 1, "contract": "verified_merge"},
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {"applicability": "not_applicable", "reason": "The relay ships directly from the reviewed dotfiles source. No separate package is released."},
+    "deploy": {"applicability": "not_applicable", "reason": "The existing Linux rollout owns installation after a fresh paired review. This change modifies source and tests only."},
+    "operate": {"applicability": "not_applicable", "reason": "Isolated readers and service doubles establish selection behavior. The rollout must qualify installed readers on each host."},
+    "maintain_retire": {"applicability": "required"}
+  }
+}

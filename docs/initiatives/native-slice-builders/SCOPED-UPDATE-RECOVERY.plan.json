@@ -1,0 +1,17 @@
+{
+  "profile": "docs/specs/dotfiles_ai_distribution/PROFILE.md",
+  "completion": {"schema_version": 1, "contract": "verified_merge"},
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {"applicability": "not_applicable", "reason": "The updater is consumed from the reviewed source revision with no separate package release."},
+    "deploy": {"applicability": "not_applicable", "reason": "The existing Linux rollout owns any later deployment. All updater writes here target disposable test homes."},
+    "operate": {"applicability": "not_applicable", "reason": "Recovery fixtures and isolated RHEL smoke checks do not qualify a live workspace. Paired operations require a fresh generation and separate approval."},
+    "maintain_retire": {"applicability": "required"}
+  }
+}
