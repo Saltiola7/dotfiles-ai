@@ -139,6 +139,35 @@ def test_declared_specialists_are_reachable_from_relevant_routing_surfaces():
     assert "modules/shell.md" in core and "modules/mojo.md" in core
 
 
+def test_autoresearch_spend_policy_distinguishes_unavailable_cost_from_zero():
+    toolkit = SKILLS / "autoresearch-toolkit"
+    entry = " ".join((toolkit / "SKILL.md").read_text().split())
+    protocol = (toolkit / "references/experiment-loop-protocol.md").read_text()
+    assert "iteration and wall-time limits" in entry
+    assert "iteration, wall-time and cost caps" not in entry
+    assert "If cost cannot be tracked or bounded" in protocol
+    capped = next(line for line in protocol.splitlines() if line.startswith("| `capped` |"))
+    uncapped = next(line for line in protocol.splitlines() if line.startswith("| `uncapped` |"))
+    assert "remaining allowance" in capped and "| Stop before dispatch" in capped
+    assert "Explicit operator authorization" in uncapped
+    assert "No monetary ceiling or per-run financial approval" in uncapped
+    assert "| Proceed within scope" in uncapped and "`unavailable`" in uncapped
+    prose = " ".join(protocol.split())
+    assert "Never infer zero or uncapped spend" in prose
+    assert "Only the operator may change the policy or extend limits" in prose
+    assert "If cost cannot be counted or bounded, stop." not in prose
+
+
+def test_autoresearch_ci_evidence_requires_the_selected_environment():
+    references = SKILLS / "autoresearch-toolkit/references"
+    protocol = " ".join((references / "experiment-loop-protocol.md").read_text().split())
+    integrity = " ".join((references / "anti-reward-hacking.md").read_text().split())
+    assert "actual CI infrastructure" in protocol
+    assert "Never substitute a development VM or simulator" in protocol
+    assert "If the target is unavailable, report the blocker and pause" in protocol
+    assert "held-out verification on the approved CI target" in integrity
+
+
 @pytest.mark.parametrize("lint_status,template_status", [(0, 0), (23, 0), (0, 29)])
 def test_helm_helper_only_lints_and_renders_with_truthful_status(tmp_path, lint_status, template_status):
     chart = tmp_path / "application chart"

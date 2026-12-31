@@ -52,9 +52,10 @@
 ## Conditional Controls
 
 - **CONDITIONAL:** For repeated, bounded metric-driven optimization, use
-  `autoresearch-toolkit` to fix the evaluator and budgets, track experiments,
-  and qualify a candidate against independent held-out evidence. A one-shot
-  evaluation does not require the toolkit.
+  `autoresearch-toolkit` to fix the evaluator, execution target and operational
+  limits, record capped or explicitly uncapped spend, and qualify a candidate
+  against independent held-out evidence. A one-shot evaluation does not require
+  the toolkit.
 - **CONDITIONAL:** When input, feature, prediction, or outcome distributions can
   change materially, define drift signals, baselines, response owners, and
   re-evaluation or retraining triggers.

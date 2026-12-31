@@ -18,10 +18,12 @@ after verified source delivery.
 
 ## Autoresearch toolkit
 
-The [autoresearch toolkit](features/autoresearch-toolkit.md) guides bounded
-hill-climbing over a fixed evaluator and independent correctness checks. It
-records each candidate decision and budget use, protects held-out evidence
-from tuning, and hands the selected candidate to the existing human review.
+The [autoresearch toolkit](features/autoresearch-toolkit.md) requires a fixed
+evaluator, time and attempt limits, independent checks and human review.
+Operators can cap spending or explicitly authorize uncapped spend for a
+campaign. CI experiments use the project's actual CI infrastructure from
+baseline through held-out verification. If that target is unavailable,
+execution pauses.
 
 ## GitOps toolkit
 
