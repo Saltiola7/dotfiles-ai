@@ -102,8 +102,8 @@ class Service:
                     assert fields["close"] in item.labels
                     issue = replace(issue, closed=True)
                 case "status":
-                    item = replace(item, status=fields["status"])
-                    issue = replace(issue, closed=item.status in {"state-3", "state-4"})
+                    item = replace(item, status=fields["status"], resolution_id=fields.get("resolution"))
+                    issue = replace(issue, closed=item.status in {"state-3", "state-4", "13"})
             item = replace(item, issue=issue)
         self.issues[key] = item
         self.receipts[intent.attempt] = Observation("applied", key, intent.attempt, "robot", receipt, item)
@@ -211,6 +211,94 @@ status = "state"
     def attempts(self):
         with closing(sqlite3.connect(self.path)) as db:
             return db.execute("SELECT operation, disposition FROM story_attempt ORDER BY sequence").fetchall()
+
+
+SHARED: Workflow = tuple(zip(STATES, ("10", "11", "12", "13", "13")))
+RESOLUTIONS = (("Done", "81"), ("Won't Do", "82"))
+
+
+def shared_case(root, outcome="Done", provider="jira"):
+    case = Case(root, provider)
+    case.adopt()
+    if outcome == "Done":
+        case.done()
+    else:
+        case.save(replace(case.item, progress=Progress(case.key, rejected=True), verified_members=frozenset()))
+    service = case.service
+    service.issues[case.key] = replace(case.native, status="10")
+    service.qualification = replace(service.qualification, workflow=SHARED, terminal_resolutions=RESOLUTIONS)
+    case.grant = replace(case.grant, workflow=SHARED, terminal_resolutions=RESOLUTIONS)
+    return case
+
+
+@pytest.mark.parametrize("outcome,expected", RESOLUTIONS)
+@pytest.mark.parametrize("drift", ["receipt", "current", "scope"])
+def test_shared_status_requires_exact_resolution_on_recovery(tmp_path, monkeypatch, outcome, expected, drift):
+    case = shared_case(tmp_path, outcome)
+    service = case.service
+    send = service.apply
+
+    def interrupt(effect):
+        service.lose_reply = effect.intent.operation == "status"
+        send(effect)
+
+    monkeypatch.setattr(service, "apply", interrupt)
+    assert case.sync().status == "pending"
+    transition = service.calls[-1]
+    assert transition.changes == (("status", "13"), ("resolution", expected))
+    assert service.operations.count("comment") == int(outcome == "Done")
+    assert service.operations.count("status") == 1
+    service.visible = True
+    original = case.native
+    attempt = transition.intent.attempt
+    receipt = service.receipts[attempt]
+    sent = service.operations
+    if drift == "scope":
+        swapped = (("Done", "82"), ("Won't Do", "81"))
+        grant, port = case.grant, service.qualification
+        case.grant = replace(grant, terminal_resolutions=swapped)
+        service.qualification = replace(port, terminal_resolutions=swapped)
+        assert case.sync().reason == "recovery_authority_changed"
+        case.grant, service.qualification = grant, port
+    else:
+        for wrong in (None, "99", "82" if expected == "81" else "81"):
+            changed = replace(original, resolution_id=wrong)
+            if drift == "receipt":
+                service.receipts[attempt] = replace(receipt, native=changed)
+            else:
+                service.issues[case.key] = changed
+            assert case.sync().status == "pending"
+            assert case.attempts()[-1] == ("status", "pending")
+    service.receipts[attempt] = receipt
+    service.issues[case.key] = original
+    assert case.sync().status == "verified"
+    assert case.sync().status == "unchanged"
+    assert service.operations == sent
+
+
+@pytest.mark.parametrize("problem", [
+    "missing", "reversed", "same", "invalid", "adapter", "open_collision", "terminal_collision",
+    "open_resolution", "invalid_status", "github", "forgejo",
+])
+def test_shared_status_holds_before_dispatch(tmp_path, problem):
+    case = shared_case(tmp_path, provider=problem if problem in ("github", "forgejo") else "jira")
+    service = case.service
+    if problem == "open_resolution":
+        service.issues[case.key] = replace(case.native, resolution_id="81")
+    elif problem == "adapter":
+        service.qualification = replace(service.qualification, terminal_resolutions=None)
+    else:
+        workflow = SHARED
+        if problem == "invalid_status":
+            workflow = (("To Do", "010"), *SHARED[1:])
+        if problem in ("open_collision", "terminal_collision"):
+            workflow = (("To Do", "11" if problem == "open_collision" else "13"), *SHARED[1:])
+        pair = {"missing": None, "reversed": RESOLUTIONS[::-1], "same": (("Done", "81"), ("Won't Do", "81")),
+                "invalid": (("Done", "081"), ("Won't Do", "82"))}.get(problem, RESOLUTIONS)
+        service.qualification = replace(service.qualification, workflow=workflow, terminal_resolutions=pair)
+        case.grant = replace(case.grant, workflow=workflow, terminal_resolutions=pair)
+    assert case.sync().status == "held"
+    assert not service.calls
 
 
 @pytest.mark.parametrize("provider", ["jira", "github", "forgejo"])

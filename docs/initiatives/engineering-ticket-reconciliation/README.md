@@ -1,6 +1,6 @@
 # Engineering ticket reconciliation
 
-DBSCTR verified eight of fifteen slices: `offline-reconciliation` in #469
+DBSCTR verified nine of fifteen slices: `offline-reconciliation` in #469
 (`55864921`), `enrollment-and-events` in #471 (`73e77baf`) including the
 benchmark repair, [guarded upkeep](GUARDED-UPKEEP.md) in #474 (`09255100`),
 [tracker distribution](../../specs/dotfiles_ai_distribution/features/tracker-distribution.md)
@@ -8,7 +8,8 @@ in #476 (`e87b4564`), [offline Jira Story content](#offline-jira-story-content)
 in #478 (`ac418325`), [mapped Story readback](#offline-jira-story-readback)
 in #480 (`91c17640`) and [terminal outcome by resolution](#terminal-outcome-by-resolution)
 in #487 (`8d6eed96`), plus [GitHub inventory](GITHUB-STORY-INVENTORY.md)
-in #556 (`41fe1bd6`). Both parts of the five-point managed-upkeep outcome
+in #556 (`41fe1bd6`) and [supervised GitHub Issues](GITHUB-ISSUES.md)
+in #558 (`ec2bddaf`). Both parts of the five-point managed-upkeep outcome
 have landed.
 
 Operator re-prioritization on 2026-12-31 puts **GitHub Issues visibility on
@@ -22,8 +23,8 @@ verified-merge tracking on unattended Auto delivery qualification
 
 ## Wave status
 
-Reconciled against `main` at `41fe1bd6` on 2027-01-01. The manifest owns
-the dependency edges. Only `github-issues` is ready for Build.
+Reconciled against `main` at `ec2bddaf` on 2027-01-01. The manifest owns
+the dependency edges. Only `jira-terminal-upkeep` is ready for Build.
 
 | Wave | Slices | State |
 |---|---|---|
@@ -32,8 +33,8 @@ the dependency edges. Only `github-issues` is ready for Build.
 | 3 | `guarded-upkeep`, `tracker-distribution` | Delivered (#474, #476) |
 | 4 | `jira-story-content`, `jira-story-readback`, `jira-story-terminal-outcome` | Delivered offline (#478, #480, #487) |
 | 5 | `github-story-inventory` | Delivered offline (#556) |
-| 6 | `github-issues` | [Status index published; verify guarded edits and recovery](GITHUB-ISSUES.md) |
-| 7 | `jira-terminal-upkeep` | Parked behind wave 6: align guarded Story writer with shared terminal Jira status and approved resolutions |
+| 6 | `github-issues` | Delivered (#558): supervised recovery and guarded edits verified |
+| 7 | `jira-terminal-upkeep` | [Ready: bind guarded transitions to approved terminal resolutions](JIRA-TERMINAL-UPKEEP.md) |
 | 8 | `jira-pilot` | Next after wave 7: enroll the approved Jira consumer privately, starting with one existing mapped Story through verified delivery |
 | 9 | `ready-merge-delivery` | Blocked independently on delivery-owner Auto qualification: [evidence required](#delivery-qualification) |
 | 10 | `forgejo-issues` | Blocked until GitHub Issues and the Jira pilot complete |
@@ -337,9 +338,10 @@ before changing the slice state. A green draft alone cannot close INT-019.
   Require exact policy, native protection and check evidence. Missing or
   mismatched authority refuses the exception. Critical risk; no grant here.
 * **[GitHub Issues qualification](GITHUB-ISSUES.md).** The dated index on
-  #450 links the delivered inventory work. Use the existing disposable issue
-  for the remaining qualification; preserve the five canonical descriptions.
-* **Shared-terminal Jira upkeep and one-Story Jira pilot (parked behind GitHub).**
+  #450 links the inventory work. The exercise on #557 restored its original
+  description, retained one comment and replayed without writes. Automatic
+  sync remains disabled.
+* **[Shared-terminal Jira upkeep](JIRA-TERMINAL-UPKEEP.md) and subsequent one-Story pilot.**
   `jira_readback.project_mapped_story` already accepts a shared terminal status
   with distinct approved resolution IDs (#487), while `story_effects.Qualification`
   and `story_plan` still require five distinct status values. `jira-terminal-upkeep`
@@ -377,11 +379,11 @@ flowchart LR
     E --> D[Distribution]
     W --> GI[GitHub Story inventory - delivered]
     D --> GI
-    GI --> G[GitHub Issues - ready]
+    GI --> G[GitHub Issues - delivered]
     W --> C[Offline Jira Story content]
     C --> R[Mapped Story readback]
     R --> T[Terminal outcome by resolution]
-    W --> TU[Shared-terminal Jira upkeep]
+    W --> TU[Shared-terminal Jira upkeep - ready]
     T --> TU
     G --> TU
     TU --> J[Live Jira pilot - one mapped Story first]
@@ -398,8 +400,7 @@ flowchart LR
 **Text Equivalent:** Lifecycle owns the shared planner and event interface, and
 both guarded upkeep (#474) and distribution (#476) are delivered alongside all
 three offline Jira readback slices (#478, #480, #487). GitHub inventory
-landed in #556. `github-issues` is the sole ready Build slice.
-After GitHub is usable,
+landed in #556 and supervised qualification in #558. The sole ready slice
 `jira-terminal-upkeep` aligns the guarded writer with INT-029's shared terminal
 resolutions, unlocking `jira-pilot` starting with one existing mapped Story.
 Forgejo follows GitHub and Jira. Sprint allocation and Jira fallback remain

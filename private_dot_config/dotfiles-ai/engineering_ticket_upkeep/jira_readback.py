@@ -4,12 +4,14 @@ from dataclasses import dataclass
 from datetime import datetime
 import json
 import re
-from typing import Literal, Never, get_args
+from typing import Never, get_args
 
 from .declaration import Destination, _origin
 from .reconciliation import Issue, Status, StoryKey
 from .render import _unique_object
-from .story_effects import TERMINAL, Workflow, digest, identifier
+from .story_effects import (
+    TERMINAL, TerminalResolutions as TerminalResolutions, Workflow, approved_resolutions, digest, identifier,
+)
 
 
 PLAIN = r"[^\[\]()*_~`<>#&!\\\n\r]+"
@@ -247,40 +249,6 @@ def _decimal_id(value: object) -> str:
     return value
 
 
-# The native resolution a consumer approved for each terminal lifecycle state.
-TerminalResolutions = tuple[tuple[Literal["Done"], str], tuple[Literal["Won't Do"], str]]
-
-
-def _terminal_state(value: object) -> Status | None:
-    """The terminal lifecycle state a binding entry names, if any."""
-    for state in get_args(Status):
-        if state in TERMINAL and state == value:
-            return state
-    return None
-
-
-def _approved_resolutions(binding: object) -> dict[Status, str] | None:
-    """Approved resolution IDs per terminal state, or None when none are bound."""
-    if binding is None:
-        return None
-    order = tuple(state for state in get_args(Status) if state in TERMINAL)
-    approved: dict[Status, str] = {}
-    entries = binding if isinstance(binding, tuple) else ()
-    # The binding is the ordered pair Done, then Won't Do, each named once
-    # with its own canonical native ID.
-    if len(entries) != len(order):
-        raise ValueError("jira_invalid_terminal_resolutions")
-    for entry, expected in zip(entries, order):
-        pair = entry if isinstance(entry, tuple) and len(entry) == 2 else (None, None)
-        if (_terminal_state(pair[0]) != expected or not isinstance(pair[1], str)
-                or not re.fullmatch(r"0|[1-9][0-9]{0,127}", pair[1])):
-            raise ValueError("jira_invalid_terminal_resolutions")
-        approved[expected] = pair[1]
-    if len(set(approved.values())) != len(order):
-        raise ValueError("jira_invalid_terminal_resolutions")
-    return approved
-
-
 def _observed_status(
     workflow: Workflow, status: object, approved: dict[Status, str] | None,
 ) -> tuple[str, tuple[Status, ...]]:
@@ -377,7 +345,7 @@ def project_mapped_story(
     title = fields.get("summary")
     if not isinstance(title, str) or not title.strip() or not title.isprintable():
         raise ValueError("jira_invalid_summary")
-    approved = _approved_resolutions(terminal_resolutions)
+    approved = approved_resolutions(terminal_resolutions)
     native_status, matches = _observed_status(workflow, fields.get("status"), approved)
     resolution = fields.get("resolution", ...)
     if len(matches) == 1:

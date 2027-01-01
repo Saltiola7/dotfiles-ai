@@ -106,7 +106,7 @@
       "artifacts": ["docs/initiatives/engineering-ticket-reconciliation/README.md"]
     },
     {
-      "id": "INT-021", "kind": "risk", "disposition": "ready",
+      "id": "INT-021", "kind": "risk", "disposition": "delivered",
       "text": "Publish the verified #450 status index and qualify GitHub Issues for dotfiles-ai ahead of the Jira pilot, including repository-scoped write authority, disposable create with lost-response recovery, explicit existing-issue adoption, PR linkage and guarded edits preserving comments and status.",
       "artifacts": ["docs/initiatives/engineering-ticket-reconciliation/README.md", "docs/initiatives/engineering-ticket-reconciliation/GITHUB-STORY-INVENTORY.md", "docs/specs/dbsctr_v3_lifecycle/features/engineering-ticket-upkeep.md"]
     },
@@ -160,7 +160,7 @@
       ]
     },
     {
-      "id": "INT-031", "kind": "requirement", "disposition": "ready",
+      "id": "INT-031", "kind": "requirement", "disposition": "delivered",
       "text": "Scale all-state GitHub issue discovery and mapped issue readback across production-sized mixed issue and pull-request inventories exceeding 500 combined rows. Exclude valid pull-request rows, refuse malformed pull-request markers, incomplete pages or duplicate identities, preserve closed history, and project mapped GitHub issue observations with deterministic revisions.",
       "artifacts": [
         "docs/initiatives/engineering-ticket-reconciliation/GITHUB-STORY-INVENTORY.md",
@@ -244,7 +244,7 @@
       "release_group": "github"
     },
     {
-      "id": "github-issues", "context": "dbsctr_v3_lifecycle", "state": "ready", "execution_owner": "build",
+      "id": "github-issues", "context": "dbsctr_v3_lifecycle", "state": "delivered", "execution_owner": "build",
       "requirements": ["INT-007", "INT-011", "INT-012", "INT-013", "INT-014", "INT-021", "INT-030", "INT-031"],
       "depends_on": ["github-story-inventory"],
       "artifacts": [
@@ -290,10 +290,13 @@
       "release_group": "jira"
     },
     {
-      "id": "jira-terminal-upkeep", "context": "dbsctr_v3_lifecycle", "state": "blocked", "execution_owner": "build",
+      "id": "jira-terminal-upkeep", "context": "dbsctr_v3_lifecycle", "state": "ready", "execution_owner": "build",
       "requirements": ["INT-006", "INT-012", "INT-013", "INT-014", "INT-029", "INT-032"],
       "depends_on": ["guarded-upkeep", "jira-story-terminal-outcome", "github-issues"],
       "artifacts": [
+        "docs/initiatives/engineering-ticket-reconciliation/JIRA-TERMINAL-UPKEEP.md",
+        "docs/initiatives/engineering-ticket-reconciliation/JIRA-TERMINAL-UPKEEP.plan.json",
+        "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
         "docs/initiatives/engineering-ticket-reconciliation/README.md",
         "docs/specs/dbsctr_v3_lifecycle/features/engineering-ticket-upkeep.md",
         "docs/specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md"
@@ -331,7 +334,7 @@
     {"id": "proposal", "members": ["offline-reconciliation"], "state": "delivered"},
     {"id": "enrollment", "members": ["enrollment-and-events"], "state": "delivered"},
     {"id": "managed-upkeep", "members": ["guarded-upkeep", "tracker-distribution"], "state": "delivered"},
-    {"id": "github", "members": ["github-story-inventory", "github-issues"], "state": "ready"},
+    {"id": "github", "members": ["github-story-inventory", "github-issues"], "state": "delivered"},
     {"id": "jira", "members": ["jira-story-content", "jira-story-readback", "jira-story-terminal-outcome", "jira-terminal-upkeep", "jira-pilot"], "state": "blocked"},
     {"id": "delivery-proof", "members": ["ready-merge-delivery"], "state": "blocked"},
     {"id": "forgejo", "members": ["forgejo-issues"], "state": "blocked"},

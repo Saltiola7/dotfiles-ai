@@ -142,7 +142,7 @@ class Writer:
             if state.closed and not issue.closed:
                 return Result(key, "held", "previously_closed")
             # Project status only from the entire native representation.
-            status = native.lifecycle(self.grant.workflow)
+            status = native.lifecycle(self.grant.workflow, self.grant.terminal_resolutions)
             if self.jira and not status and "status" in self.item.binding.managed_fields:
                 return Result(key, "held", "unqualified_workflow_state", "status")
             if status:
@@ -222,10 +222,13 @@ class Writer:
         if (not current or not current.matches(key, self.jira) or current.native_id != native.native_id
                 or current.issue.reference != ref or current.issue not in coverage.issues or not self.current()):
             return unknown
+        matched = matches_effect(intent, current, self.grant, observation.receipt)
+        if self.jira and self.grant.shared_terminal and intent.operation == "status" and not matched:
+            return unknown
         self.journal.finish(state, "verified", observation.receipt, reference=ref,
                             native_id=native.native_id, revision=native.issue.revision,
                             closed=native.issue.closed is True or current.issue.closed is True)
-        if not matches_effect(intent, current, self.grant, observation.receipt):
+        if not matched:
             return Result(key, "held", "competing_edit", intent.operation)
         if current.issue.closed:
             return self.closed_result(state, current)
