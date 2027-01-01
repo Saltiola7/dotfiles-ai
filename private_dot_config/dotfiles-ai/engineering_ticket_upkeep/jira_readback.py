@@ -1,12 +1,12 @@
 """Offline Jira v3 description and mapped Story projections."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 import json
 import re
 from typing import Never, get_args
 
-from .declaration import Destination, _origin
+from .declaration import Destination, WorkScope, _origin
 from .reconciliation import Issue, Status, StoryKey
 from .render import _unique_object
 from .story_effects import (
@@ -206,7 +206,7 @@ def _invalid_constant(_: str) -> Never:
     raise ValueError("nonstandard JSON number")
 
 
-def _read_issue(payload: bytes, response_site: str, expected: NativeIssue) -> tuple[dict[str, object], str]:
+def _native_fields(payload: bytes, response_site: str, expected: NativeIssue) -> dict[str, object]:
     if not isinstance(expected, NativeIssue) or response_site != expected.site or not all(vars(expected).values()):
         raise ValueError("jira_issue_identity_mismatch")
     if not isinstance(payload, bytes) or not 0 < len(payload) <= 256 * 1024:
@@ -225,22 +225,25 @@ def _read_issue(payload: bytes, response_site: str, expected: NativeIssue) -> tu
     if (not isinstance(project, dict) or project.get("id") != expected.project_id
             or issue.get("id") != expected.issue_id or issue.get("key") != expected.key):
         raise ValueError("jira_issue_identity_mismatch")
-    description = fields.get("description")
-    if not isinstance(description, dict):
+    if not isinstance(fields.get("description"), dict):
         raise ValueError("jira_raw_adf_required")
+    return fields
+
+
+def _managed_body(fields: dict[str, object]) -> str:
     try:
-        body = readback(description)
+        body = readback(fields["description"])
         body.encode("utf-8")
     except ValueError:
         raise ValueError("jira_unsupported_adf") from None
-    return fields, body
+    return body
 
 
 def project_raw_issue(
     payload: bytes, *, response_site: str, expected: NativeIssue,
 ) -> str:
     """Return canonical Markdown only. The caller establishes response provenance."""
-    return _read_issue(payload, response_site, expected)[1]
+    return _managed_body(_native_fields(payload, response_site, expected))
 
 
 def _decimal_id(value: object) -> str:
@@ -320,12 +323,9 @@ def _updated(value: object) -> str:
     return value
 
 
-def project_mapped_story(
-    payload: bytes, *, response_site: str, expected: NativeIssue,
-    key: StoryKey, story_type_id: str, workflow: Workflow,
-    terminal_resolutions: TerminalResolutions | None = None,
-) -> Issue:
-    """Observe one caller-approved mapping. Neither coverage nor write proof."""
+def _mapped_fields(
+    payload: bytes, response_site: str, expected: NativeIssue, key: StoryKey,
+) -> dict[str, object]:
     if not isinstance(key, StoryKey) or not isinstance(expected, NativeIssue):
         raise ValueError("jira_missing_mapping")
     try:
@@ -337,7 +337,13 @@ def project_mapped_story(
             or not all(isinstance(part, str) and part.strip() for part in (key.consumer, key.work_id))):
         raise ValueError("jira_issue_identity_mismatch")
     _decimal_id(expected.issue_id)
-    fields, body = _read_issue(payload, response_site, expected)
+    return _native_fields(payload, response_site, expected)
+
+
+def _story_facts(
+    fields: dict[str, object], story_type_id: str, workflow: Workflow,
+    terminal_resolutions: TerminalResolutions | None,
+) -> tuple[Status, str, str | None, str, str]:
     kind = fields.get("issuetype")
     if (not isinstance(kind, dict) or kind.get("id") != _decimal_id(story_type_id)
             or kind.get("name") != "Story" or kind.get("subtask", False) is not False):
@@ -354,11 +360,90 @@ def project_mapped_story(
         resolution_id = _resolution_id(resolution, state in TERMINAL)
     else:
         state, resolution_id = _terminal_outcome(matches, resolution, approved or {})
-    closed = state in TERMINAL
+    return state, native_status, resolution_id, _updated(fields.get("updated")), title
+
+
+def project_mapped_story(
+    payload: bytes, *, response_site: str, expected: NativeIssue,
+    key: StoryKey, story_type_id: str, workflow: Workflow,
+    terminal_resolutions: TerminalResolutions | None = None,
+) -> Issue:
+    """Observe one caller-approved mapping. Neither coverage nor write proof."""
+    fields = _mapped_fields(payload, response_site, expected, key)
+    body = _managed_body(fields)
+    state, native_status, resolution_id, updated, title = _story_facts(
+        fields, story_type_id, workflow, terminal_resolutions,
+    )
 
     # Fingerprint observed facts, not the wire encoding or a server precondition.
-    revision = digest((vars(expected), story_type_id, native_status, resolution_id,
-                       _updated(fields.get("updated")), title, body))
-    return Issue(key, expected.key, revision, closed, exact=True, fields=frozenset({
+    revision = digest((vars(expected), story_type_id, native_status, resolution_id, updated, title, body))
+    return Issue(key, expected.key, revision, state in TERMINAL, exact=True, fields=frozenset({
         ("title", title), ("description", body), ("status", state),
     }))
+
+
+@dataclass(frozen=True)
+class StatusObservation:
+    """Read-only evidence. Never a planner Issue or a server precondition."""
+
+    key: StoryKey
+    native: NativeIssue
+    status: Status
+    revision: str
+    adf: bytes = field(repr=False)
+
+
+def _human_inline(nodes: list[object]) -> None:
+    for node in nodes:
+        if not isinstance(node, dict) or node.get("type") != "text":
+            raise ValueError("expected text")
+        require(set(node) in ({"type", "text"}, {"type", "text", "marks"}))
+        value = node["text"]
+        require(isinstance(value, str) and bool(value) and all(ord(c) >= 32 and ord(c) != 127 for c in value))
+        if "marks" in node:
+            require(node["marks"] in ([{"type": "strong"}], [{"type": "code"}]))
+
+
+def _human_list(node: object, depth: int) -> None:
+    require(depth <= 8)
+    for item in children(node, "bulletList"):
+        first, *nested = children(item, "listItem")
+        _human_inline(children(first, "paragraph"))
+        for child in nested:
+            _human_list(child, depth + 1)
+
+
+def _human_document(doc: object) -> bytes:
+    """Validate without flattening text runs, mark boundaries or list order."""
+    try:
+        if not isinstance(doc, dict) or set(doc) != {"type", "version", "content"}:
+            raise ValueError("expected document")
+        require(type(doc["version"]) is int and doc["version"] == 1)
+        for node in children({"type": doc["type"], "content": doc["content"]}, "doc"):
+            require(isinstance(node, dict))
+            if node.get("type") == "heading":
+                runs = children(node, "heading", level=2)
+                require(type(node["attrs"]["level"]) is int)
+                _human_inline(runs)
+            elif node.get("type") == "paragraph":
+                _human_inline(children(node, "paragraph"))
+            else:
+                _human_list(node, 1)
+        return json.dumps(doc, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+    except ValueError:
+        raise ValueError("jira_unsupported_adf") from None
+
+
+def observe_status_only(
+    payload: bytes, *, response_site: str, expected: NativeIssue, key: StoryKey,
+    scope: WorkScope, story_type_id: str, workflow: Workflow,
+    terminal_resolutions: TerminalResolutions | None = None,
+) -> StatusObservation:
+    """The caller supplies a previously approved scope and verified response site."""
+    fields = _mapped_fields(payload, response_site, expected, key)
+    if scope != WorkScope(key.work_id, "issues", frozenset({"status"}), expected.key):
+        raise ValueError("jira_status_scope_mismatch")
+    facts = _story_facts(fields, story_type_id, workflow, terminal_resolutions)
+    adf = _human_document(fields["description"])
+    revision = digest(("jira-status-v1", vars(key), vars(expected), story_type_id, facts, adf.decode()))
+    return StatusObservation(key, expected, facts[0], revision, adf)

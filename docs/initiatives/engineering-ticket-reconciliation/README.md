@@ -1,6 +1,6 @@
 # Engineering ticket reconciliation
 
-DBSCTR verified nine of fifteen slices: `offline-reconciliation` in #469
+DBSCTR verified ten of sixteen slices: `offline-reconciliation` in #469
 (`55864921`), `enrollment-and-events` in #471 (`73e77baf`) including the
 benchmark repair, [guarded upkeep](GUARDED-UPKEEP.md) in #474 (`09255100`),
 [tracker distribution](../../specs/dotfiles_ai_distribution/features/tracker-distribution.md)
@@ -9,7 +9,8 @@ in #478 (`ac418325`), [mapped Story readback](#offline-jira-story-readback)
 in #480 (`91c17640`) and [terminal outcome by resolution](#terminal-outcome-by-resolution)
 in #487 (`8d6eed96`), plus [GitHub inventory](GITHUB-STORY-INVENTORY.md)
 in #556 (`41fe1bd6`) and [supervised GitHub Issues](GITHUB-ISSUES.md)
-in #558 (`ec2bddaf`). Both parts of the five-point managed-upkeep outcome
+in #558 (`ec2bddaf`). [Guarded Jira terminal transitions](JIRA-TERMINAL-UPKEEP.md)
+landed in #559 (`15620d2d`). Both parts of the five-point managed-upkeep outcome
 have landed.
 
 Operator re-prioritization on 2026-12-31 puts **GitHub Issues visibility on
@@ -23,8 +24,8 @@ verified-merge tracking on unattended Auto delivery qualification
 
 ## Wave status
 
-Reconciled against `main` at `ec2bddaf` on 2027-01-01. The manifest owns
-the dependency edges. Only `jira-terminal-upkeep` is ready for Build.
+Reconciled against `main` at `77d4b5c5` on 2027-01-01. The manifest owns
+the dependency edges. The approved status-only reader is the next slice.
 
 | Wave | Slices | State |
 |---|---|---|
@@ -34,14 +35,65 @@ the dependency edges. Only `jira-terminal-upkeep` is ready for Build.
 | 4 | `jira-story-content`, `jira-story-readback`, `jira-story-terminal-outcome` | Delivered offline (#478, #480, #487) |
 | 5 | `github-story-inventory` | Delivered offline (#556) |
 | 6 | `github-issues` | Delivered (#558): supervised recovery and guarded edits verified |
-| 7 | `jira-terminal-upkeep` | [Ready: bind guarded transitions to approved terminal resolutions](JIRA-TERMINAL-UPKEEP.md) |
-| 8 | `jira-pilot` | Next after wave 7: enroll the approved Jira consumer privately, starting with one existing mapped Story through verified delivery |
+| 7 | `jira-terminal-upkeep` | Delivered offline (#559): guarded transitions verify both status and resolution |
+| 7a | `jira-status-readback` | Ready: preserve human-owned ADF for status-only reads |
+| 8 | `jira-pilot` | Blocked: deliver the reader and enrollment, qualify the installed adapter and verify all required delivery evidence |
 | 9 | `ready-merge-delivery` | Blocked independently on delivery-owner Auto qualification: [evidence required](#delivery-qualification) |
 | 10 | `forgejo-issues` | Blocked until GitHub Issues and the Jira pilot complete |
 | 11 | `sprint-allocation`, `jira-fallback` | Deferred independently after the Jira pilot |
 
 Each live pilot still requires separate target authorization before any remote
 write. Completing a source slice grants none.
+
+### Pilot checkpoint — 2027-01-01
+
+The [public tracker index](https://github.com/Saltiola7/dotfiles-ai/issues/450#issuecomment-8292207164)
+records the supervised GitHub results and remaining work. A synthetic Jira
+exercise verified one creation, a description edit, direct readback, a
+single matching record and closure. It supplies no real delivery proof.
+Discovery identified a real Story with multiple required contributions.
+The operator approved supervised tracking and a private declaration on
+the pilot branch. Enrollment on the target branch remains pending. One member
+cannot establish acceptance for the entire Story.
+
+Isolated Omarchy and RHEL profile tests passed installation, reapplication
+and disablement. Omarchy also passed managed installation and binary
+verification. The installed modules passed 209 synthetic tests.
+[PR #560](https://github.com/Saltiola7/dotfiles-ai/pull/560) delivered
+machine-scoped read permissions. Its local apply restored version and help
+checks in the running session. An initial unauthorized read failed.
+After sign-in the CLI returned native ADF and precise timestamps for both
+approved records. The installed reader rejects strong marks and nested
+lists found in the real Story. Preserve human content and treat this as
+an unverified read. Lossless projection and live recovery remain open. Hold writes
+and preserve the journal until those checks pass.
+
+### Approved status-only readback for the pilot
+
+`TICKET-JIRA-STATUS-READBACK-001` · elevated · Python and Security.
+Use the [plan](JIRA-STATUS-READBACK.plan.json) and Lifecycle profile.
+Limit implementation to the offline Jira reader, synthetic tracker tests
+and changelog fragment. Run the frozen tracker and synthetic Jira suites,
+compilation, pinned ty, publication checks and hosted CI. Deliver by draft
+PR and verified merge. Revert the isolated reader if needed; keep all
+existing approvals, journals and observations intact.
+
+The current reader converts generated ADF to canonical Markdown before
+returning any fields. The pilot needs to observe a human-owned description
+without rewriting it. Keep the existing conversion rules for managed text.
+For an explicitly status-only binding, retain the original ADF and compare
+the complete document before and after a transition. Include the document
+in the observed revision; never substitute a placeholder or let the
+status-only observation authorize a description edit.
+
+Use synthetic fixtures with strong and code marks, nested lists, headings
+and literal checklist text. Require a changed mark, nesting level, list
+order or text to invalidate the observation. Hold malformed, duplicate,
+unsupported or oversized input before returning any facts. Recheck identity,
+type, workflow, resolution, transition requirements and actor attribution.
+An observed revision is not a server-side precondition. Until conditional
+dispatch and lost-response reconciliation are independently verified,
+the observation remains read-only. This proposal grants no write authority.
 
 ## Outcome
 
@@ -342,10 +394,8 @@ before changing the slice state. A green draft alone cannot close INT-019.
   description, retained one comment and replayed without writes. Automatic
   sync remains disabled.
 * **[Shared-terminal Jira upkeep](JIRA-TERMINAL-UPKEEP.md) and subsequent one-Story pilot.**
-  `jira_readback.project_mapped_story` already accepts a shared terminal status
-  with distinct approved resolution IDs (#487), while `story_effects.Qualification`
-  and `story_plan` still require five distinct status values. `jira-terminal-upkeep`
-  reconciles the guarded writer with INT-029 before `jira-pilot` enrolls the
+  The reader (#487) and guarded writer (#559) accept a shared terminal status
+  with distinct approved resolution IDs. `jira-pilot` enrolls the
   approved Jira consumer privately and follows **one existing mapped Story**
   through verified delivery before expanding to other active work. Check the
   pinned CLI against the actual consumer before trusting structured output, verify
@@ -383,10 +433,11 @@ flowchart LR
     W --> C[Offline Jira Story content]
     C --> R[Mapped Story readback]
     R --> T[Terminal outcome by resolution]
-    W --> TU[Shared-terminal Jira upkeep - ready]
+    W --> TU[Shared-terminal Jira upkeep - delivered]
     T --> TU
     G --> TU
-    TU --> J[Live Jira pilot - one mapped Story first]
+    TU --> SR[Status-only Jira readback - ready]
+    SR --> J[Live Jira pilot - one mapped Story first]
     D --> J
     C --> J
     R --> J
@@ -400,9 +451,8 @@ flowchart LR
 **Text Equivalent:** Lifecycle owns the shared planner and event interface, and
 both guarded upkeep (#474) and distribution (#476) are delivered alongside all
 three offline Jira readback slices (#478, #480, #487). GitHub inventory
-landed in #556 and supervised qualification in #558. The sole ready slice
-`jira-terminal-upkeep` aligns the guarded writer with INT-029's shared terminal
-resolutions, unlocking `jira-pilot` starting with one existing mapped Story.
+landed in #556 and supervised qualification in #558. Guarded Jira upkeep
+landed in #559. The pilot awaits live qualification and verified Story delivery.
 Forgejo follows GitHub and Jira. Sprint allocation and Jira fallback remain
 deferred after `jira-pilot`, and `ready-merge-delivery` stays independently
 blocked on installed Auto delivery qualification without blocking supervised
