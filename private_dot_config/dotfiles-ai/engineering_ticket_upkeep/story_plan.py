@@ -8,7 +8,7 @@ from .event_preview import Notice, Projection
 from .reconciliation import Decision, MANAGED_FIELDS, outcome_status
 from .render import render_completion
 from .story_effects import (
-    Changes, Grant, Intent, NativeStory, Operation, Qualification, Result, TERMINAL, digest,
+    Changes, Grant, Intent, NativeStory, Operation, Qualification, Result, TERMINAL, approved_resolutions, digest,
 )
 from .story_journal import State
 
@@ -127,7 +127,13 @@ def steps(notice: Notice, item: Projection, decision: Decision, grant: Grant, po
             return Result(key, "held", "transition_not_authorized", "status")
         value = workflow[desired]
         if jira:
-            work.append(Step("status", (("status", value),), proof))
+            transition: Changes = (("status", value),)
+            if terminal and grant.shared_terminal:
+                resolutions = approved_resolutions(grant.terminal_resolutions)
+                if not resolutions:
+                    return Result(key, "held", "transition_not_authorized", "status")
+                transition += (("resolution", resolutions[desired]),)
+            work.append(Step("status", transition, proof))
         else:
             if ("kind/story" not in native.labels
                     or native.labels.intersection(workflow.values()) != {value}):
@@ -147,7 +153,9 @@ def matches_effect(intent: Intent, native: NativeStory, grant: Grant, receipt: s
         return False
     fields = dict(issue.fields)
     workflow = dict(grant.workflow)
-    lifecycle = native.lifecycle(grant.workflow)
+    lifecycle = native.lifecycle(grant.workflow, grant.terminal_resolutions)
+    if jira and grant.shared_terminal and lifecycle is None:
+        return False
     changes: Changes
     match intent.operation:
         case "create":
@@ -177,6 +185,10 @@ def matches_effect(intent: Intent, native: NativeStory, grant: Grant, receipt: s
             if lifecycle is None or (operation == "close" and not issue.closed):
                 return False
             changes = ((operation, workflow[lifecycle]),)
+            if jira and grant.shared_terminal and lifecycle in TERMINAL:
+                if not native.resolution_id:
+                    return False
+                changes += (("resolution", native.resolution_id),)
         case _:
             return False
     return digest(changes) == intent.payload
