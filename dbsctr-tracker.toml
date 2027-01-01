@@ -1,0 +1,18 @@
+schema_version = 1
+
+[repository]
+provider = "github"
+origin = "https://github.com"
+repository = "Saltiola7/dotfiles-ai"
+
+[tracker]
+provider = "github"
+origin = "https://github.com"
+repository = "Saltiola7/dotfiles-ai"
+
+[capabilities]
+issues = true
+planning = false
+
+[managed_fields]
+description = "full"

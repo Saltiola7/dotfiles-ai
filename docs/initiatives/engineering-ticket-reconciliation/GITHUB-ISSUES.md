@@ -52,6 +52,7 @@ refresh it when the write contract changes.
 | Approved open test issue | Apply and restore the description | Send only the body; verify each result and preserve title, comments, labels, assignees and state. |
 | Competing edit or uncertain response | Reconcile the journal | Re-read without retry. Never restore over a different body. Retain unresolved evidence privately. |
 | Original body restored | Replay the finished exercise | No additional write. |
+| Repository-local declaration and instructions | Preview managed files for Omarchy and RHEL | Neither root file is a home-directory target. Preserve existing managed instructions and tracker settings. |
 
 **Text equivalent:** Only the pinned open test issue can change. Reject stale
 input before dispatch and report observed races afterward. Fresh narrow writes
@@ -61,10 +62,13 @@ are inapplicable; write counts are safety limits.
 
 ## Build handoff and evidence
 
-Writable scope: the two root declaration files, GitHub qualification code
+Writable scope: the two root declaration files, `.chezmoiignore` solely to
+exclude those files from installation, GitHub qualification code
 under `private_dot_config/dotfiles-ai/engineering_ticket_upkeep/`, affected
 `tests/test_engineering_ticket_*.py` and the cycle changelog fragment. Reuse
 the shared coordinator. Keep evidence private except sanitized outcomes.
+Add a regression in `tests/test_engineering_ticket_declaration.py` using
+`chezmoi managed` with isolated Omarchy and RHEL settings. No apply.
 Test the table with injected transport, including competing edits, interrupted
 dispatch and replay. Run early publication checks, Python 3.14 compilation,
 pinned `ty` on affected files, the frozen tracker suite including
