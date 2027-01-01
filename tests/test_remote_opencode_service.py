@@ -301,6 +301,38 @@ def native_fixture():
     return module
 
 
+@pytest.mark.parametrize('status', [0, 75])
+def test_fixture_pins_only_bare_upgrade_and_restores_launcher(tmp_path, monkeypatch, status):
+    fixture = native_fixture()
+    launcher = tmp_path / 'opencode'
+    launcher.write_text('#!/bin/bash\nprintf "%s\\n" "$@"\n')
+    launcher.chmod(0o700)
+    original = launcher.stat()
+    monkeypatch.setattr(fixture, 'WRAPPER', launcher)
+    monkeypatch.setattr(fixture, 'HOME', tmp_path)
+    command = tmp_path / '.local/bin/opencode-upgrade'
+    command.parent.mkdir(parents=True)
+    command.write_text(
+        '#!/bin/bash\nset -eu\n[[ $# == 0 ]]\n'
+        './opencode upgrade > observed\n'
+        './opencode debug paths state >> observed\n'
+        './opencode upgrade 2.6.5 >> observed\n'
+        f'exit {status}\n'
+    )
+    command.chmod(0o700)
+    if status:
+        with pytest.raises(fixture.QualificationFailure) as err:
+            fixture.upgrade_fixture()
+        assert err.value.status == status
+    else:
+        fixture.upgrade_fixture()
+    assert (tmp_path / 'observed').read_text().splitlines() == [
+        'upgrade', '2.6.6', 'debug', 'paths', 'state', 'upgrade', '2.6.5',
+    ]
+    assert launcher.stat().st_ino == original.st_ino
+    assert launcher.stat().st_mode == original.st_mode
+
+
 def test_userland_service_fixture_keeps_reaping_parent(tmp_path):
     smoke = (ROOT / 'tests/rhel_target_smoke.sh').read_text()
     stub = smoke.split('cat >"$DOTFILES_AI_SYSTEMCTL" <<\'STUB\'\n', 1)[1].split('\nSTUB', 1)[0]
