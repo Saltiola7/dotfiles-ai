@@ -1,0 +1,17 @@
+{
+  "profile": "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
+  "completion": {"schema_version": 1, "contract": "verified_merge"},
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {"applicability": "not_applicable", "reason": "No separate package release for the guarded planner."},
+    "deploy": {"applicability": "not_applicable", "reason": "No installation or consumer enrollment."},
+    "operate": {"applicability": "not_applicable", "reason": "Offline synthetic transitions and journal replay only."},
+    "maintain_retire": {"applicability": "required"}
+  }
+}
