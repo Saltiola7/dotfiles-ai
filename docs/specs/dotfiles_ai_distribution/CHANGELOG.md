@@ -1,5 +1,15 @@
 # dotfiles-ai Distribution Changelog
 
+## TICKET-GITHUB-ISSUES-001-BOOT1 — Pin the service upgrade fixture
+
+The desktop and remote boot tests exercise OpenCode 2.6.5 to 2.6.6 so
+a new minor release cannot change the compatibility test. Inside the
+disposable home, the launcher adds the target to a bare upgrade and
+delegates to the original launcher. The fixture restores it on success
+or failure. The managed upgrade command and production safeguards stay
+unchanged. Verify argument handling and restoration with pytest, then
+check both hosted service profiles for retained terminal activity.
+
 ## OCIDLE-RETIRE-001 — Retire host idle-hold units and client watchdog from personal distribution
 
 Retire host-specific VM idle-hold timers, the idle-hold OpenCode plugin, and

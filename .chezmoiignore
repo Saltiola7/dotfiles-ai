@@ -1,4 +1,6 @@
 .gitattributes
+AGENTS.md
+dbsctr-tracker.toml
 docs/
 tests/
 pyproject.toml

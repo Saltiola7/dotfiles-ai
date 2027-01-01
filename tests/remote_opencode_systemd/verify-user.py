@@ -36,6 +36,7 @@ TIMER_UNIT = 'opencode-idle-hold.timer'
 PLUGIN = HOME / '.config/dotfiles-ai/opencode-idle-hold'
 FIXTURE_HOLD = HOME / 'fixture-hold'
 PREVIOUS = '2.6.5'
+UPGRADE_TARGET = '2.6.6'
 PREVIOUS_ASSETS = {
     'x86_64': ('x64', 'cf5c94301005eb2691aa526a1fb5f2295ad87cea960b8c10af1efa3e0857c668'),
     'aarch64': ('arm64', '4e0eff937a94ea45a354ad91b8de361893e339b6dd8ee75551f2f4ced71bcb00'),
@@ -747,6 +748,26 @@ def attach(pid, server, session_id):
         require(inspect()[0] == pid, 'TUI replaced the boot-owned service')
 
 
+def upgrade_fixture():
+    """Pin the native target only in the disposable home, retaining managed checks."""
+    require(WRAPPER.is_file() and not WRAPPER.is_symlink(), 'invalid fixture launcher')
+    with tempfile.TemporaryDirectory(dir=WRAPPER.parent) as scratch:
+        original = Path(scratch) / 'original'
+        original.hardlink_to(WRAPPER)
+        pinned = Path(scratch) / 'pinned'
+        pinned.write_text(
+            '#!/bin/bash\n'
+            f'if [[ $# == 1 && $1 == upgrade ]]; then set -- upgrade {UPGRADE_TARGET}; fi\n'
+            f'exec {shlex.quote(str(original))} "$@"\n'
+        )
+        pinned.chmod(0o700)
+        pinned.replace(WRAPPER)
+        try:
+            run(str(HOME / '.local/bin/opencode-upgrade'), timeout=325)
+        finally:
+            original.replace(WRAPPER)
+
+
 def verify_retained_activity(pid, server, upgrade):
     def marker_request(parent, session_id, marker):
         run(str(NATIVE), 'api', '--server', server, 'post', f'/api/session/{session_id}/prompt',
@@ -769,11 +790,10 @@ def verify_retained_activity(pid, server, upgrade):
         identities = [identity(*client) for client in clients]
         if upgrade:
             before = run(str(NATIVE), '--version')
-            run(str(HOME / '.local/bin/opencode-upgrade'), timeout=325)
+            require(before == f'opencode v{PREVIOUS}', 'unexpected upgrade starting version')
+            upgrade_fixture()
             after = run(str(NATIVE), '--version')
-            require(before == f'opencode v{PREVIOUS}' and after != before,
-                    'native installation did not change versions')
-            require(re.fullmatch(r'opencode v2\.[0-9]+\.[0-9]+', after), 'invalid fixture version')
+            require(after == f'opencode v{UPGRADE_TARGET}', 'unexpected native upgrade target')
             print(f'F01: native replacement {before} to {after}', flush=True)
         else:
             systemctl('restart', UNIT)

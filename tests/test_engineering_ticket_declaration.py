@@ -1,10 +1,13 @@
 """Offline declaration and Discovery binding with synthetic identities."""
 
 from dataclasses import replace
+import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tomllib
 
 import pytest
 
@@ -16,6 +19,31 @@ from engineering_ticket_upkeep.declaration import (
 
 
 REFERENCE = "The DBSCTR tracker declaration is [dbsctr-tracker.toml](dbsctr-tracker.toml).\n"
+
+
+@pytest.mark.parametrize(("role", "system"), [
+    ("linux_workstation", "omarchy"), ("remote_user_environment", "rhel"),
+])
+def test_repository_tracker_files_stay_out_of_home(tmp_path, role, system):
+    root = Path(__file__).resolve().parents[1]
+    for name in (".chezmoiignore", ".chezmoidata.toml", "AGENTS.md", "dbsctr-tracker.toml", "README.md"):
+        shutil.copy(root / name, tmp_path / name)
+    shutil.copytree(root / ".chezmoitemplates", tmp_path / ".chezmoitemplates")
+    (tmp_path / "dot_visible").touch()
+    data = tomllib.loads((root / ".chezmoidata.toml").read_text())
+    data["chezmoi"] = {"os": "linux", "arch": "amd64", "osRelease": {"id": system}}
+    data["dotfiles_ai"][role]["enabled"] = True
+    managed = subprocess.check_output([
+        "chezmoi", "-S", str(tmp_path), "--config", "/dev/null", "--config-format", "toml",
+        "--override-data", json.dumps(data), "managed",
+    ], text=True).splitlines()
+    assert ".visible" in managed
+    assert not {"AGENTS.md", "dbsctr-tracker.toml"}.intersection(managed)
+    declaration = load_declaration(root)
+    assert declaration.capabilities == {"issues"}
+    assert declaration.managed_fields == (("description", "full"),)
+
+
 SOURCE = Repository("github", "https://source.example.invalid", "synthetic/consumer")
 JIRA = Destination("jira", "https://jira.example.invalid", project_id="10001")
 ISSUES = VerifiedTarget("issues", JIRA)
