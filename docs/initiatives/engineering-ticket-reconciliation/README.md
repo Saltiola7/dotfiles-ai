@@ -1,13 +1,14 @@
 # Engineering ticket reconciliation
 
-DBSCTR verified seven of fifteen slices: `offline-reconciliation` in #469
+DBSCTR verified eight of fifteen slices: `offline-reconciliation` in #469
 (`55864921`), `enrollment-and-events` in #471 (`73e77baf`) including the
 benchmark repair, [guarded upkeep](GUARDED-UPKEEP.md) in #474 (`09255100`),
 [tracker distribution](../../specs/dotfiles_ai_distribution/features/tracker-distribution.md)
 in #476 (`e87b4564`), [offline Jira Story content](#offline-jira-story-content)
 in #478 (`ac418325`), [mapped Story readback](#offline-jira-story-readback)
 in #480 (`91c17640`) and [terminal outcome by resolution](#terminal-outcome-by-resolution)
-in #487 (`8d6eed96`). Both parts of the five-point managed-upkeep outcome
+in #487 (`8d6eed96`), plus [GitHub inventory](GITHUB-STORY-INVENTORY.md)
+in #556 (`41fe1bd6`). Both parts of the five-point managed-upkeep outcome
 have landed.
 
 Operator re-prioritization on 2026-12-31 puts **GitHub Issues visibility on
@@ -21,10 +22,8 @@ verified-merge tracking on unattended Auto delivery qualification
 
 ## Wave status
 
-Reconciled against `main` at `929df24d` on 2026-12-31. The manifest owns
-the dependency edges. Only one active Build slice (`github-story-inventory`)
-is ready now so GitHub visibility lands before live provider qualification or
-Jira writer changes begin.
+Reconciled against `main` at `41fe1bd6` on 2027-01-01. The manifest owns
+the dependency edges. Only `github-issues` is ready for Build.
 
 | Wave | Slices | State |
 |---|---|---|
@@ -32,8 +31,8 @@ Jira writer changes begin.
 | 2 | `enrollment-and-events` | Delivered (#471) |
 | 3 | `guarded-upkeep`, `tracker-distribution` | Delivered (#474, #476) |
 | 4 | `jira-story-content`, `jira-story-readback`, `jira-story-terminal-outcome` | Delivered offline (#478, #480, #487) |
-| 5 | `github-story-inventory` | **Ready for Build**: [offline >500-row GitHub inventory, mapped readback and `#450` status index](GITHUB-STORY-INVENTORY.md) |
-| 6 | `github-issues` | Next after wave 5: publish `#450` dated status index, then qualify live GitHub Issues writes and recovery |
+| 5 | `github-story-inventory` | Delivered offline (#556) |
+| 6 | `github-issues` | [Status index published; verify guarded edits and recovery](GITHUB-ISSUES.md) |
 | 7 | `jira-terminal-upkeep` | Parked behind wave 6: align guarded Story writer with shared terminal Jira status and approved resolutions |
 | 8 | `jira-pilot` | Next after wave 7: enroll the approved Jira consumer privately, starting with one existing mapped Story through verified delivery |
 | 9 | `ready-merge-delivery` | Blocked independently on delivery-owner Auto qualification: [evidence required](#delivery-qualification) |
@@ -337,12 +336,9 @@ before changing the slice state. A green draft alone cannot close INT-019.
   with the enrolled operator both authenticated actor and verified PR author.
   Require exact policy, native protection and check evidence. Missing or
   mismatched authority refuses the exception. Critical risk; no grant here.
-* **[GitHub Story inventory and `#450` status index (ready)](GITHUB-STORY-INVENTORY.md).**
-  Scale all-state mixed GitHub pagination past 500 combined rows, project mapped
-  GitHub issues with deterministic revisions while refusing synthetic `#439`,
-  and render the privacy-checked dated `#450` status index for current and
-  unfinished outcomes. `github-issues` follows immediately to publish `#450`'s
-  status index and qualify live repository-scoped writes, recovery and adoption.
+* **[GitHub Issues qualification](GITHUB-ISSUES.md).** The dated index on
+  #450 links the delivered inventory work. Use the existing disposable issue
+  for the remaining qualification; preserve the five canonical descriptions.
 * **Shared-terminal Jira upkeep and one-Story Jira pilot (parked behind GitHub).**
   `jira_readback.project_mapped_story` already accepts a shared terminal status
   with distinct approved resolution IDs (#487), while `story_effects.Qualification`
@@ -375,13 +371,13 @@ before changing the slice state. A green draft alone cannot close INT-019.
 ```mermaid
 flowchart LR
     accTitle: GitHub-first ticket delivery dependencies
-    accDescr: Guarded upkeep and distribution unlock GitHub Story inventory now, then GitHub Issues, then shared-terminal Jira upkeep and the one-Story Jira pilot, then Forgejo Issues. Ready-merge Auto qualification is independent.
+    accDescr: Delivered inventory unlocks GitHub Issues, then shared-terminal Jira upkeep and the one-Story Jira pilot, then Forgejo Issues. Ready-merge Auto qualification is independent.
     P[Offline planner] --> E[Enrollment and events]
     E --> W[Guarded upkeep]
     E --> D[Distribution]
-    W --> GI[GitHub Story inventory - ready]
+    W --> GI[GitHub Story inventory - delivered]
     D --> GI
-    GI --> G[GitHub Issues]
+    GI --> G[GitHub Issues - ready]
     W --> C[Offline Jira Story content]
     C --> R[Mapped Story readback]
     R --> T[Terminal outcome by resolution]
@@ -401,9 +397,9 @@ flowchart LR
 
 **Text Equivalent:** Lifecycle owns the shared planner and event interface, and
 both guarded upkeep (#474) and distribution (#476) are delivered alongside all
-three offline Jira readback slices (#478, #480, #487). `github-story-inventory`
-is the sole ready Build slice now, unlocking `github-issues` next to publish
-`#450`'s status index and qualify GitHub writes. After GitHub is usable,
+three offline Jira readback slices (#478, #480, #487). GitHub inventory
+landed in #556. `github-issues` is the sole ready Build slice.
+After GitHub is usable,
 `jira-terminal-upkeep` aligns the guarded writer with INT-029's shared terminal
 resolutions, unlocking `jira-pilot` starting with one existing mapped Story.
 Forgejo follows GitHub and Jira. Sprint allocation and Jira fallback remain
