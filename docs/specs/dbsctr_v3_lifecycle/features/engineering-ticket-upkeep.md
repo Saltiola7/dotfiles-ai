@@ -62,10 +62,14 @@ allocation callbacks use one shared journal lock and must provide complete
 current points for one contributor and sprint. Native moves and live concurrency
 qualification are later work.
 
-Rollout starts with the separately approved Jira pilot. GitHub dotfiles-ai is
-the first non-Jira target, followed by native Forgejo dotfiles-private. Qualify
-native issue and board capabilities independently. PM Kernel and standalone
-ticket/planning skills retain their independent, explicit invocation contracts.
+Rollout starts with GitHub Issues on `dotfiles-ai` (first a dated status-index
+comment on `#450` covering current and unfinished outcomes while preserving
+original issue descriptions and synthetic `#439`, then repository-scoped write
+and recovery qualification), followed by the separately approved Jira consumer
+(starting with one existing mapped Story after shared-terminal writer alignment)
+and finally native Forgejo `dotfiles-private`. Qualify native issue and board
+capabilities independently. PM Kernel and standalone ticket/planning skills
+retain their independent, explicit invocation contracts.
 
 ## Visual Evidence
 
@@ -418,10 +422,30 @@ The proposed GitHub Cloud projection requires a successful raw issue response
 from the exact API URL and an independently verified repository ID. It binds
 the repository URL, issue number, numeric ID and node ID, and refuses pull
 requests, ambiguous JSON and rendered-only content. The Markdown body is
-returned unchanged for exact equality and digest checks. Projects identity and
-authorization are separate from issue readback. The fixture exercises the shared
-fallback check without granting GitHub a production fallback. Transport and
-conditional issue edits remain unqualified.
+returned unchanged for exact equality and digest checks.
+
+For outcome inventory and visibility-first indexing, `project_mapped_issue`
+extends this verification to project a bound `NativeStory` with plain
+single-line `title`, canonical UTF-8 `body`, `"open"`/`"closed"` `state`,
+canonical label names, RFC 3339 `updated_at` and a deterministic SHA-256
+observation `revision`, while refusing synthetic smoke `#439` and pull-request
+rows. Mixed GitHub `/issues?state=all` pagination must scale beyond 500
+combined issue and pull-request rows (to at least 5,000 scanned combined rows
+before failing closed) and still require an empty terminating page rather than
+treating a short page as complete. Projects identity and authorization remain
+separate from issue readback. The fixture exercises the shared fallback check
+without granting GitHub a production fallback. Live transport and conditional
+issue edits remain separately qualified in `github-issues`.
+
+### Shared-terminal Jira upkeep alignment
+
+`jira_readback.project_mapped_story` supports workflows where `Done` and
+`Won't Do` share one native Jira status selected by distinct approved
+resolution IDs. Before live Jira writes run (`jira-terminal-upkeep`),
+`story_effects.Qualification`, `NativeStory.lifecycle` and `story_plan` must
+accept that same optional `TerminalResolutions` binding for Jira targets while
+preserving five distinct workflow labels/statuses where no resolution binding
+is approved.
 
 ### Offline Forgejo issue readback
 

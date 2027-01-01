@@ -1,0 +1,26 @@
+{
+  "profile": "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
+  "completion": {"schema_version": 1, "contract": "verified_merge"},
+  "gates": {
+    "domain": {"applicability": "required"},
+    "behavior": {"applicability": "required"},
+    "spec": {"applicability": "required"},
+    "contract": {"applicability": "required"},
+    "test_driven_implementation": {"applicability": "required"},
+    "refactor": {"applicability": "required"},
+    "review_integrate": {"applicability": "required"},
+    "release": {
+      "applicability": "not_applicable",
+      "reason": "Offline GitHub mixed-inventory pagination, mapped issue projection and status-index rendering ship as lifecycle source without a separately released package."
+    },
+    "deploy": {
+      "applicability": "not_applicable",
+      "reason": "This slice installs no runtime, enables no host tracker switch and changes no consumer configuration."
+    },
+    "operate": {
+      "applicability": "not_applicable",
+      "reason": "Synthetic GitHub responses, loopback pages and pure status-index rendering execute in-process without live GitHub requests or a running service."
+    },
+    "maintain_retire": {"applicability": "required"}
+  }
+}

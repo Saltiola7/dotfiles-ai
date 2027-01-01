@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "private_dot_config/dotfiles-ai"))
-from engineering_ticket_upkeep.core import Approval, Coordinator
+from engineering_ticket_upkeep.core import Approval, Coordinator, TrackerUnavailable
 from engineering_ticket_upkeep.issue_create_candidate import (
     Binding, IssueCreateCandidate, PermissionDenied, Reply,
 )
@@ -58,7 +58,7 @@ def fake_service(provider):
                 self.response(503, {})
             elif mode.startswith("mixed"):
                 offset = (page - 1) * 25
-                if mode == "mixed_incomplete" and page == 10:
+                if mode == "mixed_incomplete" and page == 27:
                     self.response(503, {})
                     return
                 ordered = [*mixed_rows, *rows]
@@ -216,10 +216,10 @@ def test_github_mixed_inventory_over_old_budget(github_service, tmp_path, case):
     adapter, rows, methods, flags, inventory = github_service
     tracker = adapter()
     title = tracker._title(WORK)
-    for i in range(200):
+    for i in range(625):
         n = i + 100
         row = {"number": n, "id": n, "title": "unrelated", "url": f"{tracker.collection}/{n}"}
-        if i < 194:
+        if i < 619:
             row["pull_request"] = {"url": f"{tracker.repository_url}/pulls/{n}"}
         inventory.append(row)
     inventory[0]["title"] = title  # A PR does not own the issue marker.
@@ -237,11 +237,50 @@ def test_github_mixed_inventory_over_old_budget(github_service, tmp_path, case):
     journal = tmp_path / "journal"
     if case == "complete":
         assert Coordinator(journal).upkeep(request, tracker, enabled=True) == "pending"
-        assert methods == ["META", *[f"LIST{i}" for i in range(1, 10)], "POST"]
+        assert methods == ["META", *[f"LIST{i}" for i in range(1, 27)], "POST"]
+        rows[0]["state"] = "closed"
         methods.clear()
         assert Coordinator(journal).upkeep(request, adapter(), enabled=True) == "17"
-        assert methods == ["META", *[f"LIST{i}" for i in range(1, 11)], "GET"]
+        assert methods == ["META", *[f"LIST{i}" for i in range(1, 28)], "GET"]
         assert len(rows) == 1
     else:
         assert Coordinator(journal).upkeep(request, tracker, enabled=True) == "held"
         assert "POST" not in methods and not rows
+
+
+@pytest.mark.parametrize(("issue_count", "total", "failure"), [
+    (500, 5000, None),
+    (501, 501, "issue_inventory_budget_exceeded"),
+    (500, 5001, "github_combined_inventory_budget_exceeded"),
+])
+def test_github_inventory_budgets(issue_count, total, failure):
+    repo = "fixture/disposable"
+    repo_url = f"https://api.github.com/repos/{repo}"
+    numbers = []
+
+    def send(method, url, body):
+        if url == repo_url:
+            return Reply(200, url, json.dumps({"full_name": repo, "id": 31}).encode())
+        query = parse_qs(urlsplit(url).query)
+        page = int(query["page"][0])
+        size = int(query["per_page"][0])
+        numbers.append(page)
+        rows = []
+        for number in range((page - 1) * size + 1, min(page * size, total) + 1):
+            row = {"id": number, "number": number, "title": "fixture",
+                   "url": f"{repo_url}/issues/{number}"}
+            if number > issue_count:
+                row["pull_request"] = {"url": f"{repo_url}/pulls/{number}"}
+            rows.append(row)
+        return Reply(200, url, json.dumps(rows).encode())
+
+    tracker = IssueCreateCandidate(
+        Binding("github", "https://github.com", repo, 31, "synthetic"),
+        work_id=WORK, description=BODY, send=send,
+    )
+    if failure:
+        with pytest.raises(TrackerUnavailable, match=failure):
+            tracker._scan_all_states()
+    else:
+        assert len(tracker._scan_all_states()) == issue_count
+        assert numbers == list(range(1, 202))

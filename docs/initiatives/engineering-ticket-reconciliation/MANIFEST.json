@@ -97,22 +97,22 @@
     },
     {
       "id": "INT-019", "kind": "risk", "disposition": "open",
-      "text": "Effective ready publication and verified provider delivery require existing coordinator qualification. No draft fallback, unattended activation or admin grant is established by a preview.",
-      "artifacts": ["docs/initiatives/dbsctr-auto-forge-parity/DELIVERY-PREFERENCE.md", "docs/initiatives/dbsctr-forgejo-consumer-auto/README.md"]
+      "text": "Keep unattended ready-merge delivery consumption blocked until installed two-slice delivery, protected merge commits, post-merge checks, recovery and independent outcome consumption verify on the enrolled target. No implicit draft fallback, activation or administrator exception; supervised verified-merge tracking may proceed without claiming Auto qualification.",
+      "artifacts": ["docs/initiatives/engineering-ticket-reconciliation/READY-MERGE-DELIVERY.md", "docs/initiatives/dbsctr-auto-forge-parity/DELIVERY-PREFERENCE.md", "docs/initiatives/dbsctr-forgejo-consumer-auto/README.md"]
     },
     {
       "id": "INT-020", "kind": "risk", "disposition": "open",
-      "text": "Verify Jira workflow, transitions, CLI support, lossless content and native read and write proofs in the pilot consumer. No live review or permission is inferred.",
+      "text": "After GitHub Issues is usable and shared-terminal guarded upkeep lands, verify Jira workflow, transitions, CLI support, lossless content and native read and write proofs in the approved Jira consumer starting with one existing mapped Story followed through verified delivery. No live review or permission is inferred.",
       "artifacts": ["docs/initiatives/engineering-ticket-reconciliation/README.md"]
     },
     {
-      "id": "INT-021", "kind": "risk", "disposition": "blocked",
-      "text": "Qualify GitHub Issues for dotfiles-ai after the pilot, including PR exclusion, identity, complete pagination and independent operation proofs.",
-      "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/engineering-ticket-upkeep.md"]
+      "id": "INT-021", "kind": "risk", "disposition": "open",
+      "text": "Publish the verified #450 status index and qualify GitHub Issues for dotfiles-ai ahead of the Jira pilot, including repository-scoped write authority, disposable create with lost-response recovery, explicit existing-issue adoption, PR linkage and guarded edits preserving comments and status.",
+      "artifacts": ["docs/initiatives/engineering-ticket-reconciliation/README.md", "docs/initiatives/engineering-ticket-reconciliation/GITHUB-STORY-INVENTORY.md", "docs/specs/dbsctr_v3_lifecycle/features/engineering-ticket-upkeep.md"]
     },
     {
       "id": "INT-022", "kind": "risk", "disposition": "blocked",
-      "text": "Qualify the private Forgejo Issues consumer after GitHub. Verify instance-specific identity, labels, lineage, recovery and preservation in its own boundary.",
+      "text": "Qualify the private Forgejo Issues consumer after GitHub and Jira. Verify instance-specific identity, labels, lineage, recovery and preservation in its own boundary.",
       "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/engineering-ticket-upkeep.md"]
     },
     {
@@ -149,6 +149,33 @@
       "id": "INT-029", "kind": "decision", "disposition": "ready",
       "text": "Refine INT-028 for a workflow that closes every issue through one native status. Let Done and Won't Do share one native status only when each carries its own approved resolution ID, select the terminal outcome by that ID, refuse any other resolution or none on a closed Story, and keep every other lifecycle state on its own status.",
       "artifacts": ["docs/specs/dbsctr_v3_lifecycle/features/engineering-ticket-upkeep.md"]
+    },
+    {
+      "id": "INT-030", "kind": "decision", "disposition": "ready",
+      "text": "Prioritize GitHub Issues visibility for dotfiles-ai ahead of the Jira pilot and unattended ready-merge qualification. Deliver a deterministic dated status-index projection for #450 covering existing canonical outcome issues and grouped uncovered unfinished work without altering original descriptions or synthetic smoke records, while keeping automatic Done closure bound to verified delivery.",
+      "artifacts": [
+        "docs/initiatives/engineering-ticket-reconciliation/README.md",
+        "docs/initiatives/engineering-ticket-reconciliation/GITHUB-STORY-INVENTORY.md",
+        "docs/specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md"
+      ]
+    },
+    {
+      "id": "INT-031", "kind": "requirement", "disposition": "ready",
+      "text": "Scale all-state GitHub issue discovery and mapped issue readback across production-sized mixed issue and pull-request inventories exceeding 500 combined rows. Exclude valid pull-request rows, refuse malformed pull-request markers, incomplete pages or duplicate identities, preserve closed history, and project mapped GitHub issue observations with deterministic revisions.",
+      "artifacts": [
+        "docs/initiatives/engineering-ticket-reconciliation/GITHUB-STORY-INVENTORY.md",
+        "docs/initiatives/engineering-ticket-reconciliation/GITHUB-STORY-INVENTORY.plan.json",
+        "docs/specs/dbsctr_v3_lifecycle/features/engineering-ticket-upkeep.md"
+      ]
+    },
+    {
+      "id": "INT-032", "kind": "decision", "disposition": "ready",
+      "text": "Before the live Jira pilot, extend guarded Story upkeep to accept a shared terminal Jira status paired with distinct approved Done and Won't Do resolution IDs under INT-029, then begin the approved Jira consumer rollout with one existing mapped Story followed through verified delivery while keeping consumer bindings and workflow evidence private.",
+      "artifacts": [
+        "docs/initiatives/engineering-ticket-reconciliation/README.md",
+        "docs/specs/dbsctr_v3_lifecycle/features/engineering-ticket-upkeep.md",
+        "docs/specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md"
+      ]
     }
   ],
   "contexts": [
@@ -196,11 +223,35 @@
       "release_group": "managed-upkeep"
     },
     {
-      "id": "ready-merge-delivery", "context": "dbsctr_v3_lifecycle", "state": "discovering", "execution_owner": "discovery",
+      "id": "ready-merge-delivery", "context": "dbsctr_v3_lifecycle", "state": "blocked", "execution_owner": "discovery",
       "requirements": ["INT-007", "INT-017", "INT-018", "INT-019"],
       "depends_on": [],
-      "artifacts": ["docs/initiatives/engineering-ticket-reconciliation/README.md", "docs/specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md"],
+      "artifacts": ["docs/initiatives/engineering-ticket-reconciliation/README.md", "docs/initiatives/engineering-ticket-reconciliation/READY-MERGE-DELIVERY.md", "docs/specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md"],
       "release_group": "delivery-proof"
+    },
+    {
+      "id": "github-story-inventory", "context": "dbsctr_v3_lifecycle", "state": "ready", "execution_owner": "build",
+      "requirements": ["INT-001", "INT-004", "INT-006", "INT-007", "INT-011", "INT-012", "INT-014", "INT-025", "INT-030", "INT-031"],
+      "depends_on": ["guarded-upkeep", "tracker-distribution"],
+      "artifacts": [
+        "docs/initiatives/engineering-ticket-reconciliation/README.md",
+        "docs/initiatives/engineering-ticket-reconciliation/GITHUB-STORY-INVENTORY.md",
+        "docs/initiatives/engineering-ticket-reconciliation/GITHUB-STORY-INVENTORY.plan.json",
+        "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
+        "docs/specs/dbsctr_v3_lifecycle/features/engineering-ticket-upkeep.md",
+        "docs/specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md"
+      ],
+      "release_group": "github"
+    },
+    {
+      "id": "github-issues", "context": "dbsctr_v3_lifecycle", "state": "blocked", "execution_owner": "build",
+      "requirements": ["INT-007", "INT-011", "INT-012", "INT-013", "INT-014", "INT-021", "INT-030", "INT-031"],
+      "depends_on": ["github-story-inventory"],
+      "artifacts": [
+        "docs/initiatives/engineering-ticket-reconciliation/README.md",
+        "docs/initiatives/engineering-ticket-reconciliation/GITHUB-STORY-INVENTORY.md"
+      ],
+      "release_group": "github"
     },
     {
       "id": "jira-story-content", "context": "dbsctr_v3_lifecycle", "state": "delivered", "execution_owner": "build",
@@ -225,7 +276,7 @@
       "release_group": "jira"
     },
     {
-      "id": "jira-story-terminal-outcome", "context": "dbsctr_v3_lifecycle", "state": "ready", "execution_owner": "build",
+      "id": "jira-story-terminal-outcome", "context": "dbsctr_v3_lifecycle", "state": "delivered", "execution_owner": "build",
       "requirements": ["INT-004", "INT-012", "INT-017", "INT-025", "INT-027", "INT-028", "INT-029"],
       "depends_on": ["jira-story-readback"],
       "artifacts": [
@@ -236,23 +287,27 @@
       "release_group": "jira"
     },
     {
+      "id": "jira-terminal-upkeep", "context": "dbsctr_v3_lifecycle", "state": "blocked", "execution_owner": "build",
+      "requirements": ["INT-006", "INT-012", "INT-013", "INT-014", "INT-029", "INT-032"],
+      "depends_on": ["guarded-upkeep", "jira-story-terminal-outcome", "github-issues"],
+      "artifacts": [
+        "docs/initiatives/engineering-ticket-reconciliation/README.md",
+        "docs/specs/dbsctr_v3_lifecycle/features/engineering-ticket-upkeep.md",
+        "docs/specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md"
+      ],
+      "release_group": "jira"
+    },
+    {
       "id": "jira-pilot", "context": "dbsctr_v3_lifecycle", "state": "blocked", "execution_owner": "build",
-      "requirements": ["INT-011", "INT-012", "INT-013", "INT-014", "INT-016", "INT-020", "INT-027", "INT-028", "INT-029"],
-      "depends_on": ["guarded-upkeep", "tracker-distribution", "ready-merge-delivery", "jira-story-content", "jira-story-readback", "jira-story-terminal-outcome"],
+      "requirements": ["INT-011", "INT-012", "INT-013", "INT-014", "INT-016", "INT-020", "INT-027", "INT-028", "INT-029", "INT-032"],
+      "depends_on": ["guarded-upkeep", "tracker-distribution", "jira-story-content", "jira-story-readback", "jira-story-terminal-outcome", "jira-terminal-upkeep"],
       "artifacts": ["docs/initiatives/engineering-ticket-reconciliation/README.md"],
       "release_group": "jira"
     },
     {
-      "id": "github-issues", "context": "dbsctr_v3_lifecycle", "state": "blocked", "execution_owner": "build",
-      "requirements": ["INT-011", "INT-012", "INT-013", "INT-014", "INT-021"],
-      "depends_on": ["jira-pilot"],
-      "artifacts": ["docs/initiatives/engineering-ticket-reconciliation/README.md"],
-      "release_group": "github"
-    },
-    {
       "id": "forgejo-issues", "context": "dbsctr_v3_lifecycle", "state": "blocked", "execution_owner": "build",
       "requirements": ["INT-011", "INT-012", "INT-013", "INT-014", "INT-022"],
-      "depends_on": ["github-issues"],
+      "depends_on": ["github-issues", "jira-pilot"],
       "artifacts": ["docs/initiatives/engineering-ticket-reconciliation/README.md"],
       "release_group": "forgejo"
     },
@@ -273,9 +328,9 @@
     {"id": "proposal", "members": ["offline-reconciliation"], "state": "delivered"},
     {"id": "enrollment", "members": ["enrollment-and-events"], "state": "delivered"},
     {"id": "managed-upkeep", "members": ["guarded-upkeep", "tracker-distribution"], "state": "delivered"},
-    {"id": "delivery-proof", "members": ["ready-merge-delivery"], "state": "planning"},
-    {"id": "jira", "members": ["jira-story-content", "jira-story-readback", "jira-story-terminal-outcome", "jira-pilot"], "state": "blocked"},
-    {"id": "github", "members": ["github-issues"], "state": "blocked"},
+    {"id": "github", "members": ["github-story-inventory", "github-issues"], "state": "ready"},
+    {"id": "jira", "members": ["jira-story-content", "jira-story-readback", "jira-story-terminal-outcome", "jira-terminal-upkeep", "jira-pilot"], "state": "blocked"},
+    {"id": "delivery-proof", "members": ["ready-merge-delivery"], "state": "blocked"},
     {"id": "forgejo", "members": ["forgejo-issues"], "state": "blocked"},
     {"id": "future-planning", "members": ["sprint-allocation"], "state": "deferred"},
     {"id": "future-recovery", "members": ["jira-fallback"], "state": "deferred"}

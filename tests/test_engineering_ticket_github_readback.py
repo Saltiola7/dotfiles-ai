@@ -9,8 +9,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "private_dot_config/dotfiles-ai"))
 from engineering_ticket_upkeep.core import Approval, ApprovedDescription, Coordinator, Coverage, Issue, TrackerUnavailable
-from engineering_ticket_upkeep.declaration import DiscoveryApproval, VerifiedTarget, load_declaration
-from engineering_ticket_upkeep.github_readback import NativeIssue, project_raw_issue
+from engineering_ticket_upkeep.declaration import Destination, DiscoveryApproval, VerifiedTarget, load_declaration
+from engineering_ticket_upkeep.github_readback import NativeIssue, project_mapped_issue, project_raw_issue
+from engineering_ticket_upkeep.reconciliation import StoryKey
+from engineering_ticket_upkeep.story_effects import Workflow
 from test_engineering_ticket_declaration import JIRA_DECLARATION, SOURCE, WORK, write
 from test_engineering_ticket_offline_entry import FakeTracker, FixtureGitFallback, git
 from test_engineering_ticket_render import TASK, approval, artifact
@@ -32,6 +34,57 @@ def response():
         "url": ISSUE_URL, "repository_url": REPO_URL, "id": NATIVE.issue_id,
         "number": NATIVE.number, "node_id": NATIVE.node_id, "body": BODY,
     }
+
+
+def mapped_response():
+    return {
+        **response(), "title": "Approved outcome", "state": "open",
+        "labels": [{"name": "kind/story"}, {"name": "in-progress"}],
+        "updated_at": "2026-12-31T23:59:59Z",
+    }
+
+
+def project_mapped(document, *, workflow: Workflow | None = None):
+    native = replace(NATIVE, number=document["number"])
+    key = StoryKey("consumer", Destination(
+        "github", "https://github.com", repository=NATIVE.repository,
+    ).issue_identity(), "synthetic/work")
+    return project_mapped_issue(
+        json.dumps(document).encode(), response_status=200, response_url=document["url"],
+        verified_repository_id=native.repository_id, expected=native, key=key, workflow=workflow,
+    )
+
+
+def test_mapped_revision_depends_on_observed_facts_only():
+    document = mapped_response()
+    workflow: Workflow = (("In Progress", "in-progress"),)
+    story = project_mapped(document, workflow=workflow)
+    assert story.matches(story.issue.key, jira=False)
+    assert story.lifecycle(workflow) == "In Progress"
+    assert dict(story.issue.fields) == {"title": "Approved outcome", "description": BODY}
+    reordered = dict(reversed(list(document.items())))
+    reordered["labels"] = list(reversed(document["labels"]))
+    reordered["comments"] = 5
+    assert project_mapped(reordered) == story
+    for change in ({"title": "Renamed"}, {"body": ""}, {"state": "closed"}, {"labels": []}):
+        assert project_mapped({**document, **change}).issue.revision != story.issue.revision
+    with pytest.raises(ValueError, match="github_unmapped_lifecycle"):
+        project_mapped({**document, "state": "closed"}, workflow=workflow)
+
+
+@pytest.mark.parametrize(("change", "reason"), [
+    ({"state": "unknown"}, "github_invalid_issue_state"),
+    ({"title": "line\nbreak"}, "github_invalid_issue_title"),
+    ({"body": None}, "github_raw_markdown_required"),
+    ({"labels": [{"name": "x"}, {"name": "X"}]}, "github_invalid_issue_labels"),
+    ({"updated_at": "2026-02-30T00:00:00Z"}, "github_invalid_issue_updated_at"),
+    ({"pull_request": None}, "github_not_an_issue"),
+    ({"html_url": f"https://github.com/{NATIVE.repository}/pull/17"}, "github_not_an_issue"),
+    ({"number": 439, "url": f"{REPO_URL}/issues/439"}, "github_excluded_issue"),
+])
+def test_mapped_invalid_observations_are_held(change, reason):
+    with pytest.raises(ValueError, match=reason):
+        project_mapped({**mapped_response(), **change})
 
 
 class ReadbackTracker(FakeTracker):
