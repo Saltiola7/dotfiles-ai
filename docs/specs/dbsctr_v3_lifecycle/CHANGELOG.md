@@ -1,5 +1,13 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## TICKET-GITHUB-ISSUES-001-CI1 — Record the GitHub qualification write counts
+
+The publication check on PR #558 flagged missing quantitative evidence in
+the [qualification report](changelog.d/TICKET-GITHUB-ISSUES-001.md#visual-evidence).
+The report now records one comment, two description updates including
+restoration, and zero writes on replay. This correction changes only
+documentation and requires no further issue edits.
+
 ## WORKER-VARIANT-001-R1 — Document worker variant decisions
 
 The publication check on PR #546 found that the original changelog lacked

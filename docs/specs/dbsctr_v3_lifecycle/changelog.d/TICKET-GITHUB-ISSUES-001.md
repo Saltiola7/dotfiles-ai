@@ -18,3 +18,5 @@ exercise. Preserve the journal and comment.
 ## Visual Evidence
 
 See the [qualification table and text equivalent](../../../initiatives/engineering-ticket-reconciliation/GITHUB-ISSUES.md#visual-evidence).
+Quantitative evidence: the exercise posted one comment and made two
+description updates, including restoration. Replay made zero writes.
