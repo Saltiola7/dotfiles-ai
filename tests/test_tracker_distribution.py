@@ -50,6 +50,42 @@ def select(data: dict, enabled: object, install: object) -> None:
     data["dotfiles_ai"]["engineering_ticket_upkeep"] = {"enabled": enabled, "install_acli": install}
 
 
+@pytest.mark.parametrize("profile,arch", [("omarchy-try", "arm64"), ("remote-user", "amd64")])
+def test_managed_jira_reads_are_exact_and_revocable(tmp_path, profile, arch):
+    data = profile_data(profile, "linux", arch)
+    select(data, True, True)
+    options = data["dotfiles_ai"]["engineering_ticket_upkeep"]
+    options["read_keys"] = ["TEST-7"]
+    target = tmp_path / ".config/opencode/opencode.json"
+    target.parent.mkdir(parents=True)
+    target.write_text(json.dumps({"permission": {"bash": {"local-tool *": "ask"}}}))
+    binary = f"{tmp_path}/.local/share/dotfiles-ai/acli/{VERSION}-linux-{arch}/acli "
+
+    def apply(expected):
+        project(tmp_path, data, "apply", str(target))
+        config = json.loads(target.read_text())
+        assert config["permission"]["bash"]["local-tool *"] == "ask"
+        for scope in (config, config["agent"]["plan"], config["agent"]["swarm"]):
+            rules = scope["permission"]["bash"]
+            assert rules["*/acli *"] == "deny"
+            grants = {k.removeprefix(binary) for k, v in rules.items() if k.startswith(binary) and v == "allow"}
+            assert grants == expected
+
+    reads = {"--version", "jira auth status", "jira workitem view --help",
+             "jira workitem view TEST-7 --fields project,issuetype,summary,description,status,resolution,updated --json"}
+    apply(reads)
+    apply(reads)
+    options["read_keys"] = ["TEST-7; echo invalid"]
+    with pytest.raises(subprocess.CalledProcessError):
+        project(tmp_path, data, "apply", str(target))
+    options["read_keys"] = []
+    apply(set())
+    options["read_keys"] = ["TEST-7"]
+    apply(reads)
+    select(data, False, False)
+    apply(set())
+
+
 @pytest.mark.parametrize("profile,system,arch,eligible", [
     ("omarchy-try", "linux", "arm64", True),
     ("omarchy", "linux", "amd64", True),
