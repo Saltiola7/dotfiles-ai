@@ -14,8 +14,9 @@ from .render import _unique_object
 MAX_JSON = 1024 * 1024
 PAGE_SIZE = 25
 MAX_PAGES = 5
-MAX_ROWS = 100
-GITHUB_MAX_SCANNED_ROWS = 500
+MAX_ROWS = 500
+FORGEJO_MAX_ROWS = 100
+GITHUB_MAX_SCANNED_ROWS = 5000
 GITHUB_MAX_PAGES = GITHUB_MAX_SCANNED_ROWS // PAGE_SIZE + 1
 
 
@@ -97,6 +98,7 @@ class IssueCreateCandidate:
         numbers: set[int] = set()
         github = self.binding.provider == "github"
         page_limit = GITHUB_MAX_PAGES if github else MAX_PAGES
+        issue_limit = MAX_ROWS if github else FORGEJO_MAX_ROWS
         for page in range(1, page_limit + 1):
             url = f"{self.collection}?state=all&{size_parameter}={PAGE_SIZE}&page={page}"
             data = self._json(self._request("GET", url, None, 200).body)
@@ -116,14 +118,17 @@ class IssueCreateCandidate:
                 numbers.add(number)
                 if github and len(ids) > GITHUB_MAX_SCANNED_ROWS:
                     raise TrackerUnavailable("github_combined_inventory_budget_exceeded")
-                if github and "pull_request" in row:
-                    pr = row["pull_request"]
+                if github and row.get("repository_url", self.repository_url) != self.repository_url:
+                    raise TrackerUnavailable("issue_listing_repository_mismatch")
+                if github and ("pull_request" in row
+                               or row.get("html_url") == f"https://github.com/{self.binding.repository}/pull/{number}"):
+                    pr = row.get("pull_request")
                     if (not isinstance(pr, dict)
                             or pr.get("url") != f"{self.repository_url}/pulls/{number}"):
                         raise TrackerUnavailable("ambiguous_github_pull_request_row")
                     continue
                 rows.append(row)
-                if len(rows) > MAX_ROWS:
+                if len(rows) > issue_limit:
                     raise TrackerUnavailable("issue_inventory_budget_exceeded")
         raise TrackerUnavailable("issue_inventory_incomplete")
 
