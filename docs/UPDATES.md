@@ -474,11 +474,24 @@ monthly and on security or deprecation notices. Reassess `1.3.42-stable`
 before June 2027 given the six-month support window and planned deprecation.
 Qualify a successor separately. No login or Jira execution is part of this check.
 
+For supervised OpenCode reads on Omarchy or RHEL, verify the installed
+generation with `host.py --check` first. With both switches enabled, set
+`read_keys = ["TEST-7"]` (up to 16 approved issue keys) in the machine-local
+`[data.dotfiles_ai.engineering_ticket_upkeep]` table. Keep real keys private.
+Preview and apply the managed OpenCode JSON. The modifier grants exact
+absolute commands for `--version`, `jira auth status`, `jira workitem view
+--help` and each `jira workitem view TEST-7 --fields project,issuetype,summary,description,status,resolution,updated --json`.
+No PATH change, sign-in, search or write grant is included. The operator
+signs in separately. Verify the JSON contains a native document and a full
+revision before using it for synchronization. Clear `read_keys` and reapply
+the OpenCode target to revoke these grants. Reapply it on disable or upgrade.
+
 1. Verify the stable `InRelease` signature and each architecture's `Packages.gz`
    hash against the [reviewed key and provenance](specs/dotfiles_ai_distribution/features/tracker-distribution.md#how-does-managed-acli-arrive-and-roll-back).
    Verify the indexed versioned `.deb` files before extracting `./usr/bin/acli`.
-   Update the version, both package and binary sizes and SHA-256 pins, and the
-   test fixtures together. Run `tests/test_tracker_distribution.py` in the
+   Update the version (including the OpenCode modifier), both package and
+   binary sizes and SHA-256 pins, and the test fixtures together.
+   Run `tests/test_tracker_distribution.py` in the
    frozen root test environment.
 2. Preview the [two Linux choices](../README.md#offline-engineering-ticket-upkeep).
    The installer requires both, Python 3.12+, HTTPS access to `acli.atlassian.com`

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Preserve managed permission ordering and unrelated local configuration."""
 import json
+import re
 import sys
 {{- $vertex := includeTemplate "vertex-project.tmpl" . | fromJson }}
 {{ if $vertex.isolated -}}
 import posixpath
-import re
 from urllib.parse import unquote, urlsplit
 {{ end -}}
 
@@ -176,6 +176,44 @@ if prefect is not None and "prefect_local" in mcp["servers"]:
     if json.dumps(mcp["servers"]["prefect_local"], sort_keys=True) != json.dumps(prefect, sort_keys=True):
         sys.exit("OpenCode MCP prefect_local conflicts with managed entry; original left unchanged")
 local["mcp"] = mcp
+
+# The modifier preserves unknown local rules. Retire our exact read grants
+# before merging so removing a key, disabling or upgrading revokes access.
+home_dir = {{ .chezmoi.homeDir | toJson }}
+prefix = home_dir + "/.local/share/dotfiles-ai/acli/"
+fields = "project,issuetype,summary,description,status,resolution,updated"
+key_pattern = r"[A-Z][A-Z0-9_]*-[1-9][0-9]*"
+owned = re.compile(re.escape(prefix) + r"[0-9.]+-stable-linux-(?:arm64|amd64)/acli "
+                   r"(?:--version|jira auth status|jira workitem view (?:--help|"
+                   + key_pattern + " --fields " + fields + " --json))")
+commands = []
+{{ $tracker := includeTemplate "engineering-ticket-upkeep.tmpl" . | fromJson -}}
+{{ if $tracker.settings.install_acli -}}
+keys = json.loads({{ get .dotfiles_ai.engineering_ticket_upkeep "read_keys" | toJson | toJson }})
+if keys == "":
+    keys = []
+if (not isinstance(keys, list) or len(keys) > 16 or any(
+        not isinstance(key, str) or not re.fullmatch(key_pattern, key) for key in keys)):
+    sys.exit("Invalid managed Jira read keys")
+if keys and re.fullmatch(r"/[A-Za-z0-9_./-]+", home_dir):
+    binary = prefix + "1.3.42-stable-linux-{{ .chezmoi.arch }}/acli "
+    commands = [binary + suffix for suffix in ("--version", "jira auth status", "jira workitem view --help")]
+    commands.extend(binary + "jira workitem view " + key + " --fields " + fields + " --json"
+                    for key in keys)
+{{ end -}}
+for role in (None, "plan", "swarm"):
+    old = local if role is None else local.get("agent", {}).get(role, {})
+    rules = old.get("permission", {}).get("bash", {})
+    if isinstance(rules, dict):
+        for pattern in list(rules):
+            if owned.fullmatch(pattern) and rules[pattern] == "allow":
+                del rules[pattern]
+    target = managed if role is None else managed["agent"][role]
+    bash = target["permission"]["bash"]
+    for command in commands:
+        if not isinstance(rules, dict) or command in rules:
+            sys.exit("Conflicting local ACLI permission")
+        bash[command] = "allow"
 config = merge(local, managed)
 {{ if .dotfiles_ai.remote_user_environment.enabled -}}
 # Retire the personal-distribution idle-hold plugin while preserving external/workspace plugins.
