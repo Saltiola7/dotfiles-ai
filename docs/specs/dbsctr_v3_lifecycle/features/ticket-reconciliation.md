@@ -105,10 +105,30 @@ An open Story's managed status converges to the lifecycle state on the next
 guarded sync; leave human notes and unrelated labels alone.
 
 Publication is not completion. Use the [verified merge contract](draft-merge-completion.md)
-and the applicable provider's delivery proof. A merged PR can be one checkpoint
-among many. A closed unmerged PR, publication-only legacy completion or merge
-without source correspondence does not prove delivery. Keep a known immediate
-follow-up open; after closure, new scope always starts a new record.
+and the applicable provider's delivery proof. Supervised verified-merge proofs
+satisfy delivery accounting for visibility indexing and single-Story pilot
+qualification; unattended Auto ready-PR outcome consumption waits separately on
+`ready-merge-delivery`. A merged PR can be one checkpoint among many. A closed
+unmerged PR, publication-only legacy completion or merge without source
+correspondence does not prove delivery. Keep a known immediate follow-up open;
+after closure, new scope always starts a new record.
+
+### Visibility-first status index and rollout focus
+
+Before automatic GitHub issue mutations are enabled on `dotfiles-ai`, DBSCTR
+may project a deterministic, dated status-index comment for the canonical
+tracker issue (`#450`) covering current and unfinished outcomes: existing
+canonical outcome issues (`#450`–`#454`, preserving closed `#451`) and grouped
+uncovered unfinished work. Status-index projection never rewrites original
+issue descriptions, never adopts or mutates synthetic smoke `#439`, never
+performs retrospective historical ticket creation for settled past work, and
+enforces single-active-outcome focus by default while exposing parked/blocked
+outcomes, concrete blockers, next steps and verified PR links.
+
+After GitHub visibility and write qualification are usable, the approved Jira
+consumer rollout starts with **one existing mapped Story** followed through
+verified delivery (with shared-terminal resolution support aligned across
+readback and guarded upkeep) before expanding to other active work.
 
 ### Sprint refinement
 

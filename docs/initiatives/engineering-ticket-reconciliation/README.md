@@ -1,19 +1,49 @@
 # Engineering ticket reconciliation
 
-DBSCTR verified six of thirteen slices: `offline-reconciliation` in #469
+DBSCTR verified seven of fifteen slices: `offline-reconciliation` in #469
 (`55864921`), `enrollment-and-events` in #471 (`73e77baf`) including the
 benchmark repair, [guarded upkeep](GUARDED-UPKEEP.md) in #474 (`09255100`),
 [tracker distribution](../../specs/dotfiles_ai_distribution/features/tracker-distribution.md)
 in #476 (`e87b4564`), [offline Jira Story content](#offline-jira-story-content)
-in #478 (`ac418325`) and [mapped Story readback](#offline-jira-story-readback)
-in #480 (`91c17640`). Both parts of the five-point managed-upkeep outcome
-have landed. The live Jira pilot has two remaining slice dependencies:
-`ready-merge-delivery`, whose ready PRs the delivery owner must still qualify
-independently, and [terminal outcome by resolution](#terminal-outcome-by-resolution),
-the amendment a read-only pass on the approved consumer made necessary. The
-supervised draft merges verified source delivery.
+in #478 (`ac418325`), [mapped Story readback](#offline-jira-story-readback)
+in #480 (`91c17640`) and [terminal outcome by resolution](#terminal-outcome-by-resolution)
+in #487 (`8d6eed96`). Both parts of the five-point managed-upkeep outcome
+have landed.
 
-[Manifest and dependencies](MANIFEST.json) · [Outcome contract](../../specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md) · [Jira readback plan](JIRA-STORY-READBACK.plan.json)
+Operator re-prioritization on 2026-12-31 puts **GitHub Issues visibility on
+`dotfiles-ai` ([#450](https://github.com/Saltiola7/dotfiles-ai/issues/450))
+first** and **the approved Jira consumer second**, focusing on one active
+feature slice at a time without blocking visibility or supervised
+verified-merge tracking on unattended Auto delivery qualification
+(`ready-merge-delivery`).
+
+[Manifest and dependencies](MANIFEST.json) · [Outcome contract](../../specs/dbsctr_v3_lifecycle/features/ticket-reconciliation.md) · [GitHub Story inventory](GITHUB-STORY-INVENTORY.md) · [Jira readback plan](JIRA-STORY-READBACK.plan.json)
+
+## Wave status
+
+Reconciled against `main` at `929df24d` on 2026-12-31. The manifest owns
+the dependency edges. Only one active Build slice (`github-story-inventory`)
+is ready now so GitHub visibility lands before live provider qualification or
+Jira writer changes begin.
+
+| Wave | Slices | State |
+|---|---|---|
+| 1 | `offline-reconciliation` | Delivered (#469) |
+| 2 | `enrollment-and-events` | Delivered (#471) |
+| 3 | `guarded-upkeep`, `tracker-distribution` | Delivered (#474, #476) |
+| 4 | `jira-story-content`, `jira-story-readback`, `jira-story-terminal-outcome` | Delivered offline (#478, #480, #487) |
+| 5 | `github-story-inventory` | **Ready for Build**: [offline >500-row GitHub inventory, mapped readback and `#450` status index](GITHUB-STORY-INVENTORY.md) |
+| 6 | `github-issues` | Next after wave 5: publish `#450` dated status index, then qualify live GitHub Issues writes and recovery |
+| 7 | `jira-terminal-upkeep` | Parked behind wave 6: align guarded Story writer with shared terminal Jira status and approved resolutions |
+| 8 | `jira-pilot` | Next after wave 7: enroll the approved Jira consumer privately, starting with one existing mapped Story through verified delivery |
+| 9 | `ready-merge-delivery` | Blocked independently on delivery-owner Auto qualification: [evidence required](#delivery-qualification) |
+| 10 | `forgejo-issues` | Blocked until GitHub Issues and the Jira pilot complete |
+| 11 | `sprint-allocation`, `jira-fallback` | Deferred independently after the Jira pilot |
+
+Each live pilot still requires separate target authorization before any remote
+write. Completing a source slice grants none.
+
+## Outcome
 
 The operator currently reconstructs sprint outcomes from Git history and
 manually aligns the backlog. Instead, propose Stories during planning, keep
@@ -33,11 +63,16 @@ evidence for it and what remains, without tracing every implementation cycle.
 ships the tools, and consumers control destinations and data. The coordinator
 updates this map with the manifest when responsibility changes.
 
-Keep the existing rollout order: a GitHub-hosted consumer using Jira Stories,
-then dotfiles-ai using GitHub Issues, then the private dotfiles consumer using
-Forgejo Issues. The source forge does not select the tracker. Resolve the
-private repository, instance, project, account and workflow in the corresponding
-consumer only. No consumer enrollment is asserted here.
+Follow the re-prioritized rollout order: `dotfiles-ai` using GitHub Issues
+first (starting with a dated status-index comment on `#450` covering canonical
+`#450`–`#454` and grouped unfinished outcomes without rewriting original
+descriptions or touching synthetic `#439`), then the GitHub-hosted consumer
+using Jira Stories (starting with one existing mapped Story followed through
+verified delivery after `jira-terminal-upkeep` lands), then the private
+dotfiles consumer using Forgejo Issues. The source forge does not select the
+tracker. Resolve the private repository, instance, project, account and
+workflow in the corresponding consumer only. No consumer enrollment is asserted
+here.
 
 Use [existing upkeep](../../specs/dbsctr_v3_lifecycle/features/engineering-ticket-upkeep.md)
 for declaration, approval, renderer, exact readback and interrupted-create
@@ -56,9 +91,10 @@ Re-estimate after provider qualification; unknown external effort stays visible.
 |---|---|---:|---|
 | Preview the backlog from approved work | `offline-reconciliation`, `enrollment-and-events` | 3 | An operator can see what would change and why, including conflicts and missing work. |
 | Keep an enrolled backlog current | `guarded-upkeep`, `tracker-distribution` | 5 | Replays, restarts and partial results preserve ownership and pending work; the host can opt out. |
-| Report accepted delivery | `ready-merge-delivery` | Pending delivery-owner assessment | A published PR alone never closes work; review and repair retain ordinary protections. |
-| Keep Jira Stories accurate through delivery | `jira-story-content`, `jira-story-readback`, `jira-story-terminal-outcome`, `jira-pilot` | Estimate after workflow review | Detect changes to a mapped Story, including literal progress. Verify coverage, writes, lineage and recovery in the approved consumer. |
-| Qualify each remaining destination | `github-issues`, `forgejo-issues` | Estimate separately per consumer | Each consumer accepts its own read, write, lineage and recovery proofs. No shared cross-consumer ticket. |
+| Make GitHub Issues visible and accurate on `dotfiles-ai` | `github-story-inventory`, `github-issues` | Estimate per consumer | Scale >500-row mixed discovery, project mapped issues, publish the `#450` dated status index for current and unfinished work, then qualify writes and recovery. |
+| Keep Jira Stories accurate through delivery | `jira-story-content`, `jira-story-readback`, `jira-story-terminal-outcome`, `jira-terminal-upkeep`, `jira-pilot` | Estimate after workflow review | Detect changes to a mapped Story, align guarded writes with shared terminal resolutions, and follow one existing mapped Story through verified delivery before expanding. |
+| Report unattended Auto ready-merge delivery | `ready-merge-delivery` | Pending delivery-owner assessment | Keep unattended Auto ready-PR outcome consumption gated on installed delivery qualification; supervised `verified_merge` proofs remain valid meanwhile. |
+| Qualify Forgejo Issues | `forgejo-issues` | Estimate separately per consumer | Accept independent read, write, lineage and recovery proofs in the private consumer boundary. |
 
 Allocation and production Jira fallback are later decisions. The table is
 neither a request to populate a tracker nor the source of runtime mappings.
@@ -109,9 +145,9 @@ to `main` while coordinator qualification proceeds separately. Use
 [verified merge](../../specs/dbsctr_v3_lifecycle/features/draft-merge-completion.md)
 completion contract. Publication releases the checkout and leaves the cycle
 awaiting merge. After ordinary protected review and merge, verify delivery
-through the external completion route. Ready PRs remain the default for
-future slices, subject to qualification. Preflight is not registration or
-approval.
+through the external completion route. Future slices follow the
+[delivery qualification](#delivery-qualification) below. Preflight is not
+registration or approval.
 
 ## Offline Jira Story content
 
@@ -190,8 +226,8 @@ Python and Security
 
 An authorized read-only pass on the approved consumer on 2026-12-15 found a
 workflow that closes every issue through one native status and records the
-outcome in the resolution. The delivered reader requires five distinct status
-IDs, so it refuses every closed Story there. [INT-029](MANIFEST.json) refines
+outcome in the resolution. The reader delivered in #480 required five distinct
+status IDs, so it refused closed Stories there. [INT-029](MANIFEST.json) refines
 INT-028: Done and Won't Do may share one terminal status only when each
 carries its own approved resolution ID. The operator chose the refined
 ready-for-development native state for To Do. That mapping stays in the
@@ -235,14 +271,45 @@ resolution IDs. Rollback restores the earlier refusal without migrating or
 clearing pending work.
 
 The [applicability plan](JIRA-STORY-TERMINAL-OUTCOME.plan.json) binds the
-existing profile. Domain, Behavior, Spec, Contract, Test-driven Implementation,
-Refactor, Review/Integrate and Maintain/Retire are required and pending.
-Release, Deploy and Operate are inapplicable for the stated source-only
-reasons. Use the [early publication checks](../../specs/dbsctr_v3_lifecycle/features/early-delivery-checks.md),
-compile changed Python and run `pytest tests/test_engineering_ticket_*.py tests/test_synthetic_jira_reported_shape.py -q`
-in the frozen root Python 3.14 test group, with the pinned `ty check` for
-3.12 and 3.14. Delivery follows the qualified route; a draft needs an
-explicit request.
+existing profile. All eight required gates passed without exceptions.
+Release, Deploy and Operate were inapplicable for the stated source-only
+reasons. All 660 affected tests passed, including 53 new cases; isolated
+capture covered 657 and the three sandbox-dependent cases passed on the host.
+
+The first exact-head review of the published draft found that duplicate open
+status IDs passed beside a shared terminal status, that one malformed
+resolution leaked a `KeyError` and that the binding order was not enforced.
+Follow-up cycle `TICKET-JIRA-TERMINAL-001-R1` corrected all four findings
+through `c1655b1a`, `d0011f67` and `04df3eb8`; the
+[mapped Story contract](../../specs/dbsctr_v3_lifecycle/features/engineering-ticket-upkeep.md#offline-mapped-jira-story)
+states the corrected refusals. The second review found no source blockers,
+all five required CI checks passed on the merged head, and DBSCTR verified
+the merge of #487 into `main` as `8d6eed96`. Both cycle records completed:
+the original through its linked follow-up, the follow-up on its unchanged
+head.
+
+## Delivery qualification
+
+`ready-merge-delivery` is **blocked on delivery-owner qualification**, with
+its assessment and exit criteria in [ready-merge delivery](READY-MERGE-DELIVERY.md).
+INT-017 selects ready PRs through protected merge for new qualified work.
+Preserve explicit drafts and historical limits under the existing
+[delivery preference](../dbsctr-auto-forge-parity/DELIVERY-PREFERENCE.md).
+Missing qualification holds delivery. Never silently publish a draft or
+enable Auto. The checked-in coordinator configuration is disabled;
+a passing source suite or the draft merge in #504 does not establish installed
+qualification.
+
+| Requirement | Evidence available on `main` | Evidence still needed from the delivery owner |
+|---|---|---|
+| INT-007: verified completion | #487 closed the original cycle through its reviewed follow-up. | Trace the ready candidate through protected merge and receipt. Keep the outcome open while required acceptance or a linked correction is pending. |
+| INT-017: candidate and repair | #486 added base-refresh evidence; #504 exercised protected CI on a supervised draft. | Show ready publication, exact head/base checks after refresh, bounded repair and resumption without holding unrelated work. |
+| INT-018: authority | #488 added GitHub protection readback. | Verify ordinary merge protections for the target and refusal on missing or mismatched authority. No exception transfers between consumers. |
+| INT-019: qualification | The [runtime adapter contract](../../specs/dbsctr_v3_lifecycle/features/integration-runtime-adapters.md) separates source from target activation. | Bind the effective delivery choice, installed generation and provider evidence to the same approved target. Retain private facts there. |
+
+Reconcile existing receipts against these checks before proposing new
+implementation. Record any gaps and the delivery owner's verdict in Discovery
+before changing the slice state. A green draft alone cannot close INT-019.
 
 ## Subsequent work and open proofs
 
@@ -261,7 +328,7 @@ explicit request.
   [forge parity](../dbsctr-auto-forge-parity/README.md) and
   [consumer delivery](../dbsctr-forgejo-consumer-auto/README.md) work.
   Reuse the [integration coordinator](../../specs/dbsctr_v3_lifecycle/features/integration-coordinator.md).
-  Publish ready by default; drafts only on explicit request. Reconcile exact
+  Prefer qualified ready delivery; drafts only on explicit request. Reconcile exact
   candidate CI until verified merge. At a repair limit or an external
   impediment, report and retain pending work for resumption. Release the waiting checkout
   under the existing contract. No scheduler or parallelism redesign.
@@ -270,23 +337,28 @@ explicit request.
   with the enrolled operator both authenticated actor and verified PR author.
   Require exact policy, native protection and check evidence. Missing or
   mismatched authority refuses the exception. Critical risk; no grant here.
-* **Jira pilot.** Check the pinned CLI against the actual consumer before
-  trusting structured output. Verify full visibility and fresh pagination,
-  raw ADF and identity, the Story type, five distinct approved status IDs,
-  resolution consistency, available transitions and required fields. Return
-  shared terminal statuses to Discovery. Prove the requested initial state on
-  create; a separate transition needs its own durable intent. A successful link command
-  alone cannot establish the successor's lineage. Reconcile native direction,
-  identity and competing or duplicate links without editing closed history.
-  Verify attribution of lost replies, including completion comments. Hold
-  unsupported operations. Keep project facts and workflow evidence private.
-* **Provider rollout.** After the shared dependencies, separately verify the
-  intended issue destination, complete coverage, status transitions, labels
-  or native type, fresh narrow writes, lost-response recovery, competing edits,
-  evidence comment and linked follow-up. Start read-only; require separate
-  sandbox and activation authority per target. Jira workflow and board facts
-  remain unverified. One writer per destination; retain uncertain operations
-  when disabling. Board writes and production fallback remain deferred.
+* **[GitHub Story inventory and `#450` status index (ready)](GITHUB-STORY-INVENTORY.md).**
+  Scale all-state mixed GitHub pagination past 500 combined rows, project mapped
+  GitHub issues with deterministic revisions while refusing synthetic `#439`,
+  and render the privacy-checked dated `#450` status index for current and
+  unfinished outcomes. `github-issues` follows immediately to publish `#450`'s
+  status index and qualify live repository-scoped writes, recovery and adoption.
+* **Shared-terminal Jira upkeep and one-Story Jira pilot (parked behind GitHub).**
+  `jira_readback.project_mapped_story` already accepts a shared terminal status
+  with distinct approved resolution IDs (#487), while `story_effects.Qualification`
+  and `story_plan` still require five distinct status values. `jira-terminal-upkeep`
+  reconciles the guarded writer with INT-029 before `jira-pilot` enrolls the
+  approved Jira consumer privately and follows **one existing mapped Story**
+  through verified delivery before expanding to other active work. Check the
+  pinned CLI against the actual consumer before trusting structured output, verify
+  full visibility, raw ADF, identity, transitions, required fields, lineage and
+  lost-reply attribution, and keep project facts and workflow evidence private.
+* **Provider rollout.** For each destination, separately verify the intended
+  issue target, complete coverage, status transitions, labels or native type,
+  fresh narrow writes, lost-response recovery, competing edits, evidence comment
+  and linked follow-up. Keep historical reconstruction parked outside current
+  and unfinished outcomes. One writer per destination; retain uncertain
+  operations when disabling. Board writes and production fallback remain deferred.
 
 ## Visual Evidence
 
@@ -294,34 +366,48 @@ explicit request.
 |---|---|
 | Boundary and data/trust | required: context table above and outcome contract's authority flow |
 | Interaction and state | required: outcome contract's decision, convergence and status rules |
-| Dependency/deployment | required: qualification order below |
+| Dependency/deployment | required: qualification order below and [delegation handoff](GITHUB-STORY-INVENTORY.md#delegation-handoff) |
 | Schema | not_applicable: use the existing Initiative manifest and Cycle Record schemas |
-| Quantitative | not_applicable: estimates are proposals, not measured throughput |
+| Quantitative | not_applicable: estimates and pagination ceilings are policy bounds, not measured throughput |
 
-**Which work may proceed independently?**
+**Which work proceeds now and what waits?**
 
 ```mermaid
 flowchart LR
-    accTitle: Ticket delivery dependencies
-    accDescr: Enrollment enables the writer and distribution. The writer enables offline Jira content, then mapped Story readback. The pilot needs all four and ready delivery. GitHub and Forgejo follow in order.
+    accTitle: GitHub-first ticket delivery dependencies
+    accDescr: Guarded upkeep and distribution unlock GitHub Story inventory now, then GitHub Issues, then shared-terminal Jira upkeep and the one-Story Jira pilot, then Forgejo Issues. Ready-merge Auto qualification is independent.
     P[Offline planner] --> E[Enrollment and events]
     E --> W[Guarded upkeep]
     E --> D[Distribution]
+    W --> GI[GitHub Story inventory - ready]
+    D --> GI
+    GI --> G[GitHub Issues]
     W --> C[Offline Jira Story content]
     C --> R[Mapped Story readback]
-    W --> J[Live Jira pilot]
+    R --> T[Terminal outcome by resolution]
+    W --> TU[Shared-terminal Jira upkeep]
+    T --> TU
+    G --> TU
+    TU --> J[Live Jira pilot - one mapped Story first]
+    D --> J
     C --> J
     R --> J
-    D --> J
-    M[Ready PR delivery qualification] --> J
-    J --> G[GitHub Issues]
     G --> F[Forgejo Issues]
+    J --> F
+    J --> A[Sprint allocation - deferred]
+    J --> B[Jira fallback - deferred]
+    M[Unattended ready-PR delivery qualification - independent]
 ```
 
-**Text Equivalent:** Lifecycle owns the shared planner and event interface.
-After that interface, writer and distribution work may proceed independently.
-The writer enables offline Jira content, then mapped Story readback. The
-delivery owner can qualify ready PRs independently. The live pilot requires
-the writer, distribution, both offline Jira slices and ready delivery.
-GitHub and Forgejo follow in order. Consumer data stays with its owner.
+**Text Equivalent:** Lifecycle owns the shared planner and event interface, and
+both guarded upkeep (#474) and distribution (#476) are delivered alongside all
+three offline Jira readback slices (#478, #480, #487). `github-story-inventory`
+is the sole ready Build slice now, unlocking `github-issues` next to publish
+`#450`'s status index and qualify GitHub writes. After GitHub is usable,
+`jira-terminal-upkeep` aligns the guarded writer with INT-029's shared terminal
+resolutions, unlocking `jira-pilot` starting with one existing mapped Story.
+Forgejo follows GitHub and Jira. Sprint allocation and Jira fallback remain
+deferred after `jira-pilot`, and `ready-merge-delivery` stays independently
+blocked on installed Auto delivery qualification without blocking supervised
+verified-merge tracking. Consumer data stays with its owner.
 The coordinator updates this view when dependencies in the manifest change.
