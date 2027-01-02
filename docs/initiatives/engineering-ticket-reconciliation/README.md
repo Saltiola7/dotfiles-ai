@@ -1,6 +1,6 @@
 # Engineering ticket reconciliation
 
-DBSCTR verified eleven of seventeen slices: `offline-reconciliation` in #469
+DBSCTR verified twelve of eighteen slices: `offline-reconciliation` in #469
 (`55864921`), `enrollment-and-events` in #471 (`73e77baf`) including the
 benchmark repair, [guarded upkeep](GUARDED-UPKEEP.md) in #474 (`09255100`),
 [tracker distribution](../../specs/dotfiles_ai_distribution/features/tracker-distribution.md)
@@ -10,8 +10,8 @@ in #480 (`91c17640`) and [terminal outcome by resolution](#terminal-outcome-by-r
 in #487 (`8d6eed96`), plus [GitHub inventory](GITHUB-STORY-INVENTORY.md)
 in #556 (`41fe1bd6`) and [supervised GitHub Issues](GITHUB-ISSUES.md)
 in #558 (`ec2bddaf`). [Guarded Jira terminal transitions](JIRA-TERMINAL-UPKEEP.md)
-landed in #559 (`15620d2d`). Both parts of the five-point managed-upkeep outcome
-have landed.
+landed in #559 (`15620d2d`), status-only readback in #561 (`33ae0495`)
+and the [guarded Jira writer](#guarded-jira-writer) in #562 (`cdd85109`).
 
 Operator re-prioritization on 2026-12-31 puts **GitHub Issues visibility on
 `dotfiles-ai` ([#450](https://github.com/Saltiola7/dotfiles-ai/issues/450))
@@ -24,9 +24,9 @@ verified-merge tracking on unattended Auto delivery qualification
 
 ## Wave status
 
-Reconciled against `main` at `33ae0495` on 2027-01-01. The manifest owns
-the dependency edges. The supervised pilot remains blocked on guarded
-recovery and verified delivery.
+Reconciled against `main` at `cdd85109` on 2027-01-02. The manifest owns
+the dependency edges. The supervised pilot still needs a qualified live
+transport, complete coverage and verified delivery.
 
 | Wave | Slices | State |
 |---|---|---|
@@ -38,7 +38,8 @@ recovery and verified delivery.
 | 6 | `github-issues` | Delivered (#558): supervised recovery and guarded edits verified |
 | 7 | `jira-terminal-upkeep` | Delivered offline (#559): guarded transitions verify both status and resolution |
 | 7a | `jira-status-readback` | Delivered (#561): preserve human-owned ADF for status-only reads |
-| 7b | `jira-writer` | Ready for Build: guarded status transitions and installed recovery tests |
+| 7b | `jira-writer` | Delivered (#562): guarded open-state transitions and controlled recovery tests |
+| 7c | `jira-transport` | Ready for Build: authenticated REST v3 client and supervised recovery |
 | 8 | `jira-pilot` | Blocked: qualify the installed writer live and verify all Story acceptance evidence. |
 | 9 | `ready-merge-delivery` | Blocked independently on delivery-owner Auto qualification: [evidence required](#delivery-qualification) |
 | 10 | `forgejo-issues` | Blocked until GitHub Issues and the Jira pilot complete |
@@ -49,7 +50,7 @@ write. Completing a source slice grants none.
 
 ### Pilot checkpoint — 2027-01-02 UTC
 
-The [public tracker index](https://github.com/Saltiola7/dotfiles-ai/issues/450#issuecomment-8294831963)
+The [public tracker index](https://github.com/Saltiola7/dotfiles-ai/issues/450#issuecomment-8296063488)
 records the supervised GitHub results and remaining work. A synthetic Jira
 exercise verified one creation, a description edit, direct readback, a
 single matching record and closure. It supplies no real delivery proof.
@@ -98,12 +99,60 @@ attempt and actor is insufficient.
 
 ### Guarded Jira writer
 
-`TICKET-JIRA-WRITER-001` is an elevated lifecycle Build with a draft PR
-and verified merge. INT-020 remains open: the real Story needs independent
-delivery evidence. The writer can ship disabled while those contributions
-remain open. Its [plan](JIRA-WRITER.plan.json) covers installed behavior
-on Omarchy and the isolated RHEL profile. Record actual host acceptance
-separately. Keep the release group blocked through live qualification.
+[PR #562](https://github.com/Saltiola7/dotfiles-ai/pull/562) merged at
+`cdd85109` with the approved head's exact tree. Both `TICKET-JIRA-WRITER-001`
+and its `-CI1` follow-up have completed delivery receipts. The documentation
+correction passed publication checks. A transient fixture copy failure
+cleared on a rerun of the failed jobs. All 21 checks passed.
+
+The Omarchy installation matched the merged package. All 31 writer tests
+passed with a controlled client, including process interruption and replay.
+The [plan](JIRA-WRITER.plan.json) also exercised an isolated RHEL profile.
+Actual RHEL operation remains unverified. INT-020 remains open.
+
+The installed adapter requires a trusted client for raw Jira v3 responses,
+complete coverage and authenticated requests with enforced deadlines,
+zero retries and no redirects. Supervised connector evidence does not
+establish those guarantees. A read-only inventory identified a closed
+predecessor with explicit carryover. Preserve its history. Visibility
+and exclusive ownership still need confirmation before any live grant.
+
+### Jira REST transport and supervised qualification
+
+`TICKET-JIRA-TRANSPORT-001` implements INT-034 under the existing
+[writer contract](#writer-contract) and [gate plan](JIRA-TRANSPORT.plan.json).
+Risk is critical because the client can send an authenticated transition.
+The previous writer exposes a transport interface. This Build supplies
+the client and installed invocation. INT-020 remains open until actual
+Story delivery. Keep the source receipt, host tests, live proof and
+production authority separate.
+
+Use the Linux systemd credential boundary for Omarchy and RHEL. The
+operator provisions an external least-privilege credential. Bind the
+approved tenant, actor, issue, workflow and expiring private grant outside
+the repository. Verify the account before any mutation. Never extract
+CLI or connector credentials, accept a repository-selected endpoint,
+or place secrets in arguments, logs, Git, receipts or diagnostics.
+
+Allow only fixed HTTPS routes for identity, bounded all-state search,
+exact issue and transition reads, paged history and the one approved
+transition. Validate TLS and response identity. Enforce a total deadline
+including DNS and response reads, byte and page limits, zero redirects
+and zero retries. Refuse unsupported destinations, stale or ambiguous
+coverage, unrelated fields, malformed data and revoked authority.
+Test timeouts, competing edits, interrupted dispatch and retained claims
+through the installed coordinator. Verify rollback with the journal intact.
+
+Before creating a test Story, prove credential readiness, visibility
+and transport reads. Reserve one disposable identity privately. Check for
+duplicates across all states. Supervise setup into an eligible open state,
+then use the installed writer for one open-state transition. Discard the
+reply, restart from the committed intent, and verify a single attributable
+history entry, unchanged content and zero replay writes. Only after proof
+may supervised cleanup close that test. Keep ambiguity pending. Never
+touch existing Stories, planning fields or synchronization settings.
+
+### Writer contract
 
 Extend [guarded upkeep](GUARDED-UPKEEP.md) and its existing SQLite journal.
 Bind one mapped open Story to fresh committed scope, actor, workflow,
@@ -495,8 +544,9 @@ flowchart LR
     T --> TU
     G --> TU
     TU --> SR[Status-only Jira readback - delivered]
-    SR --> JW[Guarded Jira writer]
-    JW --> J[Live Jira pilot - one mapped Story first]
+    SR --> JW[Guarded Jira writer - delivered]
+    JW --> JT[Authenticated Jira transport]
+    JT --> J[Live Jira pilot - one mapped Story first]
     D --> J
     C --> J
     R --> J
