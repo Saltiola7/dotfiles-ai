@@ -20,8 +20,10 @@ class Transport(Protocol):
     overlapping work; return None for uncertainty or incomplete visibility.
     """
 
-    site: str
-    actor: str
+    @property
+    def site(self) -> str: ...
+    @property
+    def actor(self) -> str: ...
     retries: int
     redirects: bool
 

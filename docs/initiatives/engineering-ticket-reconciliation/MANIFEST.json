@@ -181,6 +181,11 @@
       "id": "INT-033", "kind": "decision", "disposition": "ready",
       "text": "For an explicitly status-only mapped Jira Story, preserve human-owned ADF and detect document drift without granting content edits or relaxing the managed Markdown reader.",
       "artifacts": ["docs/initiatives/engineering-ticket-reconciliation/README.md"]
+    },
+    {
+      "id": "INT-034", "kind": "decision", "disposition": "ready",
+      "text": "Bind the installed guarded writer to authenticated Jira Cloud REST v3 with externally managed credentials, bounded direct requests, no redirects or retries, complete visible overlap checks and one supervised disposable Story for live recovery and replay. Preserve existing Stories and keep automatic synchronization disabled.",
+      "artifacts": ["docs/initiatives/engineering-ticket-reconciliation/README.md"]
     }
   ],
   "contexts": [
@@ -321,7 +326,7 @@
       "release_group": "jira"
     },
     {
-      "id": "jira-writer", "context": "dbsctr_v3_lifecycle", "state": "ready", "execution_owner": "build",
+      "id": "jira-writer", "context": "dbsctr_v3_lifecycle", "state": "delivered", "execution_owner": "build",
       "requirements": ["INT-011", "INT-013", "INT-014", "INT-016", "INT-029", "INT-033"],
       "depends_on": ["tracker-distribution", "guarded-upkeep", "jira-status-readback"],
       "artifacts": [
@@ -334,9 +339,22 @@
       "release_group": "jira"
     },
     {
+      "id": "jira-transport", "context": "dbsctr_v3_lifecycle", "state": "ready", "execution_owner": "build",
+      "requirements": ["INT-011", "INT-013", "INT-014", "INT-016", "INT-033", "INT-034"],
+      "depends_on": ["jira-writer"],
+      "artifacts": [
+        "docs/initiatives/engineering-ticket-reconciliation/README.md",
+        "docs/initiatives/engineering-ticket-reconciliation/GUARDED-UPKEEP.md",
+        "docs/initiatives/engineering-ticket-reconciliation/JIRA-TRANSPORT.plan.json",
+        "docs/specs/dbsctr_v3_lifecycle/PROFILE.md",
+        "docs/specs/dbsctr_v3_lifecycle/features/engineering-ticket-upkeep.md"
+      ],
+      "release_group": "jira"
+    },
+    {
       "id": "jira-pilot", "context": "dbsctr_v3_lifecycle", "state": "blocked", "execution_owner": "build",
       "requirements": ["INT-011", "INT-012", "INT-013", "INT-014", "INT-016", "INT-020", "INT-027", "INT-028", "INT-029", "INT-032"],
-      "depends_on": ["guarded-upkeep", "tracker-distribution", "jira-story-content", "jira-story-readback", "jira-story-terminal-outcome", "jira-terminal-upkeep", "jira-status-readback", "jira-writer"],
+      "depends_on": ["guarded-upkeep", "tracker-distribution", "jira-story-content", "jira-story-readback", "jira-story-terminal-outcome", "jira-terminal-upkeep", "jira-status-readback", "jira-writer", "jira-transport"],
       "artifacts": ["docs/initiatives/engineering-ticket-reconciliation/README.md"],
       "release_group": "jira"
     },
@@ -365,7 +383,7 @@
     {"id": "enrollment", "members": ["enrollment-and-events"], "state": "delivered"},
     {"id": "managed-upkeep", "members": ["guarded-upkeep", "tracker-distribution"], "state": "delivered"},
     {"id": "github", "members": ["github-story-inventory", "github-issues"], "state": "delivered"},
-    {"id": "jira", "members": ["jira-story-content", "jira-story-readback", "jira-story-terminal-outcome", "jira-terminal-upkeep", "jira-status-readback", "jira-writer", "jira-pilot"], "state": "blocked"},
+    {"id": "jira", "members": ["jira-story-content", "jira-story-readback", "jira-story-terminal-outcome", "jira-terminal-upkeep", "jira-status-readback", "jira-writer", "jira-transport", "jira-pilot"], "state": "blocked"},
     {"id": "delivery-proof", "members": ["ready-merge-delivery"], "state": "blocked"},
     {"id": "forgejo", "members": ["forgejo-issues"], "state": "blocked"},
     {"id": "future-planning", "members": ["sprint-allocation"], "state": "deferred"},
