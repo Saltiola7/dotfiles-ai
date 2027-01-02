@@ -6,6 +6,7 @@ import subprocess
 from uuid import uuid4
 
 from .event_preview import Admission, Notice, Preview, Projection, ReadFacts, admit
+from .jira_writer import JiraWriter
 from .reconciliation import Inventory, Issue, StoryKey
 from .story_effects import (
     Effect, Grant, Grants, Intent, NativeStory, Operation, Qualification, Result, StoryAdapter, digest, identifier,
@@ -178,6 +179,10 @@ class Writer:
                     return Result(key, "held", "unverified_remainder")
 
         work = steps(self.admission.saved.notice, self.item, decision, self.grant, self.port, state, native)
+        if isinstance(self.adapter, JiraWriter) and not isinstance(work, Result) and work:
+            if (len(work) != 1 or work[0].operation != "status" or native is None
+                    or not self.adapter.ready(self.grant, native, work[0].changes)):
+                return Result(key, "held", "unsupported_jira_transition", "status")
         if not self.current():
             return Result(key, "held", "authority_changed")
         if isinstance(work, Result):
@@ -223,6 +228,8 @@ class Writer:
                 or current.issue.reference != ref or current.issue not in coverage.issues or not self.current()):
             return unknown
         matched = matches_effect(intent, current, self.grant, observation.receipt)
+        if isinstance(self.adapter, JiraWriter) and current != native:
+            return unknown
         if self.jira and self.grant.shared_terminal and intent.operation == "status" and not matched:
             return unknown
         self.journal.finish(state, "verified", observation.receipt, reference=ref,
@@ -259,10 +266,17 @@ class Writer:
                 self.journal.defer(self.journal.load(state.key))
                 return fresh
             return Result(state.key, "held", "changed_before_send", step.operation)
+        if isinstance(self.adapter, JiraWriter) and not self.current():
+            self.journal.finish(reserved, "unsent")
+            return Result(state.key, "held", "authority_changed", step.operation)
         if self.journal.load(state.key) != reserved:
             raise Changed
         try:
-            self.adapter.apply(Effect(intent, step.changes))
+            effect = Effect(intent, step.changes)
+            if isinstance(self.adapter, JiraWriter):
+                self.adapter.send_reserved(effect, native)
+            else:
+                self.adapter.apply(effect)
         except Exception:
             return Result(state.key, "pending", "unconfirmed_effect", step.operation)
         return self.reconcile(reserved, intent)

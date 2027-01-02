@@ -1,6 +1,6 @@
 # Engineering ticket reconciliation
 
-DBSCTR verified ten of sixteen slices: `offline-reconciliation` in #469
+DBSCTR verified eleven of seventeen slices: `offline-reconciliation` in #469
 (`55864921`), `enrollment-and-events` in #471 (`73e77baf`) including the
 benchmark repair, [guarded upkeep](GUARDED-UPKEEP.md) in #474 (`09255100`),
 [tracker distribution](../../specs/dotfiles_ai_distribution/features/tracker-distribution.md)
@@ -24,8 +24,9 @@ verified-merge tracking on unattended Auto delivery qualification
 
 ## Wave status
 
-Reconciled against `main` at `77d4b5c5` on 2027-01-01. The manifest owns
-the dependency edges. The approved status-only reader is the next slice.
+Reconciled against `main` at `33ae0495` on 2027-01-01. The manifest owns
+the dependency edges. The supervised pilot remains blocked on guarded
+recovery and verified delivery.
 
 | Wave | Slices | State |
 |---|---|---|
@@ -36,8 +37,9 @@ the dependency edges. The approved status-only reader is the next slice.
 | 5 | `github-story-inventory` | Delivered offline (#556) |
 | 6 | `github-issues` | Delivered (#558): supervised recovery and guarded edits verified |
 | 7 | `jira-terminal-upkeep` | Delivered offline (#559): guarded transitions verify both status and resolution |
-| 7a | `jira-status-readback` | Ready: preserve human-owned ADF for status-only reads |
-| 8 | `jira-pilot` | Blocked: deliver the reader and enrollment, qualify the installed adapter and verify all required delivery evidence |
+| 7a | `jira-status-readback` | Delivered (#561): preserve human-owned ADF for status-only reads |
+| 7b | `jira-writer` | Ready for Build: guarded status transitions and installed recovery tests |
+| 8 | `jira-pilot` | Blocked: qualify the installed writer live and verify all Story acceptance evidence. |
 | 9 | `ready-merge-delivery` | Blocked independently on delivery-owner Auto qualification: [evidence required](#delivery-qualification) |
 | 10 | `forgejo-issues` | Blocked until GitHub Issues and the Jira pilot complete |
 | 11 | `sprint-allocation`, `jira-fallback` | Deferred independently after the Jira pilot |
@@ -45,16 +47,17 @@ the dependency edges. The approved status-only reader is the next slice.
 Each live pilot still requires separate target authorization before any remote
 write. Completing a source slice grants none.
 
-### Pilot checkpoint — 2027-01-01
+### Pilot checkpoint — 2027-01-02 UTC
 
-The [public tracker index](https://github.com/Saltiola7/dotfiles-ai/issues/450#issuecomment-8292207164)
+The [public tracker index](https://github.com/Saltiola7/dotfiles-ai/issues/450#issuecomment-8294831963)
 records the supervised GitHub results and remaining work. A synthetic Jira
 exercise verified one creation, a description edit, direct readback, a
 single matching record and closure. It supplies no real delivery proof.
 Discovery identified a real Story with multiple required contributions.
-The operator approved supervised tracking and a private declaration on
-the pilot branch. Enrollment on the target branch remains pending. One member
-cannot establish acceptance for the entire Story.
+The operator approved supervised tracking. The private declaration landed
+through the target's protected queue. All four files matched the approved
+head. The exception applied only to that enrollment change. It grants no
+merge authority elsewhere and supplies no Story delivery credit.
 
 Isolated Omarchy and RHEL profile tests passed installation, reapplication
 and disablement. Omarchy also passed managed installation and binary
@@ -63,10 +66,66 @@ verification. The installed modules passed 209 synthetic tests.
 machine-scoped read permissions. Its local apply restored version and help
 checks in the running session. An initial unauthorized read failed.
 After sign-in the CLI returned native ADF and precise timestamps for both
-approved records. The installed reader rejects strong marks and nested
-lists found in the real Story. Preserve human content and treat this as
-an unverified read. Lossless projection and live recovery remain open. Hold writes
-and preserve the journal until those checks pass.
+approved records. The original managed reader rejected rich content.
+[PR #561](https://github.com/Saltiola7/dotfiles-ai/pull/561) delivered
+the separate status-only reader. The installed reader passed 203 tests
+and preserved both full documents on repeated authenticated reads.
+After enrollment the installed reader verified the same document and
+status against the committed declaration. Missing write authority still
+held. The first synthetic history confirmed the actor and final state
+without identifying an individual request.
+
+A second, separately approved synthetic Story verified supervised
+recovery. Before dispatch the operator's private journal recorded the
+target, initial revision, document digest and unique attempt. One close
+transition carried that attempt in Jira history metadata. After discarding
+the reply, a fresh read found one change with the expected actor, attempt,
+status and resolution. The installed reader confirmed the original
+description and terminal outcome. Reconciliation issued zero repeat
+writes. The temporary read permission was removed.
+
+This test exercised the connector under supervision. It did not simulate
+a process crash, establish transport retry behavior or qualify the installed
+writer. The real Story's required contributions remain open. Keep automatic
+writes disabled and preserve both closed synthetic controls.
+
+The status-only declaration cannot grant the completion comment and close
+operations required by the guarded planner. Do not broaden it implicitly.
+Before any live writer activation, verify the grant, complete overlap
+inventory, revision checks, bounded dispatch, and recovery from the
+coordinator's own durable journal. A matching final state without the
+attempt and actor is insufficient.
+
+### Guarded Jira writer
+
+`TICKET-JIRA-WRITER-001` is an elevated lifecycle Build with a draft PR
+and verified merge. INT-020 remains open: the real Story needs independent
+delivery evidence. The writer can ship disabled while those contributions
+remain open. Its [plan](JIRA-WRITER.plan.json) covers installed behavior
+on Omarchy and the isolated RHEL profile. Record actual host acceptance
+separately. Keep the release group blocked through live qualification.
+
+Extend [guarded upkeep](GUARDED-UPKEEP.md) and its existing SQLite journal.
+Bind one mapped open Story to fresh committed scope, actor, workflow,
+approved work, complete overlap coverage and a trusted grant. Carry the
+lossless status observation through planning without granting content
+ownership. Refuse missing authority, ambiguous matches, unsupported
+transitions, terminal outcomes and changes to other fields.
+
+Use one bounded Jira transition request through a trusted transport with
+no redirects or retries. Keep authentication outside repository code and
+diagnostics. Persist a unique attempt before I/O and carry it in history
+metadata. Recheck the exact revision, document and transition immediately
+before sending. Use native preconditions where supported; otherwise verify
+convergence and retain conflicts without claiming atomic exclusion.
+
+Exercise the installed entry point against a controlled transport. Race
+two processes, interrupt before and after dispatch, lose the reply and
+restart from disk. Require complete history, exact actor, attempt, target,
+status change and preserved ADF. Missing or contradictory proof stays
+pending. Verify zero repeat writes, revocation and rollback with the
+journal retained. No live grant, new credential, automatic hook, planning
+change or real Story mutation is part of this launch.
 
 ### Approved status-only readback for the pilot
 
@@ -123,8 +182,7 @@ using Jira Stories (starting with one existing mapped Story followed through
 verified delivery after `jira-terminal-upkeep` lands), then the private
 dotfiles consumer using Forgejo Issues. The source forge does not select the
 tracker. Resolve the private repository, instance, project, account and
-workflow in the corresponding consumer only. No consumer enrollment is asserted
-here.
+workflow in the corresponding consumer only. Enrollment grants no writes.
 
 Use [existing upkeep](../../specs/dbsctr_v3_lifecycle/features/engineering-ticket-upkeep.md)
 for declaration, approval, renderer, exact readback and interrupted-create
@@ -436,8 +494,9 @@ flowchart LR
     W --> TU[Shared-terminal Jira upkeep - delivered]
     T --> TU
     G --> TU
-    TU --> SR[Status-only Jira readback - ready]
-    SR --> J[Live Jira pilot - one mapped Story first]
+    TU --> SR[Status-only Jira readback - delivered]
+    SR --> JW[Guarded Jira writer]
+    JW --> J[Live Jira pilot - one mapped Story first]
     D --> J
     C --> J
     R --> J
