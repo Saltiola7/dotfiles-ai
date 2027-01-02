@@ -18,8 +18,11 @@ this grant.
 | One matching latest event across all pages, same actor, status pair and preserved title and ADF | Verify receipt and replay with zero writes |
 | Changed document, competing edit, missing attribution or revoked grant | Keep the unresolved claim |
 
-**Text equivalent:** One approved transition produces at most one adapter
-call to POST. The existing private SQLite journal retains the attempt
+**Quantitative acceptance criteria:** With two workers sharing one journal,
+one approved transition produces at most one POST. Recovery and replay
+produce zero additional POSTs and zero changes to the title or description.
+
+**Text equivalent:** The existing private SQLite journal retains the attempt
 and a digest of the route, status, timestamp and content. Jira history
 metadata echoes the attempt and prior timestamp. Recompute the digest
 using fresh content. The timestamp is not an atomic server precondition.

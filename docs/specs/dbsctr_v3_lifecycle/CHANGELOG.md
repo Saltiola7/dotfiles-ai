@@ -1,5 +1,14 @@
 # Changelog — DBSCTR V3 Lifecycle
 
+## TICKET-JIRA-WRITER-001-CI1 — Quantify Jira transition recovery
+
+The publication check on PR #562 flagged missing quantitative evidence in
+the [writer report](changelog.d/TICKET-JIRA-WRITER-001.md#visual-evidence).
+The report now specifies at most one POST across two competing workers,
+zero additional POSTs during recovery and replay, and no changes to the
+title or description. This documentation correction leaves the writer
+and its authorization unchanged.
+
 ## TICKET-GITHUB-ISSUES-001-CI1 — Record the GitHub qualification write counts
 
 The publication check on PR #558 flagged missing quantitative evidence in
